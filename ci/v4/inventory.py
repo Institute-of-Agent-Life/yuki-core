@@ -130,41 +130,80 @@ def fingerprint(m):
             "identity": format(m["identity"], "064x")}
 
 
-def known_output(path):
-    """A file a build, a test run or the filesystem writes again: a known build-output kind, an
-    AppleDouble sidecar (checked by its header), or an extensionless executable."""
+def open_regular(path):
+    """A binary handle on path when both its lstat and the opened handle show a regular file, else
+    None. A FIFO, socket or device is never opened for its content, so no read can block on one."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    handle = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        handle.close()
+        return None
+    return handle
+
+
+def known_output(path, info=None):
+    """A regular file a build, a test run or the filesystem writes again: a known build-output kind, an
+    AppleDouble sidecar (checked by its header), or an extensionless executable. info: path's lstat."""
+    try:
+        if not stat.S_ISREG((info or os.lstat(path)).st_mode):
+            return False
+    except OSError:
+        return False
     suffix = path.suffix.lower()
     if suffix in REGENERABLE_SUFFIXES:
         return True
     sidecar = path.name.startswith("._")
     if not sidecar and suffix:
         return False
-    try:
-        with open(path, "rb") as handle:
-            head = handle.read(64)
-            if sidecar:
-                return head[:4] == APPLEDOUBLE_MAGIC
-            if head.startswith(b"MZ") and len(head) == 64:
-                handle.seek(int.from_bytes(head[0x3C:0x40], "little"))
-                return handle.read(4) == b"PE\x00\x00"
-    except OSError:
+    handle = open_regular(path)
+    if handle is None:
         return False
+    with handle:
+        head = handle.read(64)
+        if sidecar:
+            return head[:4] == APPLEDOUBLE_MAGIC
+        if head.startswith(b"MZ") and len(head) == 64:
+            handle.seek(int.from_bytes(head[0x3C:0x40], "little"))
+            return handle.read(4) == b"PE\x00\x00"
     return head.startswith(EXECUTABLE_MAGIC)
 
 
-def unrecognized_files(root):
-    """Files under root, outside third-party and tagged build trees, whose kind is not known build
-    output: the files measure counts as unrecognized, and the ones a cleanup must archive first."""
-    stack = [(Path(root), False)]
+def unrecognized_files(root, refused=None):
+    """Entries under root, outside third-party and tagged build trees, that are not known build output:
+    the files measure counts as unrecognized, and the ones a cleanup must archive first. A FIFO,
+    socket or device is one, and so is a directory or name the walk cannot read, which may hold
+    anything; those are also added to refused."""
+    stack = [Path(root)]
     while stack:
-        current, third_party = stack.pop()
+        current = stack.pop()
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            if refused is not None:
+                refused.append(current)
+            yield current
+            continue
         if is_link(current):
             continue
-        if current.is_dir():
+        if not stat.S_ISDIR(info.st_mode):
+            if not known_output(current, info):
+                yield current
+            continue
+        try:
             if current.name in THIRD_PARTY_DIRS or (current / "CACHEDIR.TAG").exists():
                 continue
-            stack.extend((child, False) for child in current.iterdir())
-        elif current.is_file() and not known_output(current):
+            stack.extend(current.iterdir())
+        except OSError:
+            if refused is not None:
+                refused.append(current)
             yield current
 
 
@@ -216,7 +255,7 @@ def measure(paths, exclude=frozenset()):
             except OSError:
                 m["unreadable"] = True
             continue
-        if not third_party and not known_output(current):
+        if not third_party and not known_output(current, info):
             m["unrecognized"] += 1
             if len(m["unrecognized_sample"]) < 5:
                 m["unrecognized_sample"].append(current.name)
@@ -401,11 +440,13 @@ def git_checkout_unit(path, kind, integration_refs, exclude=frozenset(), locked=
         reasons.append("locked")
     if exclude:
         reasons.append("holds_worktree")
-    unknown = []
+    unknown, refused = [], []
     for code, rel in entries:
         if code == "!!" and len(unknown) < 5:
-            unknown += [str(f.relative_to(path)) for f in itertools.islice(unrecognized_files(path / rel.rstrip("/")),
-                                                                          5 - len(unknown))]
+            unknown += [str(f.relative_to(path)) for f in itertools.islice(
+                unrecognized_files(path / rel.rstrip("/"), refused), 5 - len(unknown))]
+    if refused and "unreadable" not in reasons:
+        reasons.append("unreadable")
     if unknown:
         reasons.append("ignored_unrecognized_files")
     classification = "keep" if KEEP_REASONS & set(reasons) else "needs_review" if reasons else "reclaimable"
@@ -415,11 +456,11 @@ def git_checkout_unit(path, kind, integration_refs, exclude=frozenset(), locked=
 
 
 def is_appledouble(path):
-    try:
-        with open(path, "rb") as handle:
-            return path.name.startswith("._") and handle.read(4) == APPLEDOUBLE_MAGIC
-    except OSError:
+    handle = open_regular(path) if path.name.startswith("._") else None
+    if handle is None:
         return False
+    with handle:
+        return handle.read(4) == APPLEDOUBLE_MAGIC
 
 
 def leaf(path, rel, state):
@@ -457,9 +498,13 @@ def leaf(path, rel, state):
 
 
 def read_receipt(target):
-    """(sha256, size) read through one handle, or (None, None) when the file cannot be read."""
+    """(sha256, size) read through one handle, or (None, None) when the target is not a regular file
+    that can be read."""
+    handle = open_regular(target)
+    if handle is None:
+        return None, None
     try:
-        with open(target, "rb") as handle:
+        with handle:
             return hashlib.file_digest(handle, "sha256").hexdigest(), os.fstat(handle.fileno()).st_size
     except OSError:
         return None, None
@@ -479,26 +524,30 @@ def attach_receipts(units, repo, refs, tracked):
     for name, stated in sorted(refs.items()):
         target = repo / name
         record = {"repo": repo.name, "path": name, "source": str(target), "stated_sha256": stated}
+        try:
+            found = "file" if target.is_file() else "dir" if target.is_dir() else None
+        except OSError:
+            found = "unreadable"
         if name in tracked:
             restored = blob_sha256(repo, tracked[name])
             state = "tracked_conflict" if len(stated) > 1 else "tracked_invalid_digest" if None in stated else \
                 "tracked_mismatch" if stated and restored not in stated else \
-                "tracked_missing" if not target.is_file() else "tracked"
+                "tracked_missing" if found != "file" else "tracked"
             record.update(state=state, blob=tracked[name], blob_sha256=restored)
             source["preserve"].append(record)
             continue
-        if target.is_file():
+        if found == "file":
             actual, size = read_receipt(target)
             record.update(sha256=actual, bytes=size)
             state = "unreadable" if actual is None else "conflict" if len(stated) > 1 else \
                 "invalid_digest" if None in stated else \
                 "mismatch" if stated and actual not in stated else "verified" if stated else "present"
-        elif target.is_dir():
+        elif found == "dir":
             m = measure([target])
             record["bytes"] = max(m["logical"], m["allocated"])
             state = "dir_unverified" if stated else "dir"
         else:
-            state = "missing"
+            state = found or "missing"
         record["state"] = state
         resolved = norm(target)
         holder = next((holders[p] for p in [resolved, *resolved.parents] if p in holders), None)
@@ -634,7 +683,11 @@ def scan_plain(root, fences):
         except OSError:
             units.append(unit(path, "unknown", "needs_review", ["unreadable"], paths=[]))
 
-    for child in sorted(base.iterdir()):
+    try:
+        children = sorted(base.iterdir())
+    except OSError:
+        return [unit(base, "unknown", "needs_review", ["unreadable"], paths=[])]
+    for child in children:
         if child.name not in skip and (match is None or any(child.match(pattern) for pattern in match)):
             expand(child, child.name)
     return units
@@ -748,22 +801,28 @@ def scan(roots, probe=None, accepted_gaps=None):
         path = Path(root["path"])
         kind = root["kind"]
         fences = frozenset(root_paths - {path.resolve()})
-        if not path.exists():
-            units.append(unit(path, kind, "keep", ["absent"]))
-        elif kind == "protected":
-            parked = frozenset(str(path / t.relative_to(path.resolve())) for t in all_trees if path.resolve() in t.parents)
-            units.append(unit(path, "protected", "keep", [root.get("reason", "protected")], exclude=parked))
-        elif kind == "toolchain":
-            units.append(unit(path, "toolchain", "keep"))
-        elif kind == "ci-zips":
-            units.extend(unit(child, "ci-transfer-zip", "reclaimable") for child in sorted(path.iterdir())
-                         if child.is_file() and CI_ZIP.match(child.name))
-        elif kind == "git-repo" and (path / ".git").exists():
-            found, context = scan_repo(root, all_trees, fences)
-            units.extend(found)
-            contexts += [context] if context else []
-        else:
-            units.extend(scan_plain(root, fences))
+        try:
+            if not path.exists():
+                units.append(unit(path, kind, "keep", ["absent"]))
+            elif kind == "protected":
+                parked = frozenset(str(path / t.relative_to(path.resolve())) for t in all_trees
+                                   if path.resolve() in t.parents)
+                units.append(unit(path, "protected", "keep", [root.get("reason", "protected")], exclude=parked))
+            elif kind == "toolchain":
+                units.append(unit(path, "toolchain", "keep"))
+            elif kind == "ci-zips":
+                units.extend(unit(child, "ci-transfer-zip", "reclaimable") for child in sorted(path.iterdir())
+                             if child.is_file() and CI_ZIP.match(child.name))
+            elif kind == "git-repo" and (path / ".git").exists():
+                found, context = scan_repo(root, all_trees, fences)
+                units.extend(found)
+                contexts += [context] if context else []
+            else:
+                units.extend(scan_plain(root, fences))
+        except OSError:  # a root the scan cannot read is held whole, never skipped
+            held = kind in ("protected", "toolchain")
+            units.append(unit(path, kind if held else "unknown", "keep" if held else "needs_review", ["unreadable"],
+                              paths=[]))
     units = outermost(units)
     for context in contexts:
         attach_receipts(units, **context)

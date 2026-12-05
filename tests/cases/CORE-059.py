@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -832,6 +833,66 @@ def output_tests(ctx, inventory, base):
               found("tagged-archive")["classification"], "reclaimable")
 
 
+def special_file_tests(ctx, inventory, base):
+    """A FIFO, socket or device is unrecognized and never opened, and a directory a walk cannot read
+    makes its unit need review instead of stopping the scan."""
+    if os.name == "nt":
+        return
+    repo = small_repo(base / "special")
+    for name in ("feed", "run.log"):
+        (repo / ".cache" / name).mkdir(parents=True)
+        os.mkfifo(repo / ".cache" / name / name)
+        (repo / ".cache" / name / "build.log").write_text("log\n", encoding="utf-8")  # git lists no FIFO alone
+    # A writer that never writes: a reader that opens the FIFO waits for data that never comes.
+    reader = os.open(repo / ".cache/feed/feed", os.O_RDONLY | os.O_NONBLOCK)
+    writer = os.open(repo / ".cache/feed/feed", os.O_WRONLY)
+    os.close(reader)
+    found = {}
+    worker = threading.Thread(target=lambda: found.update(by_path(inventory.scan(
+        [{"path": str(repo), "kind": "git-repo"}], probe=quiet))), daemon=True)
+    try:
+        worker.start()
+        worker.join(timeout=15)
+        ctx.check("a FIFO with a silent writer does not stall the scan", not worker.is_alive())
+    finally:
+        os.close(writer)
+        worker.join(timeout=15)
+    for name in ("feed", "run.log"):
+        unit = found.get(norm(repo / ".cache" / name), {"classification": None, "reasons": []})
+        ctx.check(f"a FIFO counts as unrecognized whatever its name ({name})",
+                  unit["classification"] == "needs_review" and "unrecognized_files" in unit["reasons"])
+
+    clone = small_repo(base / "sealed-clone")
+    (clone / ".cache/sealed").mkdir(parents=True)
+    (clone / ".cache/sealed/plan.txt").write_text("only copy\n", encoding="utf-8")
+    listed = Path.iterdir
+
+    def refuse(path):
+        if path.name == "sealed":  # git listed .cache whole; the walk below it is refused
+            raise PermissionError(13, "Permission denied", str(path))
+        return listed(path)
+    with mock.patch.object(Path, "iterdir", refuse):
+        try:
+            checkout = inventory.git_checkout_unit(clone, "clone", ["refs/remotes/origin/main"])
+        except OSError as error:
+            checkout = {"classification": "raised " + type(error).__name__, "reasons": []}
+    plain = base / "sealed-plain"
+    plain.mkdir()
+    (plain / "notes.txt").write_text("only copy\n", encoding="utf-8")
+    plain.chmod(0)
+    try:
+        try:
+            units = inventory.scan([{"path": str(plain), "kind": "plain"}], probe=quiet)
+        except OSError:
+            units = []
+    finally:
+        plain.chmod(0o755)
+    ctx.check("a checkout whose ignored directory cannot be read needs review",
+              checkout["classification"] == "needs_review" and "unreadable" in checkout["reasons"])
+    ctx.check("a plain root nobody can list is one unreadable unit that needs review",
+              any(norm(u["path"]) == norm(plain) and u["classification"] == "needs_review"
+                  and "unreadable" in u["reasons"] for u in units))
+
 def ledger_fixture(ctx, root, base):
     path = base / "ledger.json"
 
@@ -903,6 +964,7 @@ def run(ctx):
     digest_tests(ctx, inventory, ctx.working / "fixture")
     probe_tests(ctx, inventory, ctx.working / "fixture")
     output_tests(ctx, inventory, ctx.working / "fixture")
+    special_file_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()
