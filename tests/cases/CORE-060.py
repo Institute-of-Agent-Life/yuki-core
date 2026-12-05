@@ -552,10 +552,21 @@ def archive_tests(ctx, inventory, clean, base):
               and (notes / ".cache/notes/b.txt").read_text(encoding="utf-8") == "second note\n")
     ctx.check("a copy that failed verification is never published", not list(host["archive"].rglob("b.txt")))
 
+def candidate_index(run):
+    """The bytes of run's candidate index, naming its one package by path and digest."""
+    return json.dumps({"candidates": [{"path": f"artifacts/ci/local-pr/{run}/host-{run}.zip",
+                                       "sha256": hashlib.sha256(run.encode() * 100).hexdigest()}]}).encode()
+
+
+def candidates_progress(*runs):
+    """A progress document naming each run's candidate index with its digest, newest first."""
+    return "".join(f"候選 `artifacts/CORE-039/{run}/verified-candidates.json` SHA-256 "
+                   f"`{hashlib.sha256(candidate_index(run)).hexdigest()}`。\n" for run in runs)
+
+
 def standing_tests(ctx, inventory, clean, base):
     """Each run recomputes the roots no action may touch, the current latest candidate among them."""
-    def progress(*runs):
-        return "".join(f"候選 `artifacts/CORE-039/{run}/verified-candidates.json`。\n" for run in runs)
+    progress = candidates_progress
     repo = small_repo(base / "repo", progress("old"))
     for run in ("old", "new"):
         package = repo / f"artifacts/ci/local-pr/{run}/host-{run}.zip"
@@ -563,8 +574,7 @@ def standing_tests(ctx, inventory, clean, base):
         package.write_bytes(run.encode() * 100)
         index = repo / f"artifacts/CORE-039/{run}/verified-candidates.json"
         index.parent.mkdir(parents=True)
-        index.write_text(json.dumps({"candidates": [{"path": f"artifacts/ci/local-pr/{run}/host-{run}.zip"}]}),
-                         encoding="utf-8")
+        index.write_bytes(candidate_index(run))
     (repo / ".cache/build").mkdir(parents=True)
     (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
     plan_path = base / "plan.json"
@@ -746,6 +756,7 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     worktree_stop_tests(ctx, inventory, clean, base / "worktree-stops")
     temporary_index_tests(ctx, inventory, clean, base / "temporary-index")
     index_recheck_tests(ctx, inventory, clean, base / "index-recheck")
+    tampered_index_tests(ctx, inventory, clean, base / "tampered-index")
 
 
 def one_action(inventory, repo, name, path):
@@ -986,6 +997,32 @@ def index_recheck_tests(ctx, inventory, clean, base):
     ctx.check("a clean worktree that gains a staged file before git drops it is moved back and skipped",
               result["result"] == "skipped" and late_blob in subprocess.run(
                   ["git", "-C", str(plain), "ls-files", "-s", "late.txt"], capture_output=True, text=True).stdout)
+
+
+def tampered_index_tests(ctx, inventory, clean, base):
+    """A latest index whose bytes no longer match the digest its progress document declares releases
+    nothing, even when it still parses: its repository stands whole for every action of the run."""
+    repo = small_repo(base / "repo", candidates_progress("old"))
+    for run in ("old", "new"):
+        package = repo / f"artifacts/ci/local-pr/{run}/host-{run}.zip"
+        package.parent.mkdir(parents=True)
+        package.write_bytes(run.encode() * 100)
+        index = repo / f"artifacts/CORE-039/{run}/verified-candidates.json"
+        index.parent.mkdir(parents=True)
+        index.write_bytes(candidate_index(run))
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan(inventory.repo_root(repo), probe=quiet)))
+    (repo / "docs/implementation-progress.md").write_text(candidates_progress("new", "old"), encoding="utf-8")
+    git(repo, "commit", "-q", "-am", "progress")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    (repo / "artifacts/CORE-039/new/verified-candidates.json").write_bytes(b'{"candidates": []}')
+    report = clean.apply(plan_path, sha, fixture_host(base, repo), probe=quiet)
+    ctx.check("a latest index that no longer matches its declared digest releases nothing in its repository",
+              all(a["result"] in ("untouched", "refused") for a in report["actions"])
+              and any(a["result"] == "refused" and "host-new.zip" in os.listdir(a["path"])
+                      for a in report["actions"] if Path(a["path"]).is_dir()))
 
 
 def environment_tests(ctx, root):

@@ -1331,23 +1331,42 @@ def progress_receipts(repo):
     return None if text is None else receipt_refs(text)
 
 
-LATEST_INDEX = re.compile(r"(?:\.\./)?((?:artifacts|\.ci-transfer)/[^\s`)\]'\"，。、]*verified-candidates\.json)")
+LATEST_INDEX = "verified-candidates.json"
+
+
+def latest_index(text):
+    """The newest candidate index a progress document names, read by the receipt parser, with the
+    digests it states for it; None when it names none. The document is newest first."""
+    return next(((name, stated) for name, stated in receipt_refs(text or "").items()
+                 if name.rsplit("/", 1)[-1] == LATEST_INDEX), None)
 
 
 def latest_candidates(repo, text):
     """Packages the newest candidate index lists: the single latest Host set, which a cleanup leaves
-    where it is. The progress document is newest first, so the first index it names is the latest.
-    None when that index cannot be read: the latest is then unknown."""
-    match = LATEST_INDEX.search(text or "")
-    if not match:
+    where it is. They count only when the index's bytes match the one digest the progress document
+    declares for it and parse as {"candidates": [{"path": ..., "sha256": ...}, ...]}. None in any
+    other case: the latest is then unknown."""
+    named = latest_index(text)
+    if named is None:
         return []
+    name, stated = named
+    handle = open_regular(Path(repo) / name) if len(stated) == 1 and stated[0] else None
+    if handle is None:
+        return None
+    with handle:
+        data = handle.read()
     try:
-        index = json.loads((Path(repo) / match.group(1)).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        index = json.loads(data) if hashlib.sha256(data).hexdigest() == stated[0] else None
+    except ValueError:
+        return None
+    candidates = index.get("candidates") if isinstance(index, dict) else None
+    if not isinstance(candidates, list) or not all(
+            isinstance(c, dict) and isinstance(c.get("path"), str) and c["path"]
+            and isinstance(c.get("sha256"), str) and HEX64.fullmatch(c["sha256"]) for c in candidates):
         return None
     found = []
-    for candidate in index.get("candidates", []):
-        path = Path(candidate.get("path") or "")
+    for candidate in candidates:
+        path = Path(candidate["path"])
         path = path if path.is_absolute() else Path(repo) / path
         if path.is_file() and norm(Path(repo)) in norm(path).parents:
             found.append(path)
@@ -1356,13 +1375,13 @@ def latest_candidates(repo, text):
 
 def latest_roots(repo, text):
     """Protected roots that keep the single latest candidate set where it is. None when the newest
-    index cannot be read: the latest is then unknown."""
+    index cannot be confirmed: the latest is then unknown."""
     packages = latest_candidates(repo, text)
     if packages is None:
         return None
     # The index stays too: without it the next plan could not tell which packages are the latest.
-    match = LATEST_INDEX.search(text or "")
-    index = [Path(repo) / match.group(1)] if match else []
+    named = latest_index(text)
+    index = [Path(repo) / named[0]] if named else []
     return [{"path": str(p), "kind": "protected", "reason": "single latest candidate"} for p in index + packages]
 
 

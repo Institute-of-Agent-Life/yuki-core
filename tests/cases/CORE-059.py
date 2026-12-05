@@ -687,13 +687,16 @@ def latest_tests(ctx, inventory, base):
                                                      "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}]}),
                          encoding="utf-8")
         packages[run] = package
-    text = ("最新 `artifacts/CORE-039/new/verified-candidates.json`。\n"
-            "較早 `artifacts/CORE-039/old/verified-candidates.json`。\n")
+    text = (f"最新 `artifacts/CORE-039/new/verified-candidates.json` SHA-256 "
+            f"`{sha(repo / 'artifacts/CORE-039/new/verified-candidates.json')}`。\n"
+            f"較早 `artifacts/CORE-039/old/verified-candidates.json` SHA-256 "
+            f"`{sha(repo / 'artifacts/CORE-039/old/verified-candidates.json')}`。\n")
     latest = inventory.latest_candidates(repo, text)
     ctx.equal("the newest candidate index names the single latest package",
               [str(p) for p in latest or []], [str(packages["new"])])
     ctx.equal("an index that cannot be read stops the latest selection",
-              inventory.latest_candidates(repo, "最新 `artifacts/CORE-039/gone/verified-candidates.json`。"), None)
+              inventory.latest_candidates(repo, f"最新 `artifacts/CORE-039/gone/verified-candidates.json` SHA-256 "
+                                                f"`{'0' * 64}`。"), None)
     roots = [{"path": str(repo), "kind": "git-repo", "receipts": inventory.receipt_refs(text)}]
     roots += inventory.latest_roots(repo, text) or []
     plan = inventory.plan(inventory.scan(roots, probe=lambda paths: {"held": {}, "complete": True}))
@@ -707,6 +710,46 @@ def latest_tests(ctx, inventory, base):
               not any(p == newest or p in newest.parents for p in doomed))
     ctx.check("the latest package's build log beside it is reclaimable",
               (packages["new"].parent / "build.log").resolve() in doomed)
+
+
+def latest_index_tests(ctx, inventory, base):
+    """The latest candidates count only when the newest index's bytes match the digest the progress
+    document declares for it and parse as a candidates list naming each package's path and digest.
+    Anything else leaves the latest unknown, so the repository stands whole."""
+    repo = small_repo(base / "latest-index")
+    package = repo / "artifacts/ci/local-pr/run one/host.zip"
+    package.parent.mkdir(parents=True)
+    package.write_bytes(b"package" * 100)
+    index = repo / "artifacts/CORE-039/run one/verified-candidates.json"
+    index.parent.mkdir(parents=True)
+    good = json.dumps({"status": "verified", "candidates": [
+        {"path": str(package), "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}]}).encode()
+
+    def latest(body, declared="its own"):
+        index.write_bytes(body)
+        digest = hashlib.sha256(body).hexdigest() if declared == "its own" else declared
+        mark = f" SHA-256 `{digest}`" if digest else ""
+        return inventory.latest_candidates(repo, f"候選索引 `artifacts/CORE-039/run one/verified-candidates.json`{mark}。\n")
+    ctx.equal("an index whose bytes match the declared digest names the latest package, its path holding spaces",
+              latest(good), [package])
+    ctx.equal("an index that no longer matches its declared digest leaves the latest unknown, even as valid JSON",
+              latest(b'{"candidates": []}', hashlib.sha256(good).hexdigest()), None)
+    ctx.equal("an index the progress document states no digest for leaves the latest unknown",
+              latest(good, None), None)
+    for label, body in (("a candidate without a digest", {"candidates": [{"path": str(package)}]}),
+                        ("candidates that are not a list", {"candidates": {"path": str(package)}}),
+                        ("no candidates list", {"status": "verified"})):
+        ctx.equal(f"an index matching its digest but holding {label} leaves the latest unknown",
+                  latest(json.dumps(body).encode()), None)
+    (repo / "docs").mkdir()
+    (repo / "docs/implementation-progress.md").write_text(
+        "候選索引 `artifacts/CORE-039/run one/verified-candidates.json` SHA-256 `" + "0" * 64 + "`。\n", encoding="utf-8")
+    git(repo, "add", "docs")
+    git(repo, "commit", "-q", "-m", "progress")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    index.write_bytes(good)
+    ctx.check("a repository whose latest index does not match its declared digest holds its receipts whole",
+              inventory.repo_root(repo)[0].get("receipts_failed") is True)
 
 
 def quiet(paths):
@@ -1003,6 +1046,7 @@ def run(ctx):
     historical_fixture(ctx, inventory)
     pure_fixture(ctx, inventory, ctx.working / "fixture")
     latest_tests(ctx, inventory, ctx.working / "fixture")
+    latest_index_tests(ctx, inventory, ctx.working / "fixture")
     digest_tests(ctx, inventory, ctx.working / "fixture")
     receipt_parser_tests(ctx, inventory, ctx.working / "fixture")
     probe_tests(ctx, inventory, ctx.working / "fixture")
