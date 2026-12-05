@@ -359,18 +359,33 @@ def refusal(action, host, targets, standing):
     return None
 
 
+def made(path):
+    """path as a directory no link reaches, made if it is missing. Its path is checked first: it must
+    resolve to itself. Then each part, from the top down, is made when missing and must be a directory
+    and no link, so nothing a cleanup creates lands where a link points. budget has no shared entry for
+    this yet; once it does, this is the one to replace."""
+    absolute = Path(path).absolute()
+    if absolute.resolve() != absolute:
+        raise Refused(f"{path} is reached through a link")
+    for part in reversed([absolute, *absolute.parents]):
+        if not os.path.lexists(part):
+            try:
+                os.mkdir(part)
+            except FileExistsError:
+                pass
+        if inventory.is_link(part) or not stat.S_ISDIR(os.lstat(part).st_mode):
+            raise Refused(f"{part} is not a directory reached without links")
+    return absolute
+
+
 def quarantine(target, host, slot):
     """Move a directory about to be deleted into its own slot of the controlled root's quarantine, on
     the same volume, so a writer that names it afterwards makes a new tree instead of adding to the one
     going. Its fingerprint does not count the moved directory's own times. Returns its new place."""
-    root = Path(host["controlled_root"]) / "quarantine"
-    root.mkdir(parents=True, exist_ok=True)
-    if inventory.is_link(Path(host["controlled_root"])) or inventory.is_link(root):
-        raise Refused("the quarantine is reached through a link")
+    root = made(Path(host["controlled_root"]) / "quarantine")
     if os.lstat(root).st_dev != os.lstat(target).st_dev:
         raise Refused("the quarantine is on another volume than " + str(target))
-    slot = root / slot
-    slot.mkdir(exist_ok=True)
+    slot = made(root / slot)
     if os.listdir(slot):
         raise Refused("an earlier attempt left this unit in quarantine; review it first: " + str(slot))
     place = slot / target.name
@@ -501,6 +516,8 @@ def collect(action, sources, base, name, staging):
         for path in files:
             keep(path, Path(name) / target.relative_to(base) / path.relative_to(place))
     staged = {}
+    if wanted:
+        made(staging)  # and the run's archive above it
     for relative, (source, expected) in sorted(wanted.items()):
         if not any(other in relative.parents for other in wanted):
             stage(source, staging / relative, expected)
@@ -595,8 +612,7 @@ def worktree_place(tree):
 def record_index(tree, temporary):
     """What index_moved() later compares, for a worktree that goes without an archive."""
     place = worktree_place(tree)
-    temporary.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=temporary) as scratch:
+    with tempfile.TemporaryDirectory(dir=made(temporary)) as scratch:
         recorded, _ = index_state(place, Path(scratch))
     return {**recorded, **place}
 
@@ -605,7 +621,7 @@ def index_moved(recorded, temporary):
     """Which of HEAD, the index file and the tree it holds differ from what recorded saw. Git offers no
     lock that holds across `git worktree remove`: a change after this check and before git's own
     removal of the worktree's record is the window that remains."""
-    with tempfile.TemporaryDirectory(dir=temporary) as scratch:
+    with tempfile.TemporaryDirectory(dir=made(temporary)) as scratch:
         now, _ = index_state(recorded, Path(scratch))
     return [name for name in ("head", "index_sha256", "staged_tree") if now[name] != recorded[name]]
 
@@ -624,8 +640,7 @@ def archive_worktree(tree, repo, ref, temporary):
             raise Skipped("git could not archive the worktree: " + done.stderr.strip()[:200])
         return done.stdout.strip()
     place = worktree_place(tree)
-    temporary.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=temporary) as scratch:
+    with tempfile.TemporaryDirectory(dir=made(temporary)) as scratch:
         recorded, copy = index_state(place, Path(scratch))
         env = {**os.environ, "GIT_INDEX_FILE": str(copy)}
         run("-c", "core.splitIndex=false", "add", "-A", env=env)
