@@ -638,6 +638,12 @@ def pure_fixture(ctx, inventory, base):
     odd = inventory.portable({"path": str(base / "x\udcff"), "reasons": []})
     ctx.equal("a path that is not valid UTF-8 comes back exactly from its hex",
               os.fsdecode(bytes.fromhex(odd.get("path_hex", ""))), str(base / "x\udcff"))
+    home = Path.home() / "x\udcff"
+    shown = inventory.published(inventory.portable({"path": str(home), "reasons": [str(home)]}),
+                                [("{home}", Path.home())])
+    ctx.check("published evidence writes a path under home relative to it, its hex included",
+              shown["path"].startswith("{home}") and shown["reasons"][0].startswith("{home}")
+              and bytes.fromhex(shown["path_hex"]) == b"{home}" + os.fsencode(str(home))[len(os.fsencode(str(Path.home()))):])
     tree = inventory.portable({"path": "a", "kind": "worktree", "branch": "refs/heads/x\udcff",
                                "repo": str(base / "x\udcff"), "reasons": [], "git": {"repo": str(base / "x\udcff")},
                                "preserve": [{"repo": "r", "path": "artifacts/x\udcff", "source": str(base / "x\udcff")}]})
@@ -991,16 +997,33 @@ def run(ctx):
     reclaim = {t for a in plan["actions"] if a["action"] not in ("keep", "review") for t in targets(a)}
     ctx.check("host plan reclaims no kept or unreviewed path, nor a directory holding one",
               not reclaim & covering)
-    ctx.write("fixture-results.json", fixture_result)
-    ctx.write("manifest-check.json", manifest)
-    ctx.write("historical-card-ledger.json", history)
-    ctx.write("source-lock.json", lock)
-    ctx.write("cleanup-plan.json", plan)
     public = inventory.summary(units, plan)
-    text = json.dumps(public, ensure_ascii=False)
-    ctx.check("publishable summary names no home or workspace path",
-              str(Path.home()) not in text and str(ctx.root.parent) not in text)
     ctx.equal("summary totals match the plan", public["totals"], plan["totals"])
-    ctx.write("inventory-summary.json", public)
-    return {"host": host, "scan_seconds": round(time.monotonic() - started, 3),
-            "totals": inventory.totals(units), "units": units}
+    # The evidence is published: every host path is written relative to the workspace or home.
+    places = [("{workspace}", inventory.workspace()), ("{home}", Path.home())]
+    evidence = {"fixture-results.json": fixture_result, "manifest-check.json": manifest,
+                "historical-card-ledger.json": history, "source-lock.json": lock,
+                "cleanup-plan.json": inventory.published(plan, places), "inventory-summary.json": public,
+                "inventory-before.json": inventory.published(
+                    {"host": host, "scan_seconds": round(time.monotonic() - started, 3),
+                     "totals": inventory.totals(units), "units": units}, places)}
+    private = {form for _, place in places for form in (str(place), place.as_posix())}
+    for name, value in evidence.items():
+        ctx.check(name + " names no home or workspace path",
+                  not any(place in text for text in strings(value) for place in private))
+        if name != "inventory-before.json":  # the runner writes the case's result under that name
+            ctx.write(name, value)
+    return evidence["inventory-before.json"]
+
+
+def strings(value):
+    """Every string in a JSON value, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)

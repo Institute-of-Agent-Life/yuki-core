@@ -1141,6 +1141,33 @@ def summary(units, plan):
                                  for (repo, path, state), blob in sorted(receipts.items())]}
 
 
+def published(value, places):
+    """value with every host path written relative to a placeholder, as "{workspace}/yuki-core/x", so
+    published evidence names no home or workspace path. places: [(placeholder, path)], the most
+    specific first. A path_hex is rewritten the same way, so it still names the text's exact bytes."""
+    forms = [(placeholder, form) for placeholder, base in places
+             for form in dict.fromkeys((str(base), Path(base).as_posix()))]
+
+    def text(string):
+        for placeholder, form in forms:
+            string = string.replace(form, placeholder)
+        return string
+
+    def raw(hexed):
+        data = bytes.fromhex(hexed)
+        for placeholder, form in forms:
+            if data.startswith(os.fsencode(form)):
+                return (placeholder.encode() + data[len(os.fsencode(form)):]).hex()
+        return hexed
+
+    if isinstance(value, str):
+        return text(value)
+    if isinstance(value, list):
+        return [published(item, places) for item in value]
+    if isinstance(value, dict):
+        return {text(key): raw(item) if key == "path_hex" else published(item, places) for key, item in value.items()}
+    return value
+
 SOURCE_FILES = 35  # the original source bundle the taskbook was audited against
 
 
