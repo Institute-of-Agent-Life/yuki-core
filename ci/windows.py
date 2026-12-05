@@ -84,7 +84,7 @@ def drive(S, roots, policy, measure=None):
         out = run / "out"
 
         def stage():
-            run.mkdir(parents=True)
+            budget.make_real_dir(run)
             with zipfile.ZipFile(snapshot) as bundle:
                 for member in bundle.infolist():
                     if not (run / member.filename).resolve().is_relative_to(run.resolve()):

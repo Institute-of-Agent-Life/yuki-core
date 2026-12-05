@@ -137,13 +137,10 @@ def current_host():
 
 def controlled_env(policy, root, env_root=None):
     """Every cache, temporary and output variable, pointing inside env_root when the host gives one,
-    else inside root. Directories are created."""
-    env = {}
-    for name, relative in policy["controlled_env"].items():
-        path = Path(env_root or root) / relative
-        path.mkdir(parents=True, exist_ok=True)
-        env[name] = str(path)
-    return env
+    else inside root. Each directory is made by make_real_dir(), so a root reached through a link
+    is refused before anything is made."""
+    top = make_real_dir(env_root or root)
+    return {name: str(make_real_dir(top / relative)) for name, relative in policy["controlled_env"].items()}
 
 
 def check_env(env, policy, root, env_root=None):
@@ -542,7 +539,7 @@ class Lease:
 
     def acquire(self, timeout=0):
         """Take the slot, waiting up to timeout seconds. Returns the recovery record, or None."""
-        self.directory.mkdir(parents=True, exist_ok=True)
+        make_real_dir(self.directory)
         deadline = time.monotonic() + timeout
         while True:
             n = self.current()
@@ -863,6 +860,26 @@ def real_dir(path):
     if not absolute.is_dir() or absolute.resolve() != absolute:
         raise OSError(f"{path} is not a directory reached without links")
     return absolute
+
+
+def make_real_dir(path):
+    """path as a directory reached without links, made where it is missing. Each component of its
+    absolute path that exists must be a real directory, never a symbolic link or junction, and each
+    missing one is made with os.mkdir after its lstat, so nothing is ever made through a link. The
+    lease, controlled_env() and the driver make every root they write under here first, and
+    clean.py its temporary index. Raises OSError at the first component that is not a real
+    directory, having made nothing below it."""
+    absolute = Path(path).absolute()
+    for part in [*reversed(absolute.parents), absolute]:
+        try:
+            info = os.lstat(part)
+        except FileNotFoundError:
+            with contextlib.suppress(FileExistsError):  # made meanwhile: what is there now is checked
+                os.mkdir(part)
+            info = os.lstat(part)
+        if not stat.S_ISDIR(info.st_mode) or inventory.is_link(part):
+            raise OSError(f"{path} is not a directory reached without links: {part} is not a real directory")
+    return real_dir(absolute)
 
 
 def empty(directory, keep=()):

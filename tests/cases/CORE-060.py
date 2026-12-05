@@ -3004,7 +3004,9 @@ def link_root_tests(ctx, root, budget, policy, base):
               ran.returncode == 0 and str(via) in json.loads(ran.stdout)["unreadable"])
     ctx.rejects("empty() refuses a directory with a link in its own path", OSError, lambda: budget.empty(via / "tmp"))
     ctx.check("and removes nothing behind it", (real / "controlled" / "tmp" / "held-by-other").exists())
-    env = budget.controlled_env(policy, via)
+    ctx.rejects("controlled_env refuses a controlled root with a link in its own path", OSError,
+                lambda: budget.controlled_env(policy, via))
+    env = {name: str(via / relative) for name, relative in policy["controlled_env"].items()}
     ctx.check("check_env refuses a controlled root with a link in its own path", budget.check_env(env, policy, via) != [])
     host = {"controlled_root": via, "env_root": via}
     lease = budget.Lease(work / "lock", "reclaimer", policy, host)
