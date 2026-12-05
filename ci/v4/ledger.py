@@ -38,7 +38,7 @@ CREDENTIAL_VALUE = re.compile(
     r"sk-[A-Za-z0-9_\-]{8,}"                    # provider API keys
     r"|\b[0-9a-f]{32,}\b"                        # bare digests outside digest fields
     r"|\b(?=[A-Za-z0-9_+/=]*\d)(?=[A-Za-z0-9_+/=]*[A-Za-z])[A-Za-z0-9_+/=]{24,}"  # unbroken key-like runs
-    r"|[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@"   # a URI carrying a password
+    r"|[a-z][a-z0-9+.\-]*://[^/\s:@]*:[^/\s@]+@"   # a URI carrying a password
     r"|bearer\s|api[_-]?key|token=|password", re.I)
 SHA = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
 CI_STATUSES = {"not_run", "running", "verified", "failed", "skipped"}

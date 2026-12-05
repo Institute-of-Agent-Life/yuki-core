@@ -4,6 +4,7 @@ historical counts come from unique card IDs, and the three-repo pins are locked.
 import hashlib
 import importlib.util
 import json
+from unittest import mock
 import os
 import shutil
 import subprocess
@@ -150,6 +151,18 @@ def build_fixture(base):
     (loose / "clone/file.txt").write_text("side\n", encoding="utf-8")
     git(loose / "clone", "commit", "-q", "-am", "unpushed")
     git(loose / "clone", "checkout", "-q", "main")
+    # A clean, merged clone that another worktree still needs: its detached commit lives only here.
+    git(loose, "clone", "-q", str(other), "clone-linked")
+    git(loose / "clone-linked", "worktree", "add", "-q", "--detach", str(base / "linked-out"), "HEAD")
+    (base / "linked-out/file.txt").write_text("linked work\n", encoding="utf-8")
+    git(base / "linked-out", "commit", "-q", "-am", "only in the clone's object store")
+    # A clean clone whose only local-only commit sits under a non-branch ref.
+    git(loose, "clone", "-q", str(other), "clone-archived")
+    git(loose / "clone-archived", "checkout", "-q", "--detach")
+    (loose / "clone-archived/file.txt").write_text("archived\n", encoding="utf-8")
+    git(loose / "clone-archived", "commit", "-q", "-am", "archived only")
+    git(loose / "clone-archived", "update-ref", "refs/archive/v41/kept", "HEAD")
+    git(loose / "clone-archived", "checkout", "-q", "main")
     # A merge conflict leaves three index stages for one path.
     git(other, "checkout", "-q", "-b", "left")
     (other / "file.txt").write_text("left\n", encoding="utf-8")
@@ -187,6 +200,35 @@ def build_fixture(base):
     (repo / ".cache/linked-build/CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n",
                                                           encoding="utf-8")
     dir_link(repo / ".cache/linked-build/mounted", base / "offline-volume")
+    # Build output a byte at a time: an extensionless executable and AppleDouble sidecars.
+    (repo / ".cache/bin-only").mkdir()
+    (repo / ".cache/bin-only/yuki-core").write_bytes(b"\x7fELF" + b"\x00" * 60)
+    (repo / ".cache/bin-only/._yuki-core").write_bytes(b"\x00\x05\x16\x07" + b"\x00" * 60)
+    (repo / ".cache/bin-only/._notes.rs").write_bytes(b"\x00\x05\x16\x07" + b"\x00" * 60)
+    (repo / ".cache/bin-only/run.log").write_text("log\n", encoding="utf-8")
+    # An extensionless file that is not an executable is not build output.
+    (repo / ".cache/bare-text").mkdir()
+    (repo / ".cache/bare-text/TODO").write_text("only copy\n", encoding="utf-8")
+    # Tagged build output that also holds a private repository.
+    (repo / ".cache/pkg/private/.git").mkdir(parents=True)
+    (repo / ".cache/pkg/CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+    (repo / ".cache/pkg/private/.git/HEAD").write_text("ref: refs/heads/topic\n", encoding="utf-8")
+    (repo / ".cache/pkg/private/only.tsv").write_text("only\n", encoding="utf-8")
+    # A lone archive nobody recorded a second copy of.
+    (repo / ".cache/only-backup").mkdir()
+    (repo / ".cache/only-backup/only-backup.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    # A hand-written file that shares an inode with a build file, listed in both orders.
+    for order, names in (("ab", ("a-build.o", "b-only.tsv")), ("ba", ("b-build.o", "a-only.tsv"))):
+        (repo / f".cache/linked-scratch-{order}").mkdir()
+        build = [n for n in names if n.endswith(".o")][0]
+        (repo / f".cache/linked-scratch-{order}" / build).write_bytes(b"\x10" * 32)
+        os.link(repo / f".cache/linked-scratch-{order}" / build,
+                repo / f".cache/linked-scratch-{order}" / [n for n in names if n != build][0])
+    # A tracked directory registered as its own protected root.
+    (repo / "vault").mkdir()
+    (repo / "vault/r.txt").write_text("12345678", encoding="utf-8")
+    git(repo, "add", "vault/r.txt")
+    git(repo, "commit", "-q", "-m", "vault")
     # Two names for one file inside one unit.
     (repo / ".cache/twin-build/.rustc_info.json").parent.mkdir(parents=True)
     (repo / ".cache/twin-build/.rustc_info.json").write_text("{}", encoding="utf-8")
@@ -257,6 +299,7 @@ def build_fixture(base):
     (repo / "artifacts/attempt/candidate/signed.pkg").write_bytes(b"\x0e" * 512)
     roots = [{"path": str(repo), "kind": "git-repo", "receipts": None},
              {"path": str(repo / "artifacts/attempt/candidate"), "kind": "protected"},
+             {"path": str(repo / "vault"), "kind": "protected"},
              {"path": str(other), "kind": "git-repo"},
              {"path": str(loose), "kind": "plain"},
              {"path": str(protected), "kind": "protected"},
@@ -305,7 +348,9 @@ def fixture(ctx, inventory, base):
     try:
         ctx.equal("fixture holder opened the files", holder.stdout.readline().strip(), "open")
         before = snapshot(base)
-        units = inventory.scan(roots)
+        # The fixture checks what the scanning user's processes hold; other users' processes are
+        # accepted as uninspectable here, as an operator would for this test tree.
+        units = inventory.scan(roots, probe=lambda paths: dict(inventory.default_probe(paths), complete=True, gaps=[]))
         plan = inventory.plan(units)
         after = snapshot(base)
     finally:
@@ -407,6 +452,22 @@ def fixture(ctx, inventory, base):
               ["extract-preserved-then-git worktree remove"])
     ctx.equal("scratch holding a file nobody can rebuild needs review",
               unit(repo / ".cache/decisions")["classification"], "needs_review")
+    ctx.equal("an extensionless executable and AppleDouble sidecars are build output",
+              unit(repo / ".cache/bin-only")["classification"], "reclaimable")
+    ctx.equal("an extensionless text file is not build output",
+              unit(repo / ".cache/bare-text")["classification"], "needs_review")
+    ctx.equal("tagged build output that holds a private repository needs review",
+              unit(repo / ".cache/pkg")["classification"], "needs_review")
+    ctx.equal("a lone archive is not build output", unit(repo / ".cache/only-backup")["classification"], "needs_review")
+    ctx.equal("a hand-written name sharing a build file's inode needs review, whatever the walk order",
+              [unit(repo / f".cache/linked-scratch-{o}")["classification"] for o in ("ab", "ba")],
+              ["needs_review", "needs_review"])
+    loose = base / "loose-root"
+    ctx.check("a clean clone another worktree depends on is kept",
+              unit(loose / "clone-linked")["classification"] == "keep"
+              and "linked_worktrees" in reasons(loose / "clone-linked"))
+    ctx.check("a clean clone with a local-only commit under any ref is kept",
+              unit(loose / "clone-archived")["classification"] == "keep" and "unpushed" in reasons(loose / "clone-archived"))
     ctx.equal("build output holding a link to a missing volume needs review",
               unit(repo / ".cache/linked-build")["classification"], "needs_review")
     ctx.equal("two names for one file inside one unit count once",
@@ -470,6 +531,21 @@ def fixture(ctx, inventory, base):
     ctx.check("projection keeps preserved receipts", preserved > 0 and plan["projected_after_bytes"]
               >= plan["totals"]["keep"] + plan["totals"]["needs_review"] + preserved)
 
+    # Another repository's parked worktree takes this repository's protections by where it is.
+    tool = repo / ".ci-transfer/foreign-clean/target/tools"
+    tool.mkdir(parents=True)
+    (tool / "sdk").write_bytes(b"tool")
+    hardened = [dict(r) for r in roots] + [{"path": str(tool), "kind": "toolchain"}]
+    hardened[0]["receipts_failed"] = True
+    moved = {norm(Path(u["path"])): u for u in inventory.scan(hardened, probe=lambda paths: {"held": {}, "complete": True})}
+    ctx.check("a foreign worktree inside unreadable receipts is not removed",
+              moved[norm(repo / ".ci-transfer/foreign-clean")]["classification"] != "reclaimable")
+    ctx.check("a toolchain root inside a foreign worktree survives the merge",
+              moved.get(norm(tool), {}).get("kind") == "toolchain")
+    (tool / "sdk").unlink()
+    tool.rmdir()
+    (tool.parent).rmdir()
+
     blind = inventory.scan(roots, probe=lambda paths: {"held": {}, "complete": False, "gaps": 1, "method": "stub"})
     blind_plan = inventory.plan(blind)
     ctx.equal("an incomplete open-file probe is recorded", blind_plan["open_probe"]["complete"], False)
@@ -518,6 +594,91 @@ def historical_fixture(ctx, inventory):
     ctx.check("no card is invented to fill the gap", "EXT-004" not in result["unique_cards"])
 
 
+def pure_fixture(ctx, inventory, base):
+    """Counterexamples that need no repository."""
+    sha = "a" * 64
+    ctx.equal("a Markdown link destination keeps its balanced parentheses",
+              list(inventory.receipt_refs("[r](artifacts/run(2)/r.json)")), ["artifacts/run(2)/r.json"])
+    ctx.equal("a digest without backticks still belongs to the path before it",
+              inventory.receipt_refs(f"`artifacts/x/r.json` SHA-256 {sha}"), {"artifacts/x/r.json": [sha]})
+    target = base / "rewrite.bin"
+    target.write_bytes(b"one")
+    before = inventory.fingerprint(inventory.measure([target]))
+    info = target.stat()
+    with open(target, "r+b") as handle:
+        handle.write(b"two")
+    os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+    ctx.check("an equal-length rewrite that restores mtime changes the fingerprint",
+              inventory.fingerprint(inventory.measure([target])) != before)
+    gaps = inventory.probe_gaps([(10, 200, "/usr/bin/tee"), (11, 501, "/bin/zsh")], inspected={11}, me=501)
+    ctx.equal("a process the probe cannot inspect is a gap whatever its uid",
+              [(g["uid"], g["executable"]) for g in gaps], [(200, "/usr/bin/tee")])
+    ctx.equal("root inspects every process", inventory.probe_gaps([(10, 200, "/usr/bin/tee")], inspected={10}, me=0), [])
+    with mock.patch.object(inventory.subprocess, "run", side_effect=PermissionError(1, "denied", "ps")), \
+            mock.patch.object(inventory.os, "listdir", side_effect=PermissionError(1, "denied", "/proc")):
+        denied = inventory.posix_probe([str(target)]) if os.name != "nt" else {"complete": False}
+    ctx.equal("a process listing the sandbox refuses leaves the probe incomplete", denied["complete"], False)
+    escaped = inventory.portable({"path": "a", "unrecognized_sample": [os.fsdecode(b"x\xff")], "reasons": []})
+    ctx.check("every name a unit shows is written as valid UTF-8",
+              json.dumps(escaped, ensure_ascii=False).encode("utf-8") is not None)
+    if os.name != "nt":
+        locked = base / "locked-repo"
+        locked.mkdir()
+        subprocess.run(["git", "init", "-q", str(locked)], check=True)
+        (locked / ".gitignore").write_text(".cache/\n", encoding="utf-8")
+        (locked / ".cache/sealed").mkdir(parents=True)
+        (locked / ".cache/sealed/x.log").write_text("x\n", encoding="utf-8")
+        (locked / ".cache/sealed").chmod(0)
+        try:
+            sealed = {norm(Path(u["path"])): u for u in inventory.scan([{"path": str(locked), "kind": "git-repo"}],
+                                                                        probe=lambda p: {"held": {}, "complete": True})}
+            ctx.equal("an ignored directory nobody can list needs review instead of stopping the scan",
+                      sealed.get(norm(locked / ".cache/sealed"), {}).get("classification"), "needs_review")
+        finally:
+            (locked / ".cache/sealed").chmod(0o755)
+
+
+def latest_tests(ctx, inventory, base):
+    """Only the newest candidate index's packages stay in place; older candidates are reclaimable."""
+    repo = base / "latest"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / ".gitignore").write_text("artifacts/\n", encoding="utf-8")
+    (repo / "src.txt").write_text("source\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    packages = {}
+    for run in ("old", "new"):
+        package = repo / f"artifacts/ci/local-pr/{run}/macos/signed-candidate/host-{run}.zip"
+        package.parent.mkdir(parents=True)
+        package.write_bytes(run.encode() * 1000)
+        (package.parent / "build.log").write_text("log\n", encoding="utf-8")
+        index = repo / f"artifacts/CORE-039/{run}/verified-candidates.json"
+        index.parent.mkdir(parents=True)
+        index.write_text(json.dumps({"candidates": [{"path": str(package),
+                                                     "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}]}),
+                         encoding="utf-8")
+        packages[run] = package
+    text = ("最新 `artifacts/CORE-039/new/verified-candidates.json`。\n"
+            "較早 `artifacts/CORE-039/old/verified-candidates.json`。\n")
+    latest = inventory.latest_candidates(repo, text)
+    ctx.equal("the newest candidate index names the single latest package",
+              [str(p) for p in latest or []], [str(packages["new"])])
+    ctx.equal("an index that cannot be read stops the latest selection",
+              inventory.latest_candidates(repo, "最新 `artifacts/CORE-039/gone/verified-candidates.json`。"), None)
+    roots = [{"path": str(repo), "kind": "git-repo", "receipts": inventory.receipt_refs(text)}]
+    roots += [{"path": str(p), "kind": "protected", "reason": "single latest candidate"} for p in latest or []]
+    plan = inventory.plan(inventory.scan(roots, probe=lambda paths: {"held": {}, "complete": True}))
+    doomed = {Path(a["path"]).resolve() for a in plan["actions"] if a["action"] not in ("keep", "review")}
+    ctx.check("the latest package stays in place",
+              not any(p == packages["new"].resolve() or p in packages["new"].resolve().parents for p in doomed))
+    ctx.check("an older candidate package is reclaimable",
+              any(p == packages["old"].resolve() or p in packages["old"].resolve().parents for p in doomed))
+    ctx.check("the latest package's build log beside it is reclaimable",
+              (packages["new"].parent / "build.log").resolve() in doomed)
+
+
 def ledger_fixture(ctx, root, base):
     path = base / "ledger.json"
 
@@ -531,6 +692,8 @@ def ledger_fixture(ctx, root, base):
     ctx.check("ledger refuses an unknown card field", ledger("set", "CORE-059", "colour=blue").returncode != 0)
     ctx.check("ledger refuses a URI carrying a password",
               ledger("set", "CORE-059", "notes=postgresql://fixture:DEMO_ONLY@db.invalid/test").returncode != 0)
+    ctx.check("ledger refuses a URI with a password and an empty user name",
+              ledger("set", "CORE-059", "notes=redis://:DEMO_ONLY@localhost/0").returncode != 0)
     ctx.check("ledger refuses a commit that is not a SHA", ledger("set", "CORE-059", "commit=not-a-commit").returncode != 0)
     ctx.check("ledger refuses an unknown status", ledger("set", "CORE-059", "status=finished").returncode != 0)
     ctx.equal("ledger accepts an ordinary long name",
@@ -582,11 +745,17 @@ def run(ctx):
     fixture_result = fixture(ctx, inventory, ctx.working / "fixture")
     source_identity_readonly(ctx, ctx.root, ctx.working / "fixture")
     historical_fixture(ctx, inventory)
+    pure_fixture(ctx, inventory, ctx.working / "fixture")
+    latest_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()
     started = time.monotonic()
     roots = inventory.host_roots(host)
+    if host == "macos":
+        repos = [r for r in roots if r["kind"] == "git-repo"]
+        ctx.check("the Mac roots are this workspace's three repositories, also from a worktree",
+                  len(repos) == 3 and all((Path(r["path"]) / ".git").exists() for r in repos))
     units = inventory.scan(roots)
     plan = inventory.plan(units)
     ctx.check("host inventory classified every unit",
