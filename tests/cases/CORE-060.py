@@ -2445,7 +2445,8 @@ def driver_tests(ctx, root, budget, policy, base):
         settings = {"run_id": run_id, "zip_sha256": fake_snapshot(snapshot, code), "host": "fixture", "platform": "any",
                     "snapshot": str(snapshot), "mode": "card", "card": "CORE-060", "fault": None,
                     "host_candidate": False, "release_candidate": False, "dirty": False, "wait_seconds": wait,
-                    "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"])}
+                    "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"]),
+                    **{name + "_sha256": hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sent.items()}}
         printed = io.StringIO()
         try:
             with contextlib.redirect_stdout(printed), mock.patch.object(budget.inventory, "default_probe", quiet_probe):
