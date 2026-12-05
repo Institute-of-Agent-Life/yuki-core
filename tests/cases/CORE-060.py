@@ -1127,10 +1127,10 @@ def build_slot_tests(ctx, root, budget, policy, base):
               found.get("relative") == root / "rel-target" / "debug" / exe)
     ctx.check("without CARGO_TARGET_DIR cases use the checkout's target",
               found.get("unset") == root / "target" / "debug" / exe)
-    hardcoded = re.compile(r"""ctx\.root\s*/\s*['"]target""")
-    stale = sorted(p.name for folder in ("tests/cases", "tests/harness") for p in (root / folder).glob("*.py")
-                   if hardcoded.search(p.read_text(encoding="utf-8")))
-    ctx.equal("no case or harness reads the binary from the checkout's own target", stale, [])
+    hardcoded = re.compile(r"""(ctx\.root|ROOT)\s*/\s*['"]target['"]?\s*/\s*profile|ctx\.root\s*/\s*['"]target""")
+    stale = sorted(f"{folder}/{p.name}" for folder in ("tests/cases", "tests/harness", "ci")
+                   for p in (root / folder).glob("[!.]*.py") if hardcoded.search(p.read_text(encoding="utf-8")))
+    ctx.equal("no case, harness or CI tool reads the binary from the checkout's own target", stale, [])
     return {"slot_outcomes": {"busy": busy["failure"], "inherited": inherited.get("build_slot"),
                               "taken": taken.get("build_slot")}}
 
