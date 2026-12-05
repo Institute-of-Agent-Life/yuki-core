@@ -543,6 +543,10 @@ def fixture(ctx, inventory, base):
               moved[norm(repo / ".ci-transfer/foreign-clean")]["classification"] != "reclaimable")
     ctx.check("a toolchain root inside a foreign worktree survives the merge",
               moved.get(norm(tool), {}).get("kind") == "toolchain")
+    parked = norm(repo / ".ci-transfer/foreign-clean")
+    ctx.equal("a toolchain root inside a worktree is counted once",
+              sum(u["logical_bytes"] for p, u in moved.items() if p == parked or parked in p.parents),
+              logical_size(parked))
     (tool / "sdk").unlink()
     tool.rmdir()
     (tool.parent).rmdir()

@@ -406,8 +406,9 @@ KEEP_REASONS = {"dirty", "untracked", "unmerged", "stash", "unpushed", "locked",
                 "linked_worktrees"}
 
 
-def git_checkout_unit(path, kind, integration_refs, exclude=frozenset(), locked=False):
-    """A checkout goes with its ignored files, so those must be rebuildable too."""
+def git_checkout_unit(path, kind, integration_refs, exclude=frozenset(), locked=False, holds_worktree=False):
+    """A checkout goes with its ignored files, so those must be rebuildable too. exclude: other roots
+    and worktrees inside it, each measured on its own."""
     entries = status_entries(path, "--ignored=traditional", "--untracked-files=normal")
     if entries is None:
         return unit(path, kind, "needs_review", ["git_status_failed"], exclude=exclude, head=None,
@@ -438,7 +439,7 @@ def git_checkout_unit(path, kind, integration_refs, exclude=frozenset(), locked=
             reasons.append("unpushed")
     if locked:
         reasons.append("locked")
-    if exclude:
+    if holds_worktree:
         reasons.append("holds_worktree")
     unknown, refused = [], []
     for code, rel in entries:
@@ -625,8 +626,10 @@ def scan_repo(root, all_trees, fences):
         if not path.exists():
             return unit(path, "worktree", "needs_review",
                         ["missing_path"] + (["prunable"] if "prunable" in w else []), repo=str(repo))
-        inner = frozenset(str(path / tree.relative_to(resolved)) for tree in all_trees if resolved in tree.parents)
-        result = git_checkout_unit(path, "worktree", refs, inner, locked="locked" in w)
+        trees = {str(path / tree.relative_to(resolved)) for tree in all_trees if resolved in tree.parents}
+        roots = {str(path / root.relative_to(resolved)) for root in fences if resolved in root.parents}
+        result = git_checkout_unit(path, "worktree", refs, frozenset(trees | roots), locked="locked" in w,
+                                   holds_worktree=bool(trees))
         result.update(repo=str(repo), branch=w.get("branch"))
         return result
 
