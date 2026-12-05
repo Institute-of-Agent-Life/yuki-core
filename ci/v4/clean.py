@@ -35,6 +35,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -98,6 +99,7 @@ def unfit(action):
 
 
 PLACEHOLDERS = ("{workspace}", "{home}")
+OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # a SHA-1 or SHA-256 commit id
 
 
 def native(plan):
@@ -143,10 +145,21 @@ def plan_format(plan):
     def receipt(record):
         return (isinstance(record, dict) and all(text(record.get(k)) for k in ("repo", "path", "source", "state"))
                 and (record.get("sha256") is None or isinstance(record["sha256"], str)
-                     and inventory.HEX64.fullmatch(record["sha256"]) is not None))
+                     and inventory.HEX64.fullmatch(record["sha256"]) is not None)
+                and (record.get("bytes") is None or count(record["bytes"])))
 
     def identity(value):
         return value is None or isinstance(value, str) and inventory.HEX64.fullmatch(value) is not None
+
+    def measured(value):
+        return isinstance(value, dict) and identity(value.get("identity")) and all(
+            count(value[key]) for key in ("files", "logical_bytes", "newest_mtime_ns") if key in value)
+
+    def checkout(value):  # what a worktree's or clone's recheck reads
+        return value is None or isinstance(value, dict) and (value.get("repo") is None or text(value["repo"])) \
+            and (value.get("head") is None or isinstance(value["head"], str)
+                 and OBJECT_ID.fullmatch(value["head"]) is not None) \
+            and (value.get("integration_refs") is None or strings(value["integration_refs"]))
     if plan.get("dry_run") is not True or plan.get("format") != 2:
         return "format and dry_run: not a CORE-059 dry-run plan of format 2"
     probe = plan.get("open_probe", {})
@@ -168,7 +181,7 @@ def plan_format(plan):
             "action": action.get("action") in RECLAIM | {"keep", "review"},
             "bytes": count(action.get("bytes")), "reasons": strings(action.get("reasons")),
             "preserve": isinstance(action.get("preserve"), list) and all(map(receipt, action["preserve"])),
-            "fingerprint": isinstance(action.get("fingerprint"), dict) and identity(action["fingerprint"].get("identity")),
+            "fingerprint": measured(action.get("fingerprint")),
             "path_hex": "path_hex" not in action or hexed(action["path_hex"]),
             "members": members is None or strings(members) and members != [],
             "members_hex": "members_hex" not in action or isinstance(members, list)
@@ -177,7 +190,7 @@ def plan_format(plan):
             "unshared_bytes": "unshared_bytes" not in action or count(action["unshared_bytes"]),
             "shared": "shared" not in action or isinstance(action["shared"], list) and all(
                 isinstance(s, list) and len(s) == 5 and all(map(count, s)) for s in action["shared"]),
-            "git": action.get("git") is None or isinstance(action["git"], dict),
+            "git": checkout(action.get("git")),
             "review": "review" not in action or isinstance(action["review"], dict),
         }
         wrong = [name for name, fits in fields.items() if not fits]
@@ -205,13 +218,28 @@ def load_plan(plan_path, approve=None):
     return plan
 
 
+class Checked(dict):
+    """A plan ready() read and checked whole, with the digest it was approved under."""
+
+    def __init__(self, plan, approve):
+        super().__init__(plan)
+        self.approve = approve
+
+
 def ready(plan_path, approve, apply, probe=None):
-    """The approved plan, refused before anything with a side effect unless it passes load_plan's checks
-    and, to apply on Linux, where only root sees every process, the run is root's."""
-    plan = load_plan(plan_path, approve)
+    """The approved plan, refused before anything with a side effect unless approve names its digest, it
+    passes load_plan's checks and, to apply on Linux, the run is root's."""
+    if not isinstance(approve, str) or inventory.HEX64.fullmatch(approve) is None:
+        raise Refused("apply needs --approve with the SHA-256 of the plan's exact bytes")
+    plan = Checked(load_plan(plan_path, approve), approve)
+    rooted(apply, probe)
+    return plan
+
+
+def rooted(apply, probe):
+    """Refused when the run would apply on Linux without root, where only root sees every process."""
     if apply and probe is None and sys.platform.startswith("linux") and os.geteuid() != 0:
         raise Refused("on Linux only root sees every process that may hold a file open; apply as root")
-    return plan
 
 
 def decide(plan_path, reviews_path, out_path):
@@ -653,10 +681,14 @@ def checkout_changed(action, target):
     return None
 
 
-def apply(plan_path, approve, host, apply=False, probe=None):
-    """freed_bytes counts, from the plan's measure, each applied action's own files and a shared file
+def apply(plan, approve, host, apply=False, probe=None):
+    """Run the plan: its path, read and checked here, or the plan ready() returned for it, used as it is.
+    freed_bytes counts, from the plan's measure, each applied action's own files and a shared file
     once the applied actions took its last name."""
-    plan = ready(plan_path, approve, apply, probe)
+    if isinstance(plan, Checked) and plan.approve == approve:
+        rooted(apply, probe)
+    else:
+        plan = ready(plan, approve, apply, probe)
     accepted = (plan.get("open_probe") or {}).get("accepted_gaps")
     archive = Path(host["archive"]) / approve[:16]  # each approved plan archives into its own directory
     report = {"plan_sha256": approve, "applied": apply, "archive": str(archive), "actions": [], "freed_bytes": 0}
@@ -790,6 +822,8 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--host")
     args = parser.parse_args()
+    if args.command == "apply" and (args.plan is None or not args.approve):
+        parser.error("apply needs PLAN and --approve SHA256, the digest of the plan's exact bytes")
     if args.command == "plan":
         accepted = json.loads(args.accept_gaps.read_text(encoding="utf-8")) if args.accept_gaps else None
         units = inventory.scan(inventory.host_roots(inventory.host_name()), accepted_gaps=accepted)
@@ -800,7 +834,7 @@ def main():
         decide(args.plan, args.reviews, args.out)
         print(args.out, sha256(args.out))
         return 0
-    ready(args.plan, args.approve, args.apply)  # before the slot is taken or anything else happens
+    args.plan = ready(args.plan, args.approve, args.apply)  # read and checked once, before the slot is taken
     policy = budget.load_policy()
     cfg = budget.host(budget.load_roots(), args.host)
     if not args.apply:  # a dry run changes nothing: it takes no slot, so it never runs a recovery
