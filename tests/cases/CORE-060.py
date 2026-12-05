@@ -1378,6 +1378,7 @@ def empty_file_claim_tests(ctx, inventory, clean, base):
     ctx.check("an empty file saved over by another empty one right before the move stays, the action skipped",
               fired == [True] and result.get("result") == "skipped" and empty.exists())
     if os.name == "nt":
+        late_written_tests(ctx, inventory, clean, repo, host, base)
         return  # Windows holds no handle: its claim compares the name's own lstat with the plan's
     # a write the held handle shows, whatever the quarantined name still showed a moment before, stops it
     full = repo / "artifacts/full.bin"
@@ -1422,6 +1423,72 @@ def empty_file_claim_tests(ctx, inventory, clean, base):
         result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=swapped)).get("pipe.bin", {})
     ctx.check("a file swapped for a FIFO after the last probe is skipped without being opened",
               not opened and result.get("result") == "skipped" and stat.S_ISFIFO(os.lstat(fifo).st_mode))
+    # the cleaner opens a file only once it sits in its own quarantine slot, where no writer names it: a
+    # FIFO that takes the name at any moment before the move is moved, seen, and moved back, never opened
+    late = repo / "artifacts/late.bin"
+    late.write_bytes(b"bytes")
+    plan_path, sha = one_action(inventory, repo, "late.bin", base / "late.json")
+    reached, opened = [], []
+
+    def opening(path, flags, *args, **kwargs):
+        if norm(path) == norm(late):
+            reached.append(True)
+            late.unlink()
+            os.mkfifo(late)
+        return watching(path, flags, *args, **kwargs)
+    with mock.patch.object(os, "open", opening):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get("late.bin", {})
+    ctx.check("the cleaner never opens a file under the name a writer reaches it by", not reached and not opened)
+    with contextlib.suppress(FileNotFoundError):  # gone as applied, or a FIFO a failing check left
+        late.unlink()
+    late.write_bytes(b"bytes")
+    plan_path, sha = one_action(inventory, repo, "late.bin", base / "late-rename.json")
+    moved_in, opened = [], []
+
+    def swapping(source, destination, *args, **kwargs):
+        if norm(source) == norm(late) and not moved_in:
+            moved_in.append(True)
+            late.unlink()
+            os.mkfifo(late)
+        return rename(source, destination, *args, **kwargs)
+    with mock.patch.object(os, "rename", swapping), mock.patch.object(os, "open", watching):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get("late.bin", {})
+    ctx.check("a FIFO that takes the name right before the move is moved back unopened, the action skipped",
+              moved_in == [True] and not opened and result.get("result") == "skipped"
+              and stat.S_ISFIFO(os.lstat(late).st_mode))
+    late_written_tests(ctx, inventory, clean, repo, host, base)
+
+
+def late_written_tests(ctx, inventory, clean, repo, host, base):
+    """What a writer does to a claimed file after the claim checked it, before it goes, stops the delete:
+    new bytes of the same size under the old mtime, or an extended attribute on an empty file."""
+    real = clean.collect
+    for name, label in (("rewritten.bin", "rewritten to other bytes of the same size, its mtime put back"),
+                        ("tagged.bin", "given an extended attribute")):
+        victim = repo / "artifacts" / name
+        victim.write_bytes(b"bytes" if name == "rewritten.bin" else b"")
+        plan_path, sha = one_action(inventory, repo, name, base / f"{name}.json")
+        done = []
+
+        def collecting(action, pairs, *args, **kwargs):
+            for place, _ in pairs:
+                info = os.lstat(place)
+                if name == "rewritten.bin":
+                    Path(place).write_bytes(b"BYTES")
+                    os.utime(place, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    done.append(True)
+                elif sys.platform == "darwin":
+                    done.append(subprocess.run(["xattr", "-w", "org.example.kept", "v", str(place)]).returncode == 0)
+                elif hasattr(os, "setxattr"):
+                    with contextlib.suppress(OSError):
+                        os.setxattr(place, "user.kept", b"v")
+                        done.append(True)
+            return real(action, pairs, *args, **kwargs)
+        with mock.patch.object(clean, "collect", collecting):
+            result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get(name, {})
+        if done == [True]:
+            ctx.check(f"a claimed file {label} after the claim stays, the action skipped",
+                      result.get("result") == "skipped" and victim.exists())
 
 
 def atomic_save_tests(ctx, inventory, clean, base):
@@ -3961,6 +4028,29 @@ def vanishing_entry_tests(ctx, budget, base):
     ctx.check("a directory that stays unreadable still fails the observation", "stuck" in names)
     ctx.check("a refused directory that a link replaces is never listed through the link",
               "flip" in refused and total["logical"] == 10)
+    # a directory swapped for a link to elsewhere once its parent has been listed: its entries are never
+    # read through the link
+    nested = base / "nested"
+    (nested / "a" / "b").mkdir(parents=True)
+    (nested / "a" / "b" / "own.bin").write_bytes(b"3" * 10)
+    (outside / "b").mkdir()
+    (outside / "b" / "far.bin").write_bytes(b"4" * 8192)
+    real_lstat, swapped = os.lstat, []
+
+    def looking(path, *args, **kwargs):  # the walk reads b, by its path or by its name in a's handle
+        if os.fspath(path) in ("b", os.path.join(str(nested / "a"), "b")) and not swapped:
+            swapped.append(True)
+            os.rename(nested / "a", base / "a-away")
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(outside), str(nested / "a"))
+            else:
+                os.symlink(outside, nested / "a", target_is_directory=True)
+        return real_lstat(path, *args, **kwargs)
+    with mock.patch.object(os, "lstat", looking):
+        total = budget.walk([nested])
+    ctx.check("a directory swapped for a link after its parent was listed is never read through the link",
+              swapped == [True] and total["logical"] <= 10 and total["unreadable"])
     return {"refused": refused, "unreadable": names}
 
 

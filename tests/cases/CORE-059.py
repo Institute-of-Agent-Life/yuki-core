@@ -1343,31 +1343,44 @@ def probe_name_tests(ctx, inventory, base):
 
 
 def lsof_name_tests(ctx, inventory, base):
-    """lsof's names reach the probe whole, a line separator inside one included, and in the form lsof
-    escapes them to as well: a name ends only at a newline, and a name with lsof's escapes counts both as
-    printed and unescaped. Each form can only add a hold."""
+    """A file a process holds under a target counts by the name lsof prints for it, however lsof spells
+    the target: raw under a UTF-8 locale, its non-ASCII bytes as \\xNN under C, a backslash doubled, a
+    control byte as ^X or \\n, a caret of the name itself left as it is. A name ends only at a newline."""
     if os.name == "nt":
         return  # the Windows probe reads no names
-    odd = base / "lsof-name" / "line\u2028sep"
-    odd.mkdir(parents=True)
-    held_name = str(odd / "out.log")
-    escaped = held_name.replace("\u2028", "\\xe2\\x80\\xa8")
+    cases = [("line\u2028sep", "line\u2028sep", "a line separator lsof prints raw"),
+             ("line\u2028sep", "line\\xe2\\x80\\xa8sep", "a line separator lsof escaped under C"),
+             ("^A\x7f", "^A\\x7f", "a literal caret beside a DEL lsof escaped"),
+             ("p\\q", "p\\\\q", "a backslash lsof doubled"),
+             ("c\x01d", "c^Ad", "a control byte lsof printed as ^A")]
     listing = "1 501 S python3\n"
-    for printed in (held_name, escaped):
-        output = f"p1\nf3\ntREG\nD0x1\ni2\nn{printed}\n".encode("utf-8")
+    for index, (real, printed, label) in enumerate(cases):
+        target = base / "lsof-name" / str(index) / real
+        target.mkdir(parents=True)
+        printed_name = str(target.parent / printed) + "/out.log"
+        output = f"p1\nf3\ntREG\nD0x1\ni2\nn{printed_name}\n".encode("utf-8", errors="surrogateescape")
 
         def run(command, **kwargs):  # ps answers in text, lsof in bytes
             return subprocess.CompletedProcess(command, 0, stdout=output if command[0] == "lsof" else listing)
         with mock.patch.object(inventory.subprocess, "run", run):
             processes, inspected, opened, failures = inventory.darwin_processes()
-        names = {name for name, _ in opened}
-        label = "literal" if printed == held_name else "escaped"
-        ctx.check(f"lsof's {label} name with a line separator reaches the probe whole", held_name in names)
+        ctx.check(f"lsof's name with {label} reaches the probe whole", printed_name in {n for n, _ in opened})
         with mock.patch.object(inventory, "darwin_processes", lambda *a: (processes, inspected, opened, failures)), \
                 mock.patch.object(inventory.sys, "platform", "darwin"):
+            found = inventory.posix_probe([target])
+        ctx.check(f"a file below a target named with {label} holds it, whatever inode lsof read", bool(found["held"]))
+    if sys.platform != "darwin":
+        return
+    # the real lsof on this Mac, with every inode match taken away as when exFAT made up new numbers
+    odd = base / "lsof-real" / "項目 a\u2028b ^A\x7f p\\q z\u0085w"
+    odd.mkdir(parents=True)
+    with open(odd / "out.log", "wb") as held_open:
+        held_open.write(b"x")
+        held_open.flush()
+        with mock.patch.object(inventory, "identities", lambda paths: ({}, [])):
             found = inventory.posix_probe([odd])
-        ctx.check(f"a file whose {label} name lies below a target holds it, whatever inode lsof read",
-                  bool(found["held"]))
+    ctx.check("this Mac's lsof name for a file below a target with odd characters holds it by name alone",
+              bool(found["held"]))
 
 
 def volume_cache_tests(ctx, inventory, base):

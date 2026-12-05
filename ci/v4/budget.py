@@ -1280,65 +1280,105 @@ def validate(record, policy):
 
 def walk(paths):
     """Logical and allocated bytes under paths, links and junctions never followed and a file with
-    several names counted once, with every entry that could not be read. Windows refuses an entry whose
-    delete is pending, as one a running card removes, until it goes: an entry refused is read again a few
-    times, and counts as nothing once gone, as unreadable only while it stays. A directory is listed
-    through a handle opened without following a link and checked to be the one lstat showed, or on Windows
-    checked again after the listing, so a link that takes its name between the two is never listed."""
-    total = {"logical": 0, "allocated": 0, "unreadable": []}
-    seen, stack = set(), [str(p) for p in paths]
+    several names counted once, with every entry that could not be read.
 
-    def settled(read, path):  # read(path), or None once path is gone
+    No entry is read through a link that took a directory's name. On POSIX each directory is opened
+    without following a link, checked to be the one its parent showed, and its entries are read through
+    that handle. Windows reads entries by name and then checks that the directory is still the one it
+    listed, a link or junction counting the whole directory unreadable.
+
+    Windows refuses an entry whose delete is pending, as one a running card removes, until it goes: a
+    refusal is tried again a few times, and the entry counts as nothing once gone and as unreadable only
+    while it stays refused."""
+    total = {"logical": 0, "allocated": 0, "unreadable": []}
+    seen, stack = set(), [(str(p), None) for p in paths]  # a path, and the lstat its parent read, if any
+
+    def settled(read):  # read(), or None once its entry is gone
         for attempt in range(5):
             try:
-                return read(path)
+                return read()
             except FileNotFoundError:
                 return None
-            except OSError:
+            except PermissionError:
                 if attempt == 4:
                     raise
                 time.sleep(0.05 * (attempt + 1))
-    def listing(path, info):  # the names in the directory info showed, never through a link
-        if os.listdir in os.supports_fd:
+
+    def linked(info):
+        return stat.S_ISLNK(info.st_mode) or \
+            getattr(info, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+
+    def same(one, other):
+        return (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
+
+    def entries(path, info):  # (path, lstat) of each entry of the directory info showed
+        found = []
+        if os.name != "nt":
             handle = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                held = os.fstat(handle)
-                if (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino):
-                    raise OSError(f"replaced while listed: {path}")
-                return os.listdir(handle)
+                if not same(os.fstat(handle), info):
+                    raise OSError(f"replaced before it was listed: {path}")
+                for name in os.listdir(handle):
+                    try:
+                        child = settled(lambda: os.lstat(name, dir_fd=handle))
+                    except OSError:
+                        total["unreadable"].append(os.path.join(path, name))
+                        continue
+                    if child is not None:
+                        found.append((os.path.join(path, name), child))
             finally:
                 os.close(handle)
-        names, now = os.listdir(path), os.lstat(path)
-        if stat.S_ISLNK(now.st_mode) or os.path.isjunction(path) or \
-                (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
-            raise OSError(f"replaced while listed: {path}")
-        return names
-    while stack:
-        path = stack.pop()
-        try:
-            info = settled(os.lstat, path)
-        except OSError:
-            total["unreadable"].append(path)
-            continue
-        if info is None:
-            continue
-        if stat.S_ISLNK(info.st_mode) or os.path.isjunction(path):
-            continue
-        if stat.S_ISDIR(info.st_mode):
+            return found
+        for name in os.listdir(path):
+            child_path = os.path.join(path, name)
             try:
-                stack.extend(os.path.join(path, name) for name in settled(lambda p: listing(p, info), path) or ())
+                child = settled(lambda: os.lstat(child_path))
             except OSError:
-                total["unreadable"].append(path)
-            continue
+                total["unreadable"].append(child_path)
+                continue
+            if child is not None:
+                found.append((child_path, child))
+        now = os.lstat(path)
+        if linked(now) or not same(now, info):
+            raise OSError(f"replaced while listed: {path}")
+        return found
+
+    def count(info):
         if info.st_nlink > 1:
             if (info.st_dev, info.st_ino) in seen:
-                continue
+                return
             seen.add((info.st_dev, info.st_ino))
         blocks = getattr(info, "st_blocks", None)
         total["logical"] += info.st_size
         total["allocated"] += info.st_size if blocks is None else blocks * 512
+    while stack:
+        path, info = stack.pop()
+        if info is None:
+            try:
+                info = settled(lambda: os.lstat(path))
+            except OSError:
+                total["unreadable"].append(path)
+                continue
+            if info is None:
+                continue
+        if linked(info):
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            count(info)
+            continue
+        try:
+            listed = settled(lambda: entries(path, info))
+        except OSError:
+            total["unreadable"].append(path)
+            continue
+        for child_path, child in listed or ():
+            if linked(child):
+                continue
+            if stat.S_ISDIR(child.st_mode):
+                stack.append((child_path, child))
+            else:
+                count(child)
     return total
-
 
 # walk() as a script for another platform's Python: each argument must be a directory there,
 # reached without links.

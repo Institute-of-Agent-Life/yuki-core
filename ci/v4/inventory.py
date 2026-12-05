@@ -1051,8 +1051,7 @@ def darwin_processes():
         if name is None:
             return
         try:
-            identity = (int(record["D"], 16), int(record["i"]))
-            opened.update((form, identity) for form in {name, lsof_unescaped(name)})
+            opened.add((name, (int(record["D"], 16), int(record["i"]))))
         except (KeyError, ValueError):
             if record.get("t", "REG") in FILE_TYPES and name.startswith("/"):
                 failures.append(f"lsof gave a {record.get('t', 'file')} of pid {pid} no device or inode")
@@ -1085,22 +1084,27 @@ def darwin_processes():
     return [p for p in processes if alive(p[0])], inspected, opened, failures
 
 
-LSOF_ESCAPES = re.compile(rb"\\x([0-9a-fA-F]{2})|\\([bfnrt])|\^([@-_?])")
-
-
-def lsof_unescaped(name):
-    """name as the file system spells it, undoing lsof's escapes for bytes it does not print: \\xNN, \\b,
-    \\f, \\n, \\r, \\t and ^X for a control character. lsof leaves a backslash or caret of the name itself
-    as it is, so this form is a guess the probe adds beside the printed one, never one it replaces."""
-    def byte(match):
-        code, letter, caret = match.groups()
-        if code:
-            return bytes([int(code, 16)])
-        if letter:
-            return {b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t"}[letter]
-        return b"\x7f" if caret == b"?" else bytes([caret[0] - 0x40])
-    raw = name.encode("utf-8", errors="surrogateescape")
-    return LSOF_ESCAPES.sub(byte, raw).decode("utf-8", errors="surrogateescape")
+def lsof_spellings(text):
+    """The ways lsof may print text, a path: as it is, and as lsof spells what it does not print. It prints
+    a printable ASCII character as itself and a backslash doubled, a control byte as \\b, \\f, \\n, \\r,
+    \\t or ^X and DEL as \\x7f, and a caret of the name itself as it is. A character beyond ASCII it prints
+    as itself where its locale calls it printable, else as \\xNN per byte: this Mac's lsof printed CJK and
+    U+2028 raw and U+0085 escaped under a UTF-8 locale, and every such byte escaped under C. Which wide
+    characters a locale calls printable differs, so three readings are spelled: printable unless a C1
+    control, as Python's isprintable() says, and never."""
+    def spelled(char, wide):
+        code = ord(char)
+        if 0xDC80 <= code <= 0xDCFF:  # a byte that was not UTF-8, kept by surrogateescape
+            return f"\\x{code - 0xDC00:02x}"
+        if code < 0x20:
+            return {8: "\\b", 9: "\\t", 10: "\\n", 12: "\\f", 13: "\\r"}.get(code, "^" + chr(code + 0x40))
+        if char == "\\":
+            return "\\\\"
+        if code < 0x7F or (code > 0x7F and wide(char)):
+            return char
+        return "".join(f"\\x{byte:02x}" for byte in char.encode("utf-8", errors="surrogateescape"))
+    readings = (lambda c: not 0x80 <= ord(c) <= 0x9F, str.isprintable, lambda c: False)
+    return {text} | {"".join(spelled(c, wide) for c in text) for wide in readings}
 
 
 def linux_processes(proc):
@@ -1203,7 +1207,8 @@ def posix_probe(paths, proc="/proc"):
     gaps = probe_gaps([p for p in processes if p[0] != os.getpid()], inspected)
     index, unwalked = identities(paths)
     failures += [f"cannot read every entry below {path}" for path in unwalked]
-    held, tops = {}, [(text, top) for top in paths for text in {os.fspath(top), os.path.realpath(top)}]
+    held, tops = {}, [(spelling, top) for top in paths for text in {os.fspath(top), os.path.realpath(top)}
+                      for spelling in lsof_spellings(text)]
 
     def named(name):
         return {top for text, top in tops if name == text or name.startswith(text.rstrip(os.sep) + os.sep)}
