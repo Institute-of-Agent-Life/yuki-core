@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -229,7 +230,7 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     units = inventory.scan(roots, probe=quiet)
     plan = inventory.plan(units)
     host = {"name": "fixture", "repos": {"core": repo}, "controlled_root": work / "controlled",
-            "protected": [protected], "archive": work / "archive"}
+            "protected": [protected], "toolchains": [], "archive": work / "archive"}
     plan_path = work / "plan.json"
     plan_path.write_bytes(json.dumps(plan, indent=2).encode())
     approved = hashlib.sha256(plan_path.read_bytes()).hexdigest()
@@ -303,16 +304,17 @@ def cleanup_tests(ctx, root, inventory, clean, base):
               loose_logs.get("result") == "applied" and not (repo / ".cache/a.log").exists()
               and loose_logs.get("freed_bytes") == next(a["bytes"] for a in json.loads(decided_path.read_text(
                   encoding="utf-8"))["actions"] if Path(a["path"]).name == "*"))
+    archive = host["archive"] / decided_sha[:16]
     ctx.check("a worktree's named receipt is archived with its digest before git removes it",
               not (repo / ".ci-transfer/with-receipt").exists() and hashlib.sha256(
-                  (host["archive"] / "repo/.ci-transfer/with-receipt/artifacts/out.json").read_bytes()).hexdigest()
+                  (archive / "repo/.ci-transfer/with-receipt/artifacts/out.json").read_bytes()).hexdigest()
               == hashlib.sha256(b'{"run": 1}\n').hexdigest()
-              if (host["archive"] / "repo/.ci-transfer/with-receipt/artifacts/out.json").is_file() else False)
+              if (archive / "repo/.ci-transfer/with-receipt/artifacts/out.json").is_file() else False)
     ctx.check("the receipt is extracted with its digest before the rest is deleted",
               not (repo / "artifacts/CORE-950").exists() and hashlib.sha256(
-                  (host["archive"] / "repo/artifacts/CORE-950/run/receipt.json").read_bytes()).hexdigest() == sha)
+                  (archive / "repo/artifacts/CORE-950/run/receipt.json").read_bytes()).hexdigest() == sha)
     ctx.check("hand-written scratch files reach the archive before deletion",
-              not (repo / ".cache/scratch").exists() and (host["archive"] / "repo/.cache/scratch/tool.py").is_file())
+              not (repo / ".cache/scratch").exists() and (archive / "repo/.cache/scratch/tool.py").is_file())
     ctx.check("a directory that changed after planning is skipped",
               (repo / ".cache/stale-build/new-after-plan.o").exists()
               and outcome["stale-build"]["result"] == "skipped")
@@ -326,8 +328,8 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     ctx.check("an unmerged worktree is archived under a ref before removal",
               not (worktrees / "unmerged").exists() and archived.stdout == "untracked note\n")
     ctx.equal("an archived worktree's ignored hand-written file reaches the archive first",
-              (work / "archive/repo/.cache/worktrees/unmerged/.cache/ignored-plan.txt").read_text(encoding="utf-8")
-              if (work / "archive/repo/.cache/worktrees/unmerged/.cache/ignored-plan.txt").is_file() else None,
+              (archive / "repo/.cache/worktrees/unmerged/.cache/ignored-plan.txt").read_text(encoding="utf-8")
+              if (archive / "repo/.cache/worktrees/unmerged/.cache/ignored-plan.txt").is_file() else None,
               "ignored only copy\n")
     ctx.check("the linked directory outside the repository is untouched", (outside / "precious.txt").is_file())
     ctx.check("the protected root is untouched", (protected / "login.db").is_file())
@@ -490,6 +492,65 @@ def freed_tests(ctx, inventory, clean, base):
               len(went) == 1 and report["freed_bytes"] == own.get(str(norm(went[0]["path"])))
               and [a.get("reason") for a in report["actions"] if a["result"] == "skipped"] == ["changed since planning"])
 
+def archive_tests(ctx, inventory, clean, base):
+    """An archive is never overwritten, every copy is verified against the plan, and nothing is
+    published before it is verified."""
+    repo = small_repo(base / "repo")
+    host = fixture_host(base, repo)
+    receipt = repo / "artifacts/CORE-980/receipt.json"
+    roots = [{"path": str(repo), "kind": "git-repo",
+              "receipts": inventory.receipt_refs("回條 `artifacts/CORE-980/receipt.json`。\n")}]
+
+    def planned(name, body):
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_bytes(body)
+        (repo / "artifacts/CORE-980/bulk.bin").write_bytes(b"\1" * 64)
+        path = base / (name + ".json")
+        return path, approve(path, inventory.plan(inventory.scan(roots, probe=quiet)))
+
+    def archived():
+        return sorted(p.read_bytes() for p in host["archive"].rglob("receipt.json"))
+    for name, body in (("first", b'{"v": 1}\n'), ("second", b'{"v": 2}\n')):
+        clean.apply(*planned(name, body), host, apply=True, probe=quiet)
+    ctx.equal("two runs that archive the same receipt path keep both versions", archived(),
+              [b'{"v": 1}\n', b'{"v": 2}\n'])
+    path, _ = planned("drifted", b'{"v": 3}\n')
+    forged = json.loads(path.read_text(encoding="utf-8"))
+    for action in forged["actions"]:
+        for record in action["preserve"]:
+            record["sha256"] = "0" * 64  # what the plan recorded is not what the file holds now
+    path = base / "drifted-forged.json"
+    report = outcomes(clean.apply(path, approve(path, forged), host, apply=True, probe=quiet))
+    ctx.check("a receipt copy is checked against the digest the plan recorded, not its source's",
+              report["CORE-980"]["result"] == "failed" and receipt.read_bytes() == b'{"v": 3}\n'
+              and archived() == [b'{"v": 1}\n', b'{"v": 2}\n'])
+
+    notes = small_repo(base / "notes")
+    (notes / ".cache/notes").mkdir(parents=True)
+    (notes / ".cache/notes/a.txt").write_text("first note\n", encoding="utf-8")
+    (notes / ".cache/notes/b.txt").write_text("second note\n", encoding="utf-8")
+    plan_path = base / "notes.json"
+    approve(plan_path, inventory.plan(inventory.scan([{"path": str(notes), "kind": "git-repo"}], probe=quiet)))
+    reviews = base / "notes-reviews.json"
+    reviews.write_text(json.dumps([{"path": str(notes / ".cache/notes"), "decision": "extract-all-then-delete",
+                                    "reason": "keep every note"}]), encoding="utf-8")
+    decided = base / "notes-decided.json"
+    clean.decide(plan_path, reviews, decided)
+    copy = shutil.copyfile
+
+    def corrupt(source, destination, *args, **kwargs):
+        result = copy(source, destination, *args, **kwargs)
+        if Path(source).name == "b.txt":
+            Path(destination).write_text("second NOTE\n", encoding="utf-8")  # same size, other bytes
+        return result
+    with mock.patch.object(shutil, "copyfile", corrupt):
+        report = outcomes(clean.apply(decided, hashlib.sha256(decided.read_bytes()).hexdigest(),
+                                      fixture_host(base, notes), apply=True, probe=quiet))
+    ctx.check("a directory is archived file by file, and one bad copy stops the deletion",
+              report["notes"]["result"] == "failed"
+              and (notes / ".cache/notes/b.txt").read_text(encoding="utf-8") == "second note\n")
+    ctx.check("a copy that failed verification is never published", not list(host["archive"].rglob("b.txt")))
+
 def environment_tests(ctx, root):
     sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
@@ -546,6 +607,7 @@ def run(ctx):
     cleanup = cleanup_tests(ctx, ctx.root, inventory, clean, base)
     decision_tests(ctx, inventory, clean, base / "decisions")
     freed_tests(ctx, inventory, clean, base / "freed")
+    archive_tests(ctx, inventory, clean, base / "archives")
     ctx.write("budget-policy.json", policy)
     ctx.write("protected-paths.json", protected)
     ctx.write("three-repo-slot-transitions.json", transitions)

@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -51,6 +52,10 @@ DECISIONS = {"extract-unrecognized-then-delete", "archive-worktree-then-remove",
 
 class Refused(Exception):
     """The plan or an action may not be applied."""
+
+
+class Skipped(Exception):
+    """The action stops and leaves its target as it was: the target changed, or git refused."""
 
 
 def sha256(path):
@@ -164,51 +169,83 @@ def fingerprint(targets):
     return inventory.fingerprint(inventory.measure(targets))
 
 
-def copy_into_archive(source, destination):
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_dir():
-        shutil.copytree(source, destination, symlinks=True, dirs_exist_ok=True)
+def stage(source, staged, expected=None):
+    """Copy source, a file, link or directory, to staged without following links, and verify every file:
+    against expected when given, else against its source's digest. A FIFO, socket or device cannot be
+    archived."""
+    info = os.lstat(source)
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    if inventory.is_link(source):
+        os.symlink(os.readlink(source), staged)
+    elif stat.S_ISDIR(info.st_mode):
+        staged.mkdir(exist_ok=True)
+        for child in sorted(os.listdir(source)):
+            stage(source / child, staged / child)
+    elif stat.S_ISREG(info.st_mode):
+        shutil.copy2(source, staged, follow_symlinks=False)
+        if sha256(staged) != (expected or sha256(source)):
+            raise Refused("archived copy does not match " + ("the plan's digest" if expected else "its source") +
+                          ": " + str(source))
     else:
-        shutil.copy2(source, destination)
+        raise Refused("a FIFO, socket or device cannot be archived: " + str(source))
 
 
-def extract(action, host, base, name, what):
-    """Copy what the action keeps into the archive and verify it. Returns archived relative paths."""
-    archive = Path(host["archive"]) / name
-    target = targets_of(action)[0]
-    kept = []
-    if what == "preserved":
-        for record in action["preserve"]:
-            if record["state"] not in ("verified", "present", "dir"):
-                continue
-            source = Path(record["source"])
-            destination = Path(host["archive"]) / record["repo"] / record["path"]
-            copy_into_archive(source, destination)
-            expected = record["sha256"] if record["state"] == "verified" else \
-                sha256(source) if record["state"] == "present" else None
-            if expected and sha256(destination) != expected:
-                raise Refused("archived receipt does not match its digest: " + record["path"])
-            kept.append(record["path"])
-    elif what in ("unrecognized", "ignored"):
-        if what == "unrecognized":
-            files = inventory.unrecognized_files(target)
-        else:  # a worktree's ignored files that are not known build output; git keeps the rest
-            entries = inventory.status_entries(target, "--ignored=traditional") or []
-            files = (f for code, rel in entries if code == "!!"
-                     for f in inventory.unrecognized_files(target / rel.rstrip("/")))
-        for path in files:
-            relative = path.relative_to(base)
-            copy_into_archive(path, archive / relative)
-            if sha256(archive / relative) != sha256(path):
-                raise Refused("archived file does not match: " + str(relative))
-            kept.append(relative.as_posix())
-    elif what == "all":
-        relative = target.relative_to(base)
-        copy_into_archive(target, archive / relative)
-        if fingerprint([archive / relative])["logical_bytes"] != fingerprint([target])["logical_bytes"]:
-            raise Refused("archive copy is incomplete: " + str(relative))
-        kept.append(relative.as_posix())
-    return kept
+def collect(action, place, target, base, name, staging):
+    """Copy everything the action keeps into staging, each file verified, reading it from place, where
+    target now is. A receipt is checked against the digest the plan recorded. Returns
+    {path in the run's archive: staged copy}."""
+    staged = {}
+
+    def keep(source, relative, expected=None):
+        stage(source, staging / relative, expected)
+        staged[relative] = staging / relative
+    for record in action["preserve"] if action["action"] not in PLAIN else ():
+        if record["state"] == "missing":
+            continue
+        if record.get("sha256") is None and record["state"] not in ("dir", "dir_unverified"):
+            raise Refused("the plan could not read this receipt: " + record["path"])
+        source = inventory.norm(Path(record["source"]))
+        if source != target and target not in source.parents:
+            raise Refused("a preserved receipt lies outside its unit: " + record["path"])
+        keep(place / source.relative_to(target), Path(record["repo"]) / record["path"], record.get("sha256"))
+    if action["action"] == "extract-unrecognized-then-delete":
+        files = list(inventory.unrecognized_files(place))
+    elif action["action"] == "archive-worktree-then-remove":  # git keeps the rest of a worktree
+        entries = inventory.status_entries(place, "--ignored=traditional")
+        if entries is None:
+            raise Refused("git cannot list the worktree's ignored files")
+        files = [f for code, rel in entries if code == "!!" for f in inventory.unrecognized_files(place / rel.rstrip("/"))]
+    else:
+        files = [place] if action["action"] == "extract-all-then-delete" else []
+    for path in files:
+        keep(path, Path(name) / target.relative_to(base) / path.relative_to(place))
+    return staged
+
+
+def same(one, other):
+    if inventory.is_link(one) or inventory.is_link(other):
+        return inventory.is_link(one) and inventory.is_link(other) and os.readlink(one) == os.readlink(other)
+    return one.is_file() and other.is_file() and sha256(one) == sha256(other)
+
+
+def publish(staged, archive):
+    """Move each verified copy into the run's archive directory. Nothing there is ever overwritten: the
+    same content already in place, from an earlier attempt at this plan, is kept as it is; other content
+    stops the action. Returns the archived paths."""
+    def place(source, final):
+        if not inventory.is_link(source) and source.is_dir():
+            final.mkdir(parents=True, exist_ok=True)
+            for child in sorted(source.iterdir()):
+                place(child, final / child.name)
+        elif os.path.lexists(final):
+            if not same(source, final):
+                raise Refused("the archive already holds other content at " + str(final))
+        else:
+            final.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(source, final)
+    for relative, source in sorted(staged.items()):
+        place(source, archive / relative)
+    return [relative.as_posix() for relative in sorted(staged)]
 
 
 def git(cwd, *args):
@@ -283,9 +320,10 @@ def apply(plan_path, approve, host, apply=False, probe=None):
     if plan.get("dry_run") is not True or plan.get("format") != 2:
         raise Refused("not a CORE-059 dry-run plan")
     accepted = (plan.get("open_probe") or {}).get("accepted_gaps")
-    report = {"plan_sha256": approve, "applied": apply, "actions": [], "freed_bytes": 0}
+    archive = Path(host["archive"]) / approve[:16]  # each approved plan archives into its own directory
+    report = {"plan_sha256": approve, "applied": apply, "archive": str(archive), "actions": [], "freed_bytes": 0}
     went = []
-    for action in plan["actions"]:
+    for index, action in enumerate(plan["actions"]):
         entry = {"path": action["path"], "action": action["action"]}
         report["actions"].append(entry)
         if action["action"] not in RECLAIM:
@@ -325,18 +363,19 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             entry["result"] = "would apply"
             continue
         base, name = owner(target, host)
+        staging = archive / ".staging" / str(index)
         try:
-            if action["action"].startswith("extract-preserved"):
-                entry["archived"] = extract(action, host, base, name, "preserved")
-            elif action["action"] == "extract-unrecognized-then-delete":
-                entry["archived"] = extract(action, host, base, name, "unrecognized")
-            elif action["action"] == "extract-all-then-delete":
-                entry["archived"] = extract(action, host, base, name, "all")
+            if staging.exists():  # unpublished copies from an attempt that stopped
+                budget.inventory_remove(staging)
+            staged = collect(action, target, target, base, name, staging)
             if is_tree:
                 repo = worktree_repo(action, target)
                 if action["action"] == "archive-worktree-then-remove":
-                    entry["archived"] = extract(action, host, base, name, "ignored")
                     entry["archive_ref"] = archive_worktree(target, repo)
+            if fingerprint(targets) != action["fingerprint"]:  # the copies are of what the plan approved
+                raise Skipped("changed while archiving")
+            entry["archived"] = publish(staged, archive)
+            if is_tree:
                 removed = git(repo, "worktree", "remove", str(target))
                 if removed.returncode:
                     entry.update(result="skipped", reason="git refused: " + removed.stderr.strip()[:200])
@@ -346,9 +385,15 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             else:
                 for path in targets:
                     budget.inventory_remove(path)
+        except Skipped as why:
+            entry.update(result="skipped", reason=str(why))
+            continue
         except (OSError, Refused) as error:
             entry.update(result="failed", reason=str(error))
             continue
+        finally:
+            if staging.exists():
+                budget.inventory_remove(staging)
         entry["result"] = "applied"
         went.append((entry, action))
     for (entry, _), amount in zip(went, freed([action for _, action in went])):
