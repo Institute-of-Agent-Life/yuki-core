@@ -1366,6 +1366,9 @@ def host_roots(host):
     scanned areas, protected roots and toolchains; budget and clean read the same list."""
     if host not in ("macos", "windows"):
         return repo_root(ROOT)
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
     import budget  # budget imports this module, so it is read here, not at import time
     cfg = budget.host(budget.load_roots(), "mac" if host == "macos" else "hjw")
     roots = [r for path in cfg["repos"].values() for r in repo_root(path)]
