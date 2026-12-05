@@ -126,8 +126,9 @@ def windows_change_time(path):
 
 
 def fingerprint(m):
+    """What a recheck compares; identity is None when an entry's identity could not be read."""
     return {"files": m["files"], "logical_bytes": m["logical"], "newest_mtime_ns": m["newest_mtime_ns"],
-            "identity": format(m["identity"], "064x")}
+            "identity": format(m["identity"], "064x") if m["identity_known"] else None}
 
 
 def open_regular(path):

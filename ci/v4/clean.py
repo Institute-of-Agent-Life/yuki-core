@@ -31,9 +31,17 @@ sys.path.insert(0, str(HERE))
 import budget  # noqa: E402
 import inventory  # noqa: E402
 
-RECLAIM = {"delete", "extract-preserved-then-delete", "git worktree remove",
-           "extract-preserved-then-git worktree remove", "extract-unrecognized-then-delete",
-           "archive-worktree-then-remove", "extract-all-then-delete"}
+DELETING = {"delete", "extract-preserved-then-delete", "extract-unrecognized-then-delete", "extract-all-then-delete"}
+# The actions that may reclaim each kind of unit; a unit of any other kind is only ever kept. A worktree
+# goes only through git, and a clone's own files are archived whole or not at all.
+ACTIONS = {"worktree": {"git worktree remove", "extract-preserved-then-git worktree remove",
+                        "archive-worktree-then-remove"},
+           "clone": {"delete", "extract-preserved-then-delete", "extract-all-then-delete"},
+           **{kind: DELETING for kind in ("cache", "artifacts", "target", "build-output", "ci-run", "ci-transfer-zip",
+                                          "appledouble", "unknown", "untracked")}}
+RECLAIM = set().union(*ACTIONS.values())
+# The actions that do not extract a unit's preserved receipts first.
+PLAIN = {"delete", "git worktree remove"}
 # A unit kept for one of these is never released by a review.
 FINAL_KEEP = {"inside_protected", "holds_protected", "in_use", "locked", "open_probe_incomplete"}
 FINAL_KINDS = {"protected", "toolchain", "git-metadata", "source"}
@@ -56,6 +64,15 @@ def path_bytes(entry):
     return os.fsencode(inventory.norm(Path(exact(entry["path"], entry.get("path_hex")))))
 
 
+def unfit(action):
+    """Why an action's decision does not fit its unit, or None."""
+    if action["action"] not in ACTIONS.get(action["kind"], ()):
+        return f"{action['action']} does not apply to a unit of kind {action['kind']}"
+    if action["action"] in PLAIN and any(r["state"] != "missing" for r in action["preserve"]):
+        return "the plan preserves receipts in this unit; only a decision that extracts them may remove it"
+    return None
+
+
 def decide(plan_path, reviews_path, out_path):
     """Write a new plan where each reviewed unit carries the operator's decision and reason."""
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
@@ -73,6 +90,9 @@ def decide(plan_path, reviews_path, out_path):
             raise Refused("a review cannot release a unit kept as " +
                           ", ".join(sorted(FINAL_KEEP & set(action["reasons"])) or [action["kind"]]) + ": " +
                           action["path"])
+        misfit = review and review["decision"] != "keep" and unfit({**action, "action": review["decision"]})
+        if misfit:
+            raise Refused(misfit + ": " + action["path"])
         if review:
             seen.add(key)
             action["review"] = {"decision": review["decision"], "reason": review["reason"], "was": action["action"]}
@@ -254,7 +274,7 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             entry["result"] = "untouched"
             continue
         targets = targets_of(action)
-        reason = refusal(action, host, targets)
+        reason = unfit(action) or refusal(action, host, targets)
         if reason:
             entry.update(result="refused", reason=reason)
             continue
@@ -262,6 +282,9 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             entry.update(result="skipped", reason="gone since planning")
             continue
         now = fingerprint(targets)
+        if action["fingerprint"].get("identity") is None or now["identity"] is None:
+            entry.update(result="skipped", reason="identity unverifiable")
+            continue
         if now != action["fingerprint"]:
             entry.update(result="skipped", reason="changed since planning", planned=action["fingerprint"], now=now)
             continue

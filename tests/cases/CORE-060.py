@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 
 def load(root, relative, name):
@@ -351,6 +352,88 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     return {"approved_plan_sha256": decided_sha, "actions": report["actions"], "freed_bytes": report["freed_bytes"]}
 
 
+def quiet(paths):
+    """An open-file probe that sees every process and finds nothing open."""
+    return {"held": {}, "complete": True, "method": "stub", "scope": "fixture"}
+
+
+def small_repo(path, progress=None):
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "-b", "main")
+    (path / ".gitignore").write_text(".cache/\ntarget/\nartifacts/\n.ci-transfer/\n", encoding="utf-8")
+    (path / "src.txt").write_text("source\n", encoding="utf-8")
+    if progress is not None:
+        (path / "docs").mkdir()
+        (path / "docs/implementation-progress.md").write_text(progress, encoding="utf-8")
+    git(path, "add", ".")
+    git(path, "commit", "-q", "-m", "base")
+    git(path, "update-ref", "refs/remotes/origin/main", "main")
+    return path
+
+
+def fixture_host(work, repo):
+    return {"name": "fixture", "repos": {"core": repo}, "controlled_root": work / "controlled", "protected": [],
+            "toolchains": [], "archive": work / "archive"}
+
+
+def approve(path, plan):
+    path.write_bytes(json.dumps(plan, indent=2).encode())
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def outcomes(report):
+    return {Path(a["path"]).name: a for a in report["actions"]}
+
+
+def decision_tests(ctx, inventory, clean, base):
+    """A decision must fit its unit: its kind, the receipts the plan preserves, and an identity that
+    can be verified."""
+    repo = small_repo(base / "repo")
+    receipt = repo / "artifacts/CORE-970/run/receipt.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text('{"r": 1}\n', encoding="utf-8")
+    (repo / "artifacts/CORE-970/run/bulk.bin").write_bytes(b"\1" * 64)
+    (repo / "artifacts/CORE-971").mkdir()
+    (repo / "artifacts/CORE-971/data.bin").write_bytes(b"\2" * 64)
+    digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    roots = [{"path": str(repo), "kind": "git-repo",
+              "receipts": inventory.receipt_refs(f"`artifacts/CORE-970/run/receipt.json` SHA-256 `{digest}`")}]
+    plan_path = base / "plan.json"
+    approve(plan_path, inventory.plan(inventory.scan(roots, probe=quiet)))
+    host = fixture_host(base, repo)
+
+    def decide(name, path, decision, plan=plan_path):
+        reviews = base / (name + "-reviews.json")
+        reviews.write_text(json.dumps([{"path": str(path), "decision": decision, "reason": "fixture"}]),
+                           encoding="utf-8")
+        return lambda: clean.decide(plan, reviews, base / (name + "-decided.json"))
+    ctx.rejects("a review cannot archive a unit that is not a worktree as one", clean.Refused,
+                decide("as-worktree", repo / "artifacts/CORE-971", "archive-worktree-then-remove"))
+    ctx.rejects("a review cannot plainly delete a unit whose receipts the plan preserves", clean.Refused,
+                decide("drop-receipt", repo / "artifacts/CORE-970", "delete"))
+
+    forged = json.loads(plan_path.read_text(encoding="utf-8"))
+    for action in forged["actions"]:
+        action["action"] = {"CORE-971": "archive-worktree-then-remove", "CORE-970": "delete"}.get(
+            Path(action["path"]).name, action["action"])
+    forged_path = base / "forged.json"
+    report = outcomes(clean.apply(forged_path, approve(forged_path, forged), host, apply=True, probe=quiet))
+    ctx.check("apply refuses a decision that does not fit the unit's kind, even in an approved plan",
+              report["CORE-971"]["result"] == "refused" and (repo / "artifacts/CORE-971/data.bin").exists())
+    ctx.check("apply refuses to delete a unit without extracting the receipts its plan preserves",
+              report["CORE-970"]["result"] == "refused" and receipt.exists())
+
+    (repo / ".cache/blind").mkdir(parents=True)
+    (repo / ".cache/blind/a.log").write_text("log\n", encoding="utf-8")
+    blind_path = base / "blind.json"
+    with mock.patch.object(inventory, "identity", return_value=None):  # as when Windows cannot read ChangeTime
+        approve(blind_path, inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet)))
+        decide("blind", repo / ".cache/blind", "delete", blind_path)()
+        decided = base / "blind-decided.json"
+        report = outcomes(clean.apply(decided, hashlib.sha256(decided.read_bytes()).hexdigest(), host, probe=quiet))
+    ctx.check("an action whose identity cannot be verified is skipped, whatever the review decided",
+              report["blind"]["result"] == "skipped" and "identity" in report["blind"].get("reason", ""))
+
 def environment_tests(ctx, root):
     sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
@@ -405,6 +488,7 @@ def run(ctx):
     guards = guard_tests(ctx, budget, policy, base)
     transitions = lease_tests(ctx, ctx.root, budget, policy, base)
     cleanup = cleanup_tests(ctx, ctx.root, inventory, clean, base)
+    decision_tests(ctx, inventory, clean, base / "decisions")
     ctx.write("budget-policy.json", policy)
     ctx.write("protected-paths.json", protected)
     ctx.write("three-repo-slot-transitions.json", transitions)
