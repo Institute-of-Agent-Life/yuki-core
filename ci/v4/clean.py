@@ -138,18 +138,76 @@ def owner(path, host):
     return None, None
 
 
-def refusal(action, host, targets):
+def standing_roots(host):
+    """What no action of this run may touch, whatever its plan says, read when the run starts:
+    protected and toolchain roots, the archive and the quarantine, and each repository's latest
+    candidate packages as its progress document names them now. A repository whose latest candidate
+    cannot be read stands whole. [(path, what it is)]"""
+    roots = [(p, "a protected root") for p in host["protected"]]
+    roots += [(p, "a toolchain root") for p in host.get("toolchains", ())]
+    roots += [(host["archive"], "the archive"), (Path(host["controlled_root"]) / "quarantine", "the quarantine")]
+    for repo in host["repos"].values():
+        for root in inventory.repo_root(repo):
+            if root.get("receipts_failed"):
+                roots.append((repo, "a repository whose latest candidate cannot be read"))
+            elif root["kind"] == "protected":
+                roots.append((root["path"], "the latest candidate"))
+    return [(inventory.norm(Path(p)), what) for p, what in roots]
+
+
+def refusal(action, host, targets, standing):
     for target in targets:
         base, _ = owner(target, host)
         if base is None:
             return "outside the host's repositories and controlled root"
-        for protected in host["protected"]:
-            protected = inventory.norm(protected)
-            if target == protected or protected in target.parents or target in protected.parents:
-                return "inside or around a protected root"
+        for root, what in standing:
+            if target == root or root in target.parents or target in root.parents:
+                return "inside or around " + what
         if inventory.is_link(target):
             return "a link; links are never deleted by a plan"
     return None
+
+
+def quarantine(target, host, slot):
+    """Move a directory about to be deleted into its own slot of the controlled root's quarantine, on
+    the same volume, so a writer that names it afterwards makes a new tree instead of adding to the one
+    going. Returns its new place and its top entry's identity and mtime from before the move."""
+    root = Path(host["controlled_root"]) / "quarantine"
+    root.mkdir(parents=True, exist_ok=True)
+    if inventory.is_link(Path(host["controlled_root"])) or inventory.is_link(root):
+        raise Refused("the quarantine is reached through a link")
+    if os.lstat(root).st_dev != os.lstat(target).st_dev:
+        raise Refused("the quarantine is on another volume than " + str(target))
+    slot = root / slot
+    slot.mkdir(exist_ok=True)
+    if os.listdir(slot):
+        raise Refused("an earlier attempt left this unit in quarantine; review it first: " + str(slot))
+    info = os.lstat(target)
+    before = (inventory.identity(target.name, info, target), info.st_mtime_ns)
+    place = slot / target.name
+    try:
+        os.rename(target, place)
+    except OSError:
+        slot.rmdir()
+        raise
+    return place, before
+
+
+def settled(place, before):
+    """A quarantined tree's fingerprint, its top entry counted as it was before the move: the move
+    changes only that entry's own times, and a change inside shows in the entries below it."""
+    return inventory.fingerprint(inventory.measure([place], moved={str(place): before}))
+
+
+def restore(place, target):
+    """Move a quarantined tree back where it was, unless that name is taken again."""
+    if os.path.lexists(target):
+        raise Refused(str(target) + " is taken again")
+    os.rename(place, target)
+    try:
+        place.parent.rmdir()
+    except OSError:
+        pass  # an empty slot is reused
 
 
 def exact(text, hexed):
@@ -322,6 +380,7 @@ def apply(plan_path, approve, host, apply=False, probe=None):
     accepted = (plan.get("open_probe") or {}).get("accepted_gaps")
     archive = Path(host["archive"]) / approve[:16]  # each approved plan archives into its own directory
     report = {"plan_sha256": approve, "applied": apply, "archive": str(archive), "actions": [], "freed_bytes": 0}
+    standing = standing_roots(host)
     went = []
     for index, action in enumerate(plan["actions"]):
         entry = {"path": action["path"], "action": action["action"]}
@@ -330,7 +389,7 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             entry["result"] = "untouched"
             continue
         targets = targets_of(action)
-        reason = unfit(action) or refusal(action, host, targets)
+        reason = unfit(action) or refusal(action, host, targets, standing)
         if reason:
             entry.update(result="refused", reason=reason)
             continue
@@ -364,32 +423,44 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             continue
         base, name = owner(target, host)
         staging = archive / ".staging" / str(index)
+        repo = worktree_repo(action, target) if is_tree else None
+        place, before, moved = target, None, None
         try:
             if staging.exists():  # unpublished copies from an attempt that stopped
                 budget.inventory_remove(staging)
-            staged = collect(action, target, target, base, name, staging)
-            if is_tree:
-                repo = worktree_repo(action, target)
-                if action["action"] == "archive-worktree-then-remove":
-                    entry["archive_ref"] = archive_worktree(target, repo)
-            if fingerprint(targets) != action["fingerprint"]:  # the copies are of what the plan approved
+            if len(targets) == 1 and not inventory.is_link(target) and target.is_dir():
+                place, before = quarantine(target, host, f"{approve[:16]}-{index}")
+                moved = place
+            staged = collect(action, place, target, base, name, staging)
+            if action["action"] == "archive-worktree-then-remove":
+                entry["archive_ref"] = archive_worktree(place, repo)
+            # the copies are of what the plan approved, and nothing reached the tree while they were made
+            if (settled(place, before) if moved else fingerprint(targets)) != action["fingerprint"]:
                 raise Skipped("changed while archiving")
             entry["archived"] = publish(staged, archive)
-            if is_tree:
+            if is_tree:  # git drops its record of the worktree; its files are already in quarantine
                 removed = git(repo, "worktree", "remove", str(target))
                 if removed.returncode:
-                    entry.update(result="skipped", reason="git refused: " + removed.stderr.strip()[:200])
-                    continue
-                if target.exists():  # ignored files git left behind belong to the removed worktree
-                    budget.inventory_remove(target)
+                    raise Skipped("git refused: " + removed.stderr.strip()[:200])
+            moved = None  # from here what a failure leaves stays where it is, reported
+            if before:
+                try:
+                    budget.inventory_remove(place)
+                    place.parent.rmdir()
+                except OSError as error:
+                    raise Refused(f"the delete stopped in quarantine, where the rest stays at {place}: {error}")
             else:
                 for path in targets:
                     budget.inventory_remove(path)
-        except Skipped as why:
-            entry.update(result="skipped", reason=str(why))
-            continue
-        except (OSError, Refused) as error:
-            entry.update(result="failed", reason=str(error))
+        except (Skipped, OSError, Refused) as error:
+            result, reason = ("skipped" if isinstance(error, Skipped) else "failed"), str(error)
+            if moved:
+                try:
+                    restore(moved, target)
+                    reason += "; moved back from quarantine"
+                except (OSError, Refused) as stuck:
+                    result, reason = "failed", f"{reason}; it stays in quarantine at {moved}: {stuck}"
+            entry.update(result=result, reason=reason)
             continue
         finally:
             if staging.exists():

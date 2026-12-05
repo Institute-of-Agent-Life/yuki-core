@@ -551,6 +551,100 @@ def archive_tests(ctx, inventory, clean, base):
               and (notes / ".cache/notes/b.txt").read_text(encoding="utf-8") == "second note\n")
     ctx.check("a copy that failed verification is never published", not list(host["archive"].rglob("b.txt")))
 
+def standing_tests(ctx, inventory, clean, base):
+    """Each run recomputes the roots no action may touch, the current latest candidate among them."""
+    def progress(*runs):
+        return "".join(f"候選 `artifacts/CORE-039/{run}/verified-candidates.json`。\n" for run in runs)
+    repo = small_repo(base / "repo", progress("old"))
+    for run in ("old", "new"):
+        package = repo / f"artifacts/ci/local-pr/{run}/host-{run}.zip"
+        package.parent.mkdir(parents=True)
+        package.write_bytes(run.encode() * 100)
+        index = repo / f"artifacts/CORE-039/{run}/verified-candidates.json"
+        index.parent.mkdir(parents=True)
+        index.write_text(json.dumps({"candidates": [{"path": f"artifacts/ci/local-pr/{run}/host-{run}.zip"}]}),
+                         encoding="utf-8")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan(inventory.repo_root(repo), probe=quiet)))
+    host = fixture_host(base, repo)
+
+    def publish(text):
+        (repo / "docs/implementation-progress.md").write_text(text, encoding="utf-8")
+        git(repo, "commit", "-q", "-am", "progress")
+        git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    publish(progress("new", "old"))
+    report = outcomes(clean.apply(plan_path, sha, host, probe=quiet))
+    ctx.check("a package that became the latest candidate after planning is refused",
+              report["new"]["result"] == "refused" and report["build"]["result"] == "would apply")
+    publish(progress("gone", "new", "old"))
+    report = clean.apply(plan_path, sha, host, probe=quiet)
+    ctx.check("while a repository's latest candidate cannot be read, nothing in it is deleted",
+              all(a["result"] in ("untouched", "refused") for a in report["actions"]))
+
+
+def quarantine_tests(ctx, inventory, clean, base):
+    """A directory goes into quarantine before its recursive delete: a writer that reaches it by name
+    can no longer add to it, and a change found there moves it back."""
+    def scratch(name):
+        repo = small_repo(base / name)
+        (repo / ".cache/scratch").mkdir(parents=True)
+        (repo / ".cache/scratch/tool.py").write_text("print('only copy')\n", encoding="utf-8")
+        plan_path = base / (name + ".json")
+        approve(plan_path, inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet)))
+        reviews = base / (name + "-reviews.json")
+        reviews.write_text(json.dumps([{"path": str(repo / ".cache/scratch"), "decision": "extract-unrecognized-then-delete",
+                                        "reason": "fixture"}]), encoding="utf-8")
+        decided = base / (name + "-decided.json")
+        clean.decide(plan_path, reviews, decided)
+        return repo, lambda: outcomes(clean.apply(decided, hashlib.sha256(decided.read_bytes()).hexdigest(),
+                                                  fixture_host(base, repo), apply=True, probe=quiet))["scratch"]
+
+    repo, run = scratch("by-name")
+    late = repo / ".cache/scratch/late.txt"
+    remove = clean.budget.inventory_remove
+
+    def writer_then_remove(path):
+        if Path(path).name == "scratch" and ".staging" not in Path(path).parts and not late.exists():
+            # a writer that names the tree while it is deleted, wherever the delete runs
+            late.parent.mkdir(parents=True, exist_ok=True)
+            late.write_text("written while the tree went\n", encoding="utf-8")
+        remove(path)
+    with mock.patch.object(clean.budget, "inventory_remove", writer_then_remove):
+        result = run()
+    ctx.check("a file written by name while the tree is deleted lands outside it and survives",
+              result["result"] == "applied" and late.is_file())
+    if os.open not in os.supports_dir_fd:
+        return  # a write through a handle inside the tree needs dir_fd
+    copy = shutil.copyfile
+    for name, also_by_name in (("by-handle", False), ("blocked", True)):
+        repo, run = scratch(name)
+        handle = os.open(repo / ".cache/scratch", os.O_RDONLY)
+
+        def hooked(source, destination, *args, **kwargs):
+            result = copy(source, destination, *args, **kwargs)
+            os.close(os.open("inside.txt", os.O_CREAT | os.O_WRONLY, dir_fd=handle))
+            if also_by_name:
+                (repo / ".cache/scratch").mkdir(exist_ok=True)
+                (repo / ".cache/scratch/by-name.txt").write_text("new\n", encoding="utf-8")
+            return result
+        try:
+            with mock.patch.object(shutil, "copyfile", hooked):
+                result = run()
+        finally:
+            os.close(handle)
+        held = list((base / "controlled/quarantine").glob("*/scratch/inside.txt"))
+        if also_by_name:
+            ctx.check("a tree that changed in quarantine and cannot move back stays there, reported, undeleted",
+                      result["result"] == "failed" and "quarantine" in result.get("reason", "")
+                      and len(held) == 1 and (held[0].parent / "tool.py").is_file()
+                      and (repo / ".cache/scratch/by-name.txt").is_file())
+        else:
+            ctx.check("a tree that changed in quarantine moves back whole and is skipped",
+                      result["result"] == "skipped" and (repo / ".cache/scratch/inside.txt").is_file()
+                      and (repo / ".cache/scratch/tool.py").is_file() and not held)
+
 def environment_tests(ctx, root):
     sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
@@ -608,6 +702,8 @@ def run(ctx):
     decision_tests(ctx, inventory, clean, base / "decisions")
     freed_tests(ctx, inventory, clean, base / "freed")
     archive_tests(ctx, inventory, clean, base / "archives")
+    standing_tests(ctx, inventory, clean, base / "standing")
+    quarantine_tests(ctx, inventory, clean, base / "quarantine")
     ctx.write("budget-policy.json", policy)
     ctx.write("protected-paths.json", protected)
     ctx.write("three-repo-slot-transitions.json", transitions)

@@ -208,8 +208,10 @@ def unrecognized_files(root, refused=None):
             yield current
 
 
-def measure(paths, exclude=frozenset()):
+def measure(paths, exclude=frozenset(), moved=None):
     """Sizes over paths without following links or entering exclude; a file with several names counts once.
+    moved maps a top path to the (identity, mtime) it had before a rename moved it there, to count it
+    as it was.
 
     multi holds those files, (dev, inode) -> [size, allocated, names here, link count], so a later pass
     can count each inode once across units and a cleanup can tell when its last name goes. Every name is
@@ -233,7 +235,8 @@ def measure(paths, exclude=frozenset()):
         except OSError:
             m["unreadable"] = True
             continue
-        entry = identity(name, info, current)
+        entry, mtime = moved[str(current)] if moved and "/" not in name and str(current) in moved else \
+            (identity(name, info, current), info.st_mtime_ns)
         if entry is None:
             m["identity_known"] = False
         else:
@@ -247,7 +250,7 @@ def measure(paths, exclude=frozenset()):
                 elif not any(t == target or t in target.parents for t in tops):
                     m["external_links"] += 1
             continue
-        m["newest_mtime_ns"] = max(m["newest_mtime_ns"], info.st_mtime_ns)
+        m["newest_mtime_ns"] = max(m["newest_mtime_ns"], mtime)
         if current.name == ".git" and name.count("/") >= 2:
             m["nested_git"] += 1  # a repository below the top, third-party trees included; the top's own .git is not nested
         if stat.S_ISDIR(info.st_mode):
