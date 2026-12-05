@@ -594,6 +594,15 @@ def historical_fixture(ctx, inventory):
     ctx.check("no card is invented to fill the gap", "EXT-004" not in result["unique_cards"])
 
 
+def utf8(value):
+    """value serializes as JSON text that encodes to UTF-8."""
+    try:
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def pure_fixture(ctx, inventory, base):
     """Counterexamples that need no repository."""
     sha = "a" * 64
@@ -625,6 +634,10 @@ def pure_fixture(ctx, inventory, base):
     odd = inventory.portable({"path": str(base / "x\udcff"), "reasons": []})
     ctx.equal("a path that is not valid UTF-8 comes back exactly from its hex",
               os.fsdecode(bytes.fromhex(odd.get("path_hex", ""))), str(base / "x\udcff"))
+    tree = inventory.portable({"path": "a", "kind": "worktree", "branch": "refs/heads/x\udcff",
+                               "repo": str(base / "x\udcff"), "reasons": [], "git": {"repo": str(base / "x\udcff")},
+                               "preserve": [{"repo": "r", "path": "artifacts/x\udcff", "source": str(base / "x\udcff")}]})
+    ctx.check("a worktree's branch and every other name it carries are written as valid UTF-8", utf8(tree))
     if os.name != "nt":
         locked = base / "locked-repo"
         locked.mkdir()

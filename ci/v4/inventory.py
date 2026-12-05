@@ -770,9 +770,10 @@ def scan(roots, probe=None, accepted_gaps=None):
 
 
 def portable(item):
-    """Text a path or git output gave as non-UTF-8 bytes is written with escapes; a path or member
-    name also carries its exact bytes in hex, so two names never collapse into one action. The
-    bytes are the platform's own: POSIX names are bytes, Windows names may hold lone surrogates."""
+    """Every string a unit carries, whether a path, a file name, a branch or other git output, is
+    written as valid UTF-8, with escapes where its bytes are not. A path or member name also carries
+    its exact bytes in hex, so two names never collapse into one action. The bytes are the
+    platform's own: POSIX names are bytes, Windows names may hold lone surrogates."""
     def text(value):
         raw = os.fsencode(value)
         try:
@@ -780,6 +781,15 @@ def portable(item):
             return value, None
         except UnicodeDecodeError:
             return raw.decode("utf-8", errors="backslashreplace"), raw.hex()
+
+    def escaped(value):
+        if isinstance(value, str):
+            return text(value)[0]
+        if isinstance(value, list):
+            return [escaped(v) for v in value]
+        if isinstance(value, dict):
+            return {key: escaped(v) for key, v in value.items()}
+        return value
 
     item["path"], hexed = text(item["path"])
     if hexed:
@@ -790,8 +800,8 @@ def portable(item):
         if any(raw for _, raw in names):
             item["members_hex"] = [raw or name.encode("utf-8").hex() for name, raw in names]
     for key, value in item.items():
-        if key not in ("path", "members") and isinstance(value, list) and all(isinstance(v, str) for v in value):
-            item[key] = [text(v)[0] for v in value]
+        if key not in ("path", "members"):
+            item[key] = escaped(value)
     return item
 
 
