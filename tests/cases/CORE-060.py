@@ -264,10 +264,11 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     # A name that is not valid UTF-8 (a raw 0xFF byte on POSIX, a lone surrogate on Windows), and a
     # valid name spelled exactly like its escaped form.
     odd = inventory.portable({"path": str(exact / "x\udcff"), "kind": "cache", "action": "review", "bytes": 0,
-                              "reasons": [], "preserve": []})
+                              "reasons": [], "preserve": [], "fingerprint": {"identity": None}})
     literal = odd["path"]
     twins = {"format": 2, "dry_run": True, "actions": [
-        odd, {"path": literal, "kind": "cache", "action": "review", "bytes": 0, "reasons": [], "preserve": []}]}
+        odd, {"path": literal, "kind": "cache", "action": "review", "bytes": 0, "reasons": [], "preserve": [],
+              "fingerprint": {"identity": None}}]}
     (work / "twins.json").write_text(json.dumps(twins), encoding="utf-8")
     (work / "twins-review.json").write_text(json.dumps([{"path": literal, "decision": "delete",
                                                          "reason": "only the literal name"}]), encoding="utf-8")
@@ -762,6 +763,9 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     linux_roots_tests(ctx, budget, inventory)
     real_path_tests(ctx, inventory, clean, base / "real-paths")
     evidence_plan_tests(ctx, inventory, clean, base / "evidence-plans")
+    plan_format_tests(ctx, inventory, clean, base / "plan-format")
+    exit_status_tests(ctx, budget, inventory, clean, base / "exit-status")
+    bytecode_tests(ctx, root, base / "bytecode")
 
 
 def one_action(inventory, repo, name, path):
@@ -1134,6 +1138,104 @@ def evidence_plan_tests(ctx, inventory, clean, base):
         ctx.rejects(f"decide refuses {label}", clean.Refused, lambda: clean.decide(path, reviews, base / "never.json"))
         ctx.rejects(f"apply refuses {label}", clean.Refused,
                     lambda: clean.apply(path, sha, fixture_host(base, repo), probe=quiet))
+
+
+def cli_host(base, repo):
+    """A roots file naming one fixture host whose only repository is repo, with a stale lease of a dead
+    holder and a temporary file a recovery would clear."""
+    base.mkdir(parents=True, exist_ok=True)
+    controlled, environment = base / "controlled", base / "environment"
+    (environment / "tmp").mkdir(parents=True)
+    (environment / "tmp/leftover.bin").write_bytes(b"t" * 64)
+    (base / "lock").mkdir()
+    roots = {"format": 1, "hosts": {"fixture": {
+        "platforms": {"any": {"controlled_root": str(controlled), "env_root": str(environment)}},
+        "repos": {"core": str(repo)}, "protected": [], "toolchains": [],
+        "archive": str(base / "archive"), "lock": str(base / "lock")}}}
+    (base / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
+    return base / "roots.json"
+
+
+def plan_format_tests(ctx, inventory, clean, base):
+    """apply checks the plan's whole format before anything with a side effect: a malformed action late
+    in the plan stops the run before the first action, and a plan in another format before the slot."""
+    repo = small_repo(base / "repo")
+    for name in ("first", "second"):
+        (repo / ".cache" / name).mkdir(parents=True)
+        (repo / ".cache" / name / ".rustc_info.json").write_text("{}", encoding="utf-8")
+    plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet))
+    plan["actions"].sort(key=lambda a: Path(a["path"]).name != "first")
+    for label, spoil in (("fingerprint", lambda a: a.pop("fingerprint")),
+                         ("byte count", lambda a: a.update(bytes="many")),
+                         ("path hex", lambda a: a.update(path_hex="not hex")),
+                         ("action name", lambda a: a.update(action="shred"))):
+        spoiled = json.loads(json.dumps(plan))
+        spoil(next(a for a in spoiled["actions"] if Path(a["path"]).name == "second"))
+        path = base / f"spoiled-{label.replace(' ', '-')}.json"
+        sha = approve(path, spoiled)
+        try:
+            clean.apply(path, sha, fixture_host(base, repo), apply=True, probe=quiet)
+            refused = False
+        except clean.Refused:
+            refused = True
+        except Exception:  # met the malformed field halfway through the run
+            refused = False
+        ctx.check(f"a plan with a malformed {label} in a later action is refused before the first action",
+                  refused and (repo / ".cache/first").is_dir())
+    old = base / "format-1.json"
+    sha = approve(old, {"format": 1, "dry_run": True, "actions": []})
+    roots = cli_host(base / "cli", repo)
+    stale = dead_holder(clean.budget)
+    (base / "cli/lock/lease.json").write_text(stale, encoding="utf-8")
+    ran = subprocess.run([sys.executable, str(Path(clean.__file__)), "apply", str(old), "--approve", sha, "--apply",
+                          "--host", "fixture"], capture_output=True, env=dict(os.environ, YUKI_V4_ROOTS_PATH=str(roots)))
+    ctx.check("a plan in another format is refused before the slot is taken or any recovery runs",
+              ran.returncode != 0 and (base / "cli/environment/tmp/leftover.bin").is_file()
+              and (base / "cli/lock/lease.json").read_text(encoding="utf-8") == stale)
+
+
+def exit_status_tests(ctx, budget, inventory, clean, base):
+    """A failed action makes the CLI exit non-zero, and the report names every quarantine slot still
+    holding a tree, on stdout when there is no --report file."""
+    import contextlib
+    import io
+    repo = small_repo(base / "repo")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet)))
+    roots = cli_host(base / "cli", repo)
+    index = next(i for i, a in enumerate(json.loads(plan_path.read_text())["actions"]) if a["path"].endswith("build"))
+    slot = base / "cli/controlled/quarantine" / f"{sha[:16]}-{index}"
+    (slot / "build").mkdir(parents=True)  # an earlier attempt stopped with the tree here
+    (slot / "build/kept.bin").write_bytes(b"k")
+    for label, extra in (("without a report file", []), ("with a report file", ["--report", str(base / "report.json")])):
+        shown = io.StringIO()
+        with mock.patch.object(sys, "argv", ["clean.py", "apply", str(plan_path), "--approve", sha, "--apply",
+                                             "--host", "fixture", *extra]), \
+                mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(roots)}), \
+                mock.patch.object(inventory, "default_probe", quiet), \
+                mock.patch.object(clean.os, "geteuid", return_value=0, create=True), \
+                contextlib.redirect_stdout(shown):
+            status = clean.main()
+        printed = json.loads(shown.getvalue().strip().splitlines()[-1])
+        ctx.check(f"a failed action makes the CLI exit non-zero, {label}",
+                  printed["results"].get("failed") == 1 and status != 0)
+        ctx.check(f"stdout names the quarantine slot still holding a tree, {label}",
+                  printed.get("in_quarantine") == [str(slot)])
+    report = json.loads((base / "report.json").read_text(encoding="utf-8"))
+    ctx.equal("the report file names the quarantine slot still holding a tree", report.get("in_quarantine"),
+              [str(slot)])
+
+
+def bytecode_tests(ctx, root, base):
+    """clean.py writes no bytecode beside the sources it imports."""
+    copy = base / "v4"
+    shutil.copytree(root / "ci/v4", copy, ignore=shutil.ignore_patterns("__pycache__"))
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+    ran = subprocess.run([sys.executable, str(copy / "clean.py"), "--help"], capture_output=True, env=env)
+    ctx.check("clean.py imports its modules without writing bytecode",
+              ran.returncode == 0 and not any(copy.rglob("*.pyc")))
 
 
 def environment_tests(ctx, root):

@@ -42,6 +42,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # the modules below are imported from the checkout, which stays as it is
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import budget  # noqa: E402
@@ -122,10 +123,89 @@ def native(plan):
                       "does; decide and apply the native plan `clean.py plan` writes")
 
 
+def plan_format(plan):
+    """The first field where plan departs from the format decide and apply read, or None."""
+    def text(value):
+        return isinstance(value, str) and value != ""
+
+    def count(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+    def hexed(value):
+        try:
+            return isinstance(value, str) and bytes.fromhex(value) != b""
+        except ValueError:
+            return False
+
+    def strings(value):
+        return isinstance(value, list) and all(map(text, value))
+
+    def receipt(record):
+        return (isinstance(record, dict) and all(text(record.get(k)) for k in ("repo", "path", "source", "state"))
+                and (record.get("sha256") is None or isinstance(record["sha256"], str)
+                     and inventory.HEX64.fullmatch(record["sha256"]) is not None))
+
+    def identity(value):
+        return value is None or isinstance(value, str) and inventory.HEX64.fullmatch(value) is not None
+    if plan.get("dry_run") is not True or plan.get("format") != 2:
+        return "format and dry_run: not a CORE-059 dry-run plan of format 2"
+    probe = plan.get("open_probe", {})
+    accepted = probe.get("accepted_gaps") if isinstance(probe, dict) else None
+    if not isinstance(probe, dict) or accepted is not None and not (
+            isinstance(accepted, dict) and isinstance(accepted.get("identities", []), list)
+            and all(isinstance(i, list) and len(i) == 2 for i in accepted.get("identities", []))):
+        return "open_probe"
+    if not isinstance(plan.get("actions"), list):
+        return "actions"
+    for index, action in enumerate(plan["actions"]):
+        if not isinstance(action, dict):
+            return f"actions[{index}]"
+        members = action.get("members")
+        fields = {
+            "path": text(action.get("path")), "kind": text(action.get("kind")),
+            "action": action.get("action") in RECLAIM | {"keep", "review"},
+            "bytes": count(action.get("bytes")), "reasons": strings(action.get("reasons")),
+            "preserve": isinstance(action.get("preserve"), list) and all(map(receipt, action["preserve"])),
+            "fingerprint": isinstance(action.get("fingerprint"), dict) and identity(action["fingerprint"].get("identity")),
+            "path_hex": "path_hex" not in action or hexed(action["path_hex"]),
+            "members": members is None or strings(members) and members != [],
+            "members_hex": "members_hex" not in action or isinstance(members, list)
+                           and isinstance(action["members_hex"], list) and len(action["members_hex"]) == len(members)
+                           and all(h is None or hexed(h) for h in action["members_hex"]),
+            "unshared_bytes": "unshared_bytes" not in action or count(action["unshared_bytes"]),
+            "shared": "shared" not in action or isinstance(action["shared"], list) and all(
+                isinstance(s, list) and len(s) == 5 and all(map(count, s)) for s in action["shared"]),
+            "git": action.get("git") is None or isinstance(action["git"], dict),
+            "review": "review" not in action or isinstance(action["review"], dict),
+        }
+        wrong = [name for name, fits in fields.items() if not fits]
+        if wrong:
+            return f"actions[{index}].{wrong[0]}"
+    return None
+
+
+def load_plan(plan_path, approve=None):
+    """The plan at plan_path, read and checked whole before anything with a side effect: the approved
+    one when approve is given, in the format decide and apply read, and native to this host."""
+    data = Path(plan_path).read_bytes()
+    if approve is not None and hashlib.sha256(data).hexdigest() != approve:
+        raise Refused("the plan's digest is not the approved one")
+    try:
+        plan = json.loads(data)
+    except ValueError as error:
+        raise Refused(f"the plan is not JSON: {error}")
+    if not isinstance(plan, dict):
+        raise Refused("the plan is not a JSON object")
+    native(plan)  # first, so published evidence is named as such
+    wrong = plan_format(plan)
+    if wrong:
+        raise Refused("the plan is not in the format clean.py reads, at " + wrong)
+    return plan
+
+
 def decide(plan_path, reviews_path, out_path):
     """Write a new plan where each reviewed unit carries the operator's decision and reason."""
-    plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
-    native(plan)
+    plan = load_plan(plan_path)
     reviews = {}
     for review in json.loads(Path(reviews_path).read_text(encoding="utf-8")):
         if review["decision"] not in DECISIONS or not review.get("reason"):
@@ -546,13 +626,7 @@ def checkout_changed(action, target):
 def apply(plan_path, approve, host, apply=False, probe=None):
     """freed_bytes counts, from the plan's measure, each applied action's own files and a shared file
     once the applied actions took its last name."""
-    data = Path(plan_path).read_bytes()
-    if hashlib.sha256(data).hexdigest() != approve:
-        raise Refused("the plan's digest is not the approved one")
-    plan = json.loads(data)
-    if plan.get("dry_run") is not True or plan.get("format") != 2:
-        raise Refused("not a CORE-059 dry-run plan")
-    native(plan)
+    plan = load_plan(plan_path, approve)
     if apply and probe is None and sys.platform.startswith("linux") and os.geteuid() != 0:
         raise Refused("on Linux only root sees every process that may hold a file open; apply as root")
     accepted = (plan.get("open_probe") or {}).get("accepted_gaps")
@@ -662,10 +736,18 @@ def apply(plan_path, approve, host, apply=False, probe=None):
     for (entry, _), amount in zip(went, freed([action for _, action in went])):
         entry["freed_bytes"] = amount
         report["freed_bytes"] += amount
+    report["in_quarantine"] = held_in_quarantine(host)
     return report
 
 
-
+def held_in_quarantine(host):
+    """Every quarantine slot that still holds a tree, from this run or an earlier one: each waits for
+    review, and a later run of its plan skips its unit."""
+    root = Path(host["controlled_root"]) / "quarantine"
+    if inventory.is_link(root) or not root.is_dir():
+        return []
+    return sorted(str(slot) for slot in root.iterdir()
+                  if not inventory.is_link(slot) and slot.is_dir() and any(slot.iterdir()))
 
 
 def main():
@@ -690,6 +772,7 @@ def main():
         decide(args.plan, args.reviews, args.out)
         print(args.out, sha256(args.out))
         return 0
+    load_plan(args.plan, args.approve)  # checked whole before the slot is taken or anything else happens
     policy = budget.load_policy()
     cfg = budget.host(budget.load_roots(), args.host)
     if not args.apply:  # a dry run changes nothing: it takes no slot, so it never runs a recovery
@@ -707,8 +790,9 @@ def main():
     counts = {}
     for entry in report["actions"]:
         counts[entry["result"]] = counts.get(entry["result"], 0) + 1
-    print(json.dumps({"applied": args.apply, "results": counts, "freed_bytes": report["freed_bytes"]}))
-    return 0
+    print(json.dumps({"applied": args.apply, "results": counts, "freed_bytes": report["freed_bytes"],
+                      "in_quarantine": report["in_quarantine"]}, ensure_ascii=False))
+    return 1 if counts.get("failed") else 0
 
 
 if __name__ == "__main__":
