@@ -80,14 +80,21 @@ def identity(name, info, path, times=True, ctime=None):
     restores mtime, so an equal-length rewrite still changes it. POSIX reports it as st_ctime; Windows
     reports creation time there, so the change time is read from the file itself. None when it cannot
     be. Without times, an entry counts by name, type, size, device and inode only. ctime, when given,
-    stands for the change time the entry shows."""
+    stands for the change time the entry shows. An empty regular file counts without its inode: exFAT
+    gives a file with no cluster an inode number it makes up, and another once the file's vnode is
+    recycled, while an empty file holds no bytes a replacement could lose."""
     changed = 0 if not times else ctime if ctime is not None else \
         info.st_ctime_ns if os.name != "nt" else windows_change_time(path)
     if changed is None:
         return None
     text = f"{os.fsencode(name).hex()}\0{stat.S_IFMT(info.st_mode)}\0{info.st_size}\0" \
-           f"{info.st_mtime_ns if times else 0}\0{changed}\0{info.st_dev}\0{info.st_ino}"
+           f"{info.st_mtime_ns if times else 0}\0{changed}\0{info.st_dev}\0{stable_inode(info)}"
     return int.from_bytes(hashlib.sha256(text.encode()).digest(), "big")
+
+
+def stable_inode(info):
+    """info's inode number, or 0 for an empty regular file, whose number exFAT makes up and changes."""
+    return 0 if stat.S_ISREG(info.st_mode) and info.st_size == 0 else info.st_ino
 
 
 @functools.cache

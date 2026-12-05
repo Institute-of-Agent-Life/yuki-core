@@ -1,16 +1,19 @@
 """Phase 0 inventory: planted hazards stay protected, a dry run deletes nothing,
 historical counts come from unique card IDs, and the three-repo pins are locked."""
 
+import contextlib
 import hashlib
 import importlib.util
+import itertools
 import json
-from unittest import mock
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
 import time
+from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -1254,6 +1257,48 @@ def real_sources(ctx, inventory, root):
     return manifest, history, lock
 
 
+@contextlib.contextmanager
+def churning_empty_inodes():
+    """exFAT on macOS gives an empty file, which holds no cluster, an inode number it makes up, and makes up
+    another once the file's vnode is recycled, as a long walk or a cleanup does. Here every lstat shows an
+    empty regular file a new one; every other entry is shown as it is."""
+    real_os_lstat, real_path_lstat, count = os.lstat, Path.lstat, itertools.count(1)
+
+    class Shown:
+        def __init__(self, info):
+            self._info, self.st_ino = info, info.st_ino + next(count) * 7919
+
+        def __getattr__(self, name):
+            return getattr(self._info, name)
+
+    def shown(info):
+        return Shown(info) if stat.S_ISREG(info.st_mode) and info.st_size == 0 else info
+    with mock.patch.object(os, "lstat", lambda path, *a, **k: shown(real_os_lstat(path, *a, **k))), \
+            mock.patch.object(Path, "lstat", lambda self: shown(real_path_lstat(self))):
+        yield
+
+
+def empty_inode_tests(ctx, inventory, base):
+    """A fingerprint counts an empty file without its inode number, which exFAT makes up and changes; a file
+    with bytes still counts with it, so one saved over by another of the same size and mtime shows."""
+    tree = base / "empty-inode"
+    tree.mkdir(parents=True)
+    (tree / "empty.log").write_bytes(b"")
+    (tree / "full.log").write_bytes(b"bytes")
+    before = inventory.fingerprint(inventory.measure([tree]))
+    with churning_empty_inodes():
+        churned = inventory.fingerprint(inventory.measure([tree]))
+    ctx.check("an empty file whose made-up inode number changes, as exFAT's does, leaves its tree's fingerprint as it was",
+              churned == before)
+    full, spare = tree / "full.log", tree / "full.tmp"
+    info = full.stat()
+    spare.write_bytes(b"bytes")
+    os.replace(spare, full)
+    os.utime(full, ns=(info.st_atime_ns, info.st_mtime_ns))
+    ctx.check("a file with bytes saved over by another of the same size and mtime still changes the fingerprint",
+              inventory.fingerprint(inventory.measure([tree])) != before)
+
+
 def run(ctx):
     inventory = load(ctx.root)
     fixture_result = fixture(ctx, inventory, ctx.working / "fixture")
@@ -1274,6 +1319,7 @@ def run(ctx):
     held_identity_tests(ctx, inventory, ctx.working / "fixture")
     reclassified_group_tests(ctx, inventory, ctx.working / "fixture")
     latest_package_tests(ctx, inventory, ctx.working / "fixture")
+    empty_inode_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()

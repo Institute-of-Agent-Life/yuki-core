@@ -5,10 +5,12 @@ cleanup touches only what an approved plan still describes."""
 import contextlib
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -1315,6 +1317,42 @@ def third_review_cleanup_tests(ctx, root, budget, inventory, clean, base):
     archived_projection_tests(ctx, clean)
     hard_link_run_tests(ctx, inventory, clean, base / "hard-links")
     linked_temporary_tests(ctx, inventory, clean, base / "linked-temporary")
+    empty_file_claim_tests(ctx, inventory, clean, base / "empty-file")
+
+
+@contextlib.contextmanager
+def churning_empty_inodes():
+    """exFAT on macOS gives an empty file, which holds no cluster, an inode number it makes up, and makes up
+    another once the file's vnode is recycled, as a long walk or a cleanup does. Here every lstat shows an
+    empty regular file a new one; every other entry is shown as it is."""
+    real_os_lstat, real_path_lstat, count = os.lstat, Path.lstat, itertools.count(1)
+
+    class Shown:
+        def __init__(self, info):
+            self._info, self.st_ino = info, info.st_ino + next(count) * 7919
+
+        def __getattr__(self, name):
+            return getattr(self._info, name)
+
+    def shown(info):
+        return Shown(info) if stat.S_ISREG(info.st_mode) and info.st_size == 0 else info
+    with mock.patch.object(os, "lstat", lambda path, *a, **k: shown(real_os_lstat(path, *a, **k))), \
+            mock.patch.object(Path, "lstat", lambda self: shown(real_path_lstat(self))):
+        yield
+
+
+def empty_file_claim_tests(ctx, inventory, clean, base):
+    """An empty file the plan approved is deleted even though exFAT gave it another made-up inode number
+    between plan and apply, and again while it was claimed into quarantine: it holds no bytes to lose."""
+    repo = small_repo(base / "repo")
+    host = fixture_host(base, repo)
+    (repo / "artifacts").mkdir(exist_ok=True)
+    (repo / "artifacts/empty.bin").write_bytes(b"")
+    plan_path, sha = one_action(inventory, repo, "empty.bin", base / "empty.json")
+    with churning_empty_inodes():
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get("empty.bin", {})
+    ctx.check("an empty file whose made-up inode number changes between plan and apply, as on exFAT, is deleted",
+              result.get("result") == "applied" and not (repo / "artifacts/empty.bin").exists())
 
 
 def atomic_save_tests(ctx, inventory, clean, base):

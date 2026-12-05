@@ -460,9 +460,11 @@ def claim(targets, planned, host, slot, touched, claimed):
 
 
 def same_file(now, before):
-    """now shows the regular file before showed, unwritten: the same device, inode, size and mtime."""
-    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == \
-        (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+    """now shows the regular file before showed, unwritten: the same device, inode, size and mtime. An
+    empty file is compared without its inode, which exFAT makes up and changes (inventory.stable_inode)."""
+    def mark(info):
+        return info.st_dev, inventory.stable_inode(info), info.st_size, info.st_mtime_ns
+    return stat.S_ISREG(now.st_mode) and stat.S_ISREG(before.st_mode) and mark(now) == mark(before)
 
 
 def restore(place, target):
