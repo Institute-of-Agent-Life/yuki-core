@@ -396,7 +396,8 @@ def on_path(command, env):
     extensions = [""] if os.path.splitext(name)[1] else [
         extension for extension in variable("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if extension]
     # A relative entry would resolve against this process's directory, not the child's.
-    for folder in filter(os.path.isabs, (entry.strip('"') for entry in variable("PATH").split(os.pathsep))):
+    # \\folder has no drive on Windows, so it too depends on this process's current drive.
+    for folder in filter(lambda f: Path(f).is_absolute(), (e.strip('"') for e in variable("PATH").split(os.pathsep))):
         for extension in extensions:
             candidate = os.path.join(folder, name + extension)
             if os.path.isfile(candidate):
