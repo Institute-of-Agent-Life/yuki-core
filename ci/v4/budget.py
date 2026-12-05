@@ -299,7 +299,7 @@ class Lease:
             result = {"stale_owner": holder.get("owner"), "reason": self._reasons.pop(aside.name, "moved aside"),
                       "aborted_stages": stages}
             try:
-                result["cleared_temporary_entries"] = sum(clear_temporary(d) for d in self.temporary)
+                result["cleared_temporary_entries"] = sum(empty(d) for d in self.temporary)
             except OSError as error:
                 result["temporary_refused"] = str(error)
             self.record("recovered", **result)
@@ -397,19 +397,34 @@ def held_by(directory, token, policy):
     return holder
 
 
-def clear_temporary(directory):
-    """Empty a temporary root and return how many entries went. Refused, removing nothing, when
-    the root is a link or junction or does not resolve to itself inside its parent."""
+def empty(directory, keep=()):
+    """Remove every entry of a controlled-root directory except those named in keep, and return how
+    many went. Refused, removing nothing, when the directory is a link or junction or does not
+    resolve to itself inside its parent."""
     directory = Path(directory)
     if not os.path.lexists(directory):
         return 0
     if inventory.is_link(directory) or directory.resolve() != directory.parent.resolve() / directory.name:
-        raise OSError(f"temporary root {directory} is a link or leaves its parent; nothing removed")
+        raise OSError(f"{directory} is a link or leaves its parent; nothing removed")
     removed = 0
     for child in directory.iterdir():
-        inventory_remove(child)
-        removed += 1
+        if child.name not in keep:
+            inventory_remove(child)
+            removed += 1
     return removed
+
+
+REGENERABLE = ("CARGO_TARGET_DIR", "YUKI_E2E_OUTPUT", "TMPDIR")
+
+
+def reclaim(policy, root, keep=None):
+    """The warning-line reclaim: empty the controlled root's build targets, end-to-end output and
+    temporaries, and remove each run directory but keep's. Run directories are named by their
+    holder's lease token and only the slot holder calls this, so every other run has finished
+    or died; a run still waiting for the slot has no directory yet."""
+    root = Path(root)
+    removed = sum(empty(root / policy["controlled_env"][name]) for name in REGENERABLE)
+    return removed + empty(root / "runs", keep={keep})
 
 
 def inventory_remove(path):

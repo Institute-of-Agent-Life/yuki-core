@@ -72,14 +72,21 @@ def run(out):
 
 
 def guarded(out, host_name):
-    """Run the suite in this host's build slot with the controlled environment and K16 observations."""
+    """Run the suite in this host's build slot with the controlled environment and K16 observations.
+    Everything checkable without side effects is checked before the slot is taken. Exits 0 only
+    when the suite and the K16 stage both pass."""
     import os
     import subprocess
     sys.path.insert(0, str(ROOT / 'ci/v4'))
     import budget
+    if out.exists():
+        print('output exists; choose a new attempt directory', file=sys.stderr)
+        return 2
+    if not json.loads((ROOT / 'ci/checks.json').read_bytes())['cards']:
+        raise ValueError('empty registry')
     policy = budget.load_policy()
     cfg = budget.host(budget.load_roots(), host_name)
-    os.environ.update(budget.controlled_env(policy, cfg['controlled_root']), YUKI_V4_HOST=cfg['name'])
+    root = cfg['controlled_root']
     result = {}
 
     def stage():
@@ -87,19 +94,20 @@ def guarded(out, host_name):
             fetch = {k: v for k, v in os.environ.items() if k != 'CARGO_NET_OFFLINE'}
             subprocess.run(['cargo', 'fetch', '--locked'], cwd=ROOT, env=fetch, check=True)
         result['exit_code'] = run(out)
+        if result['exit_code']:
+            raise RuntimeError('the suite exited ' + str(result['exit_code']))
 
-    def cleanup():
-        for leftover in (cfg['controlled_root'] / 'tmp').iterdir():
-            budget.inventory_remove(leftover)
-
-    with budget.Lease(cfg['lock'], 'core:suite', policy, [cfg['controlled_root'] / 'tmp']) as lease:
+    with budget.Lease(cfg['lock'], 'core:suite', policy, [root / 'tmp']) as lease:
+        os.environ.update(budget.controlled_env(policy, root), YUKI_V4_HOST=cfg['name'], YUKI_V4_LEASE=lease.token)
         record = budget.stage(cfg['name'] + ':suite', stage, lambda: budget.observe_host(cfg), policy,
-                              cleanup=cleanup, lease=lease)
+                              reclaim=lambda: budget.reclaim(policy, root, lease.token),
+                              cleanup=lambda: budget.empty(root / 'tmp'), lease=lease)
     record['exit_code'] = result.get('exit_code')
+    record['validation'] = budget.validate(record, policy)
     (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
                       'post_cleanup': record['post_cleanup'], 'problems': record['problems']}))
-    return result.get('exit_code', 1)
+    return 0 if record['exit_code'] == 0 and record['status'] == 'pass' and not record['validation'] else 1
 
 
 if __name__ == '__main__':

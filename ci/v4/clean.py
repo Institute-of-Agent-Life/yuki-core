@@ -526,8 +526,14 @@ def main():
         return 0
     policy = budget.load_policy()
     cfg = budget.host(budget.load_roots(), args.host)
-    with budget.Lease(cfg["lock"], "cleanup", policy, [cfg["controlled_root"] / "tmp"]):
-        report = apply(args.plan, args.approve, cfg, apply=args.apply)
+    if not args.apply:  # a dry run changes nothing: it takes no slot, so it never runs a recovery
+        report = apply(args.plan, args.approve, cfg, apply=False)
+    else:
+        data = args.plan.read_bytes()  # a refused plan is refused before the slot is taken
+        if hashlib.sha256(data).hexdigest() != args.approve or json.loads(data).get("dry_run") is not True:
+            raise Refused("the plan is not the approved dry run")
+        with budget.Lease(cfg["lock"], "cleanup", policy, [cfg["controlled_root"] / "tmp"]):
+            report = apply(args.plan, args.approve, cfg, apply=True)
     text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

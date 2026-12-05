@@ -935,10 +935,126 @@ def record_tests(ctx, budget, policy):
     return {"short_stage": short}
 
 
+def fixture_host(base, name):
+    """A host entry in its own roots file, with a stale lease of a dead holder and a temporary file."""
+    host = base / name
+    controlled = host / "controlled"
+    (controlled / "tmp").mkdir(parents=True)
+    (controlled / "tmp" / "leftover.bin").write_bytes(b"t" * 64)
+    (host / "lock").mkdir()
+    roots = {"format": 1, "hosts": {"fixture": {
+        "platforms": {"any": {"controlled_root": str(controlled)}}, "repos": {}, "protected": [], "toolchains": [],
+        "archive": str(host / "archive"), "lock": str(host / "lock")}}}
+    (host / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
+    return host
+
+
+def ordering_tests(ctx, root, budget, policy, base):
+    """B2: a refused or dry-run cleanup takes no slot, so it never runs a recovery that deletes, and a
+    recovery never follows a temporary root that is a link."""
+    work = base / "ordering"
+    work.mkdir()
+    plan = work / "plan.json"
+    plan.write_bytes(json.dumps({"format": 2, "dry_run": True, "actions": []}).encode())
+    approved = hashlib.sha256(plan.read_bytes()).hexdigest()
+    for label, arguments in (("a dry run with a wrong digest", ["--approve", "0" * 64]),
+                             ("an applied plan with a wrong digest", ["--approve", "0" * 64, "--apply"]),
+                             ("an approved dry run", ["--approve", approved])):
+        host = fixture_host(work, label.replace(" ", "-"))
+        stale = dead_holder(budget)
+        (host / "lock/lease.json").write_text(stale, encoding="utf-8")
+        subprocess.run([sys.executable, str(root / "ci/v4/clean.py"), "apply", str(plan), *arguments,
+                        "--host", "fixture"], capture_output=True,
+                       env=dict(os.environ, YUKI_V4_ROOTS_PATH=str(host / "roots.json")))
+        ctx.check(label + " takes no slot and clears no temporary file",
+                  (host / "controlled/tmp/leftover.bin").is_file()
+                  and (host / "lock/lease.json").read_text(encoding="utf-8") == stale)
+
+    host = fixture_host(work, "linked-tmp")
+    outside = work / "outside-tmp"
+    outside.mkdir()
+    (outside / "precious.txt").write_text("not a temporary\n", encoding="utf-8")
+    shutil_rmtree(host / "controlled/tmp")
+    dir_link(host / "controlled/tmp", outside)
+    (host / "lock/lease.json").write_text(dead_holder(budget), encoding="utf-8")
+    lease = budget.Lease(host / "lock", "after-dead", policy, [host / "controlled/tmp"])
+    try:
+        lease.acquire(timeout=0)
+    except OSError:
+        pass
+    ctx.check("a recovery does not follow a temporary root that is a link",
+              (outside / "precious.txt").is_file())
+    lease.release()
+
+
+def shutil_rmtree(path):
+    import shutil
+    shutil.rmtree(path)
+
+
+def suite_tests(ctx, root, budget, policy, base):
+    """B2 and B3: suite.py --k16 refuses before it takes the slot, its exit code fails with either the
+    suite or the K16 stage, and over the warning line it runs the real reclaim first."""
+    from unittest import mock
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    suite = load(root, "ci/suite.py", "suite_module")
+    h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
+    work = base / "suite"
+    work.mkdir()
+    outcomes = {}
+    cases = {"over H, suite passes": ([0, h + 1, 0, 0], 0), "suite fails, capacity fine": ([0, 10, 10, 0], 1),
+             "over the warning line": ([warn + 1, 10, 10, 10, 0], 0), "both pass": ([0, 10, 10, 0], 0)}
+    saved = dict(os.environ)
+    try:
+        for label, (values, suite_exit) in cases.items():
+            host = fixture_host(work, label.replace(" ", "-").replace(",", ""))
+            cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+            (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
+            (cfg["controlled_root"] / "cargo-target/debug").mkdir(parents=True)
+            (cfg["controlled_root"] / "cargo-target/debug/old.rlib").write_bytes(b"r" * 64)
+            out = host / "out"
+            with mock.patch.object(budget, "host", return_value=cfg), \
+                    mock.patch.object(budget, "observe_host", side_effect=lambda _, m=counter(values): m()), \
+                    mock.patch.object(suite, "run", return_value=suite_exit):
+                code = suite.guarded(out, "fixture")
+            record = json.loads((host / "out-k16-stage.json").read_text(encoding="utf-8"))
+            outcomes[label] = {"exit": code, "k16": record["status"], "reclaimed": record["reclaimed"],
+                               "target_left": (cfg["controlled_root"] / "cargo-target/debug/old.rlib").exists()}
+        host = fixture_host(work, "existing-out")
+        cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+        (host / "lock/lease.json").write_text(dead_holder(budget), encoding="utf-8")
+        (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
+        (host / "out").mkdir()
+        with mock.patch.object(budget, "host", return_value=cfg):
+            try:
+                refused = suite.guarded(host / "out", "fixture")
+            except (SystemExit, FileExistsError, ValueError):
+                refused = "raised"
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    ctx.check("suite --k16 exits non-zero when the K16 stage fails though the suite passed",
+              outcomes["over H, suite passes"]["exit"] != 0 and outcomes["over H, suite passes"]["k16"] == "fail")
+    ctx.check("suite --k16 exits non-zero and records a failing stage when the suite fails",
+              outcomes["suite fails, capacity fine"]["exit"] != 0
+              and outcomes["suite fails, capacity fine"]["k16"] == "fail")
+    ctx.check("over the warning line the suite reclaims the controlled root's build output first",
+              outcomes["over the warning line"]["reclaimed"] and not outcomes["over the warning line"]["target_left"])
+    ctx.check("a suite and K16 stage that both pass exit 0", outcomes["both pass"]["exit"] == 0
+              and outcomes["both pass"]["target_left"])
+    ctx.check("suite --k16 refuses an existing output before it takes the slot",
+              refused != 0 and (host / "controlled/tmp/leftover.bin").is_file()
+              and not (host / "lock/lease-log.jsonl").exists())
+    return outcomes
+
+
 def review_tests(ctx, root, budget, policy, base):
     """The first review's capacity-guard findings, one function per finding."""
     return {"slot": slot_tests(ctx, root, budget, policy, base),
-            "records": record_tests(ctx, budget, policy)}
+            "records": record_tests(ctx, budget, policy),
+            "ordering": ordering_tests(ctx, root, budget, policy, base),
+            "suite": suite_tests(ctx, root, budget, policy, base)}
 
 
 def policy_tests(ctx, root, budget):
