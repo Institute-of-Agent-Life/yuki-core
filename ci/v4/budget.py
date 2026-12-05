@@ -372,6 +372,16 @@ def join_jobs(jobs, pid):
         kernel.CloseHandle(handle)
 
 
+def on_path(command, env):
+    """command with a bare program name resolved on env's PATH. CreateProcess searches the parent's
+    PATH, never the one the child is given, while POSIX searches the child's."""
+    if env is None or isinstance(command, (str, bytes)) or os.path.dirname(command[0]):
+        return command
+    path = next((value for key, value in env.items() if key.upper() == "PATH"), "")
+    found = shutil.which(command[0], path=path)
+    return [found, *command[1:]] if found else command
+
+
 def start_in_job(command, options, outer=None):
     """Start command suspended, put it in a job of its own, nested in the holder's job outer when
     given, then let it run: all it starts is in that job, which TerminateJobObject ends as a whole.
@@ -975,6 +985,7 @@ def execute(command, *, input=None, capture_output=False, timeout=None, check=Fa
         options["stdin"] = subprocess.PIPE
     job = None
     if os.name == "nt":
+        command = on_path(command, options.get("env"))
         process, job = start_in_job(command, options, lease.job() if lease else None)
     elif lease:
         process = lease.spawn(command, **options)
