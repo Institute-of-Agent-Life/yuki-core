@@ -962,8 +962,14 @@ def probe_gaps(processes, inspected):
     return [{"pid": pid, "uid": uid, "executable": exe} for pid, uid, exe in processes if pid not in inspected]
 
 
+# lsof's types for a file in a filesystem, which always has a device and an inode.
+FILE_TYPES = {"REG", "DIR", "CHR", "BLK", "LINK", "FIFO"}
+
+
 def darwin_processes():
-    """(pid, uid, executable) from ps, the pids lsof reported on, and the paths they hold."""
+    """(pid, uid, executable) from ps, the pids lsof reported on, and what they hold: (name, (device,
+    inode)). lsof runs under a UTF-8 locale so its names stay readable, but a name only labels a handle;
+    its device and inode identify it. A file lsof reports without them is a failure of the probe."""
     processes, inspected, opened, failures = [], set(), set(), []
     listing = subprocess.run(["ps", "-axo", "pid=,uid=,stat=,comm="], capture_output=True, text=True,
                              errors="surrogateescape")
@@ -973,13 +979,32 @@ def darwin_processes():
         fields = line.split(None, 3)
         if len(fields) == 4 and not fields[2].startswith("Z"):
             processes.append((int(fields[0]), int(fields[1]), fields[3]))
-    result = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pn"], capture_output=True)
+    result = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pftDin"], capture_output=True,
+                            env={**os.environ, "LC_ALL": "en_US.UTF-8"})
     output = result.stdout.decode("utf-8", errors="surrogateescape")
+    pid, record = None, {}
+
+    def held(record):  # one file set, whose name line ends it
+        name = record.get("n")
+        if name is None:
+            return
+        try:
+            opened.add((name, (int(record["D"], 16), int(record["i"]))))
+        except (KeyError, ValueError):
+            if record.get("t", "REG") in FILE_TYPES and name.startswith("/"):
+                failures.append(f"lsof gave a {record.get('t', 'file')} of pid {pid} no device or inode")
     for line in output.splitlines():
-        if line.startswith("p") and line[1:].isdigit():
-            inspected.add(int(line[1:]))
-        elif line.startswith("n/"):
-            opened.add(line[1:])
+        tag, value = line[:1], line[1:]
+        if tag == "p" and value.isdigit():
+            held(record)
+            pid, record = int(value), {}
+            inspected.add(pid)
+        elif tag == "f":
+            held(record)
+            record = {}
+        elif tag in ("t", "D", "i", "n"):
+            record[tag] = value
+    held(record)
     # Each file lsof reports ends with its name line, so whole output ends with one and a newline.
     if result.returncode:
         failures.append(f"lsof exited {result.returncode}")
@@ -1000,9 +1025,15 @@ def darwin_processes():
 def linux_processes(proc):
     """Every pid under proc with the owner of its directory and the executable its exe link names (None
     when that link cannot be read), the pids whose status, cwd, descriptors and maps were all read, and
-    the paths they hold: every one read, also from a process a later read of which failed. A zombie
-    holds nothing and is left out."""
+    what they hold, (name, (device, inode)): every one read, also from a process a later read of which
+    failed. A cwd or descriptor is identified by a stat through its link, a mapping by the device and
+    inode its maps line states; a link that cannot be read that way leaves its process uninspected. A
+    zombie holds nothing and is left out."""
     processes, inspected, opened = [], set(), set()
+
+    def through(link):
+        info = os.stat(link)
+        return os.readlink(link), (info.st_dev, info.st_ino)
     for name in filter(str.isdigit, os.listdir(proc)):
         pid, folder = int(name), Path(proc) / name
         try:
@@ -1025,15 +1056,18 @@ def linux_processes(proc):
         processes.append((pid, uid, exe))
         held, read = [], False
         try:
-            held.append(os.readlink(folder / "cwd"))
+            held.append(through(folder / "cwd"))
             for fd in os.listdir(folder / "fd"):
                 try:
-                    held.append(os.readlink(folder / "fd" / fd))
+                    held.append(through(folder / "fd" / fd))
                 except FileNotFoundError:
                     pass  # closed since the listing
             with open(folder / "maps", encoding="utf-8", errors="surrogateescape") as maps:
-                held += [fields[5].strip() for fields in (line.split(None, 5) for line in maps)
-                         if len(fields) == 6 and fields[5].startswith("/")]
+                for fields in (line.split(None, 5) for line in maps):
+                    if len(fields) == 6 and fields[4] != "0":  # inode 0: memory no file backs
+                        major, _, minor = fields[3].partition(":")
+                        held.append((fields[5].strip(), (os.makedev(int(major, 16), int(minor, 16)),
+                                                         int(fields[4]))))
             read = state is not None
         except OSError:
             pass  # a gap, unless it exited; what was read before the failure still counts
@@ -1043,9 +1077,31 @@ def linux_processes(proc):
     return [p for p in processes if (Path(proc) / str(p[0])).exists()], inspected, opened, []
 
 
+def identities(paths):
+    """(device, inode) of every entry at or below each of paths, links not followed, mapped to that path;
+    and the paths whose walk failed."""
+    index, failed = {}, []
+    for top in paths:
+        stack = [os.fspath(top)]
+        while stack:
+            current = stack.pop()
+            try:
+                info = os.lstat(current)
+                index.setdefault((info.st_dev, info.st_ino), top)
+                if stat.S_ISDIR(info.st_mode):
+                    stack.extend(os.path.join(current, name) for name in os.listdir(current))
+            except FileNotFoundError:
+                continue
+            except OSError:
+                failed.append(top)
+                break
+    return index, failed
+
+
 def posix_probe(paths, proc="/proc"):
     """Files held open (descriptor, cwd or mapping) by the processes this probe can inspect, and every
-    listed process it could not."""
+    listed process it could not. What a process holds belongs to a target when its device and inode are
+    those of the target or an entry below it; the name a tool prints for it is only a label."""
     me = os.getuid()
     try:
         if sys.platform == "darwin":
@@ -1060,15 +1116,13 @@ def posix_probe(paths, proc="/proc"):
     if sys.platform != "darwin" and me != 0 and processes and 1 not in {p[0] for p in processes}:
         failures.append("pid 1 is not visible: /proc hides other users' processes from this user")
     gaps = probe_gaps([p for p in processes if p[0] != os.getpid()], inspected)
-    index = {str(norm(p)): p for p in paths}
+    index, unwalked = identities(paths)
+    failures += [f"cannot read every entry below {path}" for path in unwalked]
     held = {}
-    for name in opened:
-        probe_path = Path(name)
-        for candidate in [probe_path, *probe_path.parents]:
-            owner = index.get(str(candidate))
-            if owner is not None:
-                held.setdefault(owner, []).append(name)
-                break
+    for name, found in opened:
+        owner = index.get(found)
+        if owner is not None:
+            held.setdefault(owner, []).append(name)
     return {"held": held, "complete": not gaps and not failures, "gaps": gaps, "failures": failures,
             "method": method, "scope": f"every process of uid {me}" + (" (root: every process)" if me == 0 else "")}
 
