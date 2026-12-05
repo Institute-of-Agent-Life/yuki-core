@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # a formal run writes nothing into the checkout
 from source import digest, source_identity
 
 

@@ -38,8 +38,50 @@ CREDENTIAL_VALUE = re.compile(
     r"sk-[A-Za-z0-9_\-]{8,}"                    # provider API keys
     r"|\b[0-9a-f]{32,}\b"                        # bare digests outside digest fields
     r"|\b(?=[A-Za-z0-9_+/=]*\d)(?=[A-Za-z0-9_+/=]*[A-Za-z])[A-Za-z0-9_+/=]{24,}"  # unbroken key-like runs
+    r"|[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@"   # a URI carrying a password
     r"|bearer\s|api[_-]?key|token=|password", re.I)
 SHA = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
+CI_STATUSES = {"not_run", "running", "verified", "failed", "skipped"}
+
+
+def is_time(value):
+    try:
+        return isinstance(value, str) and datetime.datetime.fromisoformat(value) is not None
+    except ValueError:
+        return False
+
+
+def count(value):
+    return value is None or (type(value) is int and value >= 0)
+
+
+# The shape each card field must have, so a wrong value cannot be filed under a trusted name.
+FIELD_TYPES = {
+    "status": lambda v: v in STATUSES,
+    "commit": lambda v: v is None or (isinstance(v, str) and re.fullmatch(r"[0-9a-f]{40}", v) is not None),
+    "pr": lambda v: v is None or (type(v) is int and v > 0),
+    "merged": lambda v: type(v) is bool,
+    "started_at": lambda v: v is None or is_time(v),
+    "finished_at": lambda v: v is None or is_time(v),
+    **{name: lambda v: isinstance(v, list) and all(isinstance(i, str) for i in v) for name in LISTS},
+    **{f"ci.{p}.status": lambda v: v in CI_STATUSES for p in CI_PLATFORMS},
+    **{f"ci.{p}.receipt_sha256": lambda v: v is None or (isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v))
+       for p in CI_PLATFORMS},
+    **{f"ci.{p}.run": lambda v: v is None or isinstance(v, str) for p in CI_PLATFORMS},
+    **{f"k16.{h}.{f}": count for h in K16_HOSTS for f in K16_FIELDS},
+}
+
+
+def check_card(card_id, entry):
+    """Every settable field on a card has its shape; nothing unknown sits under ci or k16."""
+    flat = {key: value for key, value in entry.items() if key in FIELD_TYPES}
+    for group in ("ci", "k16"):
+        for name, fields in entry.get(group, {}).items():
+            flat.update({f"{group}.{name}.{field}": value for field, value in fields.items()})
+    for path, value in flat.items():
+        check = FIELD_TYPES.get(path)
+        if check is None or not check(value):
+            raise SystemExit(f"{card_id}: {path} has the wrong shape: {value!r}")
 
 
 def now():
@@ -130,6 +172,8 @@ def assign(ledger, card_id, pairs):
         value = parse_value(raw)
         if card_id != "environment" and key not in CARD_FIELDS:
             raise SystemExit("not a settable card field: " + key)
+        if card_id != "environment" and key not in LISTS and not FIELD_TYPES[key](value):
+            raise SystemExit(f"{key} has the wrong shape: {value!r}")
         check_entry(key, value)
         *parents, leaf = key.split(".")
         node = target
@@ -201,7 +245,9 @@ def main():
         if args.command == "set":
             assign(ledger, args.card, args.pairs)
         ledger["updated_at"] = now()
-        check_tree({k: v for k, v in ledger.items() if k not in ("waves", "taskbook")})
+        check_tree(ledger)
+        for card_id, entry in ledger["cards"].items():
+            check_card(card_id, entry)
         replace(path, json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
     return 0
 

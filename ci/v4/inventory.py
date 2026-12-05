@@ -13,6 +13,7 @@ python ci/v4/inventory.py lock     # rewrite baseline/v4/source-lock.json from l
 
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -32,17 +33,21 @@ SCRATCH_TOPS = {".cache", ".ci-transfer"}
 # Directory names that are always regenerable, wherever they sit.
 REGENERABLE_NAMES = {"node_modules": "build-output", "dist": "build-output", "__pycache__": "cache",
                      ".pytest_cache": "cache", ".ruff_cache": "cache", ".mypy_cache": "cache", ".venv": "cache"}
-# Files people write. In scratch space such a file may be the only copy.
-AUTHORED = {".py", ".sh", ".ps1", ".bat", ".cmd", ".md", ".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs",
-            ".toml", ".patch", ".diff", ".sql", ".yml", ".yaml"}
-# Trees of third-party or generated files, not authored here.
-NOT_AUTHORED_DIRS = {"node_modules", "vendor", "target", ".venv", "site-packages", "__pycache__", ".git"}
+# File kinds a build or test run writes and can write again. In scratch space only these are
+# reclaimable; any other file may be the only copy and sends its unit to review.
+REGENERABLE_SUFFIXES = {".log", ".out", ".err", ".stderr", ".stdout", ".zip", ".tar", ".gz", ".tgz", ".xz", ".zst",
+                        ".7z", ".whl", ".o", ".obj", ".a", ".lib", ".rlib", ".rmeta", ".d", ".exe", ".dll", ".pdb",
+                        ".so", ".dylib", ".node", ".pyc", ".pyo", ".tmp"}
+# Trees of downloaded or generated files.
+THIRD_PARTY_DIRS = {"node_modules", "vendor", "target", ".venv", "site-packages", "__pycache__"}
+APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
+RANK = {"keep": 0, "needs_review": 1, "reclaimable": 2}
 # Loose files of these kinds are reported per directory, with every member named.
 LOOSE = {"appledouble": "._*", "cache": "*"}
 CI_ZIP = re.compile(r"^(CORE|EXT|DESK|CI-SUITE)-[0-9a-f]{3,12}-[0-9a-f]{8,12}(-artifacts)?\.zip$|"
                     r"^(CORE|EXT|DESK)-\d{3}-[0-9a-f]{12}-[0-9a-f]{8}(-artifacts)?\.zip$")
 RECEIPT_PROBLEMS = {"missing", "mismatch", "conflict", "unreadable", "dir_unverified"}
-REPORTED_STATES = RECEIPT_PROBLEMS | {"tracked_missing", "tracked_mismatch"}
+REPORTED_STATES = RECEIPT_PROBLEMS | {"tracked_missing", "tracked_mismatch", "tracked_conflict"}
 
 
 def git(cwd, *args):
@@ -60,15 +65,51 @@ def norm(path):
     return path.parent.resolve() / path.name
 
 
-def measure(paths, exclude=frozenset()):
-    """Sizes over paths without following links or entering exclude.
+IDENTITY_MOD = 2 ** 256
 
-    multi holds files with more than one name, so a later pass can count each inode once."""
-    m = {"logical": 0, "allocated": 0, "files": 0, "links": 0, "unreadable": False, "allocated_known": True,
-         "authored": 0, "authored_sample": [], "newest_mtime_ns": 0, "multi": {}}
-    stack = [(Path(p), False) for p in paths]
+
+def identity(name, info):
+    """One entry's identity: its name below the measured top, type, size, times and inode. ctime
+    moves on every write, even one that restores mtime, so an equal-length rewrite still changes it."""
+    text = f"{os.fsencode(name).hex()}\0{stat.S_IFMT(info.st_mode)}\0{info.st_size}\0{info.st_mtime_ns}\0" \
+           f"{info.st_ctime_ns}\0{info.st_ino}"
+    return int.from_bytes(hashlib.sha256(text.encode()).digest(), "big")
+
+
+def fingerprint(m):
+    return {"files": m["files"], "logical_bytes": m["logical"], "newest_mtime_ns": m["newest_mtime_ns"],
+            "identity": format(m["identity"], "064x")}
+
+
+def unrecognized_files(root):
+    """Files under root, outside third-party and tagged build trees, whose kind is not known build
+    output: the files measure counts as unrecognized, and the ones a cleanup must archive first."""
+    stack = [(Path(root), False)]
     while stack:
         current, third_party = stack.pop()
+        if is_link(current):
+            continue
+        if current.is_dir():
+            if current.name in THIRD_PARTY_DIRS or (current / "CACHEDIR.TAG").exists():
+                continue
+            stack.extend((child, False) for child in current.iterdir())
+        elif current.is_file() and current.suffix.lower() not in REGENERABLE_SUFFIXES:
+            yield current
+
+
+def measure(paths, exclude=frozenset()):
+    """Sizes over paths without following links or entering exclude; a file with several names counts once.
+
+    multi holds those files, so a later pass can count each inode once across units. unrecognized
+    counts files outside third-party trees whose kind is not known build output; links that are
+    broken or point outside paths, and nested checkouts, are counted too."""
+    m = {"logical": 0, "allocated": 0, "files": 0, "links": 0, "broken_links": 0, "external_links": 0,
+         "nested_git": 0, "unreadable": False, "allocated_known": True, "unrecognized": 0,
+         "unrecognized_sample": [], "newest_mtime_ns": 0, "identity": 0, "multi": {}}
+    tops = [norm(p) for p in paths]
+    stack = [(Path(p), False, True, Path(p).name) for p in paths]
+    while stack:
+        current, third_party, top, name = stack.pop()
         if str(current) in exclude:
             continue
         try:
@@ -78,68 +119,98 @@ def measure(paths, exclude=frozenset()):
         except OSError:
             m["unreadable"] = True
             continue
+        m["identity"] = (m["identity"] + identity(name, info)) % IDENTITY_MOD
         if is_link(current):
             m["links"] += 1
+            if not third_party:  # a package manager's links are rebuilt with its tree
+                target = Path(os.path.realpath(current))
+                if not target.exists():
+                    m["broken_links"] += 1
+                elif not any(t == target or t in target.parents for t in tops):
+                    m["external_links"] += 1
             continue
         m["newest_mtime_ns"] = max(m["newest_mtime_ns"], info.st_mtime_ns)
         if stat.S_ISDIR(info.st_mode):
-            inner = third_party or current.name in NOT_AUTHORED_DIRS
+            if current.name == ".git" and not top:
+                m["nested_git"] += 1
+            inner = third_party or current.name in THIRD_PARTY_DIRS
             try:
-                stack.extend((Path(entry.path), inner) for entry in os.scandir(current))
+                stack.extend((Path(entry.path), inner, False, name + "/" + entry.name) for entry in os.scandir(current))
             except OSError:
                 m["unreadable"] = True
             continue
+        if current.name == ".git" and not top:
+            m["nested_git"] += 1  # a worktree's .git file
         blocks = getattr(info, "st_blocks", None)
         allocated = blocks * 512 if blocks is not None else info.st_size
         m["allocated_known"] &= blocks is not None
         if info.st_nlink > 1:
-            m["multi"][(info.st_dev, info.st_ino)] = (info.st_size, allocated)
+            key = (info.st_dev, info.st_ino)
+            if key in m["multi"]:
+                continue
+            m["multi"][key] = (info.st_size, allocated)
         m["files"] += 1
         m["logical"] += info.st_size
         m["allocated"] += allocated
-        if not third_party and current.suffix.lower() in AUTHORED:
-            m["authored"] += 1
-            if len(m["authored_sample"]) < 5:
-                m["authored_sample"].append(current.name)
+        if not third_party and current.suffix.lower() not in REGENERABLE_SUFFIXES:
+            m["unrecognized"] += 1
+            if len(m["unrecognized_sample"]) < 5:
+                m["unrecognized_sample"].append(current.name)
     return m
 
 
 def unit(path, kind, classification, reasons=(), paths=None, exclude=frozenset(), **extra):
     m = measure([path] if paths is None else paths, exclude)
     reasons = list(reasons)
-    if m["unreadable"]:
-        reasons.append("unreadable")
-        classification = "needs_review" if classification == "reclaimable" else classification
+    if classification != "keep":
+        problems = [name for name, found in (("unreadable", m["unreadable"]), ("holds_broken_link", m["broken_links"]),
+                                             ("holds_external_link", m["external_links"])) if found]
+        reasons += problems
+        if problems:
+            classification = "needs_review"
     result = {"path": str(path), "kind": kind, "classification": classification, "reasons": reasons,
               "logical_bytes": m["logical"], "allocated_bytes": m["allocated"],
               "bytes": max(m["logical"], m["allocated"]), "files": m["files"], "links": m["links"],
-              "newest_mtime_ns": m["newest_mtime_ns"], "open_handles": [], "preserve": [],
-              "_multi": m["multi"], "_authored": (m["authored"], m["authored_sample"]), **extra}
+              "newest_mtime_ns": m["newest_mtime_ns"], "fingerprint": fingerprint(m),
+              "open_handles": [], "preserve": [], "_multi": m["multi"], "_content": m, **extra}
     if not m["allocated_known"]:
         result["allocated_source"] = "logical (platform reports no allocation)"
     return result
 
 
 RECEIPT_PATH = re.compile(r"(?:\.\./)?((?:artifacts|\.ci-transfer)/[^\s`)\]'\"，。、]+)")
+RECEIPT_SPAN = re.compile(r"`((?:\.\./)?(?:artifacts|\.ci-transfer)/[^`]+)`|\]\(((?:\.\./)?(?:artifacts|\.ci-transfer)/[^)]+)\)")
 # Only a hash introduced right after the path belongs to it, as in "`path`，SHA-256 `x`"
 # or "`a-{mac,linux}` SHA-256 分別為 `x`、`y`". A hash in a later sentence describes something else.
 RECEIPT_SHA = re.compile(r"[`)\]]*[，,]?\s*SHA-?256\s*(?:分別為|分別是|為)?\s*((?:`[0-9a-f]{64}`\s*[、,，和及與]?\s*)+)")
 
 
 def receipt_refs(text):
-    """Receipt paths a progress document names, each with every SHA-256 stated for it."""
-    refs = {}
-    for match in RECEIPT_PATH.finditer(text):
-        raw = match.group(1).rstrip("/")
+    """Receipt paths a progress document names, each with every SHA-256 stated for it.
+
+    A path in backticks or a Markdown link target is taken whole, spaces included. A bare
+    path ends at whitespace. When the hashes after a brace path do not pair one to one,
+    every name gets all of them, which marks each as a conflict."""
+    refs, spans = {}, []
+
+    def take(raw, end):
+        raw = raw.removeprefix("../").rstrip("/")
         brace = re.search(r"\{([^}]*)\}", raw)
         names = [raw[:brace.start()] + option + raw[brace.end():] for option in brace.group(1).split(",")] \
             if brace else [raw]
-        follow = RECEIPT_SHA.match(text, match.end())
+        follow = RECEIPT_SHA.match(text, end)
         shas = re.findall(r"[0-9a-f]{64}", follow.group(1)) if follow else []
         for position, name in enumerate(names):
+            mine = [shas[position]] if len(shas) == len(names) and len(names) > 1 else shas
             stated = refs.setdefault(name, [])
-            if position < len(shas) and shas[position] not in stated:
-                stated.append(shas[position])
+            stated.extend(sha for sha in mine if sha not in stated)
+
+    for match in RECEIPT_SPAN.finditer(text):
+        spans.append(range(match.start(), match.end()))
+        take(match.group(1) or match.group(2), match.end())
+    for match in RECEIPT_PATH.finditer(text):
+        if not any(match.start() in span for span in spans):
+            take(match.group(1), match.end())
     return refs
 
 
@@ -178,34 +249,67 @@ def status_entries(cwd, *extra):
 
 
 def contained(path, head, refs):
-    return bool(head) and bool((git(path, "for-each-ref", "--contains", head, "--count=1",
-                                    "--format=%(refname)", *refs) or "").strip())
+    """HEAD is an ancestor of one of the exact integration refs. A ref is resolved, never matched as a prefix."""
+    if not head:
+        return False
+    for ref in refs:
+        target = (git(path, "rev-parse", "--verify", "--quiet", ref + "^{commit}") or "").strip()
+        if target and subprocess.run(["git", "--no-optional-locks", "-C", str(path), "merge-base", "--is-ancestor",
+                                      head, target], capture_output=True).returncode == 0:
+            return True
+    return False
+
+
+KEEP_REASONS = {"dirty", "untracked", "unmerged", "stash", "unpushed", "locked", "holds_worktree"}
 
 
 def git_checkout_unit(path, kind, integration_refs, exclude=frozenset(), locked=False):
-    entries = status_entries(path, "--untracked-files=normal")
+    """A checkout goes with its ignored files, so those must be rebuildable too."""
+    entries = status_entries(path, "--ignored=traditional", "--untracked-files=normal")
     if entries is None:
         return unit(path, kind, "needs_review", ["git_status_failed"], exclude=exclude)
+    changes = [(code, rel) for code, rel in entries if code != "!!"]
     reasons = []
-    if any(code != "??" for code, _ in entries):
+    if any(code != "??" for code, _ in changes):
         reasons.append("dirty")
-    if any(code == "??" for code, _ in entries):
+    if any(code == "??" for code, _ in changes):
         reasons.append("untracked")
     head = (git(path, "rev-parse", "--verify", "HEAD") or "").strip()
     if not contained(path, head, integration_refs):
         reasons.append("unmerged")
     if kind == "clone":
         # A worktree shares its repository's stash and branches; only a clone owns them.
-        if (git(path, "stash", "list") or "").strip():
+        stash = git(path, "stash", "list")
+        unpushed = git(path, "rev-list", "--count", "--branches", "--not", "--remotes")
+        if stash is None or unpushed is None:
+            reasons.append("git_query_failed")
+        if (stash or "").strip():
             reasons.append("stash")
-        if (git(path, "rev-list", "--count", "--branches", "--not", "--remotes") or "0").strip() != "0":
+        if (unpushed or "0").strip() != "0":
             reasons.append("unpushed")
     if locked:
         reasons.append("locked")
     if exclude:
         reasons.append("holds_worktree")
-    return unit(path, kind, "keep" if reasons else "reclaimable", reasons, exclude=exclude,
-                head=head or None, status_sample=[c + " " + p for c, p in entries[:10]])
+    unknown = []
+    for code, rel in entries:
+        if code == "!!" and len(unknown) < 5:
+            unknown += [str(f.relative_to(path)) for f in itertools.islice(unrecognized_files(path / rel.rstrip("/")),
+                                                                          5 - len(unknown))]
+    if unknown:
+        reasons.append("ignored_unrecognized_files")
+    classification = "keep" if KEEP_REASONS & set(reasons) else "needs_review" if reasons else "reclaimable"
+    return unit(path, kind, classification, reasons, exclude=exclude, head=head or None,
+                integration_refs=list(integration_refs), status_sample=[c + " " + p for c, p in changes[:10]],
+                **({"ignored_unrecognized_sample": unknown} if unknown else {}))
+
+
+def is_appledouble(path):
+    try:
+        with open(path, "rb") as handle:
+            return path.name.startswith("._") and handle.read(4) == APPLEDOUBLE_MAGIC
+    except OSError:
+        return False
 
 
 def leaf(path, rel, state):
@@ -214,10 +318,10 @@ def leaf(path, rel, state):
     top = rel.split("/")[0]
     if is_link(path):
         return unit(path, "link", "needs_review", ["link"] if path.exists() else ["broken_link"])
-    if name.startswith("._"):
-        return unit(path, "appledouble", "reclaimable")
     if state == "untracked":
         return unit(path, "untracked", "keep", ["untracked"])
+    if path.is_file() and is_appledouble(path):
+        return unit(path, "appledouble", "reclaimable")
     if path.is_dir() and (path / ".git").exists():
         return git_checkout_unit(path, "clone", ["refs/remotes/origin/HEAD", "refs/remotes/origin/main",
                                                  "refs/remotes/origin/master"])
@@ -225,7 +329,7 @@ def leaf(path, rel, state):
         return unit(path, "artifacts", "reclaimable")
     if path.is_dir() and (name == "target" or (path / ".rustc_info.json").exists() or (path / "CACHEDIR.TAG").exists()):
         return unit(path, "target", "reclaimable")
-    if name in REGENERABLE_NAMES:
+    if state == "ignored" and name in REGENERABLE_NAMES:
         return unit(path, REGENERABLE_NAMES[name], "reclaimable")
     if path.is_dir() and (path / ".yuki-source.json").exists():
         return unit(path, "ci-run", "reclaimable")
@@ -233,41 +337,49 @@ def leaf(path, rel, state):
         return unit(path, "ci-transfer-zip", "reclaimable")
     if state == "ignored" and top in SCRATCH_TOPS:
         result = unit(path, "cache", "reclaimable")
-        count, sample = result["_authored"]
-        if count:
-            result.update(classification="needs_review", authored_files=count, authored_sample=sample)
-            result["reasons"].append("authored_files")
+        content = result["_content"]
+        if content["unrecognized"] or content["nested_git"]:
+            result["classification"] = "needs_review"
+            result["reasons"].append("unrecognized_files" if content["unrecognized"] else "nested_checkout")
+            result.update(unrecognized_files=content["unrecognized"], unrecognized_sample=content["unrecognized_sample"])
         return result
     return unit(path, "unknown", "needs_review", ["unrecognized"])
 
 
 def read_receipt(target):
+    """(sha256, size) read through one handle, or (None, None) when the file cannot be read."""
     try:
         with open(target, "rb") as handle:
-            return hashlib.file_digest(handle, "sha256").hexdigest()
+            return hashlib.file_digest(handle, "sha256").hexdigest(), os.fstat(handle.fileno()).st_size
     except OSError:
-        return None
+        return None, None
+
+
+def blob_sha256(repo, blob):
+    raw = subprocess.run(["git", "--no-optional-locks", "-C", str(repo), "cat-file", "blob", blob], capture_output=True)
+    return hashlib.sha256(raw.stdout).hexdigest() if raw.returncode == 0 else None
 
 
 def attach_receipts(units, repo, refs, tracked):
-    """Check every receipt a progress document names and hang it on the units that hold it.
-
-    tracked maps each tracked path to its blob; git keeps those, so they are reported, never blocked."""
+    """Check every receipt repo's progress document names and hang it on the units that hold it,
+    whichever repository registered them. A tracked receipt is checked against its Git blob and
+    reported, not blocked: git can restore it."""
     holders = {norm(u["path"]): u for u in units if u["kind"] not in ("source", "git-metadata")}
-    source = next(u for u in units if u["kind"] == "source")
+    source = next(u for u in units if u["kind"] == "source" and norm(u["path"]) == norm(repo))
     for name, stated in sorted(refs.items()):
         target = repo / name
-        record = {"repo": repo.name, "path": name, "stated_sha256": stated}
+        record = {"repo": repo.name, "path": name, "source": str(target), "stated_sha256": stated}
         if name in tracked:
-            actual = read_receipt(target) if target.is_file() else None
-            state = "tracked_missing" if actual is None else \
-                "tracked_mismatch" if stated and actual not in stated else "tracked"
-            record.update(state=state, sha256=actual, blob=tracked[name])
+            restored = blob_sha256(repo, tracked[name])
+            state = "tracked_conflict" if len(stated) > 1 else \
+                "tracked_mismatch" if stated and restored not in stated else \
+                "tracked_missing" if not target.is_file() else "tracked"
+            record.update(state=state, blob=tracked[name], blob_sha256=restored)
             source["preserve"].append(record)
             continue
         if target.is_file():
-            actual = read_receipt(target)
-            record.update(sha256=actual, bytes=target.stat().st_size)
+            actual, size = read_receipt(target)
+            record.update(sha256=actual, bytes=size)
             state = "unreadable" if actual is None else "conflict" if len(stated) > 1 else \
                 "mismatch" if stated and actual not in stated else "verified" if stated else "present"
         elif target.is_dir():
@@ -301,21 +413,42 @@ def attach_receipts(units, repo, refs, tracked):
                 item["reasons"].append("inside_receipt")
 
 
-def scan_repo(root, all_trees):
-    """all_trees: every registered worktree of every scanned repository, resolved."""
+def settle_checkout_receipts(units):
+    """A checkout held back only for ignored files it cannot vouch for goes after all when every such
+    file is a receipt the cleanup extracts first."""
+    for item in units:
+        if "ignored_unrecognized_files" not in item["reasons"] or not item["preserve"]:
+            continue
+        path = Path(item["path"])
+        files = [norm(Path(r["source"])) for r in item["preserve"] if r["state"] in ("verified", "present")]
+        dirs = [norm(Path(r["source"])) for r in item["preserve"] if r["state"] == "dir"]
+        entries = status_entries(path, "--ignored=traditional") or []
+        remaining = [f for code, rel in entries if code == "!!" for f in unrecognized_files(path / rel.rstrip("/"))
+                     if norm(f) not in files and not any(d in norm(f).parents for d in dirs)]
+        if entries and not remaining:
+            item["reasons"].remove("ignored_unrecognized_files")
+            item.pop("ignored_unrecognized_sample", None)
+            item["classification"] = "keep" if KEEP_REASONS & set(item["reasons"]) else \
+                "needs_review" if item["reasons"] else "reclaimable"
+
+
+def scan_repo(root, all_trees, fences):
+    """Units of one repository, and what attach_receipts needs once every repository is scanned.
+    all_trees: every registered worktree of every scanned repository. fences: the other roots."""
     repo = Path(root["path"])
     refs = root.get("integration_refs") or ["refs/remotes/origin/main"]
     registered = worktrees(repo)
     entries = status_entries(repo, "--ignored=traditional", "--untracked-files=normal")
     staged = git(repo, "ls-files", "-s", "-z")
     if registered is None or entries is None or staged is None:
-        return [unit(repo, "git-repo", "needs_review", ["git_failed"])]
+        return [unit(repo, "git-repo", "needs_review", ["git_failed"])], None
     tree_paths = {Path(w["worktree"]).resolve(): w for w in registered}
     tracked = {}
     for record in staged.split("\0"):
         if record:
             info, _, name = record.partition("\t")
             tracked.setdefault(name, info.split()[1])  # a conflicted path has several stages; count it once
+    walls = all_trees | fences
     units = []
 
     def tree_unit(resolved):
@@ -329,9 +462,6 @@ def scan_repo(root, all_trees):
         result.update(repo=str(repo), branch=w.get("branch"))
         return result
 
-    def holds_worktree(resolved):
-        return any(resolved in tree.parents for tree in all_trees)
-
     def expand(path, rel, state):
         if is_link(path):
             units.append(leaf(path, rel, state))
@@ -339,9 +469,9 @@ def scan_repo(root, all_trees):
         resolved = path.resolve()
         if resolved in tree_paths:
             units.append(tree_unit(resolved))
-        elif resolved in all_trees:
-            return  # another repository's worktree; its own repository reports it
-        elif path.is_dir() and (rel in CONTAINERS or holds_worktree(resolved)):
+        elif resolved in walls:
+            return  # another repository's worktree or another root; its own scan reports it
+        elif path.is_dir() and (rel in CONTAINERS or any(resolved in wall.parents for wall in walls)):
             for child in sorted(path.iterdir()):
                 expand(child, rel + "/" + child.name, state)
         else:
@@ -353,56 +483,95 @@ def scan_repo(root, all_trees):
             expand(repo / rel, rel, "ignored" if code == "!!" else "untracked")
     inside = {norm(u["path"]) for u in units}
     units.extend(tree_unit(path) for path in tree_paths if path not in inside)
+    if root.get("receipts_failed"):
+        # Without the progress document no receipt here can be told from a reclaimable output.
+        for item in units:
+            top = norm(item["path"]).relative_to(norm(repo)).parts[:1] if norm(repo) in norm(item["path"]).parents \
+                else ()
+            if top and top[0] in ("artifacts", ".ci-transfer") and item["classification"] == "reclaimable":
+                item["classification"] = "needs_review"
+                item["reasons"].append("receipt_source_unavailable")
     units += [unit(repo / ".git", "git-metadata", "keep"),
               unit(repo, "source", "keep", paths=[repo / name for name in tracked])]
-    attach_receipts(units, repo, root.get("receipts") or {}, tracked)
+    return units, {"repo": repo, "refs": root.get("receipts") or {}, "tracked": tracked}
+
+
+def scan_plain(root, fences):
+    """Children of a plain root, split around any other root inside them."""
+    base = Path(root["path"])
+    match, skip = root.get("match"), set(root.get("skip", ()))
+    units = []
+
+    def expand(path, rel):
+        resolved = path.resolve()
+        if resolved in fences:
+            return
+        if not is_link(path) and path.is_dir() and any(resolved in fence.parents for fence in fences):
+            for child in sorted(path.iterdir()):
+                expand(child, rel + "/" + child.name)
+        else:
+            units.append(leaf(path, rel, "plain"))
+
+    for child in sorted(base.iterdir()):
+        if child.name not in skip and (match is None or any(child.match(pattern) for pattern in match)):
+            expand(child, child.name)
     return units
 
 
-def scan_plain(root, other_roots):
-    base = Path(root["path"])
-    match, skip = root.get("match"), set(root.get("skip", ()))
-    children = [c for c in sorted(base.iterdir()) if c.resolve() not in other_roots and c.name not in skip
-                and (match is None or any(c.match(pattern) for pattern in match))]
-    return [leaf(child, child.name, "plain") for child in children]
-
-
 def outermost(units):
-    """Drop a unit nested in another one: git lists an ignored file inside an untracked directory twice.
-    Worktrees stay; a worktree's own measure already leaves out the worktrees inside it."""
-    kept, seen = [], set()
-    for item in sorted(units, key=lambda u: len(norm(u["path"]).parts)):
-        path = norm(item["path"])
+    """One unit per path, the most conservative when two reports name it (git lists a path inside
+    an untracked directory and as ignored), and no unit nested in another. Worktrees and
+    protected roots stay: the outer unit's measure already leaves them out."""
+    special, by_path = [], {}
+    for item in units:
         if item["kind"] in ("source", "git-metadata"):
-            kept.append(item)
-        elif item["kind"] == "worktree" or not any(parent in seen for parent in path.parents):
+            special.append(item)
+            continue
+        path = norm(item["path"])
+        other = by_path.get(path)
+        if other is None:
+            by_path[path] = item
+            continue
+        kept, dropped = (other, item) if RANK[other["classification"]] <= RANK[item["classification"]] else (item, other)
+        kept["reasons"] += [reason for reason in dropped["reasons"] if reason not in kept["reasons"]]
+        by_path[path] = kept
+    kept, seen = [], set()
+    for path, item in sorted(by_path.items(), key=lambda pair: len(pair[0].parts)):
+        if item["kind"] in ("worktree", "protected") or not any(parent in seen for parent in path.parents):
             kept.append(item)
             seen.add(path)
-    return kept
+    return special + kept
 
 
 def count_inodes_once(units):
-    """A file with several names is counted in the first unit that reaches it."""
-    seen = set()
+    """A file with several names is counted once, in a unit that keeps it when one does: deleting
+    the other names frees nothing while that one stays."""
+    owner = {}
+    for item in sorted(units, key=lambda u: RANK[u["classification"]]):
+        for key in item["_multi"]:
+            owner.setdefault(key, id(item))
     for item in units:
         for key, (logical, allocated) in item.pop("_multi").items():
-            if key in seen:
+            if owner[key] != id(item):
                 item["logical_bytes"] -= logical
                 item["allocated_bytes"] -= allocated
                 item["files"] -= 1
-            seen.add(key)
         item["bytes"] = max(item["logical_bytes"], item["allocated_bytes"])
-        item.pop("_authored", None)
+        item.pop("_content", None)
 
 
 def protect(units, protected):
-    """Nothing inside a protected root is reclaimed, whichever repository registered it."""
+    """Nothing inside a protected root is reclaimed, nor a directory holding one, whichever
+    repository registered it."""
     for item in units:
+        if item["kind"] == "protected":
+            continue
         path = norm(item["path"])
-        if item["kind"] != "protected" and any(root in path.parents or root == path for root in protected):
-            if item["classification"] != "keep":
-                item["classification"] = "keep"
-            item["reasons"].append("inside_protected")
+        reason = "inside_protected" if any(root == path or root in path.parents for root in protected) else \
+            "holds_protected" if any(path in root.parents for root in protected) else None
+        if reason:
+            item["classification"] = "keep"
+            item["reasons"].append(reason)
 
 
 def group_loose(units):
@@ -417,12 +586,21 @@ def group_loose(units):
         else:
             rest.append(item)
     for (parent, kind), members in sorted(groups.items()):
+        prints = [m["fingerprint"] for m in members]
         merged = {"path": str(Path(parent) / LOOSE[kind]), "kind": kind, "classification": "reclaimable",
                   "reasons": [], "members": sorted(Path(m["path"]).name for m in members),
                   "open_handles": [], "preserve": [], "links": 0, "open_probe": members[0].get("open_probe"),
-                  "newest_mtime_ns": max(m["newest_mtime_ns"] for m in members)}
+                  "newest_mtime_ns": max(m["newest_mtime_ns"] for m in members),
+                  "fingerprint": {"files": sum(f["files"] for f in prints),
+                                  "logical_bytes": sum(f["logical_bytes"] for f in prints),
+                                  "newest_mtime_ns": max(f["newest_mtime_ns"] for f in prints),
+                                  "identity": format(sum(int(f["identity"], 16) for f in prints) % IDENTITY_MOD,
+                                                     "064x")}}
         for key in ("logical_bytes", "allocated_bytes", "bytes", "files"):
             merged[key] = sum(member[key] for member in members)
+        unmeasured = [m["allocated_source"] for m in members if "allocated_source" in m]
+        if unmeasured:
+            merged["allocated_source"] = unmeasured[0]
         rest.append(merged)
     return rest
 
@@ -430,12 +608,13 @@ def group_loose(units):
 def scan(roots, probe=None):
     repos = [Path(r["path"]) for r in roots if r["kind"] == "git-repo" and (Path(r["path"]) / ".git").exists()]
     all_trees = frozenset(Path(w["worktree"]).resolve() for repo in repos for w in worktrees(repo) or [])
-    protected = [Path(r["path"]).resolve() for r in roots if r["kind"] == "protected"]
+    protected = {p for r in roots if r["kind"] == "protected" for p in (norm(Path(r["path"])), Path(r["path"]).resolve())}
     root_paths = {Path(r["path"]).resolve() for r in roots}
-    units = []
+    units, contexts = [], []
     for root in roots:
         path = Path(root["path"])
         kind = root["kind"]
+        fences = frozenset(root_paths - {path.resolve()})
         if not path.exists():
             units.append(unit(path, kind, "keep", ["absent"]))
         elif kind == "protected":
@@ -447,24 +626,43 @@ def scan(roots, probe=None):
             units.extend(unit(child, "ci-transfer-zip", "reclaimable") for child in sorted(path.iterdir())
                          if child.is_file() and CI_ZIP.match(child.name))
         elif kind == "git-repo" and (path / ".git").exists():
-            units.extend(scan_repo(root, all_trees))
+            found, context = scan_repo(root, all_trees, fences)
+            units.extend(found)
+            contexts += [context] if context else []
         else:
-            units.extend(scan_plain(root, root_paths - {path.resolve()}))
+            units.extend(scan_plain(root, fences))
     units = outermost(units)
-    count_inodes_once(units)
+    for context in contexts:
+        attach_receipts(units, **context)
+    settle_checkout_receipts(units)
     protect(units, protected)
     mark_open(units, probe or default_probe)
+    count_inodes_once(units)
     return [portable(item) for item in group_loose(units)]
 
 
 def portable(item):
-    """A path git gave as non-UTF-8 bytes is written as text with escapes, plus its exact bytes in hex."""
-    raw = item["path"].encode("utf-8", errors="surrogateescape")
-    try:
-        raw.decode("utf-8")
-    except UnicodeDecodeError:
-        item["path_hex"] = raw.hex()
-        item["path"] = raw.decode("utf-8", errors="backslashreplace")
+    """Text a path or git output gave as non-UTF-8 bytes is written with escapes; a path or member
+    name also carries its exact bytes in hex, so two names never collapse into one action."""
+    def text(value):
+        raw = value.encode("utf-8", errors="surrogateescape")
+        try:
+            raw.decode("utf-8")
+            return value, None
+        except UnicodeDecodeError:
+            return raw.decode("utf-8", errors="backslashreplace"), raw.hex()
+
+    item["path"], hexed = text(item["path"])
+    if hexed:
+        item["path_hex"] = hexed
+    if item.get("members"):
+        names = [text(member) for member in item["members"]]
+        item["members"] = [name for name, _ in names]
+        if any(raw for _, raw in names):
+            item["members_hex"] = [raw or name.encode("utf-8").hex() for name, raw in names]
+    for key in ("status_sample", "open_handles"):
+        if item.get(key):
+            item[key] = [text(value)[0] for value in item[key]]
     return item
 
 
@@ -474,25 +672,45 @@ def default_probe(paths):
     return posix_probe(paths)
 
 
+# A process of a system account that runs none of these neither builds nor edits files in the scanned trees.
+BUILDERS = re.compile(r"^(cargo|rustc|rustup|rust-analyzer|node|npm|npx|pnpm|yarn|bun|deno|python[0-9.]*|uv|pip[0-9.]*|"
+                      r"git|git-.*|electron|make|cmake|ninja|cc|c\+\+|clang.*|gcc.*|ld|link|sh|bash|zsh|fish|dash|"
+                      r"vim?|nvim|emacs|code|cursor|codex|claude|java|go|ssh|scp|rsync|tar|zip|unzip|cp|mv|rm)$")
+
+
 def posix_probe(paths):
-    """Files the scanning user's processes hold open: lsof on macOS, /proc fd, cwd and maps on Linux.
-    Other users' processes are outside the probe's reach and its scope says so."""
-    opened, gaps = set(), 0
+    """Files held open (descriptor, cwd or mapping) by the processes this probe can inspect.
+
+    Every process of the scanning user is inspected, and as root every process. Any other process
+    it cannot inspect is a gap, unless it belongs to a system account (uid below the first login
+    uid) and runs no build tool, shell or editor; those are counted in the scope, not ignored."""
+    me = os.getuid()
+    first_login = 500 if sys.platform == "darwin" else 1000
+    opened, inspected, gaps, system = set(), set(), [], 0
+    processes = []
     if sys.platform == "darwin":
-        result = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "n"], capture_output=True)
+        listing = subprocess.run(["ps", "-axo", "pid=,uid=,stat=,comm="], capture_output=True, text=True,
+                                 errors="surrogateescape")
+        if listing.returncode:
+            gaps.append("process listing failed")
+        for line in listing.stdout.splitlines():
+            fields = line.split(None, 3)
+            if len(fields) == 4 and not fields[2].startswith("Z"):
+                processes.append((int(fields[0]), int(fields[1]), os.path.basename(fields[3])))
+        result = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pn"], capture_output=True)
         for line in result.stdout.decode("utf-8", errors="surrogateescape").splitlines():
-            if line.startswith("n/"):
+            if line.startswith("p") and line[1:].isdigit():
+                inspected.add(int(line[1:]))
+            elif line.startswith("n/"):
                 opened.add(line[1:])
-        complete = result.returncode == 0 or bool(opened)
-        method = "lsof"
+        method = "ps and lsof"
     else:
-        me = os.getuid()
-        for pid in os.listdir("/proc"):
-            if not pid.isdigit():
-                continue
+        for pid in filter(str.isdigit, os.listdir("/proc")):
             try:
-                if os.stat(f"/proc/{pid}").st_uid != me:
-                    continue
+                with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as status:
+                    uid = int(next(line for line in status if line.startswith("Uid:")).split()[1])
+                with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as comm:
+                    processes.append((int(pid), uid, comm.read().strip()))
                 names = ["cwd"] + [f"fd/{fd}" for fd in os.listdir(f"/proc/{pid}/fd")]
                 for name in names:
                     try:
@@ -500,14 +718,29 @@ def posix_probe(paths):
                     except FileNotFoundError:
                         pass
                 with open(f"/proc/{pid}/maps", encoding="utf-8", errors="surrogateescape") as maps:
-                    opened.update(line.split(None, 5)[5].strip() for line in maps if len(line.split(None, 5)) == 6
-                                  and line.split(None, 5)[5].startswith("/"))
-            except FileNotFoundError:
+                    for line in maps:
+                        fields = line.split(None, 5)
+                        if len(fields) == 6 and fields[5].startswith("/"):
+                            opened.add(fields[5].strip())
+                inspected.add(int(pid))
+            except (FileNotFoundError, ProcessLookupError, StopIteration):
                 continue  # the process exited
             except PermissionError:
-                gaps += 1
-        complete = gaps == 0
-        method = "/proc fd, cwd and maps"
+                pass
+        method = "/proc status, fd, cwd and maps"
+    for pid, uid, command in processes:
+        if pid in inspected or pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue  # exited between listing and probing
+        except PermissionError:
+            pass
+        if me != 0 and uid != me and uid < first_login and not BUILDERS.match(command):
+            system += 1
+        else:
+            gaps.append(f"pid {pid} uid {uid} {command}")
     index = {str(norm(p)): p for p in paths}
     held = {}
     for name in opened:
@@ -517,12 +750,14 @@ def posix_probe(paths):
             if owner is not None:
                 held.setdefault(owner, []).append(name)
                 break
-    return {"held": held, "complete": complete, "gaps": gaps, "method": method,
-            "scope": "processes of the scanning user"}
+    return {"held": held, "complete": not gaps, "gaps": len(gaps), "gap_sample": gaps[:5], "method": method,
+            "scope": f"every process of uid {me}" + (" (root: every process)" if me == 0 else "") +
+                     f"; {system} system-account processes running no build tool, shell or editor not inspected"}
 
 
 def windows_probe(paths):
-    """A file or directory another process holds open refuses an exclusive open."""
+    """A file or directory another process holds open refuses an exclusive open. A path the probe
+    cannot list or open for any other reason is incomplete."""
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -543,8 +778,8 @@ def windows_probe(paths):
     for path in paths:
         if not os.path.lexists(path) or is_link(Path(path)):
             continue
-        found, denied = [], 0
-        walk = [(path, [], [])] if os.path.isfile(path) else os.walk(path)
+        found, unknown, errors = [], 0, []
+        walk = [(path, [], [])] if os.path.isfile(path) else os.walk(path, onerror=errors.append)
         for directory, dirs, files in walk:
             dirs[:] = [d for d in dirs if not is_link(Path(directory) / d)]
             checks = [(directory, not os.path.isfile(path))] + [(os.path.join(directory, f), False) for f in files]
@@ -552,11 +787,11 @@ def windows_probe(paths):
                 error = try_open(full, is_dir)
                 if error == 32:  # ERROR_SHARING_VIOLATION
                     found.append(full)
-                elif error == 5:  # ERROR_ACCESS_DENIED: cannot tell
-                    denied += 1
+                elif error not in (0, 2, 3):  # 2 and 3: removed since listing
+                    unknown += 1
         if found:
             held[path] = found[:20]
-        if denied:
+        if unknown or errors:
             incomplete.append(path)
     return {"held": held, "complete": not incomplete, "gaps": len(incomplete), "method": "CreateFileW share 0",
             "incomplete_paths": incomplete, "scope": "every process"}
@@ -569,20 +804,20 @@ def mark_open(units, probe):
     for item in units:
         handles = result["held"].get(item["path"], [])
         item["open_handles"] = handles[:20]
+        item["open_probe"] = {"method": result.get("method"), "scope": result.get("scope"),
+                              "complete": bool(result["complete"]) and item["path"] not in incomplete}
         if item["classification"] != "reclaimable":
             continue
         if handles:
             item["classification"] = "keep"
             item["reasons"].append("in_use")
-        elif item["path"] in incomplete:
-            item["classification"] = "needs_review"
+        if item["path"] in incomplete:
+            item["classification"] = "keep" if handles else "needs_review"
             item["reasons"].append("open_probe_incomplete")
-    for item in units:
-        item["open_probe"] = {k: result.get(k) for k in ("method", "scope")}
 
 
 def plan(units):
-    actions, preserved = [], 0
+    actions, records = [], {}
     for item in units:
         if item["classification"] == "keep":
             action = "keep"
@@ -591,20 +826,28 @@ def plan(units):
         else:
             base = "git worktree remove" if item["kind"] == "worktree" else "delete"
             action = "extract-preserved-then-" + base if item["preserve"] else base
-            preserved += sum(r.get("bytes", 0) for r in item["preserve"])
+            for record in item["preserve"]:
+                records[(record["repo"], record["path"])] = record.get("bytes") or 0
         entry = {"path": item["path"], "kind": item["kind"], "action": action, "bytes": item["bytes"],
-                 "reasons": item["reasons"], "preserve": item["preserve"],
-                 "fingerprint": {"files": item["files"], "logical_bytes": item["logical_bytes"],
-                                 "newest_mtime_ns": item["newest_mtime_ns"]}}
-        if item.get("members"):
-            entry["members"] = item["members"]
+                 "reasons": item["reasons"], "preserve": item["preserve"], "fingerprint": item["fingerprint"]}
+        for key in ("path_hex", "members", "members_hex"):
+            if item.get(key):
+                entry[key] = item[key]
+        if item["kind"] in ("worktree", "clone"):
+            entry["git"] = {"repo": item.get("repo"), "head": item.get("head"),
+                            "integration_refs": item.get("integration_refs")}
         actions.append(entry)
+    # A receipt inside a preserved directory is already in that directory's bytes.
+    preserved = sum(size for (repo, path), size in records.items()
+                    if not any(other_repo == repo and path.startswith(other + "/") for other_repo, other in records))
     sums = totals(units)
-    probes = {json.dumps(u.get("open_probe"), sort_keys=True) for u in units}
+    probes = {json.dumps({k: v for k, v in (u.get("open_probe") or {}).items() if k != "complete"}, sort_keys=True)
+              for u in units}
     return {"format": 2, "dry_run": True, "deleted_bytes": 0, "h_bytes": H_BYTES,
             "precondition": "immediately before acting, re-measure each action and compare its fingerprint, "
-                            "re-hash every preserved receipt, re-probe open files; skip the action on any change",
-            "open_probe": {"complete": not any("open_probe_incomplete" in u["reasons"] for u in units),
+                            "recheck a checkout's lock, HEAD and status, re-hash every preserved receipt, "
+                            "re-probe open files; skip the action on any change",
+            "open_probe": {"complete": all((u.get("open_probe") or {}).get("complete", False) for u in units),
                            "probes": sorted(probes)},
             "allocated_measured": not any("allocated_source" in u for u in units),
             "totals": sums, "projected_after_bytes": sums["keep"] + sums["needs_review"] + preserved,
@@ -642,6 +885,9 @@ def summary(units, plan):
                                  for (repo, path, state), blob in sorted(receipts.items())]}
 
 
+SOURCE_FILES = 35  # the original source bundle the taskbook was audited against
+
+
 def manifest_check(source_dir):
     manifest = json.loads((source_dir / "MANIFEST.json").read_text(encoding="utf-8"))
     missing, mismatched = [], []
@@ -649,10 +895,11 @@ def manifest_check(source_dir):
         path = source_dir / entry["path"]
         if not path.is_file():
             missing.append(entry["path"])
-        elif read_receipt(path) != entry["sha256"]:
+        elif read_receipt(path)[0] != entry["sha256"]:
             mismatched.append(entry["path"])
-    return {"file_count": len(manifest["files"]), "declared_count": manifest["file_count"],
-            "missing": missing, "mismatched": mismatched, "repos": manifest["repos"]}
+    return {"file_count": len(manifest["files"]), "unique_count": len({e["path"] for e in manifest["files"]}),
+            "declared_count": manifest["file_count"], "missing": missing, "mismatched": mismatched,
+            "repos": manifest["repos"]}
 
 
 HEADING = re.compile(r"^\*\*((?:CORE|EXT)-\d{3})\b")
@@ -700,7 +947,8 @@ def historical(registry, texts):
     return result
 
 
-def check_lock(lock, pins):
+def check_lock(lock, pins, manifest):
+    """Problems with a source lock, checked against the taskbook pins and a fresh manifest_check."""
     problems = []
     for name, pin in pins["repositories"].items():
         entry = lock["repositories"].get(name, {})
@@ -715,9 +963,16 @@ def check_lock(lock, pins):
         problems.append("every pin must be a full 40-hex SHA")
     if not all(e.get("verified") for e in lock["repositories"].values()) or not lock["oracle"].get("verified"):
         problems.append("every pin needs a live verification record")
-    bundle = lock.get("source_bundle", {})
-    if bundle.get("mismatched") or bundle.get("missing"):
+    bundle = lock.get("source_bundle")
+    if not isinstance(bundle, dict) or not {"files", "missing", "mismatched"} <= set(bundle):
+        problems.append("source bundle record is missing")
+    elif bundle["missing"] or bundle["mismatched"]:
         problems.append("source bundle did not verify")
+    elif bundle["files"] != SOURCE_FILES:
+        problems.append(f"source bundle records {bundle['files']} files, not {SOURCE_FILES}")
+    counts = {manifest["file_count"], manifest["unique_count"], manifest["declared_count"]}
+    if counts != {SOURCE_FILES} or manifest["missing"] or manifest["mismatched"]:
+        problems.append("the source bundle on disk does not verify")
     return problems
 
 
@@ -726,15 +981,32 @@ def host_name():
 
 
 def progress_receipts(repo):
+    """Receipts origin/main's progress document names; {} when it has none, None when git cannot tell."""
+    if git(repo, "rev-parse", "--verify", "--quiet", "origin/main^{commit}") is None:
+        return None
+    listed = git(repo, "ls-tree", "--name-only", "origin/main", "docs/implementation-progress.md")
+    if listed is None:
+        return None
+    if not listed.strip():
+        return {}
     text = git(repo, "show", "origin/main:docs/implementation-progress.md")
-    return receipt_refs(text) if text else {}
+    return None if text is None else receipt_refs(text)
+
+
+def repo_root(path):
+    """A checkout scanned with its receipts, or a plain directory."""
+    path = Path(path)
+    if not (path / ".git").exists():
+        return {"path": str(path), "kind": "plain"}
+    receipts = progress_receipts(path)
+    return {"path": str(path), "kind": "git-repo", "receipts": receipts or {},
+            **({"receipts_failed": True} if receipts is None else {})}
 
 
 def host_roots(host):
     if host == "macos":
         base = Path("/Volumes/huawei/項目實戰")
-        repos = [{"path": str(base / name), "kind": "git-repo", "receipts": progress_receipts(base / name)}
-                 for name in ("yuki-core", "yuki-extensions", "Yuki-Desktop")]
+        repos = [repo_root(base / name) for name in ("yuki-core", "yuki-extensions", "Yuki-Desktop")]
         return repos + [
             {"path": str(base / "Yuki"), "kind": "protected",
              "reason": "independent Yuki-QQbot fork with uncommitted user work; not a v4.1 repository"},
@@ -746,8 +1018,8 @@ def host_roots(host):
         return [
             {"path": "D:/yuki-v41", "kind": "plain"},
             {"path": "D:/yuki-v41/wsl", "kind": "toolchain"},
-            {"path": "D:/yuki-core-validation-20261104", "kind": "plain"},
-            {"path": "D:/Yuki-Desktop", "kind": "plain"},
+            repo_root("D:/yuki-core-validation-20261104"),
+            repo_root("D:/Yuki-Desktop"),
             {"path": "D:/Yuki-Bocchi", "kind": "protected", "reason": "Yuki-Bocchi data volume and QQ login"},
             {"path": "D:/bocchi", "kind": "protected", "reason": "unidentified Bocchi data; never cleaned by v4.1"},
             {"path": "D:/HJW-Archive", "kind": "protected", "reason": "user archive; not a v4.1 root"},
@@ -755,7 +1027,7 @@ def host_roots(host):
             {"path": str(home), "kind": "ci-zips"},
             {"path": str(home), "kind": "plain", "match": ["yuki-*"], "skip": ["yuki-core-tooling"]},
         ]
-    return [{"path": str(ROOT), "kind": "git-repo", "receipts": progress_receipts(ROOT)}]
+    return [repo_root(ROOT)]
 
 
 def write_lock():
@@ -790,7 +1062,7 @@ def write_lock():
                             for name, path in local.items()},
             "source_bundle": {"files": manifest["file_count"], "mismatched": manifest["mismatched"],
                               "missing": manifest["missing"]}}
-    problems = check_lock(lock, pins)
+    problems = check_lock(lock, pins, manifest)
     if problems:
         raise SystemExit("; ".join(problems))
     out = ROOT / "baseline/v4/source-lock.json"

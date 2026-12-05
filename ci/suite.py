@@ -7,6 +7,7 @@ import sys
 import unittest
 import time
 
+sys.dont_write_bytecode = True  # a formal run writes nothing into the checkout
 from check import ROOT, run_card
 
 
