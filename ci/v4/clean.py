@@ -377,12 +377,13 @@ def worktree_repo(action, target):
     return Path(common.stdout.strip()).parent if common.returncode == 0 else None
 
 
-def archive_worktree(tree, repo, ref):
+def archive_worktree(tree, repo, ref, temporary):
     """Record a worktree under ref through git's plumbing, leaving its HEAD, index and files as they are:
     a commit of its staged content on HEAD, and on that one a commit of every file git does not ignore
-    as it is on disk, both written from a copy of its index. A ref an earlier attempt at the same action
-    left is reused when it holds the same content, and never moved. A worktree holding a submodule or
-    another repository is skipped, as its archive would keep only that repository's commit id."""
+    as it is on disk, both written from a copy of its index made in temporary, the host's measured
+    env_root/tmp. A ref an earlier attempt at the same action left is reused when it holds the same
+    content, and never moved. A worktree holding a submodule or another repository is skipped, as its
+    archive would keep only that repository's commit id."""
     def run(*args, env=None):
         done = git(tree, *args, env=env)
         if done.returncode:
@@ -390,7 +391,8 @@ def archive_worktree(tree, repo, ref):
         return done.stdout.strip()
     head = run("rev-parse", "--verify", "HEAD^{commit}")
     index = Path(run("rev-parse", "--path-format=absolute", "--git-path", "index"))
-    with tempfile.TemporaryDirectory() as scratch:
+    temporary.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=temporary) as scratch:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
         if index.exists():
             shutil.copyfile(index, env["GIT_INDEX_FILE"])
@@ -511,7 +513,8 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             if is_tree:  # git reads a worktree where it registered it, before the tree moves
                 staged = collect(action, [(target, target)], base, name, staging)
                 if action["action"] == "archive-worktree-then-remove":
-                    entry["archive_ref"] = archive_worktree(target, repo, f"refs/archive/v41/{approve[:16]}/{index}")
+                    entry["archive_ref"] = archive_worktree(target, repo, f"refs/archive/v41/{approve[:16]}/{index}",
+                                                            Path(host["env_root"]) / "tmp")
             if len(targets) == 1 and not inventory.is_link(target) and target.is_dir():
                 place = moved = quarantine(target, host, f"{approve[:16]}-{index}")
             if not is_tree:  # every member of a group, each from where it is

@@ -230,7 +230,7 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     units = inventory.scan(roots, probe=quiet)
     plan = inventory.plan(units)
     host = {"name": "fixture", "repos": {"core": repo}, "controlled_root": work / "controlled",
-            "protected": [protected], "toolchains": [], "archive": work / "archive"}
+            "env_root": work / "environment", "protected": [protected], "toolchains": [], "archive": work / "archive"}
     plan_path = work / "plan.json"
     plan_path.write_bytes(json.dumps(plan, indent=2).encode())
     approved = hashlib.sha256(plan_path.read_bytes()).hexdigest()
@@ -374,8 +374,8 @@ def small_repo(path, progress=None):
 
 
 def fixture_host(work, repo):
-    return {"name": "fixture", "repos": {"core": repo}, "controlled_root": work / "controlled", "protected": [],
-            "toolchains": [], "archive": work / "archive"}
+    return {"name": "fixture", "repos": {"core": repo}, "controlled_root": work / "controlled",
+            "env_root": work / "environment", "protected": [], "toolchains": [], "archive": work / "archive"}
 
 
 def approve(path, plan):
@@ -744,6 +744,7 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     swapped_file_tests(ctx, inventory, clean, base / "swapped")
     group_archive_tests(ctx, inventory, clean, base / "group-archive")
     worktree_stop_tests(ctx, inventory, clean, base / "worktree-stops")
+    temporary_index_tests(ctx, inventory, clean, base / "temporary-index")
 
 
 def one_action(inventory, repo, name, path):
@@ -895,6 +896,40 @@ def worktree_stop_tests(ctx, inventory, clean, base):
         for _, folder in sealed:
             if folder.exists():
                 folder.chmod(0o755)
+
+
+def archive_worktree_plan(inventory, clean, repo, base, label, trees):
+    """A reviewed plan that archives each of trees, and its approval."""
+    plan_path = base / (label + ".json")
+    approve(plan_path, inventory.plan(inventory.scan(inventory.repo_root(repo), probe=quiet)))
+    reviews = base / (label + "-reviews.json")
+    reviews.write_text(json.dumps([{"path": str(tree), "decision": "archive-worktree-then-remove", "reason": "fixture"}
+                                   for tree in trees]), encoding="utf-8")
+    out = base / (label + "-decided.json")
+    clean.decide(plan_path, reviews, out)
+    return out, hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+def temporary_index_tests(ctx, inventory, clean, base):
+    """The worktree archive's temporary index lives in the host's env_root/tmp, which K16 measures, never
+    in the system's temporary directory."""
+    repo = small_repo(base / "repo")
+    tree = repo / ".cache/worktrees/side"
+    git(repo, "worktree", "add", "-q", "-b", "side", str(tree), "main")
+    (tree / "notes.md").write_text("only here\n", encoding="utf-8")
+    host = fixture_host(base, repo)
+    real, seen = clean.git, []
+
+    def spy(cwd, *args, env=None):
+        if env and "GIT_INDEX_FILE" in env:
+            seen.append(Path(env["GIT_INDEX_FILE"]))
+        return real(cwd, *args, env=env)
+    with mock.patch.object(clean, "git", spy):
+        result = outcomes(clean.apply(*archive_worktree_plan(inventory, clean, repo, base, "side", [tree]), host,
+                                      apply=True, probe=quiet))["side"]
+    tmp = norm(host["env_root"]) / "tmp"
+    ctx.check("the worktree archive's temporary index lives in the host's env_root/tmp",
+              result["result"] == "applied" and seen != [] and all(tmp in norm(p).parents for p in seen))
 
 
 def environment_tests(ctx, root):
