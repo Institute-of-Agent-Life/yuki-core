@@ -825,7 +825,10 @@ def hold_unknown_receipts(units, repos):
 
 def group_loose(units):
     """Fold idle loose files (AppleDouble sidecars, cache logs) into one unit per directory.
-    The unit lists its members by name, so a cleanup touches exactly those files."""
+    The unit lists its members by name, so a cleanup touches exactly those files. A group is the
+    members as they were classified: when measuring them together finds another identity, a member
+    changed since, and the group goes to review, each member classified again by that measure and the
+    changed ones named."""
     groups, rest = {}, []
     for item in units:
         path = Path(item["path"])
@@ -835,9 +838,15 @@ def group_loose(units):
         else:
             rest.append(item)
     for (parent, kind), members in sorted(groups.items()):
-        together = measure([Path(m["path"]) for m in members])
-        merged = {"path": str(Path(parent) / LOOSE[kind]), "kind": kind, "classification": "reclaimable",
-                  "reasons": [], "members": sorted(Path(m["path"]).name for m in members),
+        paths = [Path(m["path"]) for m in members]
+        together = measure(paths)
+        moved = not together["identity_known"] or together["identity"] != sum(
+            int(m["fingerprint"]["identity"], 16) for m in members) % IDENTITY_MOD
+        reasons = (["changed_since_classified"] if moved else []) + \
+            (["unrecognized_files"] if together["unrecognized"] else [])
+        merged = {"path": str(Path(parent) / LOOSE[kind]), "kind": kind,
+                  "classification": "needs_review" if reasons else "reclaimable",
+                  "reasons": reasons, "members": sorted(Path(m["path"]).name for m in members),
                   "open_handles": [], "preserve": [], "links": 0, "open_probe": members[0].get("open_probe"),
                   "newest_mtime_ns": max(m["newest_mtime_ns"] for m in members),
                   "fingerprint": fingerprint(together)}
@@ -849,6 +858,11 @@ def group_loose(units):
         if together["multi"]:
             merged["shared"], merged["unshared_bytes"] = shared_files(together["logical"], together["allocated"],
                                                                       together["multi"])
+        if moved:
+            merged["changed_members"] = sorted(path.name for path, m in zip(paths, members)
+                                               if fingerprint(measure([path]))["identity"] != m["fingerprint"]["identity"])
+        if together["unrecognized"]:
+            merged.update(unrecognized_files=together["unrecognized"], unrecognized_sample=together["unrecognized_sample"])
         rest.append(merged)
     return rest
 
