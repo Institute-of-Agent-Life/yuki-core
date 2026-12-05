@@ -228,9 +228,12 @@ def main():
         if args.linux:
             # systemd needs a moment after the distribution boots; the driver runs as the CI user
             # under a memory ceiling so the shared WSL VM keeps room for the other distributions.
+            # An OOM kill ends only its victim: under the default OOMPolicy=stop it ended the
+            # driver too, which then left no evidence and never released the slot.
             (local / launch).write_text(
                 "for i in $(seq 60); do systemctl show-environment >/dev/null 2>&1 && break; sleep 1; done\n"
                 f"exec systemd-run --quiet --wait --collect --pipe -p MemoryMax={shlex.quote(spec['memory_max'])} "
+                "-p OOMPolicy=continue "
                 f"-p User={shlex.quote(spec['wsl_user'])} python3.12 {shlex.quote(here + '/' + inputs[1])}\n",
                 encoding="utf-8", newline="\n")
         ssh(args.host, "if not exist " + cmd(windows_path(shared)) + " mkdir " + cmd(windows_path(shared)))

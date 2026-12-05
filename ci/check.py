@@ -25,7 +25,9 @@ def clean_environment():
                # K16: every cache, temporary and output directory stays in the host's controlled root.
                "CARGO_TARGET_DIR", "UV_CACHE_DIR", "PIP_CACHE_DIR", "NPM_CONFIG_CACHE", "TMPDIR",
                "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "YUKI_E2E_OUTPUT",
-               "YUKI_V4_HOST", "YUKI_V4_POLICY_PATH", "YUKI_V4_ROOTS_PATH", "YUKI_V4_LEASE"}
+               "YUKI_V4_HOST", "YUKI_V4_POLICY_PATH", "YUKI_V4_ROOTS_PATH", "YUKI_V4_LEASE",
+               # A platform under a memory ceiling limits how many compilers cargo runs at once.
+               "CARGO_BUILD_JOBS"}
     result = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     # CI never reuses incremental state, which roughly doubles a debug target.
     result.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", CARGO_NET_OFFLINE="true", CARGO_INCREMENTAL="0",
