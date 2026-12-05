@@ -58,6 +58,9 @@ FINAL_KEEP = {"inside_protected", "holds_protected", "in_use", "locked", "open_p
 FINAL_KINDS = {"protected", "toolchain", "git-metadata", "source"}
 DECISIONS = {"extract-unrecognized-then-delete", "archive-worktree-then-remove", "extract-all-then-delete",
              "delete", "keep"}
+# What a worktree archive cannot keep: a repository anywhere below the tree, whose commits git add never
+# records, and a subtree git or the walk cannot read. A worktree holding one is never archived.
+ARCHIVE_STOPS = {"nested_checkout", "unreadable"}
 
 
 class Refused(Exception):
@@ -108,6 +111,10 @@ def decide(plan_path, reviews_path, out_path):
         misfit = review and review["decision"] != "keep" and unfit({**action, "action": review["decision"]})
         if misfit:
             raise Refused(misfit + ": " + action["path"])
+        stops = review and review["decision"] == "archive-worktree-then-remove" and ARCHIVE_STOPS & set(action["reasons"])
+        if stops:
+            raise Refused("the archive cannot keep a worktree it plans as " + ", ".join(sorted(stops)) + ": " +
+                          action["path"])
         if review:
             seen.add(key)
             action["review"] = {"decision": review["decision"], "reason": review["reason"], "was": action["action"]}
@@ -408,8 +415,9 @@ def archive_worktree(tree, repo, ref):
 
 def checkout_changed(action, target):
     """Why a checkout may no longer go as planned, or None. Locking it, moving HEAD, or a status
-    or integration change since planning stops a plain removal; an archive tolerates edits.
-    Ignored files the plan preserves first do not hold a checkout back."""
+    or integration change since planning stops a plain removal; an archive tolerates edits but stops
+    at what it cannot keep, whether the plan or this recheck finds it. Ignored files the plan
+    preserves first do not hold a checkout back."""
     planned = action.get("git") or {}
     locked = False
     if action["kind"] == "worktree":
@@ -427,8 +435,10 @@ def checkout_changed(action, target):
         return "worktree locked since planning"
     reasons = set(now["reasons"])
     if action["action"] == "archive-worktree-then-remove":
-        failed = {"git_status_failed", "git_query_failed"} & reasons
-        return "git cannot read the worktree" if failed else None
+        if {"git_status_failed", "git_query_failed"} & reasons:
+            return "git cannot read the worktree"
+        stops = ARCHIVE_STOPS & (reasons | set(action["reasons"]))
+        return "the archive cannot keep this worktree: " + ", ".join(sorted(stops)) if stops else None
     if "ignored_unrecognized_files" in reasons and inventory.uncovered_ignored(target, action["preserve"]) == []:
         reasons.discard("ignored_unrecognized_files")
     if reasons:

@@ -657,7 +657,7 @@ def worktree_archive_tests(ctx, inventory, clean, base):
         git(repo, "worktree", "add", "-q", "-b", name, str(trees / name), "main")
         return trees / name
 
-    def decided(name, paths):
+    def decided(name, paths, forced=()):
         plan_path = base / (name + ".json")
         approve(plan_path, inventory.plan(inventory.scan(inventory.repo_root(repo), probe=quiet)))
         reviews = base / (name + "-reviews.json")
@@ -665,7 +665,12 @@ def worktree_archive_tests(ctx, inventory, clean, base):
                                         "reason": "fixture"} for p in paths]), encoding="utf-8")
         out = base / (name + "-decided.json")
         clean.decide(plan_path, reviews, out)
-        return out, hashlib.sha256(out.read_bytes()).hexdigest()
+        plan = json.loads(out.read_text(encoding="utf-8"))
+        for action in plan["actions"]:  # approved without the reasons decide refuses: apply must find them
+            if any(norm(action["path"]) == norm(p) for p in forced):
+                action.update(action="archive-worktree-then-remove",
+                              reasons=[r for r in action["reasons"] if r not in clean.ARCHIVE_STOPS])
+        return out, approve(out, plan)
 
     def state(tree):
         head = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
@@ -687,7 +692,7 @@ def worktree_archive_tests(ctx, inventory, clean, base):
     git(held, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "mod")
     git(held, "commit", "-q", "-m", "add a submodule")
     (held / "mod/local.txt").write_text("only in the submodule\n", encoding="utf-8")
-    plan_path, sha = decided("first", [side, held])
+    plan_path, sha = decided("first", [side], forced=[held])
     before = {tree.name: state(tree) for tree in (side, held)}
     marker = base / "hook-ran"
     for hook in ("post-checkout", "pre-commit", "post-commit", "reference-transaction", "post-index-change"):
@@ -738,6 +743,7 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     """The second review's cleanup findings, one function per finding."""
     swapped_file_tests(ctx, inventory, clean, base / "swapped")
     group_archive_tests(ctx, inventory, clean, base / "group-archive")
+    worktree_stop_tests(ctx, inventory, clean, base / "worktree-stops")
 
 
 def one_action(inventory, repo, name, path):
@@ -827,6 +833,68 @@ def group_archive_tests(ctx, inventory, clean, base):
     ctx.check("a group whose member fails its archive check deletes and publishes no member",
               result["result"] == "failed" and archived(directory) == {}
               and all((repo / ".cache" / name).read_bytes() == body for name, body in logs.items()))
+
+
+def worktree_stop_tests(ctx, inventory, clean, base):
+    """A worktree holding another repository anywhere below it, ignored trees included, or a subtree git
+    or the walk cannot read, is never archived. Its plan entry names why even when it is kept, a review
+    cannot ask for the archive, and an archive that meets one at apply time is skipped, the tree whole."""
+    repo = small_repo(base / "repo")
+    trees = repo / ".cache/worktrees"
+
+    def side_tree(name):
+        git(repo, "worktree", "add", "-q", "-b", name, str(trees / name), "main")
+        (trees / name / "src.txt").write_text("edited\n", encoding="utf-8")  # dirty: kept unless a review archives it
+        return trees / name
+    holder = side_tree("holds-repo")
+    private = holder / "target/private"  # ignored, and a third-party name the hand-written walk skips
+    private.mkdir(parents=True)
+    git(private, "init", "-q", "-b", "main")
+    (private / "only.txt").write_text("only here\n", encoding="utf-8")
+    git(private, "add", "only.txt")
+    git(private, "commit", "-q", "-m", "the only copy of this commit")
+    sealed = []
+    if os.name != "nt":
+        for name, folder in (("ignored-sealed", ".cache/sealed"), ("untracked-sealed", "notes")):
+            tree = side_tree(name)
+            (tree / folder).mkdir(parents=True)
+            (tree / folder / "plan.txt").write_text("only copy\n", encoding="utf-8")
+            (tree / folder).chmod(0)
+            sealed.append((tree, tree / folder))
+    try:
+        plan = inventory.plan(inventory.scan(inventory.repo_root(repo), probe=quiet))
+        entries = {Path(a["path"]).name: a for a in plan["actions"]}
+        ctx.check("a kept worktree's plan entry names a repository below it, even in an ignored tree",
+                  "nested_checkout" in entries["holds-repo"]["reasons"])
+        ctx.check("a kept worktree's plan entry names a subtree nobody can read",
+                  all("unreadable" in entries[tree.name]["reasons"] for tree, _ in sealed))
+        plan_path = base / "plan.json"
+        approve(plan_path, plan)
+        for tree in [holder] + [tree for tree, _ in sealed]:
+            reviews = base / (tree.name + "-reviews.json")
+            reviews.write_text(json.dumps([{"path": str(tree), "decision": "archive-worktree-then-remove",
+                                            "reason": "fixture"}]), encoding="utf-8")
+            ctx.rejects(f"a review cannot archive a worktree its plan says the archive cannot keep ({tree.name})",
+                        clean.Refused, lambda: clean.decide(plan_path, reviews, base / "never.json"))
+        forged = json.loads(plan_path.read_text(encoding="utf-8"))
+        for action in forged["actions"]:
+            if action["kind"] == "worktree":  # an approved plan that lost the reasons: apply finds them again
+                action.update(action="archive-worktree-then-remove", reasons=["dirty"])
+        forged_path = base / "forged.json"
+        report = outcomes(clean.apply(forged_path, approve(forged_path, forged), fixture_host(base, repo),
+                                      apply=True, probe=quiet))
+        listed = {Path(w["worktree"]).name for w in inventory.worktrees(repo)}
+        kept = subprocess.run(["git", "-C", str(private), "log", "--format=%s"], capture_output=True, text=True).stdout
+        ctx.check("an archive that meets a repository below the worktree is skipped, the tree and its commit kept",
+                  report["holds-repo"]["result"] == "skipped" and "holds-repo" in listed
+                  and kept == "the only copy of this commit\n")
+        for tree, folder in sealed:
+            ctx.check(f"an archive that meets a subtree it cannot read is skipped, the tree kept ({tree.name})",
+                      report[tree.name]["result"] == "skipped" and tree.name in listed and folder.exists())
+    finally:
+        for _, folder in sealed:
+            if folder.exists():
+                folder.chmod(0o755)
 
 
 def environment_tests(ctx, root):

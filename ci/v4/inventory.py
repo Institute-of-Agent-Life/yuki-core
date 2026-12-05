@@ -284,14 +284,14 @@ def measure(paths, exclude=frozenset()):
 def unit(path, kind, classification, reasons=(), paths=None, exclude=frozenset(), **extra):
     m = measure([path] if paths is None else paths, exclude)
     reasons = list(reasons)
-    if classification != "keep":
-        problems = [name for name, found in (("unreadable", m["unreadable"]), ("holds_broken_link", m["broken_links"]),
-                                             ("holds_external_link", m["external_links"]),
-                                             ("nested_checkout", m["nested_git"]),
-                                             ("identity_unverifiable", not m["identity_known"])) if found]
-        reasons += [problem for problem in problems if problem not in reasons]
-        if problems:
-            classification = "needs_review"
+    # A kept unit names these too: a review that later releases it, or an archive of it, must see them.
+    problems = [name for name, found in (("unreadable", m["unreadable"]), ("holds_broken_link", m["broken_links"]),
+                                         ("holds_external_link", m["external_links"]),
+                                         ("nested_checkout", m["nested_git"]),
+                                         ("identity_unverifiable", not m["identity_known"])) if found]
+    reasons += [problem for problem in problems if problem not in reasons]
+    if problems and classification != "keep":
+        classification = "needs_review"
     result = {"path": str(path), "kind": kind, "classification": classification, "reasons": reasons,
               "logical_bytes": m["logical"], "allocated_bytes": m["allocated"],
               "bytes": max(m["logical"], m["allocated"]), "files": m["files"], "links": m["links"],
