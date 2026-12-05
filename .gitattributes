@@ -27,3 +27,5 @@ baseline/v4/delta-oracles/migrations/** -text
 baseline/v4/delta-oracles/sources/** -text
 docs/taskbook/v4.1/audit/source/upstream-yuki-delta/tool-kernel.md -text
 docs/taskbook/v4.1/audit/source/upstream-yuki-delta/connector-pyproject.toml -text
+# A frozen complete copy of the 0171 oracle, byte for byte, that CORE-062 plants counterexamples in.
+tests/fixtures/CORE-062/** -text

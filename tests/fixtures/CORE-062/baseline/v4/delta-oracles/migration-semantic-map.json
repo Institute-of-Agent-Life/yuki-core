@@ -1,0 +1,809 @@
+{
+  "format": 2,
+  "repository": "YuanYeYouTao/Yuki",
+  "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "numbering": "upstream Alembic revisions and the Rust schema reader (63) are separate sequences; rows join them by semantics, never by number",
+  "rebuildable_means": "objects the migration creates, drops or rewrites that upstream marks as derived (an index, a trigger, a derived view, a projection or a backfilled column): dropping and rebuilding them loses no original fact",
+  "migrations": [
+    {
+      "version": "0157",
+      "file": "0157_qq_official_messages.py",
+      "status": "verified",
+      "semantics": "QQ官方Bot接入的訊息定位與欄位",
+      "cards": [
+        "CORE-072",
+        "CORE-041",
+        "EXT-081"
+      ],
+      "failure_acceptance": "同message ID不同Bot/平台不可碰撞；舊OneBot事件不補造官方ID。",
+      "taskbook_rollback": "保原事件與native namespace；不能以新增欄位推斷已上線。",
+      "data_owner": "CORE-072",
+      "rebuildable": [
+        "ix_qq_official_messages_ref",
+        "ix_qq_official_messages_reply",
+        "ix_qq_official_messages_inbound"
+      ],
+      "downgrade_loses": "Downgrade drops qq_official_messages, so every recorded QQ official message anchor (REFIDX_ ref, passive msg_id/msg_seq, inbound anchor) is lost. No precondition.",
+      "blob_sha": "19df98c4f71c95afa3bb699f106fb32eae740b11",
+      "upstream_summary": "QQ official Bot message facts: REFIDX_, passive msg_id/msg_seq and inbound anchors.",
+      "ddl_lines": {
+        "upgrade": [
+          11,
+          36
+        ],
+        "downgrade": [
+          39,
+          40
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "index ix_qq_official_messages_inbound",
+          "index ix_qq_official_messages_ref",
+          "index ix_qq_official_messages_reply",
+          "table qq_official_messages"
+        ],
+        "drops": [],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [
+          "table qq_official_messages"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0158",
+      "file": "0158_closed_work_protocol_refs.py",
+      "status": "verified",
+      "semantics": "終態Work協議引用釋放與禁止重新掛載",
+      "cards": [
+        "CORE-064",
+        "CORE-042"
+      ],
+      "failure_acceptance": "先commit closed再到late callback，refs不得復活；GC不刪仍有owner的已付結果。",
+      "taskbook_rollback": "先核reader與清理閉包，不能靠恢復已刪blob當downgrade。",
+      "data_owner": "CORE-064",
+      "rebuildable": [
+        "protocol_refs_closed_work"
+      ],
+      "downgrade_loses": "Downgrade drops only the trigger and loses no row. The runtime_protocol_refs rows upgrade deleted for completed and cancelled Works, and the protocol objects GC reclaimed after them, are not restored.",
+      "blob_sha": "88bfd28304484a19ff195377cdbe411b2ed5054a",
+      "upstream_summary": "Release private protocol refs of Works that can no longer resume.",
+      "ddl_lines": {
+        "upgrade": [
+          16,
+          25
+        ],
+        "downgrade": [
+          28,
+          29
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "trigger protocol_refs_closed_work"
+        ],
+        "drops": [],
+        "writes": [
+          "runtime_protocol_refs"
+        ]
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [
+          "trigger protocol_refs_closed_work"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0159",
+      "file": "0159_external_agent_delegation.py",
+      "status": "verified",
+      "semantics": "外部Agent委派資料與子任務路徑",
+      "cards": [
+        "CORE-064",
+        "EXT-012",
+        "EXT-013",
+        "EXT-051"
+      ],
+      "failure_acceptance": "同native session＋不同source不得相互接管；control提交原子、重啟不再派。",
+      "taskbook_rollback": "保原native ID、關係、scope、原journal；無法接管保持舊owner。",
+      "data_owner": "CORE-064",
+      "rebuildable": [
+        "external_agent_events.instance_id",
+        "external_agent_events.native_session_id",
+        "ix_external_agent_events_session"
+      ],
+      "downgrade_loses": "Downgrade drops runtime_subagents.executor_json, so delegation and observation records lose which native agent ran them. instance_id and native_session_id were backfilled from payload_json and can be backfilled again.",
+      "blob_sha": "88538aed0d07e782898e04c1873c1c23bd9752f7",
+      "upstream_summary": "Delegation executor facts and session-addressable external-agent events.",
+      "ddl_lines": {
+        "upgrade": [
+          19,
+          33
+        ],
+        "downgrade": [
+          36,
+          40
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "column external_agent_events.instance_id",
+          "column external_agent_events.native_session_id",
+          "column runtime_subagents.executor_json",
+          "index ix_external_agent_events_session"
+        ],
+        "drops": [],
+        "writes": [
+          "external_agent_events"
+        ]
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [
+          "column external_agent_events.instance_id",
+          "column external_agent_events.native_session_id",
+          "column runtime_subagents.executor_json",
+          "index ix_external_agent_events_session"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0160",
+      "file": "0160_watchdog_proactive_turns.py",
+      "status": "verified",
+      "semantics": "看門狗主動輪事實及來源",
+      "cards": [
+        "CORE-071",
+        "EXT-080"
+      ],
+      "failure_acceptance": "探測零付費；報告派發有root預算；SELF無真人授權不能跨域取消。",
+      "taskbook_rollback": "舊report-only說明由#667修正，不把過期描述當最終狀態。",
+      "data_owner": "CORE-071",
+      "rebuildable": [
+        "ix_proactive_turns_state",
+        "ix_proactive_turns_person_started",
+        "ix_watchdog_issues_turn"
+      ],
+      "downgrade_loses": "Downgrade drops proactive_turns and watchdog_issues: the receipts of the private turns Yuki opened and the told-once issue rows are lost, so every open problem is told again after a re-upgrade.",
+      "blob_sha": "27740283fddfb6668be926f9325f67bd12e744cd",
+      "upstream_summary": "Yuki-opened private turns and the watchdog's told-once issue rows.",
+      "ddl_lines": {
+        "upgrade": [
+          18,
+          51
+        ],
+        "downgrade": [
+          54,
+          59
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "index ix_proactive_turns_person_started",
+          "index ix_proactive_turns_state",
+          "index ix_watchdog_issues_turn",
+          "table proactive_turns",
+          "table watchdog_issues"
+        ],
+        "drops": [],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [
+          "index ix_proactive_turns_person_started",
+          "index ix_proactive_turns_state",
+          "index ix_watchdog_issues_turn",
+          "table proactive_turns",
+          "table watchdog_issues"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0161",
+      "file": "0161_model_invocation_request_kind.py",
+      "status": "verified",
+      "semantics": "模型呼叫用途request_kind",
+      "cards": [
+        "CORE-065",
+        "EXT-049",
+        "EXT-037"
+      ],
+      "failure_acceptance": "未知原用途不能補成main；每physical attempt有自己的用途與費用來源。",
+      "taskbook_rollback": "新欄位無證則unknown，不把fallback鏈合成一筆費用。",
+      "data_owner": "CORE-065",
+      "rebuildable": [],
+      "downgrade_loses": "Downgrade drops model_invocations.request_kind and request_chain_id; the values cannot be reconstructed from the remaining rows.",
+      "blob_sha": "6e5f8ea996303157d38e9374c1afe1ac635c5b79",
+      "upstream_summary": "Record which request of a Main chain a model invocation is, and its chain (#649).",
+      "ddl_lines": {
+        "upgrade": [
+          20,
+          22
+        ],
+        "downgrade": [
+          25,
+          28
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "column model_invocations.request_chain_id",
+          "column model_invocations.request_kind"
+        ],
+        "drops": [],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [
+          "column model_invocations.request_chain_id",
+          "column model_invocations.request_kind"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0162",
+      "file": "0162_memory_resident_sets.py",
+      "status": "verified",
+      "semantics": "常駐段P1等集合及版本",
+      "cards": [
+        "CORE-068",
+        "CORE-041",
+        "EXT-079"
+      ],
+      "failure_acceptance": "私有來源不入群system；Dream收尾與水位一致，失敗交易不半套用。",
+      "taskbook_rollback": "原facts不改身份；衍生集合可重建，不復活忘記來源。",
+      "data_owner": "CORE-068",
+      "rebuildable": [
+        "memory_resident_sets",
+        "uq_memory_resident_sets_owner"
+      ],
+      "downgrade_loses": "Downgrade drops memory_resident_sets, which upstream marks as a derived view, so no fact is lost; owner-chosen core sets (source 'owner') go with it.",
+      "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
+      "upstream_summary": "Resident memory core sets for the layered memory P1 (#681).",
+      "ddl_lines": {
+        "upgrade": [
+          18,
+          60
+        ],
+        "downgrade": [
+          63,
+          65
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "index uq_memory_resident_sets_owner",
+          "table memory_resident_sets"
+        ],
+        "drops": [],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [
+          "index uq_memory_resident_sets_owner",
+          "table memory_resident_sets"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0163",
+      "file": "0163_memory_episode_title.py",
+      "status": "verified",
+      "semantics": "經歷標題與目錄需求",
+      "cards": [
+        "CORE-068",
+        "EXT-035"
+      ],
+      "failure_acceptance": "改標題/敘事保同episode；不得當新經歷重買或重入候選池。",
+      "taskbook_rollback": "歷史無標題不得造原話，依新版derive有標示地補。",
+      "data_owner": "CORE-068",
+      "rebuildable": [
+        "memory_facts.title"
+      ],
+      "downgrade_loses": "Downgrade drops memory_facts.title. Upstream counts titles as no fact; writing them again takes new model calls through the backfill CLI.",
+      "blob_sha": "394d925b6ad7e7e52680ed35447882633584bd9b",
+      "upstream_summary": "Episode titles for the layered memory P2 episode index (#681).",
+      "ddl_lines": {
+        "upgrade": [
+          21,
+          22
+        ],
+        "downgrade": [
+          25,
+          26
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "column memory_facts.title"
+        ],
+        "drops": [],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [
+          "column memory_facts.title"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0164",
+      "file": "0164_memory_profiles.py",
+      "status": "verified",
+      "semantics": "P4公共／私人人物畫像",
+      "cards": [
+        "CORE-069",
+        "CORE-041",
+        "EXT-079"
+      ],
+      "failure_acceptance": "public/private及來源逐條驗ACL；合併人物不擴張私人可見。",
+      "taskbook_rollback": "資料與衍生profile版本分離，來源消失拒讀並清閉包。",
+      "data_owner": "CORE-069",
+      "rebuildable": [
+        "memory_profiles",
+        "memory_profile_versions",
+        "memory_space_members",
+        "ix_memory_space_members_person",
+        "memory_resident_sets",
+        "uq_memory_resident_sets_owner"
+      ],
+      "downgrade_loses": "Downgrade drops memory_profiles, memory_profile_versions and memory_space_members, derived views by upstream's account, with owner-written versions, owner locks and owner-chosen members, and restores the person CHECK on memory_resident_sets. The person core sets upgrade deleted are not restored.",
+      "blob_sha": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
+      "upstream_summary": "Person profiles for the layered memory P4 (#227).",
+      "ddl_lines": {
+        "upgrade": [
+          84,
+          150
+        ],
+        "downgrade": [
+          153,
+          158
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "index ix_memory_space_members_person",
+          "index uq_memory_resident_sets_owner",
+          "table memory_profile_versions",
+          "table memory_profiles",
+          "table memory_resident_sets",
+          "table memory_space_members"
+        ],
+        "drops": [],
+        "writes": [
+          "memory_resident_sets"
+        ]
+      },
+      "downgrade": {
+        "creates": [
+          "index uq_memory_resident_sets_owner",
+          "table memory_resident_sets"
+        ],
+        "drops": [
+          "index ix_memory_space_members_person",
+          "table memory_profile_versions",
+          "table memory_profiles",
+          "table memory_space_members"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0165",
+      "file": "0165_memory_episode_memorable.py",
+      "status": "verified",
+      "semantics": "經歷印象／P2.1目錄選取",
+      "cards": [
+        "CORE-068",
+        "EXT-035",
+        "EXT-079"
+      ],
+      "failure_acceptance": "最近15離池比較一次，至多10印象，月份不跨受眾漏數。",
+      "taskbook_rollback": "原批次與paid checkpoint保留，不對舊庫整體重抽取。",
+      "data_owner": "CORE-068",
+      "rebuildable": [
+        "memory_episode_indexes",
+        "uq_memory_episode_indexes_private",
+        "uq_memory_episode_indexes_space",
+        "ix_memory_facts_supersedes_id"
+      ],
+      "downgrade_loses": "Upgrade drops memory_facts.last_injected_at (no writer since F24); downgrade adds it back empty. Downgrade drops memory_episode_indexes, a derived view the nightly run rebuilds, with its owner locks.",
+      "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
+      "upstream_summary": "Episode index rows and long-term impressions for the layered memory P2.1 (#681).",
+      "ddl_lines": {
+        "upgrade": [
+          29,
+          80
+        ],
+        "downgrade": [
+          83,
+          88
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "index ix_memory_facts_supersedes_id",
+          "index uq_memory_episode_indexes_private",
+          "index uq_memory_episode_indexes_space",
+          "table memory_episode_indexes"
+        ],
+        "drops": [
+          "column memory_facts.last_injected_at"
+        ],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [
+          "column memory_facts.last_injected_at"
+        ],
+        "drops": [
+          "index ix_memory_facts_supersedes_id",
+          "index uq_memory_episode_indexes_private",
+          "index uq_memory_episode_indexes_space",
+          "table memory_episode_indexes"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0166",
+      "file": "0166_memory_profile_topics.py",
+      "status": "verified",
+      "semantics": "畫像可查話題、版本與查詢來源",
+      "cards": [
+        "CORE-069",
+        "CORE-070"
+      ],
+      "failure_acceptance": "無權profile不得進詞法/IDF候選池；topic數量及改版對拍原合同。",
+      "taskbook_rollback": "話題是衍生索引，不成第二身份真源；重建不增加權限。",
+      "data_owner": "CORE-069",
+      "rebuildable": [
+        "memory_profile_versions.topics_json"
+      ],
+      "downgrade_loses": "Downgrade drops memory_profile_versions.topics_json; Dream treats NULL topics as due once and writes them again with new model calls.",
+      "blob_sha": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
+      "upstream_summary": "Profile topics (记忆意图召回评估 §2): ``memory_profile_versions.topics_json``.",
+      "ddl_lines": {
+        "upgrade": [
+          18,
+          19
+        ],
+        "downgrade": [
+          22,
+          23
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "column memory_profile_versions.topics_json"
+        ],
+        "drops": [],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [
+          "column memory_profile_versions.topics_json"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0167",
+      "file": "0167_retire_code_composition_indexes.py",
+      "status": "verified",
+      "semantics": "Code composition專用索引退役",
+      "cards": [
+        "CORE-063",
+        "EXT-074",
+        "CORE-042"
+      ],
+      "failure_acceptance": "新工具不可達VM；歷史unknown讀取不觸發execute；通用效果順序仍在。",
+      "taskbook_rollback": "只刪Code專用機制，已付／未知保唯讀；不回滾成可執行alias。",
+      "data_owner": "CORE-063",
+      "rebuildable": [
+        "ix_runtime_effects_parent",
+        "ux_runtime_effects_child_ordinal",
+        "ux_runtime_effects_engine_call"
+      ],
+      "downgrade_loses": "Nothing: downgrade recreates the three Code composition indexes from the 0096 SQL, and upgrade changed no receipt.",
+      "blob_sha": "48df87c405c4c0f6315da190fe994b4a98e1a2ee",
+      "upstream_summary": "Drop the Code Mode composition-child indexes on ``runtime_work_effects`` (#573).",
+      "ddl_lines": {
+        "upgrade": [
+          24,
+          26
+        ],
+        "downgrade": [
+          29,
+          31
+        ]
+      },
+      "upgrade": {
+        "creates": [],
+        "drops": [
+          "index ix_runtime_effects_parent",
+          "index ux_runtime_effects_child_ordinal",
+          "index ux_runtime_effects_engine_call"
+        ],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [
+          "index ix_runtime_effects_parent",
+          "index ux_runtime_effects_child_ordinal",
+          "index ux_runtime_effects_engine_call"
+        ],
+        "drops": [],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0168",
+      "file": "0168_self_initiative_without_group.py",
+      "status": "verified",
+      "semantics": "SELF不再強制依附群",
+      "cards": [
+        "CORE-071",
+        "EXT-080",
+        "EXT-054"
+      ],
+      "failure_acceptance": "無group仍可正確SELF；timer預設關；無群不偽造groupId。",
+      "taskbook_rollback": "保原accepted initiative及seed，停用群不抹去原Work。",
+      "data_owner": "CORE-071",
+      "rebuildable": [
+        "ix_autonomy_runs_active",
+        "ix_autonomy_runs_reconcile",
+        "trg_autonomy_initiative_runs_presence_id_kind_insert",
+        "trg_autonomy_initiative_runs_presence_id_kind_update",
+        "ix_memory_tool_receipts_initiative",
+        "ix_memory_tool_receipts_canonical_person_id",
+        "uq_memory_tool_receipts_source_call",
+        "ix_memory_tool_receipts_canonical_space_id",
+        "ix_memory_tool_receipts_conversation_created",
+        "ix_memory_tool_receipts_expires"
+      ],
+      "downgrade_loses": "Nothing when it runs: downgrade rebuilds autonomy_initiative_runs and memory_tool_receipts with every row copied. It refuses with RuntimeError while any timer run, group-less run or initiative receipt held by a Person exists.",
+      "blob_sha": "a030bfb2dc10e365c05689e92880a7401e726fa2",
+      "upstream_summary": "SELF can wake without a group (#541 P3): relax two group-only constraints.",
+      "ddl_lines": {
+        "upgrade": [
+          167,
+          181
+        ],
+        "downgrade": [
+          184,
+          209
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "index ix_autonomy_runs_active",
+          "index ix_autonomy_runs_reconcile",
+          "index ix_memory_tool_receipts_canonical_person_id",
+          "index ix_memory_tool_receipts_canonical_space_id",
+          "index ix_memory_tool_receipts_conversation_created",
+          "index ix_memory_tool_receipts_expires",
+          "index ix_memory_tool_receipts_initiative",
+          "index uq_memory_tool_receipts_source_call",
+          "table autonomy_initiative_runs",
+          "table memory_tool_receipts",
+          "trigger trg_autonomy_initiative_runs_presence_id_kind_insert",
+          "trigger trg_autonomy_initiative_runs_presence_id_kind_update"
+        ],
+        "drops": [],
+        "writes": []
+      },
+      "downgrade": {
+        "creates": [
+          "index ix_autonomy_runs_active",
+          "index ix_autonomy_runs_reconcile",
+          "index ix_memory_tool_receipts_canonical_person_id",
+          "index ix_memory_tool_receipts_canonical_space_id",
+          "index ix_memory_tool_receipts_conversation_created",
+          "index ix_memory_tool_receipts_expires",
+          "index ix_memory_tool_receipts_initiative",
+          "index uq_memory_tool_receipts_source_call",
+          "table autonomy_initiative_runs",
+          "table memory_tool_receipts",
+          "trigger trg_autonomy_initiative_runs_presence_id_kind_insert",
+          "trigger trg_autonomy_initiative_runs_presence_id_kind_update"
+        ],
+        "drops": [],
+        "writes": [],
+        "refuses_when": [
+          "SELECT 1 FROM autonomy_initiative_runs WHERE owner='timer' OR space_id IS NULL LIMIT 1",
+          "SELECT 1 FROM memory_tool_receipts WHERE initiative_run_id IS NOT NULL AND canonical_person_id IS NOT NULL LIMIT 1"
+        ],
+        "refusal": "RuntimeError: groupless SELF runs cannot return to the 0167 shape"
+      }
+    },
+    {
+      "version": "0169",
+      "file": "0169_uniform_outbound_projection.py",
+      "status": "verified",
+      "semantics": "曾改自有發言投影至user，已由0170撤回",
+      "cards": [
+        "CORE-067",
+        "CORE-041"
+      ],
+      "failure_acceptance": "導入該歷史schema不將user當現行正例；不雙重翻轉新事件。",
+      "taskbook_rollback": "僅接受歷史輸入解碼；新程式不單獨啟用已撤方案。",
+      "data_owner": "CORE-067",
+      "rebuildable": [
+        "prompt_projection_chunks",
+        "prompt_projections"
+      ],
+      "downgrade_loses": "Nothing: downgrade is a no-op, rewritten own lines stay user-side, and 0170 rewrites them back.",
+      "blob_sha": "386021a796bc12b4a20ff14d34fb67329f76ae3c",
+      "upstream_summary": "Yuki's own frozen chat lines become user-side events, like every other chat event.",
+      "ddl_lines": {
+        "upgrade": [
+          48,
+          96
+        ],
+        "downgrade": [
+          99,
+          100
+        ]
+      },
+      "upgrade": {
+        "creates": [],
+        "drops": [],
+        "writes": [
+          "model_context_selections",
+          "prompt_projection_chunks",
+          "prompt_projections"
+        ]
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0170",
+      "file": "0170_own_lines_assistant_again.py",
+      "status": "verified",
+      "semantics": "撤回#749並恢復assistant投影",
+      "cards": [
+        "CORE-067",
+        "CORE-041"
+      ],
+      "failure_acceptance": "0169輸入正確轉至當期assistant；無新增send或模型付費。",
+      "taskbook_rollback": "投影可以失效重建，原事件／已付請求不改。",
+      "data_owner": "CORE-067",
+      "rebuildable": [
+        "prompt_projection_chunks",
+        "prompt_projections"
+      ],
+      "downgrade_loses": "Nothing: downgrade is a no-op and 0169 code reads the assistant-side lines unchanged.",
+      "blob_sha": "94a35f38cc2ce8721e666ac28caeb3f3e150ba87",
+      "upstream_summary": "Yuki's own frozen chat lines return to the assistant role (reverts 0169).",
+      "ddl_lines": {
+        "upgrade": [
+          68,
+          129
+        ],
+        "downgrade": [
+          132,
+          133
+        ]
+      },
+      "upgrade": {
+        "creates": [],
+        "drops": [],
+        "writes": [
+          "model_context_selections",
+          "prompt_projection_chunks",
+          "prompt_projections"
+        ]
+      },
+      "downgrade": {
+        "creates": [],
+        "drops": [],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    },
+    {
+      "version": "0171",
+      "file": "0171_event_render_purity.py",
+      "status": "verified",
+      "semantics": "純函數事件呈現、刪selected表/trigger、重建公開窗口",
+      "cards": [
+        "CORE-067",
+        "CORE-076"
+      ],
+      "failure_acceptance": "有效投影reason=event_render_purity；paid journals不變；群文件未有nativeID索引按原會話/方向過濾。",
+      "taskbook_rollback": "downgrade只建空selected表/索引/trigger，不能還原已刪選擇；已忘quote不可復活。",
+      "data_owner": "CORE-067",
+      "rebuildable": [
+        "prompt_projections",
+        "ix_chat_events_unreferenced_outbound",
+        "context_selection_source_changed"
+      ],
+      "downgrade_loses": "Upgrade drops model_context_selections with every selected representation; downgrade recreates it empty with its indexes and trigger, so the discarded selections are not restored. Invalidated windows rebuild from events.",
+      "blob_sha": "8faf8d0cd5f50b1421879a4283ad39264397ea14",
+      "upstream_summary": "Event rendering is pure: retire selected representations, rebuild public windows.",
+      "ddl_lines": {
+        "upgrade": [
+          36,
+          49
+        ],
+        "downgrade": [
+          52,
+          81
+        ]
+      },
+      "upgrade": {
+        "creates": [
+          "index ix_chat_events_unreferenced_outbound"
+        ],
+        "drops": [
+          "table model_context_selections",
+          "trigger context_selection_source_changed"
+        ],
+        "writes": [
+          "prompt_projections"
+        ]
+      },
+      "downgrade": {
+        "creates": [
+          "index ix_context_selection_range",
+          "index ix_context_selection_scope",
+          "index ix_context_selection_view",
+          "table model_context_selections",
+          "trigger context_selection_source_changed"
+        ],
+        "drops": [
+          "index ix_chat_events_unreferenced_outbound"
+        ],
+        "writes": [],
+        "refuses_when": [],
+        "refusal": null
+      }
+    }
+  ]
+}

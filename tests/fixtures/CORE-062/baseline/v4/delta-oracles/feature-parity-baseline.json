@@ -1,0 +1,176 @@
+{
+  "format": 1,
+  "repository": "YuanYeYouTao/Yuki",
+  "commit": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "facts": [
+    {
+      "id": "builtin_tools",
+      "claim": 27,
+      "value": [
+        "send",
+        "recall_message",
+        "read_chat",
+        "find_contacts",
+        "get_members",
+        "search_memory",
+        "save_memory",
+        "edit_memory",
+        "set_short_note",
+        "web_search",
+        "read_webpage",
+        "view_file",
+        "copy_file",
+        "read_result",
+        "run_command",
+        "read_command",
+        "control_command",
+        "get_environment",
+        "computer",
+        "browser",
+        "get_tasks",
+        "manage_task",
+        "start_subtask",
+        "message_task",
+        "wait",
+        "get_schedules",
+        "manage_schedule"
+      ],
+      "source": {
+        "path": "docs/architecture/tool-kernel.md",
+        "blob_sha": "c28871bc76f1340b67d1b0404a673651792c06a3",
+        "lines": [
+          294,
+          298
+        ],
+        "excerpt": "内置 27 个模型工具（工具合同 41）：会话 `send`、`recall_message`、`read_chat`、`find_contacts`、`get_members`；\n记忆 `search_memory`、`save_memory`、`edit_memory`、`set_short_note`；网络 `web_search`、`read_webpage`；\n文件 `view_file`、`copy_file`、`read_result`；电脑 `run_command`、`read_command`、`control_command`、\n`get_environment`、`computer`、`browser`；工作 `get_tasks`、`manage_task`、`start_subtask`、`message_task`、`wait`；安排\n`get_schedules`、`manage_schedule`。本机编码 Agent 是子任务工具的执行者，没有单独的工具。共同约定：\n"
+      },
+      "status": "verified"
+    },
+    {
+      "id": "tool_contract_version",
+      "claim": 41,
+      "value": 41,
+      "source": {
+        "path": "src/yuki/services/main_agent_contract.py",
+        "blob_sha": "58e7fc6a791656349f366536d590bf8f80ba9abd",
+        "lines": [
+          113,
+          113
+        ],
+        "excerpt": "                        \"version\": 41,\n"
+      },
+      "status": "verified"
+    },
+    {
+      "id": "client_api_revision",
+      "claim": 15,
+      "value": 15,
+      "source": {
+        "path": "src/yuki/client_api/version.py",
+        "blob_sha": "8f5d5c0c15e5cb7b01d963649a95eb227524f90a",
+        "lines": [
+          3,
+          3
+        ],
+        "excerpt": "CLIENT_API_REVISION = 15\n"
+      },
+      "status": "verified"
+    },
+    {
+      "id": "plugin_api_version",
+      "claim": "9.0",
+      "value": "9.0",
+      "source": {
+        "path": "src/yuki_plugin_sdk/api.py",
+        "blob_sha": "080fa7d4497a171bc8ad0430e9df812a80107fe8",
+        "lines": [
+          7,
+          7
+        ],
+        "excerpt": "PLUGIN_API_VERSION = \"9.0\"\n"
+      },
+      "status": "verified"
+    },
+    {
+      "id": "connector_version",
+      "claim": "0.10.1",
+      "value": "0.10.1",
+      "source": {
+        "path": "packages/yuki-agent-connector/pyproject.toml",
+        "blob_sha": "6ad9d6154c93a57eded1ef2185afd06c78f7d1f9",
+        "lines": [
+          3,
+          3
+        ],
+        "excerpt": "version = \"0.10.1\"\n"
+      },
+      "status": "verified"
+    },
+    {
+      "id": "connector_wire_revision",
+      "claim": 4,
+      "value": 5,
+      "source": {
+        "path": "packages/yuki-agent-connector/src/yuki_agent_connector/__init__.py",
+        "blob_sha": "295a8dd60a1968e77801b4d3938eac01b7b814a1",
+        "lines": [
+          4,
+          4
+        ],
+        "excerpt": "PROTOCOL_VERSION = 5\n"
+      },
+      "status": "pending",
+      "reason": "A1 reads 5; the taskbook claims 4"
+    },
+    {
+      "id": "bot_connector_protocol",
+      "claim": 4,
+      "value": 5,
+      "source": {
+        "path": "src/yuki/external_agents/service.py",
+        "blob_sha": "da8bab7037ed4fff387d22c2ef90c094d128c93c",
+        "lines": [
+          41,
+          41
+        ],
+        "excerpt": "CONNECTOR_PROTOCOL = 5\n"
+      },
+      "status": "pending",
+      "reason": "A1 reads 5; the taskbook claims 4"
+    },
+    {
+      "id": "own_line_role",
+      "claim": "assistant",
+      "value": "assistant",
+      "source": {
+        "path": "src/yuki/event_prompt.py",
+        "blob_sha": "27641a898a36bca4f66570c52034322f82ab50e9",
+        "lines": [
+          218,
+          218
+        ],
+        "excerpt": "            role=\"assistant\" if row.direction == \"outbound\" else \"user\",\n"
+      },
+      "status": "verified"
+    },
+    {
+      "id": "model_protocols",
+      "value": [
+        "chat_completions",
+        "responses",
+        "anthropic_messages",
+        "gemini"
+      ],
+      "source": {
+        "path": "src/yuki/model_runtime/models.py",
+        "blob_sha": "00b10b8e9be2763e05ad0fdd86f7fbb4c836737b",
+        "lines": [
+          57,
+          63
+        ],
+        "excerpt": "class ModelProtocol(StrEnum):\n    \"\"\"Wire protocol used by one model profile.\"\"\"\n\n    CHAT_COMPLETIONS = \"chat_completions\"\n    RESPONSES = \"responses\"\n    ANTHROPIC_MESSAGES = \"anthropic_messages\"\n    GEMINI = \"gemini\"\n"
+      },
+      "status": "verified"
+    }
+  ]
+}
