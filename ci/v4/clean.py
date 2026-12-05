@@ -25,11 +25,15 @@ rechecked (lock, HEAD, status, index flags that hide edits, integration) right b
 worktree is archived through git's plumbing under refs/archive/v41/<plan digest prefix>/<action index>,
 its staged and its working content both, with no hook run and its HEAD, index and files untouched; a
 worktree holding another repository, a subtree nobody can read or edits an index flag hides is never
-archived. Git then drops its record through
-`git worktree remove`, never forced. Right before that, with the tree already in quarantine, its HEAD,
-index file and the tree that index holds must still be what was recorded when the index was copied,
-else the tree moves back. Git has no lock that holds across its removal: a change between that check
-and git's own removal of the worktree's record is the window that remains.
+archived. Git then drops its record through `git worktree remove`, never forced. A worktree's HEAD must
+be the one its plan approved, never one read during the run; one that goes without an archive must also
+have nothing staged and its HEAD inside one of the plan's integration refs. Both hold when its index is
+copied and again right before git drops it, with the tree already in quarantine, when its HEAD, index
+file and the tree that index holds must also still be what was recorded when the index was copied; else
+the tree moves back. Git has no lock that holds across its removal, so right before it the worktree's
+own git directory, .git/worktrees/<name>, is copied into the run's archive under
+.worktree-records/<action index>/<attempt>: whatever git writes there between that check and its own
+removal of the worktree's record can be recovered from that copy.
 """
 
 import argparse
@@ -620,23 +624,59 @@ def record_index(tree, temporary):
     return {**recorded, **place}
 
 
-def index_moved(recorded, temporary):
-    """Which of HEAD, the index file and the tree it holds differ from what recorded saw. Git offers no
-    lock that holds across `git worktree remove`: a change after this check and before git's own
-    removal of the worktree's record is the window that remains."""
+def unapproved(action, state, repo):
+    """Why a worktree's git state is not one its plan approved, or None. Its HEAD must be the plan's, never
+    one read during the run; a removal without an archive also needs every staged change committed and
+    HEAD inside one of the plan's integration refs."""
+    planned = action.get("git") or {}
+    if state["head"] != planned.get("head"):
+        return "the worktree's HEAD is not the one its plan approved"
+    if action["action"] != "archive-worktree-then-remove":
+        if state["staged_tree"] != state["head_tree"]:
+            return "the worktree's index holds changes HEAD does not"
+        if not inventory.contained(repo, state["head"], planned.get("integration_refs") or []):
+            return "none of the plan's integration refs holds the worktree's HEAD any longer"
+    return None
+
+
+def index_moved(action, recorded, repo, temporary):
+    """Why the worktree may not go now, or None: its HEAD, index file or the tree that index holds differ
+    from what recorded saw, or its state is no longer one its plan approved. Git offers no lock that holds
+    across `git worktree remove`: a change after this check and before git's own removal of the worktree's
+    record is the window that remains, which keep_record() lets an operator recover."""
     with tempfile.TemporaryDirectory(dir=made(temporary)) as scratch:
         now, _ = index_state(recorded, Path(scratch))
-    return [name for name in ("head", "index_sha256", "staged_tree") if now[name] != recorded[name]]
+    changed = [name for name in ("head", "index_sha256", "staged_tree") if now[name] != recorded[name]]
+    if changed:
+        return "the worktree's " + ", ".join(changed) + " changed after its record was taken"
+    return unapproved(action, now, repo)
 
 
-def archive_worktree(tree, repo, ref, temporary):
+def keep_record(git_dir, under):
+    """Copy a worktree's own git directory, <repository>/.git/worktrees/<name>, each file verified, into a
+    new numbered directory under `under` in the run's archive, right before git drops it, so whatever git
+    writes there after the last check can be recovered. Returns where the copy is."""
+    under, attempt = made(under), 1
+    while True:  # each attempt at the action keeps its own copy
+        try:
+            os.mkdir(under / str(attempt))
+            break
+        except FileExistsError:
+            attempt += 1
+    copy = under / str(attempt) / Path(git_dir).name
+    stage(Path(git_dir), copy)
+    return copy
+
+
+def archive_worktree(tree, repo, ref, temporary, approved):
     """Record a worktree under ref through git's plumbing, leaving its HEAD, index and files as they are:
     a commit of its staged content on HEAD, and on that one a commit of every file git does not ignore
     as it is on disk, both written from a copy of its index made in temporary, the host's measured
     env_root/tmp. A ref an earlier attempt at the same action left is reused when it holds the same
     content, and never moved. A worktree holding a submodule or another repository is skipped, as its
     archive would keep only that repository's commit id. Returns the ref and what the archive recorded:
-    the worktree's git directory and index file, its HEAD, the index's digest and the tree it holds."""
+    the worktree's git directory and index file, its HEAD, the index's digest and the tree it holds. A HEAD
+    other than approved, the plan's, is skipped before anything is recorded."""
     def run(*args, env=None):
         done = git(tree, *args, env=env)
         if done.returncode:
@@ -645,6 +685,8 @@ def archive_worktree(tree, repo, ref, temporary):
     place = worktree_place(tree)
     with tempfile.TemporaryDirectory(dir=made(temporary)) as scratch:
         recorded, copy = index_state(place, Path(scratch))
+        if recorded["head"] != approved:
+            raise Skipped("the worktree's HEAD is not the one its plan approved")
         env = {**os.environ, "GIT_INDEX_FILE": str(copy)}
         run("-c", "core.splitIndex=false", "add", "-A", env=env)
         working = run("write-tree", env=env)
@@ -764,11 +806,13 @@ def apply(plan, approve, host, apply=False, probe=None):
                 staged = collect(action, [(target, target)], base, name, staging)
                 if action["action"] == "archive-worktree-then-remove":
                     entry["archive_ref"], recorded = archive_worktree(
-                        target, repo, f"refs/archive/v41/{approve[:16]}/{index}", temporary)
-                else:  # nothing is archived, so nothing may be staged
+                        target, repo, f"refs/archive/v41/{approve[:16]}/{index}", temporary,
+                        (action.get("git") or {}).get("head"))
+                else:
                     recorded = record_index(target, temporary)
-                    if recorded["staged_tree"] != recorded["head_tree"]:
-                        raise Skipped("the worktree's index holds changes HEAD does not")
+                wrong = unapproved(action, recorded, repo)
+                if wrong:
+                    raise Skipped(wrong)
             if len(targets) == 1 and not inventory.is_link(target) and target.is_dir():
                 place = moved = quarantine(target, host, f"{approve[:16]}-{index}")
             elif action["kind"] in ("worktree", "clone"):
@@ -780,9 +824,10 @@ def apply(plan, approve, host, apply=False, probe=None):
                 raise Skipped("changed while archiving")
             entry["archived"] = publish(staged, archive)
             if is_tree:  # git drops its record of the worktree; its files are already in quarantine
-                changed = index_moved(recorded, temporary)
-                if changed:
-                    raise Skipped("the worktree's " + ", ".join(changed) + " changed after its record was taken")
+                wrong = index_moved(action, recorded, repo, temporary)
+                if wrong:
+                    raise Skipped(wrong)
+                entry["git_record"] = str(keep_record(recorded["git_dir"], archive / ".worktree-records" / str(index)))
                 removed = git(repo, "worktree", "remove", str(target))
                 if removed.returncode:
                     raise Skipped("git refused: " + removed.stderr.strip()[:200])
