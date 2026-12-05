@@ -47,7 +47,7 @@ def build_slot(card):
         budget.held_by(cfg["lock"], token, policy)
         yield {"slot": "inherited", "host": cfg["name"]}
         return
-    with budget.Lease(cfg["lock"], "check:" + card, policy, [cfg["controlled_root"] / "tmp"]) as lease:
+    with budget.Lease(cfg["lock"], "check:" + card, policy, [cfg["temp_root"] / "tmp"]) as lease:
         os.environ["YUKI_V4_LEASE"] = lease.token
         try:
             yield {"slot": "taken", "host": cfg["name"], "recovery": lease.recovery}
@@ -101,10 +101,11 @@ def run_card(args, prepared=None):
             import budget
 
             policy = budget.load_policy()
-            controlled = budget.host(budget.load_roots())["controlled_root"]
+            cfg = budget.host(budget.load_roots())
             child = {k.upper() if os.name == "nt" else k: v for k, v in clean_environment().items()}
             required = {name.upper() if os.name == "nt" else name for name in policy["required_env"]}
-            problems = budget.check_env(child, dict(policy, required_env=sorted(required)), controlled)
+            problems = budget.check_env(child, dict(policy, required_env=sorted(required)), cfg["controlled_root"],
+                                        cfg["temp_root"])
             manifest["k16_environment"] = {"host": os.environ["YUKI_V4_HOST"], "problems": problems}
             if problems:
                 raise RuntimeError("child environment escapes the controlled root: " + "; ".join(problems))

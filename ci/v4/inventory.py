@@ -1362,30 +1362,17 @@ def repo_root(path):
 
 
 def host_roots(host):
-    if host == "macos":
-        base = workspace()
-        repos = [r for name in ("yuki-core", "yuki-extensions", "Yuki-Desktop") for r in repo_root(base / name)]
-        return repos + [
-            {"path": str(base / "Yuki"), "kind": "protected",
-             "reason": "independent Yuki-QQbot fork with uncommitted user work; not a v4.1 repository"},
-            {"path": str(Path.home() / ".cargo"), "kind": "toolchain"},
-            {"path": str(Path.home() / ".rustup"), "kind": "toolchain"},
-        ]
-    if host == "windows":
-        home = Path.home()
-        return [
-            {"path": "D:/yuki-v41", "kind": "plain"},
-            {"path": "D:/yuki-v41/wsl", "kind": "toolchain"},
-            *repo_root("D:/yuki-core-validation-20261104"),
-            *repo_root("D:/Yuki-Desktop"),
-            {"path": "D:/Yuki-Bocchi", "kind": "protected", "reason": "Yuki-Bocchi data volume and QQ login"},
-            {"path": "D:/bocchi", "kind": "protected", "reason": "unidentified Bocchi data; never cleaned by v4.1"},
-            {"path": "D:/HJW-Archive", "kind": "protected", "reason": "user archive; not a v4.1 root"},
-            {"path": str(home / "yuki-core-tooling"), "kind": "toolchain"},
-            {"path": str(home), "kind": "ci-zips"},
-            {"path": str(home), "kind": "plain", "match": ["yuki-*"], "skip": ["yuki-core-tooling"]},
-        ]
-    return repo_root(ROOT)
+    """Every root a host's inventory scans. roots.json is the one list of a host's repositories,
+    scanned areas, protected roots and toolchains; budget and clean read the same list."""
+    if host not in ("macos", "windows"):
+        return repo_root(ROOT)
+    import budget  # budget imports this module, so it is read here, not at import time
+    cfg = budget.host(budget.load_roots(), "mac" if host == "macos" else "hjw")
+    roots = [r for path in cfg["repos"].values() for r in repo_root(path)]
+    roots += [dict(item, path=str(item["path"])) for item in cfg["scan"]]
+    roots += [{"path": str(p), "kind": "protected", "reason": cfg["reasons"].get(str(p), "protected in roots.json")}
+              for p in cfg["protected"]]
+    return roots + [{"path": str(p), "kind": "toolchain"} for p in cfg["toolchains"]]
 
 
 def write_lock():

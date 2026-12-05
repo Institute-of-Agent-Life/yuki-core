@@ -1148,10 +1148,6 @@ def measurement_tests(ctx, root, budget, inventory, policy, base):
               ["D:/yuki-v41/transfer", "D:/yuki-v41/windows", "wsl://yuki-v41-ci/var/yuki-v41/linux"])
     ctx.equal("from WSL, hjw is the same three roots, once each", seen["linux"],
               ["/mnt/d/yuki-v41/transfer", "/mnt/d/yuki-v41/windows", "/var/yuki-v41/linux"])
-    with mock.patch.object(budget, "platform_name", return_value="windows"):
-        hjw = budget.host(roots, "hjw")
-    ctx.check("roots.json names hjw's repositories, so a cleanup there finds their owner",
-              any("Yuki-Desktop" in str(p) for p in hjw["repos"].values()))
 
     work = base / "measure"
     sides = {name: work / name for name in ("side-a", "side-b", "transfer")}
@@ -1537,6 +1533,56 @@ def policy_tests(ctx, root, budget):
     return policy, {name: {"protected": [budget.portable(str(p)) for p in h["protected"]]} for name, h in hosts.items()}
 
 
+def roots_source_tests(ctx, budget, inventory):
+    """roots.json is the one list of what a host protects: the inventory scans exactly those roots."""
+    roots = budget.load_roots()
+    hjw = budget.host(roots, "hjw")
+    ctx.check("hjw protects the installed Yuki desktop and its data",
+              any(str(p).rstrip("/") == "D:/Yuki-Desktop" for p in hjw["protected"]))
+    ctx.equal("hjw names no repository it does not hold", hjw["repos"], {})
+    for name, host in (("macos", "mac"), ("windows", "hjw")):
+        cfg = budget.host(roots, host)
+        scanned = inventory.host_roots(name)
+        protected = {r["path"] for r in scanned if r["kind"] == "protected"
+                     and r.get("reason") != "single latest candidate"}
+        ctx.equal(f"{name}: the inventory protects exactly what roots.json protects",
+                  sorted(protected), sorted(str(p) for p in cfg["protected"]))
+        ctx.equal(f"{name}: the inventory's toolchains are roots.json's",
+                  sorted(r["path"] for r in scanned if r["kind"] == "toolchain"), sorted(str(p) for p in cfg["toolchains"]))
+
+
+def temp_root_tests(ctx, budget, policy, base):
+    """Temporaries may live in a second controlled root, measured with the first: on the Mac the
+    controlled root shares the repositories' exFAT volume, which has no hard links or Unix modes,
+    so build tools' temporaries go to a root on the system volume."""
+    root, temp = base / "temp-root" / "controlled", base / "temp-root" / "temporary"
+    env = budget.controlled_env(policy, root, temp_root=temp)
+    ctx.check("temporaries go to the temporary root, everything else to the controlled root",
+              all(Path(env[n]).parent == temp for n in ("TMPDIR", "TEMP", "TMP"))
+              and Path(env["CARGO_TARGET_DIR"]).parent == root)
+    ctx.equal("both roots pass the environment check", budget.check_env(env, policy, root, temp_root=temp), [])
+    ctx.check("a temporary outside both roots is refused",
+              budget.check_env(dict(env, TMPDIR=str(base / "elsewhere")), policy, root, temp_root=temp) != [])
+    ctx.check("a cache in the temporary root is refused",
+              budget.check_env(dict(env, CARGO_HOME=str(temp / "cargo")), policy, root, temp_root=temp) != [])
+    if budget.platform_name() == "macos":
+        cfg = budget.host(budget.load_roots(), "mac")
+        ctx.check("the Mac's temporary root is measured with its controlled root",
+                  str(cfg["temp_root"]) in map(str, cfg["measured"]) or cfg["temp_root"] == cfg["controlled_root"])
+        probe = Path(cfg["temp_root"]) / "tmp" / ("link-probe-" + os.urandom(4).hex())
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_bytes(b"x")
+        try:
+            os.link(probe, probe.with_name(probe.name + "-2"))
+            linked = True
+            probe.with_name(probe.name + "-2").unlink()
+        except OSError:
+            linked = False
+        finally:
+            probe.unlink()
+        ctx.check("the Mac's temporary root supports hard links, as cargo's tests need", linked)
+
+
 def run(ctx):
     sys.path.insert(0, str(ctx.root / "ci/v4"))
     budget = load(ctx.root, "ci/v4/budget.py", "budget")
@@ -1544,6 +1590,8 @@ def run(ctx):
     clean = load(ctx.root, "ci/v4/clean.py", "clean")
     policy, protected = policy_tests(ctx, ctx.root, budget)
     environment_tests(ctx, ctx.root)
+    temp_root_tests(ctx, budget, policy, ctx.working / "temp-roots")
+    roots_source_tests(ctx, budget, inventory)
     base = ctx.working / "fixture"
     base.mkdir(parents=True)
     guards = guard_tests(ctx, budget, policy, base)

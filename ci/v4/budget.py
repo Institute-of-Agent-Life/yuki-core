@@ -89,18 +89,24 @@ def host(roots, name=None, workspace=None):
         return expand(view(text, views), workspace)
     measured = []
     for spec in entry["platforms"].values():
-        for root in (expand_text(view(spec[k], views), workspace) for k in ("controlled_root", "transfer") if k in spec):
+        for root in (expand_text(view(spec[k], views), workspace) for k in ("controlled_root", "temp_root", "transfer")
+                     if k in spec):
             if root not in measured:
                 measured.append(root)
     return {
         "name": name,
-        "platforms": {p: {k: (expand(v, workspace) if k in ("controlled_root", "transfer") else v)
+        "platforms": {p: {k: (expand(v, workspace) if k in ("controlled_root", "temp_root", "transfer") else v)
                           for k, v in spec.items()} for p, spec in entry["platforms"].items()},
         "controlled_root": place(entry["platforms"][key]["controlled_root"]),
+        # Temporaries may need a filesystem the controlled root's volume lacks (hard links, modes).
+        "temp_root": place(entry["platforms"][key].get("temp_root") or entry["platforms"][key]["controlled_root"]),
         "measured": measured,
         "repos": {k: place(v) for k, v in entry["repos"].items()},
         "protected": [place(p) for p in entry["protected"]],
         "toolchains": [place(p) for p in entry["toolchains"]],
+        # What the inventory scans besides the repositories, and why each protected root is kept.
+        "scan": [dict(item, path=place(item["path"])) for item in entry.get("scan", [])],
+        "reasons": {str(place(k)): v for k, v in entry.get("reasons", {}).items()},
         "archive": place(entry["archive"]),
         "lock": place(entry["lock"][key] if isinstance(entry["lock"], dict) else entry["lock"]),
     }
@@ -122,22 +128,25 @@ def current_host():
     return "mac" if sys.platform == "darwin" else "hjw"
 
 
-def controlled_env(policy, root):
-    """Every cache, temporary and output variable, pointing inside root. Directories are created."""
-    root = Path(root)
+TEMPORARY = ("TMPDIR", "TEMP", "TMP")
+
+
+def controlled_env(policy, root, temp_root=None):
+    """Every cache, temporary and output variable, pointing inside root; temporaries inside
+    temp_root when the host gives one. Directories are created."""
     env = {}
     for name, relative in policy["controlled_env"].items():
-        path = root / relative
+        path = Path(temp_root if temp_root and name.upper() in TEMPORARY else root) / relative
         path.mkdir(parents=True, exist_ok=True)
         env[name] = str(path)
     return env
 
 
-def check_env(env, policy, root):
+def check_env(env, policy, root, temp_root=None):
     """Problems with env: a required variable missing or relative, or a path that resolves outside
-    root. A relative path would resolve against each child's own working directory."""
+    root (outside temp_root, for a temporary, when the host gives one). A relative path would
+    resolve against each child's own working directory."""
     problems = []
-    inside = Path(root).resolve()
     for name in policy["required_env"]:
         value = env.get(name)
         if not value:
@@ -147,7 +156,10 @@ def check_env(env, policy, root):
             problems.append(f"{name} is a relative path: {value}")
             continue
         resolved = Path(value).resolve()
-        if resolved != inside and inside not in resolved.parents:
+        allowed = [Path(root).resolve()]
+        if temp_root and name.upper() in TEMPORARY:
+            allowed.append(Path(temp_root).resolve())
+        if not any(resolved == inside or inside in resolved.parents for inside in allowed):
             problems.append(f"{name} resolves outside the controlled root: {resolved}")
     return problems
 
@@ -506,13 +518,14 @@ def empty(directory, keep=()):
 REGENERABLE = ("CARGO_TARGET_DIR", "YUKI_E2E_OUTPUT", "TMPDIR")
 
 
-def reclaim(policy, root, keep=None):
+def reclaim(policy, root, keep=None, temp_root=None):
     """The warning-line reclaim: empty the controlled root's build targets, end-to-end output and
     temporaries, and remove each run directory but keep's. Run directories are named by their
     holder's lease token and only the slot holder calls this, so every other run has finished
     or died; a run still waiting for the slot has no directory yet."""
     root = Path(root)
-    removed = sum(empty(root / policy["controlled_env"][name]) for name in REGENERABLE)
+    removed = sum(empty(Path(temp_root if temp_root and name in TEMPORARY else root) / policy["controlled_env"][name])
+                  for name in REGENERABLE)
     return removed + empty(root / "runs", keep={keep})
 
 
@@ -722,7 +735,7 @@ def main():
     args = parser.parse_args()
     policy, cfg = load_policy(), host(load_roots(), args.host)
     if args.command == "env":
-        print(json.dumps(controlled_env(policy, cfg["controlled_root"]), indent=2))
+        print(json.dumps(controlled_env(policy, cfg["controlled_root"], cfg["temp_root"]), indent=2))
         return 0
     started = time.monotonic()
     total = observe_host(cfg)

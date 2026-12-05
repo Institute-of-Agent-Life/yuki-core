@@ -97,11 +97,13 @@ def guarded(out, host_name):
         if result['exit_code']:
             raise RuntimeError('the suite exited ' + str(result['exit_code']))
 
-    with budget.Lease(cfg['lock'], 'core:suite', policy, [root / 'tmp']) as lease:
-        os.environ.update(budget.controlled_env(policy, root), YUKI_V4_HOST=cfg['name'], YUKI_V4_LEASE=lease.token)
+    temp = cfg['temp_root']
+    with budget.Lease(cfg['lock'], 'core:suite', policy, [temp / 'tmp']) as lease:
+        os.environ.update(budget.controlled_env(policy, root, temp), YUKI_V4_HOST=cfg['name'],
+                          YUKI_V4_LEASE=lease.token)
         record = budget.stage(cfg['name'] + ':suite', stage, lambda: budget.observe_host(cfg), policy,
-                              reclaim=lambda: budget.reclaim(policy, root, lease.token),
-                              cleanup=lambda: budget.empty(root / 'tmp'), lease=lease)
+                              reclaim=lambda: budget.reclaim(policy, root, lease.token, temp),
+                              cleanup=lambda: budget.empty(temp / 'tmp'), lease=lease)
     record['exit_code'] = result.get('exit_code')
     record['validation'] = budget.validate(record, policy)
     (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')

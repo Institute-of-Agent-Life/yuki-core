@@ -532,7 +532,7 @@ def main():
         data = args.plan.read_bytes()  # a refused plan is refused before the slot is taken
         if hashlib.sha256(data).hexdigest() != args.approve or json.loads(data).get("dry_run") is not True:
             raise Refused("the plan is not the approved dry run")
-        with budget.Lease(cfg["lock"], "cleanup", policy, [cfg["controlled_root"] / "tmp"]):
+        with budget.Lease(cfg["lock"], "cleanup", policy, [cfg["temp_root"] / "tmp"]):
             report = apply(args.plan, args.approve, cfg, apply=True)
     text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.report:
