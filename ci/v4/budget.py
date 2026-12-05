@@ -429,7 +429,9 @@ def inventory_remove(path):
 
 
 def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None):
-    """Run one stage between exact observations. Any observation over H fails the stage for good."""
+    """Run one stage between exact observations: before it, at least one while it runs, after it and
+    after cleanup. Any observation over H fails the stage for good, and so does a failed
+    measurement, reclaim, run or cleanup; each still yields a complete record."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
     interval = policy["observation"]["interval_seconds"] if interval is None else interval
     record = {"stage": name, "h_bytes": h, "warning_bytes": warn, "started": now(), "observations": [],
@@ -444,68 +446,80 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
         record["observations"].append({"at": label, "bytes": value, "time": now()})
         return value
 
-    def finish():
-        values = [o["bytes"] for o in record["observations"]]
-        record["peak_observed"] = max(values) if values else None
-        record["over_h"] = any(v > h for v in values)
-        record["status"] = "fail" if record["over_h"] or record["problems"] else "pass"
-        record["finished"] = now()
-        if lease:
-            lease.close_stage(name)
-        return record
+    def attempt(label, action):
+        try:
+            action()
+            return True
+        except Exception as error:
+            record["problems"].append(f"{label} failed: {error}")
+            return False
 
     if lease:
-        lease.open_stage(name)
-    record["pre_stage"] = observe("pre_stage")
-    if record["pre_stage"] is None:
-        record.update(post_stage=None, post_cleanup=None)
-        return finish()
-    if record["pre_stage"] > warn and reclaim:
-        reclaim()
-        record["reclaimed"] = True
-        record["pre_stage"] = observe("pre_stage_after_reclaim")
-    if record["pre_stage"] is None or record["pre_stage"] > h:
+        attempt("opening the stage", lambda: lease.open_stage(name))
+    before = observe("pre_stage")
+    if before is not None and before > warn and reclaim:
+        record["reclaimed"] = attempt("reclaim", reclaim)
+        before = observe("pre_stage_after_reclaim")
+    record["pre_stage"] = before
+    record["post_stage"] = None
+    if before is not None and before > h:
         record["problems"].append("over H before the stage; the stage did not run")
-        record.update(post_stage=None, post_cleanup=None)
-        return finish()
-    stop = threading.Event()
+    if before is not None and not record["problems"]:
+        stop, sampling = threading.Event(), threading.Event()
 
-    def sample():
-        while not stop.wait(interval):
+        def sample():  # the first observation starts as the stage does, however short it is
+            sampling.set()
             observe("during")
-    sampler = threading.Thread(target=sample, daemon=True) if interval else None
-    if sampler:
+            while interval and not stop.wait(interval):
+                observe("during")
+        sampler = threading.Thread(target=sample, daemon=True)
         sampler.start()
-    try:
-        run()
-    except Exception as error:
-        record["problems"].append(f"stage failed: {error}")
-    finally:
-        stop.set()
-        if sampler:
+        sampling.wait()
+        try:
+            attempt("stage", run)
+        finally:
+            stop.set()
             sampler.join()
-    record["post_stage"] = observe("post_stage")
-    try:
-        if cleanup:
-            cleanup()
-    finally:
-        record["post_cleanup"] = observe("post_cleanup")
-    return finish()
+        record["post_stage"] = observe("post_stage")
+    if cleanup:
+        attempt("cleanup", cleanup)
+    record["post_cleanup"] = observe("post_cleanup")
+    if lease:
+        attempt("closing the stage", lambda: lease.close_stage(name))
+    values = [o["bytes"] for o in record["observations"]]
+    record["peak_observed"] = max(values) if values else None
+    record["over_h"] = any(v > h for v in values)
+    record["status"] = "fail" if record["over_h"] or record["problems"] else "pass"
+    record["finished"] = now()
+    return record
 
 
 def validate(record, policy):
-    """A stage record is evidence only with all four measurements and a status that follows from them."""
+    """Why a stage record is not evidence of its status: each stated measurement must be the one
+    observed, an observation must fall inside the stage, and peak, over_h and status must follow
+    from the full observation list."""
+    observations = record.get("observations")
+    if not isinstance(observations, list) or not all(
+            isinstance(o, dict) and type(o.get("bytes")) is int for o in observations):
+        return ["observations are missing or malformed"]
+
+    def at(*labels):
+        return [o["bytes"] for o in observations if o.get("at") in labels]
     problems = []
-    for key in ("pre_stage", "post_stage", "peak_observed", "post_cleanup"):
-        if not isinstance(record.get(key), int):
-            problems.append("missing " + key)
-    if problems:
-        return problems
-    if record["peak_observed"] < max(record["pre_stage"], record["post_stage"], record["post_cleanup"]):
-        problems.append("peak is lower than a recorded observation")
-    over = record["peak_observed"] > policy["hard_limit_bytes"]
-    if over != record.get("over_h") or (over and record.get("status") != "fail"):
-        problems.append("status does not follow from the observations")
+    for key, found in (("pre_stage", at("pre_stage_after_reclaim") or at("pre_stage")),
+                       ("post_stage", at("post_stage")), ("post_cleanup", at("post_cleanup"))):
+        if not found or record.get(key) != found[-1]:
+            problems.append("missing " + key if not found else key + " is not its observation")
+    if not at("during"):
+        problems.append("no observation while the stage ran")
+    values = [o["bytes"] for o in observations]
+    if record.get("peak_observed") != (max(values) if values else None):
+        problems.append("peak_observed is not the largest observation")
+    over = any(v > policy["hard_limit_bytes"] for v in values)
+    if record.get("over_h") is not over:
+        problems.append("over_h does not follow from the observations")
+    if record.get("status") != ("fail" if over or record.get("problems") else "pass"):
+        problems.append("status does not follow from the observations and problems")
     return problems
 
 

@@ -897,9 +897,48 @@ def slot_tests(ctx, root, budget, policy, base):
     return {"slot_events": sorted({entry["event"] for entry in log})}
 
 
+def record_tests(ctx, budget, policy):
+    """B4: every stage record holds an in-flight observation and a failure from any step, and
+    validate() derives the peak and status from the observations themselves."""
+    h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
+    short = budget.stage("short", lambda: None, counter([10, 20, 30, 0]), policy, cleanup=lambda: None)
+    ctx.check("a short stage still takes an observation while it runs",
+              any(o["at"] == "during" for o in short["observations"]))
+    ctx.equal("a short stage's record validates", budget.validate(short, policy), [])
+
+    def failing(label):
+        def step():
+            raise OSError(label + " broke")
+        return step
+    for label, arguments in (("reclaim", {"reclaim": failing("reclaim"), "cleanup": lambda: None}),
+                             ("cleanup", {"cleanup": failing("cleanup")})):
+        try:
+            record = budget.stage("broken-" + label, lambda: None, counter([warn + 1, 10, 10, 0]), policy, **arguments)
+        except OSError:
+            record = None
+        ctx.check(f"a {label} that raises still yields a failing stage record",
+                  record is not None and record["status"] == "fail"
+                  and any(label + " broke" in p for p in record["problems"]))
+        if record is not None:
+            ctx.check(f"a failed {label} still measures after cleanup", isinstance(record["post_cleanup"], int))
+
+    forged = dict(short, observations=[{"at": "pre_stage", "bytes": 0}, {"at": "during", "bytes": h + 1},
+                                       {"at": "post_stage", "bytes": 0}, {"at": "post_cleanup", "bytes": 0}],
+                  pre_stage=0, post_stage=0, post_cleanup=0, peak_observed=0, over_h=False, status="pass")
+    ctx.check("a record stating a peak below its own observations does not validate",
+              budget.validate(forged, policy) != [])
+    ctx.check("a record passing an observation over H does not validate",
+              budget.validate(dict(forged, peak_observed=h + 1), policy) != [])
+    unobserved = dict(short, observations=[o for o in short["observations"] if o["at"] != "during"])
+    ctx.check("a record without an in-flight observation does not validate",
+              budget.validate(unobserved, policy) != [])
+    return {"short_stage": short}
+
+
 def review_tests(ctx, root, budget, policy, base):
     """The first review's capacity-guard findings, one function per finding."""
-    return {"slot": slot_tests(ctx, root, budget, policy, base)}
+    return {"slot": slot_tests(ctx, root, budget, policy, base),
+            "records": record_tests(ctx, budget, policy)}
 
 
 def policy_tests(ctx, root, budget):
