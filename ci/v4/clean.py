@@ -6,13 +6,15 @@ python ci/v4/clean.py apply DECIDED --approve SHA256 [--apply] [--report OUT]
 The plan's exact bytes must hash to --approve. Without --apply nothing changes. Each action is
 refused outside the host's repositories and controlled root, inside a protected root, or on a
 link; it is skipped when its fingerprint, worktree status or open files changed since planning.
-Receipts and hand-written files are copied to the archive and verified before any deletion.
-A worktree is removed only through `git worktree remove`, never forced.
+Receipts and files that are not known build output are copied to the archive and verified before
+any deletion. A checkout is rechecked (lock, HEAD, status, integration) right before it goes; a
+worktree is removed only through `git worktree remove`, never forced.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -24,9 +26,9 @@ import budget  # noqa: E402
 import inventory  # noqa: E402
 
 RECLAIM = {"delete", "extract-preserved-then-delete", "git worktree remove",
-           "extract-preserved-then-git worktree remove", "extract-authored-then-delete",
+           "extract-preserved-then-git worktree remove", "extract-unrecognized-then-delete",
            "archive-worktree-then-remove", "extract-all-then-delete"}
-DECISIONS = {"extract-authored-then-delete", "archive-worktree-then-remove", "extract-all-then-delete",
+DECISIONS = {"extract-unrecognized-then-delete", "archive-worktree-then-remove", "extract-all-then-delete",
              "delete", "keep"}
 
 
@@ -86,16 +88,21 @@ def refusal(action, host, targets):
     return None
 
 
+def exact(text, hexed):
+    return os.fsdecode(bytes.fromhex(hexed)) if hexed else text
+
+
 def targets_of(action):
-    base = inventory.norm(action["path"])
+    """The exact paths an action touches, from the bytes the plan recorded when a name is not UTF-8."""
+    base = inventory.norm(Path(exact(action["path"], action.get("path_hex"))))
     if action.get("members"):
-        return [base.parent / name for name in action["members"]]
+        names = action.get("members_hex") or [None] * len(action["members"])
+        return [base.parent / exact(name, hexed) for name, hexed in zip(action["members"], names)]
     return [base]
 
 
 def fingerprint(targets):
-    m = inventory.measure(targets)
-    return {"files": m["files"], "logical_bytes": m["logical"], "newest_mtime_ns": m["newest_mtime_ns"]}
+    return inventory.fingerprint(inventory.measure(targets))
 
 
 def copy_into_archive(source, destination):
@@ -109,27 +116,31 @@ def copy_into_archive(source, destination):
 def extract(action, host, base, name, what):
     """Copy what the action keeps into the archive and verify it. Returns archived relative paths."""
     archive = Path(host["archive"]) / name
-    target = inventory.norm(action["path"])
+    target = targets_of(action)[0]
     kept = []
     if what == "preserved":
         for record in action["preserve"]:
             if record["state"] not in ("verified", "present", "dir"):
                 continue
-            source = base / record["path"]
-            destination = archive / record["path"]
+            source = Path(record["source"])
+            destination = Path(host["archive"]) / record["repo"] / record["path"]
             copy_into_archive(source, destination)
             if record["state"] == "verified" and sha256(destination) != record["sha256"]:
                 raise Refused("archived receipt does not match its digest: " + record["path"])
             kept.append(record["path"])
-    elif what == "authored":
-        for path in walk_files(target):
-            if path.suffix.lower() in inventory.AUTHORED and not any(
-                    part in inventory.NOT_AUTHORED_DIRS for part in path.relative_to(target).parts[:-1]):
-                relative = path.relative_to(base)
-                copy_into_archive(path, archive / relative)
-                if sha256(archive / relative) != sha256(path):
-                    raise Refused("archived file does not match: " + str(relative))
-                kept.append(relative.as_posix())
+    elif what in ("unrecognized", "ignored"):
+        if what == "unrecognized":
+            files = inventory.unrecognized_files(target)
+        else:  # a worktree's ignored files that are not known build output; git keeps the rest
+            entries = inventory.status_entries(target, "--ignored=traditional") or []
+            files = (f for code, rel in entries if code == "!!"
+                     for f in inventory.unrecognized_files(target / rel.rstrip("/")))
+        for path in files:
+            relative = path.relative_to(base)
+            copy_into_archive(path, archive / relative)
+            if sha256(archive / relative) != sha256(path):
+                raise Refused("archived file does not match: " + str(relative))
+            kept.append(relative.as_posix())
     elif what == "all":
         relative = target.relative_to(base)
         copy_into_archive(target, archive / relative)
@@ -139,25 +150,13 @@ def extract(action, host, base, name, what):
     return kept
 
 
-def walk_files(root):
-    stack = [root]
-    while stack:
-        current = stack.pop()
-        if inventory.is_link(current):
-            continue
-        if current.is_dir():
-            stack.extend(current.iterdir())
-        elif current.is_file():
-            yield current
-
-
 def git(cwd, *args):
     return subprocess.run(["git", "-c", "user.name=yuki-v41-cleanup", "-c", "user.email=cleanup@localhost",
                            "-c", "commit.gpgsign=false", "-C", str(cwd), *args], capture_output=True, text=True)
 
 
 def worktree_repo(action, target):
-    recorded = action.get("repo")
+    recorded = (action.get("git") or {}).get("repo")
     if recorded:
         return Path(recorded)
     common = git(target, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -181,6 +180,32 @@ def archive_worktree(target, repo):
     if git(repo, "update-ref", ref, head).returncode:
         raise Refused("could not record the archive ref")
     return ref
+
+
+def checkout_changed(action, target):
+    """Why a checkout may no longer go as planned, or None. Locking it, moving HEAD, or a status
+    or integration change since planning stops a plain removal; an archive tolerates edits."""
+    planned = action.get("git") or {}
+    locked = False
+    if action["kind"] == "worktree":
+        listed = inventory.worktrees(Path(planned["repo"])) if planned.get("repo") else None
+        if listed is None:
+            return "git cannot list the repository's worktrees"
+        mine = [w for w in listed if inventory.norm(Path(w["worktree"])) == target]
+        if not mine:
+            return "no longer a registered worktree"
+        locked = "locked" in mine[0]
+    now = inventory.git_checkout_unit(target, action["kind"], planned.get("integration_refs") or [], locked=locked)
+    if now["head"] != planned.get("head"):
+        return "HEAD moved since planning"
+    if locked:
+        return "worktree locked since planning"
+    if action["action"] == "archive-worktree-then-remove":
+        failed = {"git_status_failed", "git_query_failed"} & set(now["reasons"])
+        return "git cannot read the worktree" if failed else None
+    if now["classification"] != "reclaimable":
+        return "no longer reclaimable: " + ", ".join(now["reasons"])
+    return None
 
 
 def apply(plan_path, approve, host, apply=False):
@@ -214,15 +239,12 @@ def apply(plan_path, approve, host, apply=False):
         if held:
             entry.update(result="skipped", reason="in use", handles=held[:5])
             continue
-        target = inventory.norm(action["path"])
+        target = targets[0]
         is_tree = action["kind"] == "worktree"
-        if is_tree:
-            status = inventory.status_entries(target, "--untracked-files=normal")
-            if status is None:
-                entry.update(result="skipped", reason="git cannot read the worktree")
-                continue
-            if status and action["action"] != "archive-worktree-then-remove":
-                entry.update(result="skipped", reason="worktree has uncommitted or untracked files")
+        if action["kind"] in ("worktree", "clone"):
+            changed = checkout_changed(action, target)
+            if changed:
+                entry.update(result="skipped", reason=changed)
                 continue
         if not apply:
             entry["result"] = "would apply"
@@ -231,13 +253,14 @@ def apply(plan_path, approve, host, apply=False):
         try:
             if action["action"].startswith("extract-preserved"):
                 entry["archived"] = extract(action, host, base, name, "preserved")
-            elif action["action"] == "extract-authored-then-delete":
-                entry["archived"] = extract(action, host, base, name, "authored")
+            elif action["action"] == "extract-unrecognized-then-delete":
+                entry["archived"] = extract(action, host, base, name, "unrecognized")
             elif action["action"] == "extract-all-then-delete":
                 entry["archived"] = extract(action, host, base, name, "all")
             if is_tree:
                 repo = worktree_repo(action, target)
                 if action["action"] == "archive-worktree-then-remove":
+                    entry["archived"] = extract(action, host, base, name, "ignored")
                     entry["archive_ref"] = archive_worktree(target, repo)
                 removed = git(repo, "worktree", "remove", str(target))
                 if removed.returncode:

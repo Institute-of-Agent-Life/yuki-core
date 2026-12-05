@@ -362,7 +362,8 @@ def observe_host(cfg):
             raise OSError("git cannot read " + repo.name)
         paths += [repo / rel.rstrip("/") for code, rel in entries if code in ("!!", "??")]
         paths += [Path(w["worktree"]) for w in trees if repo.resolve() not in Path(w["worktree"]).resolve().parents]
-    unique = inventory.outermost([{"path": str(p), "kind": "path"} for p in paths])
+    unique = inventory.outermost([{"path": str(p), "kind": "path", "classification": "keep", "reasons": []}
+                                  for p in paths])
     m = inventory.measure([Path(u["path"]) for u in unique])
     if m["unreadable"]:
         raise OSError("part of the host could not be read")

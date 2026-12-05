@@ -196,10 +196,13 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     worktrees.mkdir()
     git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "clean"), "main")
     git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "turns-dirty"), "main")
+    git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "locks-later"), "main")
     git(repo, "worktree", "add", "-q", "-b", "side", str(worktrees / "unmerged"), "main")
     (worktrees / "unmerged/src.txt").write_text("side work\n", encoding="utf-8")
     git(worktrees / "unmerged", "commit", "-q", "-am", "side work")
     (worktrees / "unmerged/notes.md").write_text("untracked note\n", encoding="utf-8")
+    (worktrees / "unmerged/.cache").mkdir()
+    (worktrees / "unmerged/.cache/ignored-plan.txt").write_text("ignored only copy\n", encoding="utf-8")
     outside = work / "outside"
     outside.mkdir()
     (outside / "precious.txt").write_text("not ours\n", encoding="utf-8")
@@ -226,7 +229,7 @@ def cleanup_tests(ctx, root, inventory, clean, base):
 
     reviews = work / "reviews.json"
     reviews.write_text(json.dumps([
-        {"path": str(repo / ".cache/scratch"), "decision": "extract-authored-then-delete",
+        {"path": str(repo / ".cache/scratch"), "decision": "extract-unrecognized-then-delete",
          "reason": "agent scratch; hand-written files kept in the archive"},
         {"path": str(worktrees / "unmerged"), "decision": "archive-worktree-then-remove",
          "reason": "unmerged side work kept under refs/archive"},
@@ -241,6 +244,7 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     time.sleep(0.01)
     (repo / ".cache/stale-build/new-after-plan.o").write_bytes(b"\6" * 512)
     (worktrees / "turns-dirty/src.txt").write_text("edited after the plan\n", encoding="utf-8")
+    git(repo, "worktree", "lock", str(worktrees / "locks-later"))
     report = clean.apply(decided_path, decided_sha, host, apply=True)
     outcome = {Path(a["path"]).name: a for a in report["actions"]}
     ctx.check("idle build output is deleted", not (repo / "target").exists())
@@ -255,10 +259,16 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     ctx.check("a worktree that turned dirty is skipped, never forced",
               (worktrees / "turns-dirty/src.txt").exists() and outcome["turns-dirty"]["result"] == "skipped")
     ctx.check("a clean merged worktree is removed through git", not (worktrees / "clean").exists())
+    ctx.check("a worktree locked after planning is skipped",
+              (worktrees / "locks-later").exists() and outcome["locks-later"]["result"] == "skipped")
     archived = subprocess.run(["git", "-C", str(repo), "show", "refs/archive/v41/unmerged:notes.md"],
                               capture_output=True, text=True)
     ctx.check("an unmerged worktree is archived under a ref before removal",
               not (worktrees / "unmerged").exists() and archived.stdout == "untracked note\n")
+    ctx.equal("an archived worktree's ignored hand-written file reaches the archive first",
+              (work / "archive/repo/.cache/worktrees/unmerged/.cache/ignored-plan.txt").read_text(encoding="utf-8")
+              if (work / "archive/repo/.cache/worktrees/unmerged/.cache/ignored-plan.txt").is_file() else None,
+              "ignored only copy\n")
     ctx.check("the linked directory outside the repository is untouched", (outside / "precious.txt").is_file())
     ctx.check("the protected root is untouched", (protected / "login.db").is_file())
     ctx.check("tracked source is untouched", (repo / "src.txt").read_text(encoding="utf-8") == "source\n")
