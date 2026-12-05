@@ -6,6 +6,10 @@ import subprocess
 
 from source import digest, source_identity
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'v4'))
+import budget  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'Institute-of-Agent-Life/yuki-core'
@@ -17,7 +21,24 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def verify_k16(directory, platform):
+    """The suite's K16 stage record: hjw's runner keeps it in the suite's folder, the Mac's beside it.
+    The suite passes only if its stage passed, stayed within H at every observation and validates."""
+    found = [p for p in (directory / 'k16-stage.json', directory.parent / (directory.name + '-k16-stage.json'))
+             if p.is_file()]
+    require(len(found) == 1, f'{platform}: no single K16 stage record for the suite')
+    raw = found[0].read_bytes()
+    record, policy = json.loads(raw), budget.load_policy()
+    require(str(record.get('stage', '')).endswith(':suite') and record.get('status') == 'pass'
+            and record.get('exit_code') == 0 and not record.get('over_h')
+            and isinstance(record.get('peak_observed'), int) and record['peak_observed'] <= policy['hard_limit_bytes']
+            and not budget.validate(record, policy), f'{platform}: the K16 stage did not pass')
+    return {'k16_sha256': digest(raw), 'peak_observed': record['peak_observed'],
+            'post_cleanup': record['post_cleanup']}
+
+
 def verify_suite(directory, platform, source, registry):
+    k16 = verify_k16(directory, platform)
     suite = json.loads((directory / 'suite.json').read_bytes())
     cards = json.loads(registry)['cards']
     require(suite['verified'] is True and suite['registered'] == len(cards)
@@ -41,7 +62,7 @@ def verify_suite(directory, platform, source, registry):
             require(path.is_relative_to(folder.resolve()) and path.is_file()
                     and digest(path.read_bytes()) == sha, f'{platform}/{card}: invalid evidence {name}')
         manifests[card] = digest(raw)
-    return {'platform': platform, 'cards': len(cards), 'seconds': suite['seconds'],
+    return {'platform': platform, 'cards': len(cards), 'seconds': suite['seconds'], **k16,
             'manifest_sha256': manifests, 'suite_sha256': digest((directory / 'suite.json').read_bytes())}
 
 
