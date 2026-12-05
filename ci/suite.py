@@ -71,11 +71,44 @@ def run(out):
     return 0 if save() else 1
 
 
+def guarded(out, host_name):
+    """Run the suite in this host's build slot with the controlled environment and K16 observations."""
+    import os
+    import subprocess
+    sys.path.insert(0, str(ROOT / 'ci/v4'))
+    import budget
+    policy = budget.load_policy()
+    cfg = budget.host(budget.load_roots(), host_name)
+    os.environ.update(budget.controlled_env(policy, cfg['controlled_root']), YUKI_V4_HOST=cfg['name'])
+    result = {}
+
+    def stage():
+        if not (Path(os.environ['CARGO_HOME']) / 'registry').exists():
+            fetch = {k: v for k, v in os.environ.items() if k != 'CARGO_NET_OFFLINE'}
+            subprocess.run(['cargo', 'fetch', '--locked'], cwd=ROOT, env=fetch, check=True)
+        result['exit_code'] = run(out)
+
+    def cleanup():
+        for leftover in (cfg['controlled_root'] / 'tmp').iterdir():
+            budget.inventory_remove(leftover)
+
+    with budget.Lease(cfg['lock'], 'core:suite', policy, [cfg['controlled_root'] / 'tmp']) as lease:
+        record = budget.stage(cfg['name'] + ':suite', stage, lambda: budget.observe_host(cfg), policy,
+                              cleanup=cleanup, lease=lease)
+    record['exit_code'] = result.get('exit_code')
+    (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
+                      'post_cleanup': record['post_cleanup'], 'problems': record['problems']}))
+    return result.get('exit_code', 1)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, type=Path)
-    output = parser.parse_args().out.resolve()
+    parser.add_argument('--k16', metavar='HOST', help='run in HOST\'s build slot under the K16 guard (mac, hjw)')
+    arguments = parser.parse_args()
+    output = arguments.out.resolve()
     tests = unittest.defaultTestLoader.discover(str(ROOT / "ci"), pattern="test_*.py")
     if not unittest.TextTestRunner().run(tests).wasSuccessful():
         sys.exit(1)
-    sys.exit(run(output))
+    sys.exit(guarded(output, arguments.k16) if arguments.k16 else run(output))

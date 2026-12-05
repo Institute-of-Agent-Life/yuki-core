@@ -20,7 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def clean_environment():
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "PROGRAMDATA", "COMSPEC", "PATHEXT", "TEMP", "TMP",
                "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL",
-               "CARGO_HOME", "RUSTUP_HOME", "CC", "AR", "INCLUDE", "LIB", "LIBPATH", "YUKI_MINGW_BIN"}
+               "CARGO_HOME", "RUSTUP_HOME", "CC", "AR", "INCLUDE", "LIB", "LIBPATH", "YUKI_MINGW_BIN",
+               # K16: every cache, temporary and output directory stays in the host's controlled root.
+               "CARGO_TARGET_DIR", "UV_CACHE_DIR", "PIP_CACHE_DIR", "NPM_CONFIG_CACHE", "TMPDIR",
+               "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "YUKI_E2E_OUTPUT",
+               "YUKI_V4_HOST", "YUKI_V4_POLICY_PATH", "YUKI_V4_ROOTS_PATH"}
     result = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     result.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", CARGO_NET_OFFLINE="true",
                   UV_OFFLINE="1", NO_PROXY="127.0.0.1,::1,localhost")
@@ -61,6 +65,20 @@ def run_card(args, prepared=None):
         lock = json.loads(lock_bytes)
         manifest.update(lock_sha256=digest(lock_bytes), seed=lock["seed"], clock=lock["clock"])
         manifest["source"] = source_identity(ROOT)
+        if os.environ.get("YUKI_V4_HOST"):
+            # Under the K16 guard every child process must keep its caches, temporaries and
+            # targets in the host's controlled root.
+            sys.path.insert(0, str(ROOT / "ci/v4"))
+            import budget
+
+            policy = budget.load_policy()
+            controlled = budget.host(budget.load_roots())["controlled_root"]
+            child = {k.upper() if os.name == "nt" else k: v for k, v in clean_environment().items()}
+            required = {name.upper() if os.name == "nt" else name for name in policy["required_env"]}
+            problems = budget.check_env(child, dict(policy, required_env=sorted(required)), controlled)
+            manifest["k16_environment"] = {"host": os.environ["YUKI_V4_HOST"], "problems": problems}
+            if problems:
+                raise RuntimeError("child environment escapes the controlled root: " + "; ".join(problems))
         if ".".join(map(str, sys.version_info[:2])) != lock["python"]:
             raise RuntimeError("locked Python " + lock["python"] + " required")
         spec = lock["cards"][args.card]

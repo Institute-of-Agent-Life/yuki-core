@@ -283,6 +283,7 @@ def cleanup_tests(ctx, root, inventory, clean, base):
 
 
 def environment_tests(ctx, root):
+    sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
     saved = dict(os.environ)
     try:
@@ -296,7 +297,9 @@ def environment_tests(ctx, root):
         os.environ.update(saved)
     for name in ("CARGO_TARGET_DIR", "UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache", "TMPDIR",
                  "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "YUKI_E2E_OUTPUT"):
-        ctx.equal("card environment passes " + name, env.get(name), "/controlled/" + name)
+        # Windows folds environment names to upper case.
+        value = next((v for k, v in env.items() if k.upper() == name.upper()), None)
+        ctx.equal("card environment passes " + name, value, "/controlled/" + name)
     ctx.check("card environment still drops unrelated secrets", "AWS_SECRET_ACCESS_KEY" not in env)
 
 

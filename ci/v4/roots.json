@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "placeholders": {
+    "{workspace}": "the directory holding the yuki-core checkout",
+    "{home}": "the CI user's home directory"
+  },
+  "hosts": {
+    "mac": {
+      "platforms": {
+        "macos": {
+          "controlled_root": "{workspace}/.yuki-v41/mac"
+        }
+      },
+      "repos": {
+        "core": "{workspace}/yuki-core",
+        "extensions": "{workspace}/yuki-extensions",
+        "desktop": "{workspace}/Yuki-Desktop"
+      },
+      "protected": [
+        "{workspace}/Yuki",
+        "{workspace}/gpt.md"
+      ],
+      "toolchains": [
+        "{home}/.cargo/bin",
+        "{home}/.rustup"
+      ],
+      "archive": "{workspace}/.yuki-v41/archive",
+      "lock": "{workspace}/.yuki-v41/mac/lock"
+    },
+    "hjw": {
+      "ssh_alias": "hjw",
+      "platforms": {
+        "windows": {
+          "controlled_root": "D:/yuki-v41/windows",
+          "transfer": "D:/yuki-v41/transfer"
+        },
+        "linux": {
+          "controlled_root": "/var/yuki-v41/linux",
+          "transfer": "/mnt/d/yuki-v41/transfer",
+          "wsl_distribution": "yuki-v41-ci",
+          "wsl_user": "ci",
+          "memory_max": "2G"
+        }
+      },
+      "repos": {},
+      "protected": [
+        "D:/Yuki-Bocchi",
+        "D:/bocchi",
+        "D:/HJW-Archive"
+      ],
+      "protected_wsl_distributions": [
+        "Yuki-Bocchi"
+      ],
+      "toolchains": [
+        "D:/yuki-v41/toolchain",
+        "D:/yuki-v41/wsl"
+      ],
+      "archive": "D:/yuki-v41/archive",
+      "lock": {
+        "windows": "D:/yuki-v41/lock",
+        "linux": "/mnt/d/yuki-v41/lock"
+      }
+    }
+  }
+}
