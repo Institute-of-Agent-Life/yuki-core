@@ -323,6 +323,12 @@
       "timeout_seconds": 360,
       "rust": true,
       "capabilities": ["scoped-auxiliary-model", "original-model-attempts", "native-jev-wire"]
+    },
+    "CORE-059": {
+      "case": "tests/cases/CORE-059.py",
+      "artifact": "inventory-before.json",
+      "timeout_seconds": 1800,
+      "capabilities": ["phase0-inventory", "dry-run-cleanup-plan", "source-lock", "historical-card-ledger"]
     }
   }
 }
