@@ -75,16 +75,16 @@ IDENTITY_MOD = 2 ** 256
 
 
 def identity(name, info, path, times=True):
-    """One entry's identity: its name below the measured top, type, size, times and inode, plus the
-    time of its last change of any kind. That time moves on every write, even one that restores
-    mtime, so an equal-length rewrite still changes it. POSIX reports it as st_ctime; Windows reports
-    creation time there, so the change time is read from the file itself. None when it cannot be.
-    Without times, an entry counts by name, type, size and inode only."""
+    """One entry's identity: its name below the measured top, type, size, times, device and inode,
+    plus the time of its last change of any kind. That time moves on every write, even one that
+    restores mtime, so an equal-length rewrite still changes it. POSIX reports it as st_ctime; Windows
+    reports creation time there, so the change time is read from the file itself. None when it cannot
+    be. Without times, an entry counts by name, type, size, device and inode only."""
     changed = 0 if not times else info.st_ctime_ns if os.name != "nt" else windows_change_time(path)
     if changed is None:
         return None
     text = f"{os.fsencode(name).hex()}\0{stat.S_IFMT(info.st_mode)}\0{info.st_size}\0" \
-           f"{info.st_mtime_ns if times else 0}\0{changed}\0{info.st_ino}"
+           f"{info.st_mtime_ns if times else 0}\0{changed}\0{info.st_dev}\0{info.st_ino}"
     return int.from_bytes(hashlib.sha256(text.encode()).digest(), "big")
 
 

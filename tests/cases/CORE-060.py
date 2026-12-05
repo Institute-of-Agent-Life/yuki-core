@@ -733,6 +733,60 @@ def worktree_archive_tests(ctx, inventory, clean, base):
     ctx.check("a worktree whose ignored files git cannot list is kept whole, never read as having none",
               result["result"] == "failed" and (blind / ".cache/plan.txt").is_file())
 
+
+def second_review_tests(ctx, root, budget, inventory, clean, base):
+    """The second review's cleanup findings, one function per finding."""
+    swapped_file_tests(ctx, inventory, clean, base / "swapped")
+
+
+def one_action(inventory, repo, name, path):
+    """A plan holding only the action named name, approved at path."""
+    plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet))
+    plan["actions"] = [a for a in plan["actions"] if Path(a["path"]).name == name]
+    return path, approve(path, plan)
+
+
+def swapped_file_tests(ctx, inventory, clean, base):
+    """A file action ends in an unlink of the very file the plan measured. A name swapped for a directory
+    or another file after the last fingerprint check is skipped, and what holds the name now stays."""
+    repo = small_repo(base / "repo")
+    (repo / "artifacts").mkdir()
+    (repo / ".cache").mkdir()
+    real = clean.publish
+
+    def attempt(label, name, victim, into_directory):
+        (repo / "artifacts/old.bin").write_bytes(b"\1" * 64)
+        for log in ("a.log", "b.log"):
+            (repo / ".cache" / log).write_bytes(log.encode() * 8)
+        plan_path, sha = one_action(inventory, repo, name, base / (label + ".json"))
+
+        def publish(staged, archive):  # the name changes right after the last check
+            result = real(staged, archive)
+            victim.unlink()
+            if into_directory:
+                victim.mkdir()
+                (victim / "new.txt").write_text("written after the last check\n", encoding="utf-8")
+            else:
+                victim.write_bytes(b"another file under the same name\n")
+            return result
+        with mock.patch.object(clean, "publish", publish):
+            result = outcomes(clean.apply(plan_path, sha, fixture_host(base, repo), apply=True, probe=quiet))[name]
+        survived = (victim / "new.txt").is_file() if into_directory else \
+            victim.is_file() and victim.read_bytes() == b"another file under the same name\n"
+        for path in (repo / "artifacts/old.bin", repo / ".cache/a.log", repo / ".cache/b.log"):
+            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+        return result, survived
+    result, survived = attempt("single-dir", "old.bin", repo / "artifacts/old.bin", True)
+    ctx.check("an approved file swapped for a directory after the last check is skipped, the directory kept",
+              result["result"] == "skipped" and survived)
+    result, survived = attempt("member-dir", "*", repo / ".cache/b.log", True)
+    ctx.check("a group member swapped for a directory after the last check is skipped, the directory kept",
+              result["result"] == "skipped" and survived)
+    result, survived = attempt("member-file", "*", repo / ".cache/a.log", False)
+    ctx.check("a group member replaced by another file after the last check is skipped, the new file kept",
+              result["result"] == "skipped" and survived)
+
+
 def environment_tests(ctx, root):
     sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
@@ -1625,6 +1679,7 @@ def run(ctx):
     standing_tests(ctx, inventory, clean, base / "standing")
     quarantine_tests(ctx, inventory, clean, base / "quarantine")
     worktree_archive_tests(ctx, inventory, clean, base / "worktree-archives")
+    second_review_tests(ctx, ctx.root, budget, inventory, clean, base / "second-review")
     # Fixtures live under TMPDIR, which on the Mac is in the home directory: evidence names it as {home}.
     policy, protected, transitions, cleanup, guards = (portable_tree(budget, v) for v in
                                                        (policy, protected, transitions, cleanup, guards))

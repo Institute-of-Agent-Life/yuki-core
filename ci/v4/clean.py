@@ -229,6 +229,41 @@ def fingerprint(targets):
     return inventory.fingerprint(inventory.measure(targets))
 
 
+def remove_files(targets, planned):
+    """Unlink the files of a file action, a single file or a group's members, each still the regular
+    file the plan measured: their identities (name, type, device, inode, size, mtime and change time)
+    sum to the plan's, and each is read again right before its own unlink. A name that now holds a
+    directory, a link or another file stops the action; nothing here deletes a directory. Removing one
+    name of a file moves the change time of its other names, so those are read again after it."""
+    seen = {}
+    for path in targets:
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            raise Skipped(f"gone since the last check: {path}")
+        if not stat.S_ISREG(info.st_mode):
+            raise Skipped(f"no longer a regular file: {path}")
+        seen[path] = (info, inventory.identity(path.name, info, path))
+    known = [mark for _, mark in seen.values()]
+    if None in known or format(sum(known) % inventory.IDENTITY_MOD, "064x") != planned["identity"]:
+        raise Skipped("changed since the last check")
+    for done, path in enumerate(targets):
+        info = os.lstat(path)
+        if inventory.identity(path.name, info, path) != seen[path][1]:
+            raise Skipped(f"changed right before its unlink: {path}" +
+                          "".join(f"; already removed: {p.name}" for p in targets[:done]))
+        os.unlink(path)
+        for other in targets[done + 1:]:
+            before = seen[other][0]
+            if (before.st_dev, before.st_ino) == (info.st_dev, info.st_ino):
+                now = os.lstat(other)
+                if inventory.identity(other.name, now, other, times=False) != \
+                        inventory.identity(other.name, before, other, times=False) or now.st_mtime_ns != before.st_mtime_ns:
+                    raise Skipped(f"changed right before its unlink: {other}" +
+                                  "".join(f"; already removed: {p.name}" for p in targets[:done + 1]))
+                seen[other] = (now, inventory.identity(other.name, now, other))
+
+
 def stage(source, staged, expected=None):
     """Copy source, a file, link or directory, to staged without following links, and verify every file:
     against expected when given, else against its source's digest. A FIFO, socket or device cannot be
@@ -475,9 +510,8 @@ def apply(plan_path, approve, host, apply=False, probe=None):
                     place.parent.rmdir()
                 except OSError as error:
                     raise Refused(f"the delete stopped in quarantine, where the rest stays at {place}: {error}")
-            else:
-                for path in targets:
-                    budget.inventory_remove(path)
+            else:  # only a quarantined tree whose fingerprint matched is ever deleted recursively
+                remove_files(targets, action["fingerprint"])
         except (Skipped, OSError, Refused) as error:
             result, reason = ("skipped" if isinstance(error, Skipped) else "failed"), str(error)
             if moved:
