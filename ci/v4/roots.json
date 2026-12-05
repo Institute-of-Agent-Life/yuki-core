@@ -10,7 +10,7 @@
       "platforms": {
         "macos": {
           "controlled_root": "{workspace}/.yuki-v41/mac",
-          "env_root": "{home}/.yuki-v41/mac-env"
+          "env_root": "{home}/.yk41"
         }
       },
       "repos": {
@@ -54,7 +54,8 @@
           "wsl_user": "ci",
           "memory_max": "2G",
           "toolchain_env": {
-            "RUSTUP_HOME": "/opt/yuki-v41/rustup"
+            "RUSTUP_HOME": "/opt/yuki-v41/rustup",
+            "CARGO_BUILD_JOBS": "1"
           },
           "path_prepend": [
             "/opt/yuki-v41/cargo/bin"

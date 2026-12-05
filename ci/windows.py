@@ -91,7 +91,7 @@ def drive(S, roots, policy, measure=None):
                         raise ValueError("snapshot path escapes the run directory")
                 bundle.extractall(run)
             source_identity(run)
-            env = dict(os.environ, **controlled, **spec.get("toolchain_env", {}))
+            env = dict(os.environ, **controlled, **budget.toolchain_env(cfg))
             env.update(YUKI_V4_HOST=S["host"], YUKI_V4_LEASE=lease.token, YUKI_V4_ROOTS_PATH=S["roots_path"],
                        YUKI_V4_POLICY_PATH=S["policy_path"])
             prepend = list(spec.get("path_prepend", []))
@@ -130,6 +130,8 @@ def drive(S, roots, policy, measure=None):
                         bundle.write(file, file.relative_to(out))
 
         def cleanup():
+            if (out / "suite.json").is_file():  # the run directory goes; the record still names it
+                result["suite_sha256"] = digest((out / "suite.json").read_bytes())
             pack()
             if run.exists():
                 budget.inventory_remove(run)
@@ -139,7 +141,10 @@ def drive(S, roots, policy, measure=None):
         def save(record):  # also when Ctrl-C ends the stage
             if not evidence["out"].exists():
                 pack()  # the stage ran no cleanup: its slot was lost, so it deletes nothing
+            summary = out / "suite.json"  # binds the record to this run for the merge gate
             record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
+                          suite_sha256=digest(summary.read_bytes()) if summary.is_file() else result.get("suite_sha256"),
+                          policy_sha256=S["policy_sha256"], roots_sha256=S["roots_sha256"],
                           validation=budget.validate(record, policy))
             evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
 
@@ -147,7 +152,8 @@ def drive(S, roots, policy, measure=None):
                               policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease, save=save)
     finally:
         lease.release()
-    passed = record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
+    passed = (record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
+              and (S["mode"] != "suite" or bool(record.get("suite_sha256"))))
     print(MARK + json.dumps({"run_id": S["run_id"], "exit_code": record["exit_code"], "k16": record["status"],
                              "peak_observed": record["peak_observed"], "post_cleanup": record["post_cleanup"],
                              "evidence": {k: digest(p.read_bytes()) for k, p in evidence.items() if p.exists()}}),
@@ -228,9 +234,12 @@ def main():
         if args.linux:
             # systemd needs a moment after the distribution boots; the driver runs as the CI user
             # under a memory ceiling so the shared WSL VM keeps room for the other distributions.
+            # An OOM kill ends only its victim: under the default OOMPolicy=stop it ended the
+            # driver too, which then left no evidence and never released the slot.
             (local / launch).write_text(
                 "for i in $(seq 60); do systemctl show-environment >/dev/null 2>&1 && break; sleep 1; done\n"
                 f"exec systemd-run --quiet --wait --collect --pipe -p MemoryMax={shlex.quote(spec['memory_max'])} "
+                "-p OOMPolicy=continue "
                 f"-p User={shlex.quote(spec['wsl_user'])} python3.12 {shlex.quote(here + '/' + inputs[1])}\n",
                 encoding="utf-8", newline="\n")
         ssh(args.host, "if not exist " + cmd(windows_path(shared)) + " mkdir " + cmd(windows_path(shared)))

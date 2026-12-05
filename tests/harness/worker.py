@@ -3,6 +3,7 @@
 import argparse
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import traceback
@@ -26,7 +27,10 @@ def main():
     result = {"assertions": ctx.assertions, "failure": None}
     install()
     try:
-        with tempfile.TemporaryDirectory(prefix="yuki-card-") as working:
+        # Short: an owner binds <working>/<data>/operator.sock, and macOS caps that path at 103 bytes.
+        # In the controlled TMPDIR named outright: Python would fall back to /tmp if it refused writes.
+        parent = next((os.environ[name] for name in ("TMPDIR", "TEMP", "TMP") if os.environ.get(name)), None)
+        with tempfile.TemporaryDirectory(prefix="yc-", dir=parent) as working:
             ctx.working = Path(working)
             spec = importlib.util.spec_from_file_location("card_case", ROOT / lock["cards"][args.card]["case"])
             module = importlib.util.module_from_spec(spec)

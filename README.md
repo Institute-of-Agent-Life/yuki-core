@@ -79,8 +79,9 @@ The verifier builds with the lockfile and offline cache, runs Rust cleanup-bound
 tests, then checks the service through real HTTP, local IPC and SQLite. CI covers
 Windows, macOS and Linux. For a PR, fetch its merge ref with
 `git fetch origin refs/pull/NUMBER/merge` and create a clean detached checkout
-of `FETCH_HEAD`. Run `python ci/suite.py --out OUTPUT` on each local system
-from that checkout or its verified source snapshot. Run
+of `FETCH_HEAD`. From that checkout, run `python ci/suite.py --k16 mac --out OUTPUT`
+on the Mac and `python ci/windows.py suite [--linux] --out OUTPUT` for hjw's Windows
+and Linux; each run leaves the K16 stage record the merge gate requires. Run
 `python ci/local_matrix.py NUMBER --checkout CHECKOUT --macos MAC_OUTPUT --linux LINUX_OUTPUT --windows WINDOWS_OUTPUT --out RECEIPT --merge`
 to verify every card and artifact, post three PR statuses, and merge on the
 current main base. A base or head change requires the new merge checkout.

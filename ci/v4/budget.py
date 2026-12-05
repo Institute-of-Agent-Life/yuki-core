@@ -120,6 +120,7 @@ def host(roots, name=None, workspace=None):
         # Caches, targets and temporaries may need a filesystem the controlled root's volume lacks.
         "env_root": place(entry["platforms"][key].get("env_root") or entry["platforms"][key]["controlled_root"]),
         "measured": measured,
+        "platform": key,
         "repos": {k: place(v) for k, v in entry["repos"].items()},
         "protected": [place(p) for p in entry["protected"]],
         "toolchains": [place(p) for p in entry["toolchains"]],
@@ -129,6 +130,12 @@ def host(roots, name=None, workspace=None):
         "archive": place(entry["archive"]),
         "lock": place(entry["lock"][key] if isinstance(entry["lock"], dict) else entry["lock"]),
     }
+
+
+def toolchain_env(cfg):
+    """The settings this host gives its platform's builds, such as CARGO_BUILD_JOBS under a memory
+    ceiling. Every entry point that takes the slot applies them, as the remote driver does."""
+    return dict(cfg["platforms"][cfg["platform"]].get("toolchain_env", {}))
 
 
 def platform_name():
@@ -370,6 +377,32 @@ def join_jobs(jobs, pid):
             raise OSError(f"cannot resume process {pid}: NTSTATUS {status & 0xFFFFFFFF:#x}")
     finally:
         kernel.CloseHandle(handle)
+
+
+def on_path(command, env):
+    """command with a bare program name resolved on env's PATH and PATHEXT, as POSIX resolves a
+    child's. CreateProcess would search this process's own directory, working directory and PATH
+    instead, so a name that env's PATH does not hold is refused, never handed to it."""
+    if env is None:
+        return command
+    if isinstance(command, (str, bytes)):
+        raise TypeError("a stage child's command is a list, never a line CreateProcess would split")
+    if os.path.dirname(command[0]):
+        return command
+
+    def variable(name, default=""):
+        return next((value for key, value in env.items() if key.upper() == name), default)
+    name = command[0]
+    extensions = [""] if os.path.splitext(name)[1] else [
+        extension for extension in variable("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if extension]
+    # A relative entry would resolve against this process's directory, not the child's.
+    # \\folder has no drive on Windows, so it too depends on this process's current drive.
+    for folder in filter(lambda f: Path(f).is_absolute(), (e.strip('"') for e in variable("PATH").split(os.pathsep))):
+        for extension in extensions:
+            candidate = os.path.join(folder, name + extension)
+            if os.path.isfile(candidate):
+                return [candidate, *command[1:]]
+    raise FileNotFoundError(errno.ENOENT, "not on the PATH the child is given", name)
 
 
 def start_in_job(command, options, outer=None):
@@ -975,6 +1008,7 @@ def execute(command, *, input=None, capture_output=False, timeout=None, check=Fa
         options["stdin"] = subprocess.PIPE
     job = None
     if os.name == "nt":
+        command = on_path(command, options.get("env"))
         process, job = start_in_job(command, options, lease.job() if lease else None)
     elif lease:
         process = lease.spawn(command, **options)
@@ -1255,12 +1289,12 @@ def validate(record, policy):
     must follow from the full observation list."""
     observations = record.get("observations")
     if not isinstance(observations, list) or not all(
-            isinstance(o, dict) and type(o.get("bytes")) is int for o in observations):
+            isinstance(o, dict) and type(o.get("bytes")) is int and o["bytes"] >= 0 for o in observations):
         return ["observations are missing or malformed"]
 
     def at(*labels):
         return [o["bytes"] for o in observations if o.get("at") in labels]
-    problems = []
+    problems = [] if at("pre_stage") else ["missing the measurement before any reclaim"]
     for key, found in (("pre_stage", at("pre_stage_after_reclaim") or at("pre_stage")),
                        ("post_stage", at("post_stage")), ("post_cleanup", at("post_cleanup"))):
         if not found or record.get(key) != found[-1]:

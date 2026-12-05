@@ -7,7 +7,7 @@
       "python": "3.12.7",
       "volume": "external exFAT volume, 1.8 TiB, 643 GiB free",
       "appledouble_pack_sidecars_removed": 3,
-      "env_root": "{home}/.yuki-v41/mac-env on APFS; the controlled root stays on the exFAT workspace volume"
+      "env_root": "{home}/.yk41 on APFS, short so owner sockets fit macOS's sun_path; the controlled root stays on the exFAT workspace volume"
     },
     "repos": {
       "yuki-core": {
@@ -335,7 +335,7 @@
       "branch": "codex/v4.1-core-059",
       "status": "in_review",
       "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
-      "pr": null,
+      "pr": 158,
       "merged": false,
       "ci": {
         "macos": {
@@ -394,29 +394,29 @@
       ],
       "branch": "codex/v4.1-core-060",
       "status": "in_review",
-      "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
-      "pr": null,
+      "commit": "c29e2ecb3a0f580637dbd6b2ed50caf25e2d28c7",
+      "pr": 158,
       "merged": false,
       "ci": {
         "macos": {
           "status": "verified",
-          "receipt_sha256": "3b373443f8fde118513b28a9ad194992f5d64e121487928215456f5ce1443e1c",
-          "assertions": 362,
-          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+          "receipt_sha256": "85aca5cd5c6b51c5ab050b783500c9f3318314c958f88730ad011768d8d966b9",
+          "assertions": 383,
+          "source_commit": "c29e2ecb3a0f580637dbd6b2ed50caf25e2d28c7"
         },
         "windows@hjw-D": {
           "status": "verified",
-          "receipt_sha256": "7ed4ad50126c91ef044b7c20cb778efee0b2c31e1a44213f409848a95ebfdf8c",
-          "k16_record_sha256": "02866ad84b08a8aba3a402fb402cd86a05e2e8c93bbc0abccab6d63ac860da9a",
-          "assertions": 342,
-          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+          "receipt_sha256": "28cf2d4b01936ec15f6247eb9fe662caf7db256716e10dc1c58f0ec45e4b5e2c",
+          "k16_record_sha256": "8c39f3ae2fe56cb9847f3909c853c0cbefc29e2c324660a4d135672f32248a94",
+          "assertions": 362,
+          "source_commit": "c29e2ecb3a0f580637dbd6b2ed50caf25e2d28c7"
         },
         "linux@hjw-D": {
           "status": "verified",
-          "receipt_sha256": "a120fe42d610700e0dc8bd597c5201c939a2d9eed870e354995eb7c8c6c32499",
-          "k16_record_sha256": "9f6c0492185b34f7d0de02b42074d6902e3f15444d307ca03612af9fb40e5cc2",
-          "assertions": 357,
-          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+          "receipt_sha256": "7c879e83442e1f34302cf6b4345179a115d86ed9d6940c9372bf523051f82457",
+          "k16_record_sha256": "fccd4c475977b42e73ee6c6d272819932bafb9c7655551aff8f333067072795b",
+          "assertions": 378,
+          "source_commit": "c29e2ecb3a0f580637dbd6b2ed50caf25e2d28c7"
         }
       },
       "k16": {
@@ -426,16 +426,17 @@
           "note": "post_cleanup is the Mac host total after the last approved cleanup round"
         },
         "hjw": {
-          "peak_observed": 86757376,
-          "post_cleanup": 94208,
+          "peak_observed": 1052950528,
+          "post_cleanup": 963674112,
           "windows": [
-            80701965,
-            88685
+            1044993725,
+            963665400
           ],
           "linux": [
-            86757376,
-            94208
-          ]
+            1052950528,
+            963674112
+          ],
+          "note": "post_cleanup counts the controlled cargo home and target the merge-commit suites left under D:"
         }
       },
       "witnesses": [
@@ -481,6 +482,14 @@
           "card": "CORE-031",
           "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
           "result": "refused before any cargo call: over H before the stage"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "k16_before": 3333496832,
+          "k16_after": 1016168448,
+          "scope": "the controlled regenerable roots, emptied by a two-pass reclaim whose dry-run list was rehashed while holding the slot",
+          "approved_listing_sha256": "d4f5d97e5bb821e62acfbb010dd4677e0d501b4afbaab5065ac74eecf91b1e73"
         }
       ],
       "blockers": [],
@@ -492,7 +501,11 @@
         "Accepted probe gaps on the Mac: system processes of other accounts lsof cannot inspect without root, listed by (uid, executable) and sampled over several probes; contactsd starts on demand under every system role account and is accepted for each.",
         "Residual risks: a FIFO that takes a claimed file's name between lstat and open is opened and closed unread; a group larger than the descriptor hard limit, or a file on a Windows FAT volume, is skipped, never deleted; a dead Windows slot holder blocks WSL builds until a Windows run recovers its lease.",
         "Reviews: codex Astra reviewed CORE-059/060 in three rounds and the exFAT identity fix in three more; the last round's four findings were fixed after it with tests that failed first, unreviewed by Astra.",
-        "Pre-existing: the GitHub Windows workflow already fails on main; local three-platform CI is the gate."
+        "Pre-existing: the GitHub Windows workflow already fails on main; local three-platform CI is the gate.",
+        "Merge-commit suites of PR #158 first failed on paths single cards never took: Windows could not find cargo (CreateProcess searches the parent's PATH), the Linux unit was OOM-killed whole under MemoryMax=2G, Mac owner sockets exceeded macOS's 104-byte sun_path, and full debuginfo took the Mac suite over H. Each was planted as a failing CORE-060 check with a red run kept, then fixed: budget.on_path, OOMPolicy=continue with CARGO_BUILD_JOBS=1 on hjw Linux, env root {home}/.yk41 with yc- work dirs, and the taskbook §5.4 dev/test profiles (debug=0, incremental=false) brought forward from CORE-061.",
+        "The merge gate (ci/local_matrix.py) now requires each platform's suite to carry its K16 stage record, bound to the platform's stage name, that run's suite.json and per-card manifests, and the checkout's policy and roots digests; a stage that began above the warning line must have reclaimed.",
+        "Mac CORE-050/051 were refused over H before their stage because the reclaim skipped probe gaps; the operator ran the two-pass reclaim recorded in witnesses, from 3,333,496,832 to 1,016,168,448 bytes.",
+        "Merge-gate reviews: codex Astra ran three rounds. Round 1 declined items: making the driver survive its own OOM kill (the run is red and the next holder recovers the lease, shown by generation 47's recovery) and measuring the retired Mac env root (moved whole by a same-volume rename while the slot was idle). All round 2 and round 3 findings were adopted with tests that failed first; two later fixes (the driver fixture's digests and reclaim only above the warning line) were found by the operator's own runs and are unreviewed by Astra."
       ]
     },
     "CORE-061": {
@@ -3881,5 +3894,5 @@
       "CORE-047"
     ]
   ],
-  "updated_at": "2026-12-05T22:31:02+00:00"
+  "updated_at": "2026-12-05T23:53:41+00:00"
 }

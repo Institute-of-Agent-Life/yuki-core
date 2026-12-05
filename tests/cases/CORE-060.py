@@ -1913,7 +1913,7 @@ def environment_tests(ctx, root):
         os.environ.update({name: "/controlled/" + name for name in
                            ("CARGO_TARGET_DIR", "CARGO_HOME", "UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache",
                             "TMPDIR", "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH",
-                            "YUKI_E2E_OUTPUT", "AWS_SECRET_ACCESS_KEY")})
+                            "YUKI_E2E_OUTPUT", "AWS_SECRET_ACCESS_KEY")}, CARGO_BUILD_JOBS="1")
         env = check.clean_environment()
     finally:
         os.environ.clear()
@@ -1926,6 +1926,8 @@ def environment_tests(ctx, root):
     ctx.check("card environment still drops unrelated secrets", "AWS_SECRET_ACCESS_KEY" not in env)
     ctx.equal("card builds are not incremental: CI never reuses incremental state, which doubles a target",
               env.get("CARGO_INCREMENTAL"), "0")
+    ctx.equal("card environment passes CARGO_BUILD_JOBS, which a memory-capped platform sets",
+              next((v for k, v in env.items() if k.upper() == "CARGO_BUILD_JOBS"), None), "1")
 
 
 KILLED_WRITER = """
@@ -2200,7 +2202,8 @@ def suite_tests(ctx, root, budget, policy, base):
             with mock.patch.object(budget, "host", return_value=cfg), \
                     mock.patch.object(budget, "observe_host", side_effect=lambda _, m=measure: m()), \
                     mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
-                    mock.patch.object(suite, "run", side_effect=lambda _, w=work_fn, e=suite_exit: w() or e):
+                    mock.patch.object(suite, "run", side_effect=lambda o, w=work_fn, e=suite_exit: (
+                        o.mkdir(parents=True, exist_ok=True), (o / "suite.json").write_text("{}"), w())[2] or e):
                 code = suite.guarded(out, "fixture")
             record = json.loads((host / "out-k16-stage.json").read_text(encoding="utf-8"))
             outcomes[label] = {"exit": code, "k16": record["status"], "reclaimed": record["reclaimed"],
@@ -2442,7 +2445,8 @@ def driver_tests(ctx, root, budget, policy, base):
         settings = {"run_id": run_id, "zip_sha256": fake_snapshot(snapshot, code), "host": "fixture", "platform": "any",
                     "snapshot": str(snapshot), "mode": "card", "card": "CORE-060", "fault": None,
                     "host_candidate": False, "release_candidate": False, "dirty": False, "wait_seconds": wait,
-                    "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"])}
+                    "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"]),
+                    **{name + "_sha256": hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sent.items()}}
         printed = io.StringIO()
         try:
             with contextlib.redirect_stdout(printed), mock.patch.object(budget.inventory, "default_probe", quiet_probe):
@@ -2593,6 +2597,11 @@ def runner_tests(ctx, root, budget, policy, base):
               any(re.fullmatch(r'"C:\\Program Files\\WSL\\wsl\.exe" --distribution yuki-v41-ci --user root '
                                r'--exec /bin/sh /mnt/d/yuki-v41-fixture/transfer/[0-9a-f]{32}-launch\.sh', c)
                   for c in commands))
+    # PR #158's Linux suite: the unit's cgroup OOM-killed clippy, and systemd's default OOMPolicy=stop
+    # then killed the driver as well, which left no evidence and a slot never released.
+    launch = next((data.decode("utf-8") for name, data in uploaded.items() if name.endswith("-launch.sh")), "")
+    ctx.check("an OOM kill in the Linux unit ends only the killed process; the driver still records and releases",
+              "-p OOMPolicy=continue" in launch)
     fetched = [i for i, c in enumerate(calls) if c[0] == "scp" and c[-1].startswith(str(local))]
     ctx.check("both evidence files are fetched and verified before the remote copy is deleted",
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
@@ -4054,12 +4063,240 @@ def third_review_guard_tests(ctx, root, budget, policy, base):
             "vanishing": vanishing_entry_tests(ctx, budget, base)}
 
 
+# The longest data folder a card gives an owner, which binds <folder>/operator.sock in the card's
+# working directory (CORE-048's profile wires).
+LONGEST_DATA_FOLDER = "profile-wire-anthropic-anthropic_messages"
+
+
+def merge_gate_tests(ctx, budget, policy, base):
+    """What the first full suites on PR #158's merge commit hit, each on a path no single card took."""
+    from unittest import mock
+    if str(ctx.root / "ci") not in sys.path:
+        sys.path.insert(0, str(ctx.root / "ci"))
+    # Windows: the suite's own `cargo fetch` failed with WinError 2. CreateProcess looks a bare
+    # program up on the parent's PATH, never on the PATH the child is given, as POSIX does.
+    folder = base / "bin"
+    folder.mkdir(parents=True)
+    if os.name == "nt":
+        (folder / "yuki-probe.cmd").write_bytes(b"@echo probe-found\r\n")
+    else:
+        (folder / "yuki-probe").write_bytes(b"#!/bin/sh\necho probe-found\n")
+        (folder / "yuki-probe").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PATH"}
+    env["PATH"] = str(folder)
+    try:
+        ran = budget.execute(["yuki-probe"], env=env, capture_output=True, timeout=60)
+        found = ran.returncode == 0 and b"probe-found" in ran.stdout
+    except OSError:
+        found = False
+    ctx.check("a stage child's program is looked up on the PATH the child is given", found)
+
+    def refused(command, env, **options):
+        try:
+            budget.execute(command, env=env, capture_output=True, timeout=60, **options)
+        except FileNotFoundError:
+            return True
+        return False
+    elsewhere = base / "parent-bin"
+    elsewhere.mkdir()
+    cwd = base / "cwd"
+    cwd.mkdir()
+    for folder_, name in ((elsewhere, "yuki-parent-only"), (cwd, "yuki-cwd-only")):
+        if os.name == "nt":
+            # A native program: CreateProcess appends only .exe to a bare name, never .cmd.
+            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe", folder_ / (name + ".exe"))
+        else:
+            (folder_ / name).write_bytes(b"#!/bin/sh\necho ran\n")
+            (folder_ / name).chmod(0o755)
+    arguments = ["/c", "echo", "ran"] if os.name == "nt" else []
+    parent_path = str(elsewhere) + os.pathsep + os.environ.get("PATH", "")
+    with mock.patch.dict(os.environ, {"PATH": parent_path}):
+        ctx.check("a program found only on the parent's PATH is refused, never run",
+                  refused(["yuki-parent-only", *arguments], env))
+    here = os.getcwd()
+    os.chdir(cwd)
+    try:
+        ctx.check("a program found only in the working directory is refused, never run",
+                  refused(["yuki-cwd-only", *arguments], env, cwd=cwd))
+    finally:
+        os.chdir(here)
+    # Linux: the unit's 2G cgroup OOM-killed clippy while cargo ran several compilers at once.
+    roots = budget.load_roots()
+    ctx.equal("the memory-capped Linux platform builds one crate at a time",
+              roots["hosts"]["hjw"]["platforms"]["linux"].get("toolchain_env", {}).get("CARGO_BUILD_JOBS"), "1")
+    # Mac: TMPDIR moved from /tmp into the controlled environment, and CORE-050's owners could not
+    # bind data/operator.sock. sun_path holds 104 bytes on macOS and 108 on Linux, with the NUL.
+    # A card that builds runs in the slot, so its working directory is yc-XXXXXXXX in the host's
+    # controlled TMPDIR; this card does not build, so its own may lie elsewhere.
+    if os.name != "nt":
+        cfg = budget.host(roots)
+        working = Path(cfg["env_root"]) / policy["controlled_env"]["TMPDIR"] / "yc-xxxxxxxx"
+        socket_path = os.fsencode(str(working / LONGEST_DATA_FOLDER / "operator.sock"))
+        ctx.check("the longest owner socket path a building card makes in the controlled TMPDIR fits sun_path",
+                  len(socket_path) < (104 if sys.platform == "darwin" else 108))
+        # A controlled TMPDIR that refuses writes must fail the card, not move it to /tmp.
+        if os.geteuid() != 0:
+            locked = base / "locked-tmp"
+            locked.mkdir(mode=0o500)
+            out = base / "worker-out"
+            out.mkdir()
+            subprocess.run([sys.executable, str(ctx.root / "tests/harness/worker.py"), "NO-SUCH-CARD", str(out)],
+                           env=dict(os.environ, TMPDIR=str(locked)), capture_output=True, timeout=120)
+            locked.chmod(0o700)
+            failure = json.loads((out / "case-result.json").read_text(encoding="utf-8"))["failure"] or ""
+            ctx.check("a card whose TMPDIR refuses writes fails instead of working elsewhere",
+                      "Permission denied" in failure)
+    # Astra B5: a run started on the host itself gets the platform's toolchain settings too.
+    host = fixture_roots_host(base, "toolchain")
+    data = json.loads((host / "roots.json").read_text(encoding="utf-8"))
+    data["hosts"]["fixture"]["platforms"]["any"]["toolchain_env"] = {"CARGO_BUILD_JOBS": "1"}
+    cfg = budget.host(data, "fixture")
+    (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
+    suite = load(ctx.root, "ci/suite.py", "suite_gate_module")
+    check = load(ctx.root, "ci/check.py", "check_gate_module")
+    seen = {}
+    work_fn, measure = lasting(counter([0, 10, 10, 0]))
+
+    def suite_run(_):
+        seen["suite"] = os.environ.get("CARGO_BUILD_JOBS")
+        work_fn()
+        return 0
+    saved = dict(os.environ)
+    try:
+        os.environ.pop("CARGO_BUILD_JOBS", None)
+        with mock.patch.object(budget, "host", return_value=cfg), \
+                mock.patch.object(budget, "observe_host", side_effect=lambda _: measure()), \
+                mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
+                mock.patch.object(suite, "run", side_effect=suite_run):
+            suite.guarded(host / "out", "fixture")
+            os.environ.pop("YUKI_V4_LEASE", None)
+            with check.build_slot("CORE-001"):
+                seen["check"] = os.environ.get("CARGO_BUILD_JOBS")
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    ctx.equal("suite --k16 and a card that takes the slot both build with the platform's settings",
+              seen, {"suite": "1", "check": "1"})
+    # A direct suite run names its stage as the remote runner does, refuses an output its cleanup
+    # would empty, and fails when it leaves no suite.json to bind its record to.
+    direct = fixture_roots_host(base, "direct")
+    data = json.loads((direct / "roots.json").read_text(encoding="utf-8"))
+    data["hosts"]["fixture"]["platforms"] = {"linux": data["hosts"]["fixture"]["platforms"]["any"]}
+    cfg = budget.host(data, "fixture")
+    (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
+
+    def guarded(out, writes):
+        work_fn, measure = lasting(counter([0, 10, 10, 0]))
+
+        def fake_run(target):
+            target.mkdir(parents=True, exist_ok=True)
+            if writes:
+                (target / "suite.json").write_text("{}", encoding="utf-8")
+            work_fn()
+            return 0
+        saved = dict(os.environ)
+        try:
+            with mock.patch.object(budget, "host", return_value=cfg), \
+                    mock.patch.object(budget, "observe_host", side_effect=lambda _: measure()), \
+                    mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
+                    mock.patch.object(suite, "run", side_effect=fake_run):
+                return suite.guarded(out, "fixture")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+    code = guarded(direct / "named", True)
+    stage = json.loads((direct / "named-k16-stage.json").read_text(encoding="utf-8"))
+    ctx.check("a direct suite run on a Linux host passes and names its stage linux:suite",
+              code == 0 and stage["stage"] == "linux:suite" and stage.get("suite_sha256"))
+    inside = Path(cfg["env_root"]) / policy["controlled_env"]["TMPDIR"] / "attempt"
+    ctx.check("a suite output in the controlled TMPDIR, which cleanup empties, is refused",
+              guarded(inside, True) != 0 and not inside.exists())
+    ctx.check("a suite that leaves no suite.json exits non-zero", guarded(direct / "silent", False) != 0)
+    # The merge gate read suite.json alone, so a suite whose K16 stage failed could still merge.
+    matrix = load(ctx.root, "ci/local_matrix.py", "local_matrix_module")
+    registry = json.dumps({"cards": {"CORE-001": {"artifact": "a.json"}}}).encode()
+    work, measure = lasting(counter([10, 10, 10, 0]))
+    passing = dict(budget.stage("mac:suite", work, measure, policy, cleanup=lambda: None, interval=0), exit_code=0)
+    over = dict(budget.stage("mac:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy,
+                             cleanup=lambda: None, interval=0), exit_code=0)
+
+    rules = {"policy": policy, "policy_sha256": "p" * 64, "roots_sha256": "r" * 64}
+
+    def refusal(record, beside):
+        suite = base / ("suite-" + os.urandom(4).hex())
+        suite.mkdir()
+        (suite / "suite.json").write_text(json.dumps({"verified": False, "registered": 0, "cards": {}, "failed": [],
+                                                     "not_finished": [], "seconds": 0}), encoding="utf-8")
+        if record is not None:
+            record = dict(record, suite_sha256=hashlib.sha256((suite / "suite.json").read_bytes()).hexdigest(),
+                          policy_sha256=rules["policy_sha256"], roots_sha256=rules["roots_sha256"])
+            where = suite.parent / (suite.name + "-k16-stage.json") if beside else suite / "k16-stage.json"
+            where.write_text(json.dumps(record), encoding="utf-8")
+        try:
+            matrix.verify_suite(suite, "macos", {}, registry, rules)
+        except (ValueError, KeyError, OSError) as error:
+            return str(error)
+        return None
+    ctx.check("the merge gate refuses a suite without a K16 stage record", "K16" in (refusal(None, True) or ""))
+    ctx.check("the merge gate refuses a suite whose K16 stage went over H", "K16" in (refusal(over, True) or ""))
+    ctx.check("the merge gate reads the K16 record the Mac writes beside the suite and hjw inside it",
+              "K16" not in (refusal(passing, True) or "K16") and "K16" not in (refusal(passing, False) or "K16"))
+    # A record that skips its first measurement, or counts negative bytes, proves nothing.
+    reclaimed = budget.stage("reclaimed", *lasting(counter([policy["warning_bytes"] + 1, 10, 10, 10, 0])), policy,
+                             reclaim=lambda: None, cleanup=lambda: None, interval=0)
+    ctx.equal("a reclaimed stage's full record validates", budget.validate(reclaimed, policy), [])
+    first = dict(reclaimed, observations=[o for o in reclaimed["observations"] if o["at"] != "pre_stage"])
+    ctx.check("a record without its measurement before the reclaim does not validate",
+              budget.validate(first, policy) != [])
+    negative = dict(passing, observations=[dict(o, bytes=-1) for o in passing["observations"]], pre_stage=-1,
+                    post_stage=-1, post_cleanup=-1, peak_observed=-1)
+    ctx.check("a record of negative bytes does not validate", budget.validate(negative, policy) != [])
+    # The lookup reads neither relative PATH entries, which CreateProcess resolves against this
+    # process's directory, nor a command line it would have to split.
+    relative = base / "relative"
+    (relative / "bin").mkdir(parents=True)
+    (relative / "bin" / "yuki-relative.EXE").write_bytes(b"")
+    here = os.getcwd()
+    os.chdir(relative)
+    try:
+        try:
+            budget.on_path(["yuki-relative"], {"PATH": "bin"})
+            ignored = False
+        except FileNotFoundError:
+            ignored = True
+    finally:
+        os.chdir(here)
+    ctx.check("a relative PATH entry is never searched", ignored)
+    if os.name == "nt":  # \\folder: absolute to ntpath, yet on whatever drive is current
+        drive_relative = str(relative / "bin")[len(os.path.splitdrive(str(relative))[0]):]
+        os.chdir(relative)
+        try:
+            try:
+                budget.on_path(["yuki-relative"], {"PATH": drive_relative, "PATHEXT": ".EXE"})
+                ignored = False
+            except FileNotFoundError:
+                ignored = True
+        finally:
+            os.chdir(here)
+        ctx.check("a PATH entry without its drive is never searched", ignored)
+    ctx.equal("an absolute PATH entry gives the program's absolute path",
+              budget.on_path(["yuki-relative"], {"PATH": str(relative / "bin"), "PATHEXT": ".EXE"}),
+              [str(relative / "bin" / "yuki-relative.EXE")])
+    try:
+        budget.on_path("yuki-relative", {"PATH": str(relative / "bin")})
+        split = False
+    except (TypeError, ValueError):
+        split = True
+    ctx.check("a command line given as one string is refused", split)
+
+
 def run(ctx):
     sys.path.insert(0, str(ctx.root / "ci/v4"))
     budget = load(ctx.root, "ci/v4/budget.py", "budget")
     inventory = load(ctx.root, "ci/v4/inventory.py", "inventory")
     clean = load(ctx.root, "ci/v4/clean.py", "clean")
     policy, protected = policy_tests(ctx, ctx.root, budget)
+    merge_gate_tests(ctx, budget, policy, resolved(ctx.working / "merge-gate"))
     environment_tests(ctx, ctx.root)
     env_root_tests(ctx, budget, policy, resolved(ctx.working / "env-roots"))
     roots_source_tests(ctx, budget, inventory)

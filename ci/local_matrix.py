@@ -6,10 +6,15 @@ import subprocess
 
 from source import digest, source_identity
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'v4'))
+import budget  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'Institute-of-Agent-Life/yuki-core'
 PLATFORMS = {'macos': 'macOS-', 'linux': 'Linux-', 'windows': 'Windows-'}
+STAGES = {'macos': 'mac:suite', 'linux': 'linux:suite', 'windows': 'windows:suite'}  # each runner's stage name
 
 
 def require(condition, message):
@@ -17,8 +22,37 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify_suite(directory, platform, source, registry):
-    suite = json.loads((directory / 'suite.json').read_bytes())
+def verify_k16(directory, platform, rules, suite_raw):
+    """The suite's K16 stage record: hjw's runner keeps it in the suite's folder, the Mac's beside it.
+    It must be this platform's suite stage and name the digests of this run's suite.json and of the
+    checkout's own policy and roots, by which it measured; its stage must have passed, within H at
+    every observation, and reclaimed first if it began over the warning line."""
+    policy = rules['policy']
+    found = [p for p in (directory / 'k16-stage.json', directory.parent / (directory.name + '-k16-stage.json'))
+             if p.is_file()]
+    require(len(found) == 1, f'{platform}: no single K16 stage record for the suite')
+    raw = found[0].read_bytes()
+    record = json.loads(raw)
+    require(record.get('stage') == STAGES[platform] and record.get('h_bytes') == policy['hard_limit_bytes']
+            and record.get('warning_bytes') == policy['warning_bytes'] and record.get('suite_sha256') == digest(suite_raw)
+            and record.get('policy_sha256') == rules['policy_sha256']
+            and record.get('roots_sha256') == rules['roots_sha256'], f'{platform}: the K16 stage record is not this run\'s')
+    first = [o.get('bytes') for o in record.get('observations') or [] if isinstance(o, dict) and o.get('at') == 'pre_stage']
+    require(bool(first) and isinstance(first[0], int)
+            and (first[0] <= policy['warning_bytes'] or record.get('reclaimed') is True),  # as budget.stage decides
+            f'{platform}: the K16 stage began over the warning line without a reclaim')
+    require(record.get('status') == 'pass' and record.get('exit_code') == 0 and record.get('over_h') is False
+            and type(record.get('peak_observed')) is int
+            and 0 <= record['peak_observed'] <= policy['hard_limit_bytes']
+            and not budget.validate(record, policy), f'{platform}: the K16 stage did not pass')
+    return {'k16_sha256': digest(raw), 'peak_observed': record['peak_observed'],
+            'post_cleanup': record['post_cleanup']}
+
+
+def verify_suite(directory, platform, source, registry, rules):
+    suite_raw = (directory / 'suite.json').read_bytes()  # read once: the record, cards and receipt share it
+    k16 = verify_k16(directory, platform, rules, suite_raw)
+    suite = json.loads(suite_raw)
     cards = json.loads(registry)['cards']
     require(suite['verified'] is True and suite['registered'] == len(cards)
             and set(suite['cards']) == set(cards) and not suite['failed']
@@ -27,6 +61,7 @@ def verify_suite(directory, platform, source, registry):
     for card, result in suite['cards'].items():
         folder = directory / card / 'ci'
         raw = (folder / 'manifest.json').read_bytes()
+        require(result.get('manifest_sha256') == digest(raw), f'{platform}/{card}: not the manifest this suite ran')
         m = json.loads(raw)
         require(m['card'] == card and m['platform'].startswith(PLATFORMS[platform])
                 and m['source']['commit'] == source['commit'] and not m['source']['dirty']
@@ -41,8 +76,8 @@ def verify_suite(directory, platform, source, registry):
             require(path.is_relative_to(folder.resolve()) and path.is_file()
                     and digest(path.read_bytes()) == sha, f'{platform}/{card}: invalid evidence {name}')
         manifests[card] = digest(raw)
-    return {'platform': platform, 'cards': len(cards), 'seconds': suite['seconds'],
-            'manifest_sha256': manifests, 'suite_sha256': digest((directory / 'suite.json').read_bytes())}
+    return {'platform': platform, 'cards': len(cards), 'seconds': suite['seconds'], **k16,
+            'manifest_sha256': manifests, 'suite_sha256': digest(suite_raw)}
 
 
 def api(endpoint, *args):
@@ -104,7 +139,9 @@ def main():
 
     current()
     registry = (checkout / 'ci/checks.json').read_bytes()
-    results = [verify_suite(getattr(args, platform), platform, source, registry) for platform in PLATFORMS]
+    policy, roots = ((checkout / 'ci/v4' / name).read_bytes() for name in ('budget-policy.json', 'roots.json'))
+    rules = {'policy': json.loads(policy), 'policy_sha256': digest(policy), 'roots_sha256': digest(roots)}  # under review
+    results = [verify_suite(getattr(args, platform), platform, source, registry, rules) for platform in PLATFORMS]
     if args.windows_actions_url:
         results[-1]['github_actions'] = verify_hosted_windows(
             args.windows, source, args.windows_actions_url)
