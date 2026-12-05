@@ -141,10 +141,16 @@ def controlled_env(policy, root, env_root=None):
 
 
 def check_env(env, policy, root, env_root=None):
-    """Problems with env: a required variable missing or relative, or a path that resolves outside
-    env_root when the host gives one, else outside root. A relative path would resolve against
-    each child's own working directory."""
+    """Problems with env: the controlled or environment root not a directory reached without links,
+    a required variable missing or relative, or a path that resolves outside env_root when the host
+    gives one, else outside root. A relative path would resolve against each child's own working
+    directory."""
     problems = []
+    for top in dict.fromkeys((str(root), str(env_root or root))):
+        try:
+            real_dir(top)
+        except OSError as error:
+            problems.append(str(error))
     inside = Path(env_root or root).resolve()
     for name in policy["required_env"]:
         value = env.get(name)
@@ -1035,10 +1041,12 @@ def walk(paths):
     return total
 
 
-# walk() as a script for another platform's Python: each argument must be a directory there.
+# walk() as a script for another platform's Python: each argument must be a directory there,
+# reached without links.
 WALK_SCRIPT = ("import json, os, stat, sys\n" + inspect.getsource(walk) +
                "total = walk(sys.argv[1:])\n"
-               "total['unreadable'] += [p for p in sys.argv[1:] if not os.path.isdir(p)]\n"
+               "total['unreadable'] += [p for p in sys.argv[1:]\n"
+               "                        if not os.path.isdir(p) or os.path.realpath(p) != os.path.abspath(p)]\n"
                "print(json.dumps(total))\n")
 WSL = "wsl://"
 
@@ -1058,20 +1066,19 @@ def observe_host(cfg):
     """One complete observation of the host: each controlled root and transfer directory in
     cfg["measured"], reached once from this side, plus every ignored, untracked and linked-worktree
     path of its repositories. Tracked source and .git are not build output. A root that cannot be
-    reached, a directory git cannot open or any unreadable entry fails the observation; nothing
-    is counted as zero."""
+    reached without links, a registered repository git cannot read, a directory git cannot open or
+    any unreadable entry fails the observation; nothing is counted as zero, and a repository is
+    left out only by leaving it out of repos."""
     paths, elsewhere = [], {}
     for top in cfg["measured"]:
         if top.startswith(WSL):
             distribution, _, inside = top[len(WSL):].partition("/")
             elsewhere.setdefault(distribution, []).append("/" + inside)
-        elif not Path(top).is_dir():
-            raise OSError(f"cannot reach {top}")
         else:
-            paths.append(Path(top))
-    for repo in cfg["repos"].values():
+            paths.append(real_dir(top))
+    for name, repo in cfg["repos"].items():
         if not (repo / ".git").exists():
-            continue
+            raise OSError(f"the registered repository {name} has no .git at {repo}")
         entries = inventory.status_entries(repo, "--ignored=traditional", "--untracked-files=normal")
         trees = inventory.worktrees(repo)
         if entries is None or trees is None:
