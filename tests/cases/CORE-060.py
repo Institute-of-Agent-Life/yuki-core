@@ -2,6 +2,7 @@
 H + 1 byte is red for good, the environment stays inside the controlled root, and a
 cleanup touches only what an approved plan still describes."""
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -1878,23 +1879,31 @@ def runner_tests(ctx, root, budget, policy, base):
     hjw = roots["hosts"]["hjw"]
     hjw["platforms"]["windows"]["transfer"] = "D:/yuki v41/transfer"
     source = {"files": {"ci/checks.json": "0"}, "tree_sha256": "f" * 64, "commit": None, "dirty": False}
-    passing = budget.stage("fixture", lambda: None, counter([10, 10, 10, 0]), policy, cleanup=lambda: None)
+    work_fn, measure = lasting(counter([10, 10, 10, 0]))
+    passing = budget.stage("fixture", work_fn, measure, policy, cleanup=lambda: None)
     over_h = budget.stage("over", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy)
     manifest = zipped({"manifest.json": json.dumps({"status": "verified"}).encode()})
     local = work / "mac/transfer"
     real = subprocess.run
+    uploaded, published_at_delete = {}, []
 
-    def scenario(card, fetch, linux=False, record=passing, wsl_transfer="/mnt/d/yuki-v41-fixture/transfer"):
+    def scenario(card, fetch, linux=False, record=passing, wsl_transfer="/mnt/d/yuki-v41-fixture/transfer",
+                 unpack_fails=False):
         hjw["platforms"]["linux"]["transfer"] = wsl_transfer
         (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
         calls = []
         k16 = json.dumps(record).encode()
+        out = work / ("out-" + uuid.uuid4().hex)
 
         def fake(command, *args, **kwargs):
             if command[0] not in ("ssh", "scp"):
                 return real(command, *args, **kwargs)
             calls.append([str(part) for part in command])
             text = " ".join(map(str, command))
+            if command[0] == "scp" and not str(command[-1]).startswith(str(local)):
+                uploaded.update({Path(p).name: Path(p).read_bytes() for p in command[2:-1]})
+            if command[0] == "ssh" and "del " in text and "-k16.json" in text:
+                published_at_delete.append((out / "manifest.json").is_file() and (out / "k16-stage.json").is_file())
             if command[0] == "ssh" and ("driver.py" in text or "launch.sh" in text):
                 digests = {"out": hashlib.sha256(manifest).hexdigest(), "k16": hashlib.sha256(k16).hexdigest()}
                 line = "YUKI-V4-RUN " + json.dumps({"exit_code": 0, "k16": record["status"], "evidence": digests})
@@ -1904,10 +1913,17 @@ def runner_tests(ctx, root, budget, policy, base):
                 (local / (run_id + "-out.zip")).write_bytes(manifest)
                 (local / (run_id + "-k16.json")).write_bytes(k16 if fetch == "ok" else k16 + b" ")
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-        argv = ["windows.py", card, "--out", str(work / ("out-" + uuid.uuid4().hex)), *(["--linux"] if linux else [])]
-        with mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(work / "roots.json")}), \
-                mock.patch.object(sys, "argv", argv), mock.patch.object(windows, "source_identity", return_value=source), \
-                mock.patch.object(windows.subprocess, "run", side_effect=fake):
+
+        def full_disk(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+        argv = ["windows.py", card, "--out", str(out), *(["--linux"] if linux else [])]
+        with contextlib.ExitStack() as patches:
+            patches.enter_context(mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(work / "roots.json")}))
+            patches.enter_context(mock.patch.object(sys, "argv", argv))
+            patches.enter_context(mock.patch.object(windows, "source_identity", return_value=source))
+            patches.enter_context(mock.patch.object(windows.subprocess, "run", side_effect=fake))
+            if unpack_fails:
+                patches.enter_context(mock.patch.object(windows.zipfile.ZipFile, "extractall", full_disk))
             try:
                 code = windows.main()
             except SystemExit as stop:
@@ -1926,7 +1942,15 @@ def runner_tests(ctx, root, budget, policy, base):
     uploads = [c for c in calls if c[0] == "scp" and not c[-1].startswith(str(local))]
     names = sorted(Path(a).name for c in uploads for a in c[2:-1])
     ctx.check("run files are named by a fresh UUID, never by the card",
-              bool(names) and all(re.fullmatch(r"[0-9a-f]{32}(\.zip|-driver\.py|-launch\.sh)", n) for n in names))
+              bool(names) and all(re.fullmatch(r"[0-9a-f]{32}(\.zip|-driver\.py|-launch\.sh|-roots\.json|-policy\.json)", n)
+                                  for n in names))
+    sent = {kind: next((data for name, data in uploaded.items() if name.endswith(f"-{kind}.json")), None)
+            for kind in ("roots", "policy")}
+    driver = next((data.decode("utf-8") for name, data in uploaded.items() if name.endswith("-driver.py")), "")
+    ctx.check("the launcher sends the driver the roots and policy it used, with their SHA-256",
+              sent["roots"] == (work / "roots.json").read_bytes()
+              and sent["policy"] == (root / "ci/v4/budget-policy.json").read_bytes()
+              and all(hashlib.sha256(data).hexdigest() in driver for data in sent.values() if data))
     commands = [c[-1] for c in calls if c[0] == "ssh"]
     ctx.check("remote paths come from roots.json and stay one argument after OpenSSH joins them",
               any("/mnt/d/yuki-v41-fixture/transfer/" in c for c in commands)
@@ -1941,10 +1965,18 @@ def runner_tests(ctx, root, budget, policy, base):
     fetched = [i for i, c in enumerate(calls) if c[0] == "scp" and c[-1].startswith(str(local))]
     ctx.check("both evidence files are fetched and verified before the remote copy is deleted",
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
+    ctx.check("the remote evidence is deleted only once the local output is published whole",
+              published_at_delete == [True])
     for fetch, label in ((None, "a failed fetch"), ("changed", "a fetched file that differs from the driver's digest")):
         code, calls, left = scenario("CORE-060", fetch)
         ctx.check(label + " keeps the remote evidence and fails the run",
                   code not in (0, None) and not deletes_evidence(calls))
+    code, calls, left = scenario("CORE-060", "ok", unpack_fails=True)
+    ctx.check("a local output that cannot be published keeps the verified archives here and the remote copies there",
+              code not in (0, None) and not deletes_evidence(calls)
+              and any(n.endswith("-out.zip") for n in left) and any(n.endswith("-k16.json") for n in left))
+    for name in left:  # the operator's to keep; the later scenarios start from an empty transfer directory
+        (local / name).unlink()
     code, calls, left = scenario("CORE-060", "ok", record=over_h)
     ctx.check("the runner exits non-zero when the K16 stage fails though the card passed", code not in (0, None))
     code, calls, left = scenario("CORE-060", "ok", linux=True, wsl_transfer="/mnt/d/yuki v41/transfer")
@@ -2076,7 +2108,8 @@ def review_tests(ctx, root, budget, policy, base):
             "build_slot": build_slot_tests(ctx, root, budget, policy, base),
             "measurement": measurement_tests(ctx, root, budget, inventory, policy, base),
             "driver": driver_tests(ctx, root, budget, policy, base),
-            "runner": runner_tests(ctx, root, budget, policy, base)}
+            "runner": runner_tests(ctx, root, budget, policy, base),
+            "second_review": second_review_tests(ctx, root, budget, policy, base)}
 
 
 def policy_tests(ctx, root, budget):
@@ -2157,6 +2190,550 @@ def env_root_tests(ctx, budget, policy, base):
         ctx.check("the Mac's environment root supports hard links, as cargo's tests need", linked)
         ctx.check("the Mac's environment root is not on the repositories' volume",
                   os.stat(cfg["env_root"]).st_dev != os.stat(cfg["repos"]["core"]).st_dev)
+
+
+def resolved(path):
+    """path created and written without links, as every controlled root must be: the Mac's own
+    temporary directory is under /var, a link to /private/var."""
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    return path.resolve()
+
+
+def dead_pid():
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+    return int(gone.stdout)
+
+
+def generation_record(budget, n, **fields):
+    """Generation n's file for a holder on this machine and platform, changed by fields."""
+    import socket
+    record = {"format": 2, "generation": n, "token": os.urandom(16).hex(), "owner": "fixture",
+              "platform": budget.platform_name(), "machine": socket.gethostname(), "pid": dead_pid(),
+              "start": None, "started": "", "heartbeat": time.time(), "roots": None, "job": None}
+    record.update(fields)
+    return json.dumps(record)
+
+
+def attempt(lease, timeout):
+    try:
+        lease.acquire(timeout=timeout)
+        return "held"
+    except Exception as error:
+        return "busy" if type(error).__name__ == "Busy" else repr(error)
+
+
+def lasting(measure):
+    """measure, and a stage's work that runs until measure has been called while it runs, as the
+    in-flight sample of real work is."""
+    import threading
+    running, seen = threading.Event(), threading.Event()
+
+    def observed():
+        value = measure()
+        if running.is_set():
+            seen.set()
+        return value
+
+    def work():
+        running.set()
+        seen.wait(10)
+        running.clear()
+    return work, observed
+
+
+def lease_files(directory):
+    return sorted(p.name for p in Path(directory).iterdir() if p.name.startswith("lease."))
+
+
+ORPHANING = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import budget
+lease = budget.Lease(sys.argv[2], "orphaning", budget.load_policy())
+lease.acquire(timeout=0)
+child = lease.spawn([sys.executable, "-c", "import time; time.sleep(120)"])
+print(child.pid, flush=True)
+time.sleep(120)
+"""
+
+
+def generation_tests(ctx, root, budget, policy, base):
+    """B9 (second review): the slot passes through generations lease.0, lease.1, ...; a waiter takes it
+    by creating the next one exclusively, so no file is renamed or removed to decide who holds it."""
+    from unittest import mock
+    work = resolved(base / "generations")
+
+    # The reviewer's double holder: two waiters judge the same dead holder, A takes the slot, then B
+    # acts on what it judged. B's exclusive create of the same generation fails and it finds A live.
+    race = work / "race"
+    race.mkdir()
+    (race / "lease.0").write_text(generation_record(budget, 0), encoding="utf-8")
+    a, b = budget.Lease(race, "A", policy), budget.Lease(race, "B", policy)
+    real_publish = budget.Lease._publish
+
+    def late(self, target, content):
+        if self is b and not a.held:
+            a.acquire(timeout=0)
+        return real_publish(self, target, content)
+    with mock.patch.object(budget.Lease, "_publish", late):
+        outcome = attempt(b, 0)
+    current = budget.parse(budget.read(race / "lease.1") or b"") or {}
+    ctx.check("two waiters that judged the same dead holder: the first creates lease.1, the other finds it live",
+              a.held and not b.held and outcome == "busy" and current.get("token") == a.token
+              and not (race / "lease.2").exists())
+    if a.held:
+        a.release()
+
+    # A waiter whose view is generations old creates a number a newer holder pruned; it must see the
+    # newer generation and never hold the slot.
+    old = work / "old-view"
+    for n in range(4):
+        cycle = budget.Lease(old, f"run-{n}", policy)
+        cycle.acquire(timeout=0)
+        cycle.release()
+    holder = budget.Lease(old, "current", policy)
+    holder.acquire(timeout=0)
+    late_waiter = budget.Lease(old, "late", policy)
+    looks = []
+    real_current, real_judge = budget.Lease.current, budget.Lease.judge
+
+    def old_view(self):
+        if self is late_waiter and not looks:
+            looks.append("current")
+            return 1
+        return real_current(self)
+
+    def old_verdict(self, n):
+        if self is late_waiter and len(looks) == 1:
+            looks.append("judge")
+            return "ended", "it ended when this waiter last looked"
+        return real_judge(self, n)
+    real_running = getattr(budget.Lease, "_others_running", None)
+
+    def old_running(self, *args, **kwargs):  # it also looked for running generations back then
+        if self is late_waiter and len(looks) == 2:
+            looks.append("running")
+            return []
+        return real_running(self, *args, **kwargs)
+    try:
+        with contextlib.ExitStack() as patches:
+            patches.enter_context(mock.patch.object(budget.Lease, "current", old_view))
+            patches.enter_context(mock.patch.object(budget.Lease, "judge", old_verdict))
+            if real_running:
+                patches.enter_context(mock.patch.object(budget.Lease, "_others_running", old_running))
+            outcome = attempt(late_waiter, 0)
+    except AttributeError as error:
+        outcome = repr(error)
+    ctx.check("a waiter with a view generations old never holds the slot beside the current holder",
+              outcome == "busy" and not late_waiter.held and holder.held and holder.still_held())
+    holder.release()
+    ctx.equal("each holder writes the next generation, and only ended ones below its predecessor are deleted",
+              [n for n in lease_files(old) if not n.endswith(".tmp")],
+              ["lease.2", "lease.2.released", "lease.3", "lease.3.beat", "lease.3.released",
+               "lease.4", "lease.4.beat", "lease.4.released"])
+
+    # On this machine and platform the holder's process decides, not its heartbeat.
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        quiet, reused = work / "quiet", work / "reused"
+        for directory, start in ((quiet, budget.process_start(sleeper.pid) if hasattr(budget, "process_start") else None),
+                                 (reused, "0.000001")):
+            directory.mkdir()
+            (directory / "lease.0").write_text(generation_record(budget, 0, pid=sleeper.pid, start=start, heartbeat=0),
+                                               encoding="utf-8")
+        ctx.equal("a holder whose process runs keeps the slot, however old its heartbeat",
+                  attempt(budget.Lease(quiet, "waiter", policy), 0), "busy")
+        taker = budget.Lease(reused, "waiter", policy)
+        ctx.check("a holder's pid now running a process with another start does not keep the slot",
+                  attempt(taker, 0) == "held" and taker.generation == 1)
+        if taker.held:
+            taker.release()
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+    # A holder that finds a newer generation has lost the slot: its heartbeat stops its children,
+    # and its stage fails.
+    lost = work / "lost"
+    fast = dict(policy, lease=dict(policy["lease"], heartbeat_seconds=0.05))
+    loser = budget.Lease(lost, "superseded", fast)
+    loser.acquire(timeout=0)
+    try:
+        child = loser.spawn([sys.executable, "-c", "import time; time.sleep(120)"])
+    except AttributeError as error:
+        child = None
+        ctx.check("a holder starts its stage children in its own process group: " + repr(error), False)
+    other = "linux" if budget.platform_name() != "linux" else "windows"
+    (lost / f"lease.{loser.generation + 1}").write_text(generation_record(budget, 0, platform=other), encoding="utf-8")
+    try:
+        stopped = child.wait(timeout=20) is not None
+    except subprocess.TimeoutExpired:
+        stopped = False
+        child.kill()
+        child.wait()
+    ctx.check("a holder that sees a newer generation has lost the slot, and its heartbeat stops its stage children",
+              stopped and bool(loser.lost))
+    work_fn, measure = lasting(counter([10, 10, 10, 0]))
+    record = budget.stage("after-loss", work_fn, measure, policy, cleanup=lambda: None, interval=0, lease=loser)
+    ctx.check("the stage of a holder that lost the slot fails",
+              record["status"] == "fail" and any("lost" in p for p in record["problems"]))
+    loser.release()
+
+    # The single lease of the format before generations is read once, as generation 0.
+    legacy, live_legacy = work / "legacy", work / "legacy-live"
+    legacy.mkdir()
+    (legacy / "lease.json").write_text(dead_holder(budget), encoding="utf-8")
+    migrated = budget.Lease(legacy, "after-migration", policy)
+    taken = attempt(migrated, 0)
+    ctx.check("an old single lease of a dead holder is generation 0; the next holder takes generation 1",
+              taken == "held" and migrated.generation == 1
+              and [e.get("generation") for e in migrated.recovery or []] == [0])
+    if migrated.held:
+        migrated.release()
+    live_legacy.mkdir()
+    import socket
+    (live_legacy / "lease.json").write_text(json.dumps(
+        {"token": "f" * 32, "owner": "old-format", "platform": budget.platform_name(), "machine": socket.gethostname(),
+         "pid": os.getpid(), "heartbeat": time.time()}), encoding="utf-8")
+    ctx.equal("an old single lease of a live holder keeps the slot",
+              attempt(budget.Lease(live_legacy, "after-migration", policy), 0), "busy")
+    return {"race": outcome}
+
+
+def group_tests(ctx, root, budget, policy, base):
+    """B12 (second review): a generation records its platform, roots and process group; a killed
+    holder's stage child keeps the slot; recovery clears only a gone generation's own paths, from its
+    own platform; the warning-line reclaim waits for every other running generation."""
+    work = resolved(base / "groups")
+    cfg = budget.host(json.loads((fixture_roots_host(work, "records") / "roots.json").read_text(encoding="utf-8")),
+                      "fixture")
+    lease = budget.Lease(cfg["lock"], "recorder", policy, cfg)
+    lease.acquire(timeout=0)
+    record = budget.parse(budget.read(cfg["lock"] / f"lease.{lease.generation}") or b"") or {}
+    ctx.check("a generation records its platform, process start, roots as its platform reaches them, and group",
+              record.get("platform") == budget.platform_name()
+              and record.get("start") == getattr(budget, "process_start", lambda _: "none")(os.getpid())
+              and record.get("roots") == {"controlled_root": str(cfg["controlled_root"]), "env_root": str(cfg["env_root"])}
+              and record.get("job") == ("Local\\yuki-v41-" + lease.token if os.name == "nt" else None))
+    lease.release()
+
+    # A holder killed while its stage child runs: the child keeps the slot until it ends.
+    lock = work / "orphan-lock"
+    script = base / "orphaning.py"
+    script.write_text(ORPHANING, encoding="utf-8")
+    holder = subprocess.Popen([sys.executable, str(script), str(root / "ci/v4"), str(lock)],
+                              stdout=subprocess.PIPE, text=True)
+    line = holder.stdout.readline().strip()
+    holder.kill()
+    holder.wait()
+    waiter = budget.Lease(lock, "after-orphan", policy)
+    while_child = attempt(waiter, 0) if line.isdigit() else "holder failed: " + line
+    if line.isdigit():
+        with contextlib.suppress(OSError):
+            os.kill(int(line), signal.SIGKILL if os.name != "nt" else signal.SIGTERM)
+    after_child = attempt(waiter, 15) if line.isdigit() else while_child
+    ctx.check("a killed holder's stage child keeps the slot while it runs, and frees it when it ends",
+              while_child == "busy" and after_child == "held")
+    if waiter.held:
+        waiter.release()
+
+    # A generation of the other platform: its paths, as that platform reaches them, are left alone.
+    cross = fixture_roots_host(work, "cross")
+    cfg = budget.host(json.loads((cross / "roots.json").read_text(encoding="utf-8")), "fixture")
+    theirs = {"controlled_root": str(resolved(work / "their-root")), "env_root": str(resolved(work / "their-env"))}
+    (Path(theirs["env_root"]) / "tmp").mkdir()
+    (Path(theirs["env_root"]) / "tmp" / "still-theirs").write_bytes(b"w" * 16)
+    other = "linux" if budget.platform_name() != "linux" else "windows"
+    (cfg["lock"] / "lease.0").write_text(generation_record(budget, 0, platform=other, roots=theirs, heartbeat=0),
+                                         encoding="utf-8")
+    recoverer = budget.Lease(cfg["lock"], "this-side", policy, cfg)
+    first = attempt(recoverer, 0)
+    entries = recoverer.recovery or []
+    ctx.check("a recovery from the other platform leaves that generation's paths and this side's own, and says so",
+              first == "held" and (Path(theirs["env_root"]) / "tmp" / "still-theirs").exists()
+              and (cfg["controlled_root"] / "tmp" / "leftover.bin").exists()
+              and any(e.get("generation") == 0 and other in str(e.get("skipped")) for e in entries))
+    if recoverer.held:
+        recoverer.release()
+    from unittest import mock
+    with mock.patch.object(budget, "platform_name", return_value=other):
+        later = budget.Lease(cfg["lock"], "their-side", policy, dict(cfg, **{k: Path(v) for k, v in theirs.items()}))
+        second = attempt(later, 0)
+        if later.held:
+            later.release()
+    ctx.check("a later holder on that generation's own platform clears its temporaries there",
+              second == "held" and not (Path(theirs["env_root"]) / "tmp" / "still-theirs").exists()
+              and (cfg["controlled_root"] / "tmp" / "leftover.bin").exists()
+              and any(e.get("generation") == 0 and "cleared_temporary_entries" in e for e in later.recovery or []))
+
+    # The warning-line reclaim keeps the shared build output while another generation of this side runs.
+    shared = fixture_roots_host(work, "shared")
+    cfg = budget.host(json.loads((shared / "roots.json").read_text(encoding="utf-8")), "fixture")
+    env = budget.controlled_env(policy, cfg["controlled_root"], cfg["env_root"])
+    (Path(env["CARGO_TARGET_DIR"]) / "still-running.o").write_bytes(b"o" * 32)
+    their_token, finished = "a" * 32, "b" * 32
+    for token in (their_token, finished):
+        (cfg["controlled_root"] / "runs" / token).mkdir(parents=True)
+    earlier = budget.Lease(cfg["lock"], "earlier", policy, cfg)
+    earlier.acquire(timeout=0)
+    earlier.release()
+    holding = budget.Lease(cfg["lock"], "holding", policy, cfg)
+    holding.acquire(timeout=0)
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:  # generation 0 runs again, as a holder that lost the slot without noticing yet would
+        (cfg["lock"] / "lease.0.released").unlink()
+        (cfg["lock"] / "lease.0").write_text(generation_record(
+            budget, 0, pid=sleeper.pid, start=budget.process_start(sleeper.pid), token=their_token,
+            roots=holding.roots()), encoding="utf-8")
+        result = holding.reclaim()
+        ctx.check("a warning-line reclaim keeps the shared build output and a running generation's run directory",
+                  (Path(env["CARGO_TARGET_DIR"]) / "still-running.o").exists()
+                  and (cfg["controlled_root"] / "runs" / their_token).exists()
+                  and not (cfg["controlled_root"] / "runs" / finished).exists()
+                  and result.get("running_generations") == [0])
+    except AttributeError as error:
+        ctx.check("the holder runs the warning-line reclaim: " + repr(error), False)
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+    holding.reclaim()
+    ctx.check("once that generation is gone, the reclaim clears the shared build output and its run directory",
+              not (Path(env["CARGO_TARGET_DIR"]) / "still-running.o").exists()
+              and not (cfg["controlled_root"] / "runs" / their_token).exists())
+    holding.release()
+
+
+def link_root_tests(ctx, root, budget, policy, base):
+    """B11 and B13 (second review): a controlled or environment root must be a real directory with no
+    link in its own path, and a registered repository must be measurable; anything else is a
+    measurement failure or a refusal, never zero."""
+    work = resolved(base / "link-roots")
+    real = work / "real"
+    (real / "controlled" / "tmp").mkdir(parents=True)
+    (real / "controlled" / "tmp" / "held-by-other").write_bytes(b"h" * 100)
+    linked = work / "linked"
+    dir_link(linked, real)
+    via = linked / "controlled"
+    for label, top in (("a measured root reached through a link in its path", via), ("a measured root that is a link", linked)):
+        ctx.rejects(label + " is a measurement failure, never zero", OSError,
+                    lambda top=top: budget.observe_host({"measured": [str(top)], "repos": {}}))
+    ran = subprocess.run([sys.executable, "-", str(via)], input=budget.WALK_SCRIPT.encode(), capture_output=True)
+    ctx.check("the walk sent to another platform counts a root reached through a link as unreadable",
+              ran.returncode == 0 and str(via) in json.loads(ran.stdout)["unreadable"])
+    ctx.rejects("empty() refuses a directory with a link in its own path", OSError, lambda: budget.empty(via / "tmp"))
+    ctx.check("and removes nothing behind it", (real / "controlled" / "tmp" / "held-by-other").exists())
+    env = budget.controlled_env(policy, via)
+    ctx.check("check_env refuses a controlled root with a link in its own path", budget.check_env(env, policy, via) != [])
+    host = {"controlled_root": via, "env_root": via}
+    lease = budget.Lease(work / "lock", "reclaimer", policy, host)
+    lease.acquire(timeout=0)
+    try:
+        ctx.rejects("the warning-line reclaim refuses a root with a link in its own path", OSError, lease.reclaim)
+    except AttributeError as error:
+        ctx.check("the holder runs the warning-line reclaim: " + repr(error), False)
+    lease.release()
+    ctx.check("and removes nothing behind it", (real / "controlled" / "tmp" / "held-by-other").exists())
+    bare = work / "registered-without-git"
+    (bare / "target").mkdir(parents=True)
+    (bare / "target" / "huge.o").write_bytes(b"o" * 100)
+    ctx.rejects("a registered repository without .git is a measurement failure, never skipped", OSError,
+                lambda: budget.observe_host({"measured": [], "repos": {"core": bare}}))
+
+
+def sampling_tests(ctx, root, budget, policy, base):
+    """B15 (second review): the in-flight sampler starts only once the work has, a stage keeps a sample
+    whose span overlaps the work's, and a refused suite still writes its record."""
+    from unittest import mock
+    events = []
+    record = budget.stage("instant", lambda: events.append("run"), lambda: events.append("measure") or 0, policy,
+                          interval=0)
+    ctx.check("the in-flight sample starts only after the work has started",
+              events[:2] == ["measure", "run"] and events[2] == "measure")
+    ctx.check("a stage whose work ends before any sample overlaps it records a missing measurement and fails",
+              record["status"] == "fail" and any("missing" in p and "during" in p for p in record["problems"]))
+    ctx.check("validate() finds from the timestamps that no sample overlapped the work",
+              budget.validate(dict(record, problems=[], status="pass"), policy) != [])
+    work_fn, measure = lasting(counter([10, 20, 30, 0]))
+    record = budget.stage("sampled", work_fn, measure, policy, interval=0)
+    spans = [o for o in record["observations"] if o["at"] == "during"]
+    work = record.get("work") or {}
+    ctx.check("a stage keeps a sample whose span overlaps its work, and validates",
+              record["status"] == "pass" and budget.validate(record, policy) == [] and bool(spans)
+              and all(o.get("start", 0) >= work.get("start", 1) for o in spans)
+              and any(o.get("start", 1) <= work.get("end", 0) for o in spans))
+    early = [dict(o, start=work.get("start", 0) - 2, end=work.get("start", 0) - 1) if o["at"] == "during" else o
+             for o in record["observations"]]
+    ctx.check("a record whose in-flight sample ended before its work started does not validate",
+              budget.validate(dict(record, observations=early), policy) != [])
+
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    suite = load(root, "ci/suite.py", "suite_module")
+    host = fixture_roots_host(resolved(base / "sampling"), "refused")
+    cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+    (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
+    out = host / "not-yet" / "deeper" / "out"
+    saved = dict(os.environ)
+    try:
+        with mock.patch.object(budget, "host", return_value=cfg), \
+                mock.patch.object(budget, "observe_host", return_value=policy["hard_limit_bytes"] + 1):
+            code = suite.guarded(out, "fixture")
+    except Exception as error:
+        code = repr(error)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    stage_record = out.parent / (out.name + "-k16-stage.json")
+    ctx.check("a suite refused over H creates its output's parents and writes its K16 record",
+              code not in (0, None) and stage_record.is_file()
+              and json.loads(stage_record.read_text(encoding="utf-8"))["status"] == "fail")
+
+
+def business_build_tests(ctx, root, budget, policy, base):
+    """B14 (second review): check.py runs a card that builds in the slot, in the controlled
+    environment it sets itself, inside a K16 stage that refuses to start over H; a card that does not
+    build takes no stage, and a card in an inherited slot leaves the measuring to its holder."""
+    import argparse
+    from unittest import mock
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    check = load(root, "ci/check.py", "check_module")
+    work = resolved(base / "business")
+    host = fixture_roots_host(work, "host")
+    cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+    cards = json.loads((root / "ci/checks.json").read_text(encoding="utf-8"))["cards"]
+    ctx.check("the governance cards CORE-059 and CORE-060 do not build, so they run while the host is over H",
+              not cards["CORE-059"].get("rust") and not cards["CORE-060"].get("rust"))
+    real_run, real_output = subprocess.run, subprocess.check_output
+    ran, measured = [], []
+
+    def faked(command, *args, **kwargs):
+        if command[0] in ("cargo", "rustc") or any(str(part).endswith("worker.py") for part in command):
+            ran.append({"command": [str(c) for c in command], "env": kwargs.get("env") or dict(os.environ)})
+            if command[0] == "cargo":
+                time.sleep(0.2)  # long enough for the in-flight sample
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        return real_run(command, *args, **kwargs)
+
+    def versions(command, *args, **kwargs):
+        if command[0] in ("cargo", "rustc"):
+            return command[0] + " 1.96.0 (fixture)"
+        return real_output(command, *args, **kwargs)
+
+    def card(name, out, total, extra=None):
+        ran.clear()
+        measured.clear()
+        controlled = set(policy["controlled_env"]) | {"YUKI_V4_LEASE", "YUKI_V4_HOST"}
+        values = {k: v for k, v in os.environ.items() if k not in controlled}
+        values.update(YUKI_V4_ROOTS_PATH=str(host / "roots.json"), YUKI_V4_HOST="fixture", **(extra or {}))
+        with mock.patch.dict(os.environ, values, clear=True), \
+                mock.patch.object(subprocess, "run", faked), mock.patch.object(subprocess, "check_output", versions), \
+                mock.patch.object(budget, "execute", faked, create=True), \
+                mock.patch.object(budget, "observe_host", side_effect=lambda _: measured.append(1) or total):
+            code = check.run_card(argparse.Namespace(card=name, out=work / out, fault=None))
+        manifest = json.loads((work / out / "manifest.json").read_text(encoding="utf-8"))
+        stage = work / out / "k16-stage.json"
+        return code, manifest, json.loads(stage.read_text(encoding="utf-8")) if stage.exists() else None
+
+    h = policy["hard_limit_bytes"]
+    code, manifest, stage = card("CORE-005", "over-h", h + 1)
+    ctx.check("a card that builds, run alone over H, is refused by K16 before it compiles, and fails",
+              code != 0 and manifest["status"] == "failed" and "K16" in (manifest["failure"] or "")
+              and not any(r["command"][0] == "cargo" for r in ran))
+    ctx.check("the refused card writes its failing K16 record",
+              stage is not None and stage["status"] == "fail"
+              and any("over H" in p for p in stage["problems"]))
+    code, manifest, stage = card("CORE-005", "under-h", 10)
+    builds = [r for r in ran if r["command"][0] == "cargo"]
+    inside = str(cfg["env_root"])
+    ctx.check("below H the card compiles inside its K16 stage, in the controlled environment check.py set itself",
+              stage is not None and stage.get("work") is not None and bool(builds)
+              and all(r["env"].get(name, "").startswith(inside) for r in builds
+                      for name in ("CARGO_TARGET_DIR", "TMPDIR", "CARGO_HOME"))
+              and all(r["env"].get("YUKI_V4_LEASE") for r in builds))
+    guarded = dict(budget.controlled_env(policy, cfg["controlled_root"], cfg["env_root"]))  # as the suite sets it
+    before = lease_files(cfg["lock"])
+    code, manifest, stage = card("CORE-060", "governance", h + 1, guarded)
+    ctx.check("a card that does not build takes no K16 stage and no slot in check.py",
+              not measured and stage is None and lease_files(cfg["lock"]) == before
+              and any(str(p).endswith("worker.py") for r in ran for p in r["command"]))
+    holder = budget.Lease(cfg["lock"], "core:suite", policy, cfg)
+    holder.acquire(timeout=0)
+    try:
+        code, manifest, stage = card("CORE-005", "inherited", h + 1, dict(guarded, YUKI_V4_LEASE=holder.token))
+    finally:
+        holder.release()
+    ctx.check("a card in a slot it inherited from the suite leaves the measuring to the suite",
+              not measured and stage is None and (manifest.get("build_slot") or {}).get("slot") == "inherited")
+
+
+def plan_check_tests(ctx, root, budget, policy, base):
+    """B17 (second review): clean.py validates the whole plan before it takes the slot."""
+    work = resolved(base / "plan-check")
+    plan = work / "plan.json"
+    plan.write_bytes(json.dumps({"format": 1, "dry_run": True, "actions": []}).encode())
+    approved = hashlib.sha256(plan.read_bytes()).hexdigest()
+    host = fixture_roots_host(work, "host")
+    stale = generation_record(budget, 0)
+    (host / "lock/lease.0").write_text(stale, encoding="utf-8")
+    done = subprocess.run([sys.executable, str(root / "ci/v4/clean.py"), "apply", str(plan), "--approve", approved,
+                           "--apply", "--host", "fixture"], capture_output=True,
+                          env=dict(os.environ, YUKI_V4_ROOTS_PATH=str(host / "roots.json")))
+    ctx.check("an approved plan in another format is refused before the slot is taken",
+              done.returncode != 0 and (host / "controlled/tmp/leftover.bin").is_file()
+              and lease_files(host / "lock") == ["lease.0"] and not (host / "lock/lease-log.jsonl").exists())
+
+
+def second_review_tests(ctx, root, budget, policy, base):
+    """The second review's capacity-guard findings, one function per finding."""
+    return {"generations": generation_tests(ctx, root, budget, policy, base),
+            "groups": group_tests(ctx, root, budget, policy, base),
+            "link_roots": link_root_tests(ctx, root, budget, policy, base),
+            "sampling": sampling_tests(ctx, root, budget, policy, base),
+            "business_build": business_build_tests(ctx, root, budget, policy, base),
+            "plan_check": plan_check_tests(ctx, root, budget, policy, base),
+            "driver_source": driver_source_tests(ctx, root, budget, policy, base)}
+
+
+DRIVEN = """import json
+def drive(S, roots=None, policy=None, measure=None):
+    print("DRIVEN " + json.dumps({"roots": roots, "policy": policy}), flush=True)
+    return 0
+"""
+
+
+def driver_source_tests(ctx, root, budget, policy, base):
+    """B19 (second review): the driver verifies the snapshot, roots and policy the launcher sent with
+    explicit checks that survive optimize=1, and hands exactly those roots and policy to drive()."""
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    windows = load(root, "ci/windows.py", "windows_module")
+    work = resolved(base / "driver-source")
+    snapshot = work / "snapshot.zip"
+    snapshot.write_bytes(zipped({"ci/windows.py": DRIVEN.encode()}))
+    sent = {"roots": work / "roots.json", "policy": work / "policy.json"}
+    sent["roots"].write_bytes(json.dumps({"format": 1, "hosts": {"sent": {}}}).encode())
+    sent["policy"].write_bytes(json.dumps({"sent": "policy"}).encode())
+
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    good = {"snapshot": str(snapshot), "zip_sha256": sha(snapshot), "roots_path": str(sent["roots"]),
+            "roots_sha256": sha(sent["roots"]), "policy_path": str(sent["policy"]), "policy_sha256": sha(sent["policy"])}
+
+    def run_driver(settings):
+        path = work / (os.urandom(4).hex() + "-driver.py")
+        path.write_text("SETTINGS = " + repr(json.dumps(settings)) + "\n" + windows.DRIVER, encoding="utf-8")
+        done = subprocess.run([sys.executable, "-O", str(path)], capture_output=True, text=True)
+        driven = [line for line in done.stdout.splitlines() if line.startswith("DRIVEN ")]
+        return done.returncode, json.loads(driven[0][len("DRIVEN "):]) if driven else None
+    code, driven = run_driver(good)
+    ctx.check("the driver, run with optimize=1, hands drive() exactly the roots and policy the launcher sent",
+              code == 0 and driven == {name: json.loads(path.read_bytes()) for name, path in sent.items()})
+    for key, label in (("zip_sha256", "snapshot"), ("roots_sha256", "roots"), ("policy_sha256", "policy")):
+        code, driven = run_driver(dict(good, **{key: "0" * 64}))
+        ctx.check(f"the driver, run with optimize=1, refuses a {label} whose digest differs",
+                  code not in (0, None) and driven is None)
 
 
 def run(ctx):
