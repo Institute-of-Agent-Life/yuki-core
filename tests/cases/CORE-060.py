@@ -1297,6 +1297,444 @@ def bytecode_tests(ctx, root, base):
               ran.returncode == 0 and not any(copy.rglob("*.pyc")))
 
 
+def third_review_cleanup_tests(ctx, root, budget, inventory, clean, base):
+    """The third review's cleanup findings, one function per finding."""
+    atomic_save_tests(ctx, inventory, clean, base / "atomic-save")
+    other_volume_tests(ctx, inventory, clean, base / "other-volume")
+    approved_head_tests(ctx, inventory, clean, base / "approved-head")
+    hidden_change_tests(ctx, inventory, clean, base / "hidden-changes")
+    registered_repo_tests(ctx, inventory, clean, base / "registered-repo")
+    approval_tests(ctx, inventory, clean, base / "approval")
+    nested_format_tests(ctx, inventory, clean, base / "nested-format")
+    staging_failure_tests(ctx, inventory, clean, base / "staging-failure")
+    archived_projection_tests(ctx, clean)
+    hard_link_run_tests(ctx, inventory, clean, base / "hard-links")
+    linked_temporary_tests(ctx, inventory, clean, base / "linked-temporary")
+
+
+def atomic_save_tests(ctx, inventory, clean, base):
+    """A file action claims each file before it goes: it moves the name into quarantine and deletes it only
+    once the moved file is still the one the plan measured, with the same bytes. An editor's atomic save, or
+    an in-place rewrite that keeps size and mtime, that lands right before the move is moved back and the
+    action skipped; one that lands right before the delete writes a new file under the old name, which
+    stays."""
+    repo = small_repo(base / "repo")
+    host = fixture_host(base, repo)
+    rename, unlink = os.rename, os.unlink
+    new = b"the editor's new version\n"
+
+    def saved(victim):  # write a new version beside the file, then rename it over the old one
+        temporary = victim.with_name(victim.name + ".swp")
+        temporary.write_bytes(new)
+        rename(temporary, victim)
+
+    def rewritten(victim):  # other bytes of the same size, written in place, the mtime put back
+        info = os.lstat(victim)
+        with open(victim, "r+b") as handle:
+            handle.write(b"\0" * info.st_size)
+        os.utime(victim, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+    def attempt(label, name, victim, when):
+        (repo / "artifacts").mkdir(exist_ok=True)
+        (repo / ".cache").mkdir(exist_ok=True)
+        (repo / "artifacts/old.bin").write_bytes(b"\1" * 64)
+        for log in ("a.log", "b.log"):
+            (repo / ".cache" / log).write_bytes(log.encode() * 8)
+        plan_path, sha = one_action(inventory, repo, name, base / (label + ".json"))
+        fired = []
+
+        def hooked_rename(source, destination, *args, **kwargs):
+            if when in ("rename", "rewrite") and not fired and norm(source) == norm(victim):
+                fired.append(when)
+                saved(victim) if when == "rename" else rewritten(victim)
+            return rename(source, destination, *args, **kwargs)
+
+        def hooked_unlink(path, *args, **kwargs):
+            if when == "unlink" and not fired and Path(path).name == victim.name:
+                fired.append(when)
+                saved(victim)
+            return unlink(path, *args, **kwargs)
+        with mock.patch.object(os, "rename", hooked_rename), mock.patch.object(os, "unlink", hooked_unlink):
+            result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))[name]
+        kept = {path.name: path.read_bytes() for path in (repo / "artifacts/old.bin", repo / ".cache/a.log",
+                                                          repo / ".cache/b.log") if path.is_file()}
+        for path in (repo / "artifacts/old.bin", repo / ".cache/a.log", repo / ".cache/b.log"):
+            path.unlink(missing_ok=True)
+        return result, kept, fired
+    result, kept, fired = attempt("save-before-move", "old.bin", repo / "artifacts/old.bin", "rename")
+    ctx.check("a file an editor saves over right before the cleaner moves it is moved back, the action skipped",
+              fired == ["rename"] and result["result"] == "skipped" and kept.get("old.bin") == new)
+    result, kept, fired = attempt("rewrite-before-move", "old.bin", repo / "artifacts/old.bin", "rewrite")
+    ctx.check("a file rewritten in place right before the move, its size and mtime kept, is moved back and skipped",
+              fired == ["rewrite"] and result["result"] == "skipped" and kept.get("old.bin") == b"\0" * 64)
+    result, kept, fired = attempt("save-before-delete", "old.bin", repo / "artifacts/old.bin", "unlink")
+    ctx.check("a file an editor saves under the old name right before the delete stays; the approved one goes",
+              fired == ["unlink"] and result["result"] == "applied" and kept.get("old.bin") == new)
+    result, kept, fired = attempt("member-save-before-move", "*", repo / ".cache/b.log", "rename")
+    ctx.check("a group whose member is saved over right before its move puts every member back and is skipped",
+              fired == ["rename"] and result["result"] == "skipped"
+              and kept == {"a.log": b"a.log" * 8, "b.log": new})
+    result, kept, fired = attempt("member-save-before-delete", "*", repo / ".cache/b.log", "unlink")
+    ctx.check("a member an editor saves under the old name right before the delete stays",
+              fired == ["unlink"] and result["result"] == "applied" and kept == {"b.log": new})
+
+
+def other_volume_tests(ctx, inventory, clean, base):
+    """A file on another volume than the controlled root cannot move into its quarantine, so its action is
+    refused and the file kept: it is never unlinked in place instead."""
+    import types
+    repo = small_repo(base / "repo")
+    (repo / "artifacts").mkdir()
+    (repo / "artifacts/far.bin").write_bytes(b"\1" * 64)
+    target, real = norm(repo / "artifacts/far.bin"), os.lstat
+
+    def elsewhere(path, *args, **kwargs):  # far.bin reads as on another device, for the plan and the run alike
+        info = real(path, *args, **kwargs)
+        if isinstance(path, (str, os.PathLike)) and norm(path) == target:
+            fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return types.SimpleNamespace(**dict(fields, st_dev=info.st_dev + 1))
+        return info
+    with mock.patch.object(os, "lstat", elsewhere):
+        plan_path, sha = one_action(inventory, repo, "far.bin", base / "far.json")
+        result = outcomes(clean.apply(plan_path, sha, fixture_host(base, repo), apply=True, probe=quiet))["far.bin"]
+    ctx.check("a file on another volume than the controlled root is refused, never unlinked in place",
+              result["result"] == "refused" and "volume" in result.get("reason", "") and target.is_file())
+
+
+def approved_head_tests(ctx, inventory, clean, base):
+    """A worktree goes only with the HEAD its plan approved, still inside one of the plan's integration refs,
+    checked when its index is copied and again right before git drops it; nothing recaptures that baseline.
+    Git's own record of the worktree is copied into the run's archive before git drops it."""
+    repo = small_repo(base / "repo")
+    host = fixture_host(base, repo)
+
+    def run(*args):
+        return subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", *args],
+                              capture_output=True, check=True, text=True).stdout.strip()
+
+    def listed(name):
+        return any(Path(w["worktree"]).name == name for w in inventory.worktrees(repo))
+    tree = repo / ".cache/worktrees/moved"
+    git(repo, "worktree", "add", "-q", "--detach", str(tree), "main")
+    plan_path, sha = one_action(inventory, repo, "moved", base / "moved.json")
+    approved = run("-C", str(tree), "rev-parse", "HEAD")
+    real, made = clean.checkout_changed, []
+
+    def then_commit(action, target):  # a commit on the same tree, right after the first check
+        found = real(action, target)
+        made.append(run("-C", str(target), "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "only on this HEAD"))
+        git(target, "update-ref", "--no-deref", "HEAD", made[-1])
+        return found
+    with mock.patch.object(clean, "checkout_changed", then_commit):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["moved"]
+    ctx.check("a worktree whose HEAD moved to a new commit of the same tree after the first check is skipped",
+              result["result"] == "skipped" and listed("moved") and made != [] and made[0] != approved
+              and run("-C", str(tree), "rev-parse", "HEAD") == made[0])
+
+    only = run("-C", str(repo), "commit-tree", "main^{tree}", "-p", "main", "-m", "reached by origin/main alone")
+    git(repo, "update-ref", "refs/remotes/origin/main", only)
+    rewound = repo / ".cache/worktrees/rewound"
+    git(repo, "worktree", "add", "-q", "--detach", str(rewound), only)
+    plan_path, sha = one_action(inventory, repo, "rewound", base / "rewound.json")
+    moved = clean.quarantine
+
+    def rewind(target, host, slot):  # the integration ref leaves HEAD behind after the index was copied
+        git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        return moved(target, host, slot)
+    with mock.patch.object(clean, "quarantine", rewind):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["rewound"]
+    ctx.check("a worktree whose HEAD no integration ref holds any longer is moved back and skipped",
+              result["result"] == "skipped" and listed("rewound") and (rewound / "src.txt").is_file())
+
+    plain = repo / ".cache/worktrees/plain"
+    git(repo, "worktree", "add", "-q", "--detach", str(plain), "main")
+    plan_path, sha = one_action(inventory, repo, "plain", base / "plain.json")
+    head = run("-C", str(plain), "rev-parse", "HEAD")
+    result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["plain"]
+    kept = [p for p in (host["archive"] / sha[:16]).rglob("HEAD") if p.parent.name == "plain"]
+    ctx.check("git's record of a worktree is copied into the run's archive before git drops it",
+              result["result"] == "applied" and not listed("plain")
+              and [p.read_text(encoding="utf-8").strip() for p in kept] == [head])
+
+
+def hidden_change_tests(ctx, inventory, clean, base):
+    """An entry flagged assume-unchanged or skip-worktree hides its edits from git status: such a worktree is
+    a review item, never removed as clean, and apply finds the flag again even in a plan that lost it. The
+    archive's own git add honours the same flags, so it is never archived either."""
+    repo = small_repo(base / "repo")
+    trees = repo / ".cache/worktrees"
+    for name, flag in (("assumed", "--assume-unchanged"), ("skipped", "--skip-worktree")):
+        git(repo, "worktree", "add", "-q", "--detach", str(trees / name), "main")
+        (trees / name / "src.txt").write_text("edited where git does not look\n", encoding="utf-8")
+        git(trees / name, "update-index", flag, "src.txt")
+    plan = inventory.plan(inventory.scan(inventory.repo_root(repo), probe=quiet))
+    entries = {Path(a["path"]).name: a for a in plan["actions"]}
+    for name in ("assumed", "skipped"):
+        ctx.check(f"a worktree hiding edits behind an index flag is a review item ({name})",
+                  entries[name]["action"] == "review" and "hidden_changes" in entries[name]["reasons"])
+    plan_path = base / "plan.json"
+    approve(plan_path, plan)
+    reviews = base / "reviews.json"
+    reviews.write_text(json.dumps([{"path": str(trees / "assumed"), "decision": "archive-worktree-then-remove",
+                                    "reason": "fixture"}]), encoding="utf-8")
+    ctx.rejects("a review cannot archive a worktree whose index hides edits", clean.Refused,
+                lambda: clean.decide(plan_path, reviews, base / "never.json"))
+    forged = json.loads(plan_path.read_text(encoding="utf-8"))
+    for action in forged["actions"]:
+        if action["kind"] == "worktree":  # an approved plan that lost the reason: apply finds the flag again
+            action.update(action={"assumed": "git worktree remove"}.get(Path(action["path"]).name,
+                                                                        "archive-worktree-then-remove"), reasons=[])
+    forged_path = base / "forged.json"
+    report = outcomes(clean.apply(forged_path, approve(forged_path, forged), fixture_host(base, repo),
+                                  apply=True, probe=quiet))
+    for name in ("assumed", "skipped"):
+        ctx.check(f"apply skips a worktree whose index hides edits, the edits kept ({name})",
+                  report[name]["result"] == "skipped" and (trees / name / "src.txt").read_text(encoding="utf-8")
+                  == "edited where git does not look\n")
+
+
+def registered_repo_tests(ctx, inventory, clean, base):
+    """A registered repository whose .git is missing is held whole and stands for the run; it is never
+    scanned as a plain directory."""
+    repo = small_repo(base / "repo")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan(inventory.repo_root(repo), probe=quiet)))
+    (repo / ".git").rename(base / "git-away")
+    try:
+        roots = inventory.repo_root(repo)
+        report = clean.apply(plan_path, sha, fixture_host(base, repo), probe=quiet)
+    finally:
+        (base / "git-away").rename(repo / ".git")
+    ctx.check("a registered repository without its .git is held whole, never a plain root",
+              [r["kind"] for r in roots] == ["protected"])
+    ctx.check("while a registered repository's .git is missing, nothing in it is deleted",
+              all(a["result"] in ("untouched", "refused") for a in report["actions"])
+              and (repo / ".cache/build").is_dir())
+
+
+def approval_tests(ctx, inventory, clean, base):
+    """apply needs --approve before anything else, in the CLI and in ready(); and the CLI hands the plan it
+    checked to the run, so the file is read once."""
+    import contextlib
+    import io
+    repo = small_repo(base / "repo")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet)))
+    roots = cli_host(base / "cli", repo)
+    leases = []
+
+    def lease(*args, **kwargs):
+        leases.append(args)
+        return contextlib.nullcontext()
+    with mock.patch.object(clean.budget, "Lease", lease), \
+            mock.patch.object(sys, "argv", ["clean.py", "apply", str(plan_path), "--apply", "--host", "fixture"]), \
+            mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(roots)}), \
+            mock.patch.object(clean.os, "geteuid", return_value=0, create=True), \
+            contextlib.redirect_stderr(io.StringIO()):
+        ctx.rejects("the CLI refuses apply without --approve", (SystemExit, clean.Refused), clean.main)
+    ctx.equal("without --approve the CLI refuses before it takes the slot", leases, [])
+    ctx.rejects("ready() refuses to apply a plan without an approval", clean.Refused,
+                lambda: clean.ready(plan_path, None, True, probe=quiet))
+
+    class Swapping:  # the plan file changes once the slot is held
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            plan_path.write_text('{"format": 2, "dry_run": true, "actions": []}', encoding="utf-8")
+
+        def __exit__(self, *exc):
+            return False
+    shown = io.StringIO()
+    with mock.patch.object(clean.budget, "Lease", Swapping), \
+            mock.patch.object(sys, "argv", ["clean.py", "apply", str(plan_path), "--approve", sha, "--apply",
+                                            "--host", "fixture"]), \
+            mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(roots)}), \
+            mock.patch.object(inventory, "default_probe", quiet), \
+            mock.patch.object(clean.os, "geteuid", return_value=0, create=True), \
+            contextlib.redirect_stdout(shown):
+        try:
+            status = clean.main()
+        except clean.Refused:
+            status = None
+    ctx.check("the CLI applies the plan it checked, whatever the file holds once the slot is taken",
+              status == 0 and not (repo / ".cache/build").exists())
+
+
+def nested_format_tests(ctx, inventory, clean, base):
+    """The format check covers every nested field an action's kind is read for, so a malformed one late in
+    the plan stops the run before the first action."""
+    repo = small_repo(base / "repo")
+    (repo / ".cache/first").mkdir(parents=True)
+    (repo / ".cache/first/.rustc_info.json").write_text("{}", encoding="utf-8")
+    git(repo, "worktree", "add", "-q", "--detach", str(repo / ".cache/second"), "main")
+    receipt = repo / "artifacts/CORE-982/run/receipt.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_bytes(b'{"run": 1}\n')
+    text = f"回條 `artifacts/CORE-982/run/receipt.json` SHA-256 `{hashlib.sha256(receipt.read_bytes()).hexdigest()}`。\n"
+    plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo",
+                                           "receipts": inventory.receipt_refs(text)}], probe=quiet))
+    plan["actions"].sort(key=lambda a: Path(a["path"]).name != "first")
+    named = {Path(a["path"]).name: a for a in plan["actions"]}
+    ctx.check("the fixture plans the first unit, a worktree and a unit preserving a receipt",
+              named["first"]["action"] == "delete" and named["second"]["action"] == "git worktree remove"
+              and named["CORE-982"]["preserve"] != [])
+    for label, name, spoil in (
+            ("a worktree's repository given as a list", "second", lambda a: a["git"].update(repo=["x"])),
+            ("a worktree's HEAD given as a number", "second", lambda a: a["git"].update(head=7)),
+            ("a worktree's integration refs given as text", "second",
+             lambda a: a["git"].update(integration_refs="refs/remotes/origin/main")),
+            ("a fingerprint's file count given as text", "second", lambda a: a["fingerprint"].update(files="many")),
+            ("a preserved receipt's size given as text", "CORE-982", lambda a: a["preserve"][0].update(bytes="x")),
+            ("a preserved receipt's source given as a list", "CORE-982",
+             lambda a: a["preserve"][0].update(source=["x"]))):
+        spoiled = json.loads(json.dumps(plan))
+        spoil(next(a for a in spoiled["actions"] if Path(a["path"]).name == name))
+        path = base / (label.replace(" ", "-").replace("'", "") + ".json")
+        sha = approve(path, spoiled)
+        try:
+            clean.apply(path, sha, fixture_host(base, repo), apply=True, probe=quiet)
+            refused = False
+        except clean.Refused:
+            refused = True
+        except Exception:  # met the malformed field halfway through the run
+            refused = False
+        ctx.check(f"a plan with {label} in a later action is refused before the first action",
+                  refused and (repo / ".cache/first").is_dir())
+
+
+def staging_failure_tests(ctx, inventory, clean, base):
+    """A failure while clearing an action's staging copies is recorded beside the action's own result: the
+    report keeps what was removed, the bytes freed and the quarantine, and the CLI exits non-zero."""
+    import contextlib
+    import io
+    repo = small_repo(base / "repo")
+    body = b'{"run": 1}\n'
+    receipt = repo / "artifacts/CORE-983/run/receipt.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_bytes(body)
+    (repo / "artifacts/CORE-983/run/bulk.bin").write_bytes(b"\1" * 4096)
+    text = f"回條 `artifacts/CORE-983/run/receipt.json` SHA-256 `{hashlib.sha256(body).hexdigest()}`。\n"
+    plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo",
+                                           "receipts": inventory.receipt_refs(text)}], probe=quiet))
+    remove = clean.budget.inventory_remove
+
+    def busy(path):
+        if ".staging" in Path(path).parts:
+            raise OSError("staging busy")
+        return remove(path)
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, plan)
+    with mock.patch.object(clean.budget, "inventory_remove", busy):
+        try:
+            report = clean.apply(plan_path, sha, fixture_host(base, repo), apply=True, probe=quiet)
+        except OSError:
+            report = None
+    entry = outcomes(report)["CORE-983"] if report else {}
+    ctx.check("a staging failure after an action removed its unit keeps the report, the action's result and its "
+              "freed bytes", report is not None and entry.get("result") == "applied" and not receipt.exists()
+              and entry.get("freed_bytes", 0) > 0 and report["freed_bytes"] > 0 and "in_quarantine" in report
+              and "staging busy" in entry.get("staging", ""))
+
+    receipt.parent.mkdir(parents=True)
+    receipt.write_bytes(body)
+    (repo / "artifacts/CORE-983/run/bulk.bin").write_bytes(b"\1" * 4096)
+    plan_path = base / "cli-plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan(
+        [{"path": str(repo), "kind": "git-repo", "receipts": inventory.receipt_refs(text)}], probe=quiet)))
+    shown = io.StringIO()
+    with mock.patch.object(clean.budget, "inventory_remove", busy), \
+            mock.patch.object(sys, "argv", ["clean.py", "apply", str(plan_path), "--approve", sha, "--apply",
+                                            "--host", "fixture"]), \
+            mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(cli_host(base / "cli", repo))}), \
+            mock.patch.object(inventory, "default_probe", quiet), \
+            mock.patch.object(clean.os, "geteuid", return_value=0, create=True), \
+            contextlib.redirect_stdout(shown):
+        try:
+            status = clean.main()
+        except OSError:
+            status = None
+    lines = shown.getvalue().strip().splitlines()
+    printed = json.loads(lines[-1]) if lines else {}
+    ctx.check("a staging failure makes the CLI exit non-zero, its summary still naming what went",
+              status not in (0, None) and printed.get("results", {}).get("applied") == 1
+              and printed.get("freed_bytes", 0) > 0 and "in_quarantine" in printed)
+
+
+def archived_projection_tests(ctx, clean):
+    """An archived copy is a file of its own for every name archived, counted apart from the inode bytes a
+    delete frees."""
+    kept_elsewhere = {"action": "extract-all-then-delete", "bytes": 0, "unshared_bytes": 0,
+                      "shared": [[1, 9, 4096, 1, 2]], "preserve": []}
+    ctx.equal("archiving one name of a file another unit keeps frees nothing and adds its copy",
+              clean.projection({"totals": {"all": 4096}, "actions": [kept_elsewhere]}), (0, 8192))
+    both = {"action": "extract-all-then-delete", "bytes": 4096, "unshared_bytes": 0,
+            "shared": [[1, 9, 4096, 2, 2]], "preserve": []}
+    ctx.equal("archiving both names of one file frees the file once and adds a copy per name",
+              clean.projection({"totals": {"all": 4096}, "actions": [both]}), (4096, 8192))
+
+
+def hard_link_run_tests(ctx, inventory, clean, base):
+    """Within one run, removing one name of a file changes the change time and link count its other names
+    show. A later action holding another name accepts exactly that change, from a file or a directory
+    action, and nothing else."""
+    repo = small_repo(base / "repo")
+    (repo / "artifacts/dir-a").mkdir(parents=True)
+    for first, second in (("one.bin", "two.bin"), ("dir-a/x.bin", "three.bin"), ("pair-a.bin", "pair-b.bin")):
+        (repo / "artifacts" / first).write_bytes(first.encode().ljust(4096, b"\1"))
+        os.link(repo / "artifacts" / first, repo / "artifacts" / second)
+    size = file_bytes(repo / "artifacts/one.bin")
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet)))
+
+    def touching(paths):  # pair-b.bin changes once its other name is gone: rewritten in place, mtime kept
+        if any(Path(p).name == "pair-b.bin" for p in paths):
+            victim = repo / "artifacts/pair-b.bin"
+            info = os.lstat(victim)
+            with open(victim, "r+b") as handle:
+                handle.write(b"\2" * 8)
+            os.utime(victim, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return quiet(paths)
+    report = outcomes(clean.apply(plan_path, sha, fixture_host(base, repo), apply=True, probe=touching))
+    went = {name: report[name]["result"] for name in ("one.bin", "two.bin", "dir-a", "three.bin", "pair-a.bin")}
+    ctx.equal("a later action accepts the change this run's own removal made to its file's other name", went,
+              {name: "applied" for name in went})
+    ctx.check("a file freed by removing its last name counts once in the freed bytes",
+              sum(report[name].get("freed_bytes", 0) for name in went) == 2 * size)
+    ctx.check("any other change to a name whose file this run touched still skips its action, the name kept",
+              report["pair-b.bin"]["result"] == "skipped" and (repo / "artifacts/pair-b.bin").is_file())
+
+
+def linked_temporary_tests(ctx, inventory, clean, base):
+    """Every directory a cleanup creates, the temporary git index under env_root/tmp and the quarantine, is
+    created only once its path is checked to hold no link, so nothing lands where a link points."""
+    repo = small_repo(base / "repo")
+    plain = repo / ".cache/worktrees/plain"
+    git(repo, "worktree", "add", "-q", "--detach", str(plain), "main")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    (base / "real-env").mkdir()
+    dir_link(base / "env-link", base / "real-env")
+    plan_path, sha = one_action(inventory, repo, "plain", base / "plain.json")
+    host = dict(fixture_host(base, repo), env_root=base / "env-link")
+    result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["plain"]
+    ctx.check("an env_root reached through a link gets no temporary index, and the worktree stays",
+              result["result"] in ("failed", "refused") and os.listdir(base / "real-env") == []
+              and any(Path(w["worktree"]).name == "plain" for w in inventory.worktrees(repo)))
+    (base / "real-parent").mkdir()
+    dir_link(base / "parent-link", base / "real-parent")
+    plan_path, sha = one_action(inventory, repo, "build", base / "build.json")
+    host = dict(fixture_host(base, repo), controlled_root=base / "parent-link/controlled")
+    result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["build"]
+    ctx.check("a controlled root below a link gets no quarantine, and the unit stays",
+              result["result"] in ("failed", "refused") and os.listdir(base / "real-parent") == []
+              and (repo / ".cache/build").is_dir())
+
+
 def environment_tests(ctx, root):
     sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
@@ -2800,6 +3238,7 @@ def run(ctx):
     quarantine_tests(ctx, inventory, clean, base / "quarantine")
     worktree_archive_tests(ctx, inventory, clean, base / "worktree-archives")
     second_review_cleanup_tests(ctx, ctx.root, budget, inventory, clean, base / "second-review")
+    third_review_cleanup_tests(ctx, ctx.root, budget, inventory, clean, base / "third-review")
     # Fixtures live under TMPDIR, which on the Mac is in the home directory: evidence names it as {home}.
     policy, protected, transitions, cleanup, guards = (portable_tree(budget, v) for v in
                                                        (policy, protected, transitions, cleanup, guards))

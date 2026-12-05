@@ -1090,6 +1090,108 @@ def special_file_tests(ctx, inventory, base):
               any(norm(u["path"]) == norm(plain) and u["classification"] == "needs_review"
                   and "unreadable" in u["reasons"] for u in units))
 
+def held_identity_tests(ctx, inventory, base):
+    """The open-file probe matches what a process holds to a target by device and inode, never by the name a
+    tool prints. A file held open below a directory named in CJK is held whatever the caller's locale; a
+    descriptor or mapping that names the file by another path is held too; and a held file whose device or
+    inode the probe cannot read leaves the probe incomplete."""
+    top = base / "探針"
+    folder = top / "開著的目錄"
+    folder.mkdir(parents=True)
+    target = folder / "檔案.txt"
+    target.write_bytes(b"held open\n")
+    with open(target, "rb"), mock.patch.dict(os.environ, {"LC_ALL": "C", "LANG": "C", "LC_CTYPE": "C"}):
+        found = inventory.default_probe([str(top)])
+    ctx.check("a file held open below a directory named in CJK is held, under the C locale too",
+              str(top) in found["held"])
+    if os.name == "nt":
+        return  # the POSIX probe never runs on Windows
+    info = os.stat(target)
+    dir_link(base / "alias", folder)
+    proc, me = base / "identity-proc", os.getuid()
+    for pid in (1, 500, 501):
+        process = proc / str(pid)
+        (process / "fd").mkdir(parents=True)
+        (process / "status").write_text(f"Name:\tx\nState:\tS (sleeping)\nUid:\t{me}\n", encoding="utf-8")
+        (process / "maps").write_text("", encoding="utf-8")
+        os.symlink(str(base), process / "cwd")
+        os.symlink(f"/usr/bin/fixture-{pid}", process / "exe")
+    os.symlink(str(base / "alias" / target.name), proc / "500/fd/3")  # the same file through another path
+    (proc / "501/maps").write_text(  # a mapping whose printed name is not the file's path
+        f"7f0000000000-7f0000001000 r--p 00000000 {os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x} "
+        f"{info.st_ino}    /renamed/elsewhere.txt\n", encoding="utf-8")
+    with mock.patch.object(inventory.sys, "platform", "linux"):
+        linux = inventory.posix_probe([str(top)], proc=proc)
+    ctx.equal("on Linux a descriptor and a mapping naming the file by another path are both held",
+              sorted(linux["held"].get(str(top), [])), sorted([str(base / "alias" / target.name),
+                                                                 "/renamed/elsewhere.txt"]))
+    escaped = str(target).encode("utf-8").decode("ascii", "backslashreplace")
+    parent = os.getppid()
+    for label, record, held, complete in (
+            ("a name the C locale escaped, by its device and inode",
+             f"f3\ntREG\nD{info.st_dev:#x}\ni{info.st_ino}\nn{escaped}\n", True, True),
+            ("a regular file with no device or inode", f"f3\ntREG\nn{target}\n", False, False)):
+        def listing(command, **kwargs):
+            if command[0] == "ps":
+                return subprocess.CompletedProcess(command, 0, f"{parent} {me} Ss /usr/bin/tee\n", "")
+            return subprocess.CompletedProcess(command, 0, f"p{parent}\n{record}".encode(), b"")
+        with mock.patch.object(inventory.sys, "platform", "darwin"), \
+                mock.patch.object(inventory.subprocess, "run", listing):
+            darwin = inventory.posix_probe([str(top)])
+        ctx.equal(f"on the Mac lsof's record of {label} is {'held' if held else 'a gap'}",
+                  (str(top) in darwin["held"], darwin["complete"]), (held, complete))
+
+
+def reclassified_group_tests(ctx, inventory, base):
+    """A loose group is built from its members as they were classified: a member that changed by the time
+    the group is measured is classified again, and the group goes to review."""
+    repo = small_repo(base / "regroup")
+    for name in ("._note", "._other"):
+        (repo / ".cache").mkdir(exist_ok=True)
+        (repo / ".cache" / name).write_bytes(inventory.APPLEDOUBLE_MAGIC + b"\0" * 60)
+
+    def swapping(paths):  # runs after classification and before grouping: ._note becomes a hand-written note
+        if any(Path(p).name == "._note" for p in paths):
+            (repo / ".cache/._note.new").write_bytes(b"a note somebody wrote by hand\n")
+            os.replace(repo / ".cache/._note.new", repo / ".cache/._note")
+        return quiet(paths)
+
+    def group(probe):
+        units = inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=probe)
+        return next(u for u in units if u.get("members"))
+    ctx.equal("a loose group nobody changed stays reclaimable", group(quiet)["classification"], "reclaimable")
+    changed = group(swapping)
+    ctx.check("a loose group whose member changed after it was classified goes to review, the member named",
+              changed["classification"] == "needs_review" and "changed_since_classified" in changed["reasons"]
+              and changed.get("changed_members") == ["._note"])
+
+
+def latest_package_tests(ctx, inventory, base):
+    """Each latest candidate must lie inside its repository and hold the bytes its index states; otherwise
+    the latest is unknown and the repository stands whole."""
+    repo = small_repo(base / "latest-packages")
+    package = repo / "artifacts/ci/local-pr/run/host.zip"
+    package.parent.mkdir(parents=True)
+    package.write_bytes(b"package" * 100)
+    index = repo / "artifacts/CORE-039/run/verified-candidates.json"
+    index.parent.mkdir(parents=True)
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+
+    def latest(path, stated):
+        body = json.dumps({"candidates": [{"path": str(path), "sha256": stated}]}).encode()
+        index.write_bytes(body)
+        return inventory.latest_candidates(repo, f"候選 `artifacts/CORE-039/run/verified-candidates.json` "
+                                                 f"SHA-256 `{hashlib.sha256(body).hexdigest()}`。\n")
+    ctx.equal("a candidate inside its repository holding the stated bytes is the latest", latest(package, digest),
+              [package])
+    ctx.equal("a candidate named by an old checkout's absolute path leaves the latest unknown",
+              latest(base / "old-checkout/artifacts/ci/local-pr/run/host.zip", digest), None)
+    ctx.equal("a candidate whose bytes differ from its stated digest leaves the latest unknown",
+              latest(package, hashlib.sha256(b"another package").hexdigest()), None)
+    ctx.equal("a candidate that is gone leaves the latest unknown",
+              latest(repo / "artifacts/ci/local-pr/run/gone.zip", digest), None)
+
+
 def ledger_fixture(ctx, root, base):
     path = base / "ledger.json"
 
@@ -1168,6 +1270,9 @@ def run(ctx):
     cache_tag_tests(ctx, inventory, ctx.working / "fixture")
     nested_root_tests(ctx, inventory, ctx.working / "fixture")
     special_file_tests(ctx, inventory, ctx.working / "fixture")
+    held_identity_tests(ctx, inventory, ctx.working / "fixture")
+    reclassified_group_tests(ctx, inventory, ctx.working / "fixture")
+    latest_package_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()
