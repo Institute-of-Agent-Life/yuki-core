@@ -373,13 +373,23 @@ def join_jobs(jobs, pid):
 
 
 def on_path(command, env):
-    """command with a bare program name resolved on env's PATH. CreateProcess searches the parent's
-    PATH, never the one the child is given, while POSIX searches the child's."""
+    """command with a bare program name resolved on env's PATH and PATHEXT, as POSIX resolves a
+    child's. CreateProcess would search this process's own directory, working directory and PATH
+    instead, so a name that env's PATH does not hold is refused, never handed to it."""
     if env is None or isinstance(command, (str, bytes)) or os.path.dirname(command[0]):
         return command
-    path = next((value for key, value in env.items() if key.upper() == "PATH"), "")
-    found = shutil.which(command[0], path=path)
-    return [found, *command[1:]] if found else command
+
+    def variable(name, default=""):
+        return next((value for key, value in env.items() if key.upper() == name), default)
+    name = command[0]
+    extensions = [""] if os.path.splitext(name)[1] else [
+        extension for extension in variable("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if extension]
+    for folder in filter(None, (entry.strip('"') for entry in variable("PATH").split(os.pathsep))):
+        for extension in extensions:
+            candidate = os.path.join(folder, name + extension)
+            if os.path.isfile(candidate):
+                return [candidate, *command[1:]]
+    raise FileNotFoundError(errno.ENOENT, "not on the PATH the child is given", name)
 
 
 def start_in_job(command, options, outer=None):
