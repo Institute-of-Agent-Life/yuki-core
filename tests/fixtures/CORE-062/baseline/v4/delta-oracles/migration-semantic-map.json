@@ -305,11 +305,12 @@
       "taskbook_rollback": "原facts不改身份；衍生集合可重建，不復活忘記來源。",
       "data_owner": "CORE-068",
       "rebuildable": [
-        "memory_resident_sets",
         "uq_memory_resident_sets_owner"
       ],
-      "lost": [],
-      "downgrade_loses": "Downgrade drops memory_resident_sets, which upstream marks as a derived view, so no fact is lost; owner-chosen core sets (source 'owner') go with it.",
+      "lost": [
+        "memory_resident_sets"
+      ],
+      "downgrade_loses": "Downgrade drops memory_resident_sets. Upstream calls it a derived view and no memory fact is lost: the Dream-chosen sets (source 'dream') rebuild from facts, as does the unique index. The owner-chosen sets (source 'owner'), every SELF set among them, are lost; no rebuild restores an owner's choice.",
       "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
       "upstream_summary": "Resident memory core sets for the layered memory P1 (#681).",
       "ddl_lines": {
@@ -394,7 +395,7 @@
     {
       "version": "0164",
       "file": "0164_memory_profiles.py",
-      "status": "pending",
+      "status": "verified",
       "semantics": "P4公共／私人人物畫像",
       "cards": [
         "CORE-069",
@@ -405,15 +406,16 @@
       "taskbook_rollback": "資料與衍生profile版本分離，來源消失拒讀並清閉包。",
       "data_owner": "CORE-069",
       "rebuildable": [
-        "memory_profiles",
-        "memory_profile_versions",
-        "memory_space_members",
         "ix_memory_space_members_person",
-        "memory_resident_sets",
         "uq_memory_resident_sets_owner"
       ],
-      "lost": [],
-      "downgrade_loses": "Downgrade drops memory_profiles, memory_profile_versions and memory_space_members, derived views by upstream's account, with owner-written versions, owner locks and owner-chosen members, and restores the person CHECK on memory_resident_sets. The person core sets upgrade deleted are not restored.",
+      "lost": [
+        "memory_resident_sets",
+        "memory_profiles",
+        "memory_profile_versions",
+        "memory_space_members"
+      ],
+      "downgrade_loses": "Upgrade deletes the person rows of memory_resident_sets, the person core sets an owner or Dream chose, and downgrade does not restore them; the space and SELF rows are copied through both rebuilds. Downgrade drops memory_profiles, memory_profile_versions and memory_space_members. Upstream calls them derived views: the Dream-written rows rebuild from facts, as do both indexes. The owner-written profile versions (source 'owner'), the owner locks on memory_profiles and the owner-chosen members (source 'owner') are lost.",
       "blob_sha": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
       "upstream_summary": "Person profiles for the layered memory P4 (#227).",
       "ddl_lines": {
@@ -458,8 +460,7 @@
         "deletes": [],
         "refuses_when": [],
         "refusal": null
-      },
-      "reason": "the hand-written judgment does not hold: rebuildable: memory_resident_sets cannot be rebuilt, by the map's losses or upstream's own words; loss: the losses are not what the bytes discard: upgrade deletes rows of memory_resident_sets; upstream says memory_resident_sets cannot be rebuilt"
+      }
     },
     {
       "version": "0165",
@@ -475,15 +476,15 @@
       "taskbook_rollback": "原批次與paid checkpoint保留，不對舊庫整體重抽取。",
       "data_owner": "CORE-068",
       "rebuildable": [
-        "memory_episode_indexes",
         "uq_memory_episode_indexes_private",
         "uq_memory_episode_indexes_space",
         "ix_memory_facts_supersedes_id"
       ],
       "lost": [
-        "memory_facts.last_injected_at"
+        "memory_facts.last_injected_at",
+        "memory_episode_indexes"
       ],
-      "downgrade_loses": "Upgrade drops memory_facts.last_injected_at (no writer since F24); downgrade adds it back empty. Downgrade drops memory_episode_indexes, a derived view the nightly run rebuilds, with its owner locks.",
+      "downgrade_loses": "Upgrade drops memory_facts.last_injected_at (no writer since F24); downgrade adds it back empty, so old values are not restored. Downgrade drops memory_episode_indexes: upstream calls it a derived view that the nightly run or the owner's generate rebuilds, with its indexes, but the owner locks it holds are lost.",
       "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
       "upstream_summary": "Episode index rows and long-term impressions for the layered memory P2.1 (#681).",
       "ddl_lines": {
