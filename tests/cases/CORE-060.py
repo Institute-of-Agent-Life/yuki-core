@@ -784,8 +784,8 @@ def one_action(inventory, repo, name, path):
 
 
 def swapped_file_tests(ctx, inventory, clean, base):
-    """A file action ends in an unlink of the very file the plan measured. A name swapped for a directory
-    or another file after the last fingerprint check is skipped, and what holds the name now stays."""
+    """A file action ends in an unlink of the very file the plan measured, which it claimed into quarantine.
+    A directory or another file that takes the old name after that is new, and stays."""
     repo = small_repo(base / "repo")
     (repo / "artifacts").mkdir()
     (repo / ".cache").mkdir()
@@ -797,9 +797,9 @@ def swapped_file_tests(ctx, inventory, clean, base):
             (repo / ".cache" / log).write_bytes(log.encode() * 8)
         plan_path, sha = one_action(inventory, repo, name, base / (label + ".json"))
 
-        def publish(staged, archive):  # the name changes right after the last check
+        def publish(staged, archive):  # the old name is taken right after the last check
             result = real(staged, archive)
-            victim.unlink()
+            victim.unlink(missing_ok=True)  # claimed into quarantine already
             if into_directory:
                 victim.mkdir()
                 (victim / "new.txt").write_text("written after the last check\n", encoding="utf-8")
@@ -814,14 +814,14 @@ def swapped_file_tests(ctx, inventory, clean, base):
             shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
         return result, survived
     result, survived = attempt("single-dir", "old.bin", repo / "artifacts/old.bin", True)
-    ctx.check("an approved file swapped for a directory after the last check is skipped, the directory kept",
-              result["result"] == "skipped" and survived)
+    ctx.check("a directory that takes an approved file's name after the last check stays",
+              result["result"] == "applied" and survived)
     result, survived = attempt("member-dir", "*", repo / ".cache/b.log", True)
-    ctx.check("a group member swapped for a directory after the last check is skipped, the directory kept",
-              result["result"] == "skipped" and survived)
+    ctx.check("a directory that takes a group member's name after the last check stays",
+              result["result"] == "applied" and survived)
     result, survived = attempt("member-file", "*", repo / ".cache/a.log", False)
-    ctx.check("a group member replaced by another file after the last check is skipped, the new file kept",
-              result["result"] == "skipped" and survived)
+    ctx.check("another file that takes a group member's name after the last check stays",
+              result["result"] == "applied" and survived)
 
 
 def group_archive_tests(ctx, inventory, clean, base):
@@ -1356,8 +1356,8 @@ def atomic_save_tests(ctx, inventory, clean, base):
             return unlink(path, *args, **kwargs)
         with mock.patch.object(os, "rename", hooked_rename), mock.patch.object(os, "unlink", hooked_unlink):
             result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))[name]
-        kept = {path.name: path.read_bytes() for path in (repo / "artifacts/old.bin", repo / ".cache/a.log",
-                                                          repo / ".cache/b.log") if path.is_file()}
+        unit = [repo / "artifacts/old.bin"] if name == "old.bin" else [repo / ".cache/a.log", repo / ".cache/b.log"]
+        kept = {path.name: path.read_bytes() for path in unit if path.is_file()}
         for path in (repo / "artifacts/old.bin", repo / ".cache/a.log", repo / ".cache/b.log"):
             path.unlink(missing_ok=True)
         return result, kept, fired

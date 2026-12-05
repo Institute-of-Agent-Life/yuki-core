@@ -8,7 +8,8 @@ The plan's exact bytes must hash to --approve. Without --apply nothing changes. 
 reads again what no action may touch: protected and toolchain roots, the archive, the quarantine,
 and each repository's current latest candidate index and packages; a repository whose latest cannot
 be read stands whole. An action is refused outside the host's repositories and controlled root, in
-or around one of those, on a link, or when its decision does not fit its unit. It is skipped when
+or around one of those, on a link, on another volume than the controlled root, whose quarantine it
+must pass through, or when its decision does not fit its unit. It is skipped when
 its identity cannot be read, when its fingerprint, worktree status or open files changed since
 planning, or when the open-file probe meets a process it cannot inspect that the plan did not accept.
 --accept-gaps names those processes ({"identities": [[uid, executable], ...], "reason": ...}); a
@@ -20,7 +21,11 @@ Receipts and files that are not known build output are copied into the archive's
 this plan, archive/<plan digest prefix>/, each file verified (a receipt against the digest the plan
 recorded), and published only once the unit still matches its plan; nothing there is overwritten.
 A directory moves into its own slot of <controlled root>/quarantine before it is deleted and moves
-back when it changed; one that cannot move back stays there and is reported. A checkout is
+back when it changed. A file, or each member of a group, moves into its unit's slot too, once it is
+the file the plan measured, and goes only when what reached the slot is that file with the same bytes;
+else every member moves back, so a file saved under the old name meanwhile is a new one and stays.
+Moving back never replaces what took the name meanwhile: what cannot move back stays in quarantine and
+is reported. A checkout is
 rechecked (lock, HEAD, status, index flags that hide edits, integration) right before it goes. A
 worktree is archived through git's plumbing under refs/archive/v41/<plan digest prefix>/<action index>,
 its staged and its working content both, with no hook run and its HEAD, index and files untouched; a
@@ -37,6 +42,9 @@ removal of the worktree's record can be recovered from that copy.
 """
 
 import argparse
+import contextlib
+import errno
+import functools
 import hashlib
 import json
 import os
@@ -366,7 +374,16 @@ def refusal(action, host, targets, standing):
                 return "inside or around " + what
         if inventory.is_link(target):
             return "a link; links are never deleted by a plan"
+        if os.path.lexists(target) and os.lstat(target).st_dev != volume(host["controlled_root"]):
+            return ("on another volume than the controlled root, whose quarantine everything passes "
+                    "through before it is deleted")
     return None
+
+
+def volume(path):
+    """The device of path, or of its nearest parent that exists: where it is, or would be made."""
+    path = Path(path).absolute()
+    return os.stat(next(p for p in (path, *path.parents) if os.path.exists(p))).st_dev
 
 
 def made(path):
@@ -388,34 +405,126 @@ def made(path):
     return absolute
 
 
+def quarantine_slot(host, slot, target):
+    """A unit's own slot of the controlled root's quarantine, on target's volume, made if missing and
+    empty: one an earlier attempt left holding something waits for review."""
+    root = made(Path(host["controlled_root"]) / "quarantine")
+    if os.lstat(root).st_dev != os.lstat(target).st_dev:
+        raise Refused("the quarantine is on another volume than " + str(target))
+    room = made(root / slot)
+    if os.listdir(room):
+        raise Refused("an earlier attempt left this unit in quarantine; review it first: " + str(room))
+    return room
+
+
 def quarantine(target, host, slot):
     """Move a directory about to be deleted into its own slot of the controlled root's quarantine, on
     the same volume, so a writer that names it afterwards makes a new tree instead of adding to the one
     going. Its fingerprint does not count the moved directory's own times. Returns its new place."""
-    root = made(Path(host["controlled_root"]) / "quarantine")
-    if os.lstat(root).st_dev != os.lstat(target).st_dev:
-        raise Refused("the quarantine is on another volume than " + str(target))
-    slot = made(root / slot)
-    if os.listdir(slot):
-        raise Refused("an earlier attempt left this unit in quarantine; review it first: " + str(slot))
-    place = slot / target.name
+    room = quarantine_slot(host, slot, target)
+    place = room / target.name
     try:
         os.rename(target, place)
     except OSError:
-        slot.rmdir()
+        room.rmdir()
         raise
     return place
 
 
+def claim(targets, planned, host, slot, claimed):
+    """Move a file action's files, a single file or a group's members, into the unit's quarantine slot,
+    on the same volume, so a writer that names one afterwards makes a new file instead of losing it.
+    First each must be the regular file the plan measured: their identities, as lstat shows them, sum to
+    the plan's, before and after each one's bytes are read. Each file then moves and is appended to claimed as (where it is, where it was, its lstat
+    before the move). In the slot each must be the file that left: the same device, inode, size and mtime,
+    holding the same bytes. A rename moves the change time, so that alone is not compared. Anything else
+    raises Skipped, and the caller moves back what claimed holds."""
+    def marks():
+        found = []
+        for target in targets:
+            try:
+                info = os.lstat(target)
+            except FileNotFoundError:
+                raise Skipped(f"gone since the last check: {target}")
+            if not stat.S_ISREG(info.st_mode):
+                raise Skipped(f"no longer a regular file: {target}")
+            found.append((info, inventory.identity(target.name, info, target)))
+        return found
+    before = marks()
+    known = [mark for _, mark in before]
+    if None in known or format(sum(known) % inventory.IDENTITY_MOD, "064x") != planned["identity"]:
+        raise Skipped("changed since the last check")
+    digests = [inventory.read_receipt(target)[0] for target in targets]
+    if None in digests or [mark for _, mark in marks()] != known:
+        raise Skipped("changed while its bytes were read")
+    room = quarantine_slot(host, slot, targets[0])
+    for target, (info, _) in zip(targets, before):
+        os.rename(target, room / target.name)
+        claimed.append((room / target.name, target, info))
+    for (place, target, info), digest in zip(claimed, digests):
+        if not same_file(os.lstat(place), info) or inventory.read_receipt(place)[0] != digest:
+            raise Skipped(f"what moved into quarantine from {target} is another file or holds other bytes")
+
+
+def same_file(now, before):
+    """now shows the regular file before showed, unwritten: the same device, inode, size and mtime."""
+    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == \
+        (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+
+
 def restore(place, target):
-    """Move a quarantined tree back where it was, unless that name is taken again."""
-    if os.path.lexists(target):
-        raise Refused(str(target) + " is taken again")
-    os.rename(place, target)
+    """Move a quarantined tree back where it was, never over whatever took that name meanwhile."""
+    rename_new(place, target)
+    with contextlib.suppress(OSError):
+        place.parent.rmdir()  # an empty slot is reused
+
+
+def release(claimed):
+    """Move claimed files back where they were, never over whatever took a name meanwhile: such a file
+    stays in quarantine, and Refused names it."""
+    stuck = []
+    for place, target, _ in reversed(claimed):
+        try:
+            rename_new(place, target)
+        except OSError as error:
+            stuck.append(f"{place.name}: {error}")
+    if stuck:
+        raise Refused("; ".join(stuck))
+    with contextlib.suppress(OSError):
+        claimed[0][0].parent.rmdir()
+
+
+@functools.cache
+def libc():
+    import ctypes
+    return ctypes.CDLL(None, use_errno=True)
+
+
+def rename_new(source, destination):
+    """Rename source to destination while destination names nothing, never replacing what took that
+    name. macOS (renamex_np) and Linux (renameat2) check and rename in one step, and Windows never
+    replaces a file by renaming; a filesystem that lacks that step, as exFAT on macOS, is checked right
+    before the rename, the moment between the two the window that remains there."""
+    if os.path.lexists(destination):
+        raise FileExistsError(errno.EEXIST, "the name is taken again", str(destination))
+    if os.name == "nt":
+        os.rename(source, destination)
+        return
+    import ctypes
     try:
-        place.parent.rmdir()
-    except OSError:
-        pass  # an empty slot is reused
+        if sys.platform == "darwin":  # RENAME_EXCL
+            failed = libc().renamex_np(os.fsencode(source), os.fsencode(destination), 0x4)
+        else:  # AT_FDCWD for both names, RENAME_NOREPLACE
+            failed = libc().renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
+        code = ctypes.get_errno() if failed else 0
+    except AttributeError:  # a C library without it
+        code = errno.ENOSYS
+    if code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
+        if os.path.lexists(destination):
+            raise FileExistsError(errno.EEXIST, "the name is taken again", str(destination))
+        os.rename(source, destination)
+    elif code:
+        raise OSError(code, os.strerror(code), str(destination))
 
 
 def exact(text, hexed):
@@ -433,41 +542,6 @@ def targets_of(action):
 
 def fingerprint(targets):
     return inventory.fingerprint(inventory.measure(targets))
-
-
-def remove_files(targets, planned):
-    """Unlink the files of a file action, a single file or a group's members, each still the regular
-    file the plan measured: their identities (name, type, device, inode, size, mtime and change time)
-    sum to the plan's, and each is read again right before its own unlink. A name that now holds a
-    directory, a link or another file stops the action; nothing here deletes a directory. Removing one
-    name of a file moves the change time of its other names, so those are read again after it."""
-    seen = {}
-    for path in targets:
-        try:
-            info = os.lstat(path)
-        except FileNotFoundError:
-            raise Skipped(f"gone since the last check: {path}")
-        if not stat.S_ISREG(info.st_mode):
-            raise Skipped(f"no longer a regular file: {path}")
-        seen[path] = (info, inventory.identity(path.name, info, path))
-    known = [mark for _, mark in seen.values()]
-    if None in known or format(sum(known) % inventory.IDENTITY_MOD, "064x") != planned["identity"]:
-        raise Skipped("changed since the last check")
-    for done, path in enumerate(targets):
-        info = os.lstat(path)
-        if inventory.identity(path.name, info, path) != seen[path][1]:
-            raise Skipped(f"changed right before its unlink: {path}" +
-                          "".join(f"; already removed: {p.name}" for p in targets[:done]))
-        os.unlink(path)
-        for other in targets[done + 1:]:
-            before = seen[other][0]
-            if (before.st_dev, before.st_ino) == (info.st_dev, info.st_ino):
-                now = os.lstat(other)
-                if inventory.identity(other.name, now, other, times=False) != \
-                        inventory.identity(other.name, before, other, times=False) or now.st_mtime_ns != before.st_mtime_ns:
-                    raise Skipped(f"changed right before its unlink: {other}" +
-                                  "".join(f"; already removed: {p.name}" for p in targets[:done + 1]))
-                seen[other] = (now, inventory.identity(other.name, now, other))
 
 
 def stage(source, staged, expected=None):
@@ -801,7 +875,8 @@ def apply(plan, approve, host, apply=False, probe=None):
         staging = archive / ".staging" / str(index)
         repo = worktree_repo(action, target) if is_tree else None
         temporary = Path(host["env_root"]) / "tmp" if is_tree else None
-        place, moved = target, None
+        slot = f"{approve[:16]}-{index}"
+        place, moved, claimed = target, None, []
         try:
             if staging.exists():  # unpublished copies from an attempt that stopped
                 budget.inventory_remove(staging)
@@ -817,13 +892,17 @@ def apply(plan, approve, host, apply=False, probe=None):
                 if wrong:
                     raise Skipped(wrong)
             if len(targets) == 1 and not inventory.is_link(target) and target.is_dir():
-                place = moved = quarantine(target, host, f"{approve[:16]}-{index}")
+                place = moved = quarantine(target, host, slot)
             elif action["kind"] in ("worktree", "clone"):
                 raise Skipped("no longer a directory")
-            if not is_tree:  # every member of a group, each from where it is
-                staged = collect(action, [(place, target)] if moved else [(t, t) for t in targets], base, name, staging)
-            # the copies are of what the plan approved, and nothing reached the tree while they were made
-            if fingerprint([place] if moved else targets) != action["fingerprint"]:
+            else:  # a file, or every member of a group, each claimed into the unit's quarantine slot
+                claim(targets, action["fingerprint"], host, slot, claimed)
+            if not is_tree:
+                staged = collect(action, [(place, target)] if moved else [(p, t) for p, t, _ in claimed],
+                                 base, name, staging)
+            # the copies are of what the plan approved, and nothing reached the unit while they were made
+            if moved and fingerprint([place]) != action["fingerprint"] or not all(
+                    same_file(os.lstat(p), before) for p, _, before in claimed):
                 raise Skipped("changed while archiving")
             entry["archived"] = publish(staged, archive)
             if is_tree:  # git drops its record of the worktree; its files are already in quarantine
@@ -834,23 +913,27 @@ def apply(plan, approve, host, apply=False, probe=None):
                 removed = git(repo, "worktree", "remove", str(target))
                 if removed.returncode:
                     raise Skipped("git refused: " + removed.stderr.strip()[:200])
-            moved = None  # from here what a failure leaves stays where it is, reported
-            if place != target:
-                try:
+            # from here what a failure leaves stays in quarantine, reported; only what was quarantined and
+            # matched goes, a directory recursively only when it is the tree whose fingerprint matched
+            going, moved, claimed = claimed, None, []
+            try:
+                if place != target:
                     budget.inventory_remove(place)
-                    place.parent.rmdir()
-                except OSError as error:
-                    raise Refused(f"the delete stopped in quarantine, where the rest stays at {place}: {error}")
-            else:  # only a quarantined tree whose fingerprint matched is ever deleted recursively
-                remove_files(targets, action["fingerprint"])
+                for path, _, _ in going:
+                    os.unlink(path)
+                (place if place != target else going[0][0]).parent.rmdir()
+            except (OSError, Refused) as error:
+                raise Refused(f"the delete stopped in quarantine, where the rest stays at "
+                              f"{(place if place != target else going[0][0]).parent}: {error}")
         except Exception as error:
             result, reason = ("skipped" if isinstance(error, Skipped) else "failed"), str(error)
-            if moved:
+            if moved or claimed:
                 try:
-                    restore(moved, target)
+                    restore(moved, target) if moved else release(claimed)
                     reason += "; moved back from quarantine"
                 except (OSError, Refused) as stuck:
-                    result, reason = "failed", f"{reason}; it stays in quarantine at {moved}: {stuck}"
+                    result, reason = "failed", f"{reason}; it stays in quarantine at " \
+                                               f"{(moved or claimed[0][0]).parent}: {stuck}"
             entry.update(result=result, reason=reason)
             return False
         finally:  # a failure here leaves the action's own result as it is
