@@ -888,57 +888,69 @@ def inventory_remove(path):
 
 
 def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None):
-    """Run one stage between exact observations: before it, at least one while it runs, after it and
-    after cleanup. Any observation over H fails the stage for good, and so does a failed
-    measurement, reclaim, run or cleanup; each still yields a complete record."""
+    """Run one stage between exact observations: before it, while it works, after it and after
+    cleanup. The in-flight sampler starts only once the work has, and the stage needs a sample whose
+    span overlaps the work's; one too short for that records the sample as missing. Any observation
+    over H fails the stage for good, and so does a missing measurement, a failed reclaim, run or
+    cleanup, and a slot lost to a newer generation; each still yields a complete record."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
     interval = policy["observation"]["interval_seconds"] if interval is None else interval
     record = {"stage": name, "h_bytes": h, "warning_bytes": warn, "started": now(), "observations": [],
               "reclaimed": False, "problems": []}
 
     def observe(label):
+        start = time.time()
         try:
             value = int(measure())
         except Exception as error:  # a failed measurement is recorded, never read as zero
             record["problems"].append(f"missing {label}: {error}")
             return None
-        record["observations"].append({"at": label, "bytes": value, "time": now()})
+        record["observations"].append({"at": label, "bytes": value, "time": now(), "start": start, "end": time.time()})
         return value
 
     def attempt(label, action):
         try:
-            action()
-            return True
+            return action()
         except Exception as error:
             record["problems"].append(f"{label} failed: {error}")
-            return False
+
+    def slot_kept():
+        if lease and not lease.still_held():
+            record["problems"].append(f"the build slot was lost: {lease.lost}")
 
     if lease:
         attempt("opening the stage", lambda: lease.open_stage(name))
     before = observe("pre_stage")
     if before is not None and before > warn and reclaim:
-        record["reclaimed"] = attempt("reclaim", reclaim)
+        record["reclaim"] = attempt("reclaim", reclaim)
+        record["reclaimed"] = not any(p.startswith("reclaim failed") for p in record["problems"])
         before = observe("pre_stage_after_reclaim")
     record["pre_stage"] = before
     record["post_stage"] = None
     if before is not None and before > h:
         record["problems"].append("over H before the stage; the stage did not run")
+    slot_kept()
     if before is not None and not record["problems"]:
-        stop, sampling = threading.Event(), threading.Event()
+        started, stop = threading.Event(), threading.Event()
 
-        def sample():  # the first observation starts as the stage does, however short it is
-            sampling.set()
+        def sample():
+            started.wait()
             observe("during")
             while interval and not stop.wait(interval):
                 observe("during")
         sampler = threading.Thread(target=sample, daemon=True)
         sampler.start()
-        sampling.wait()
+        work = record["work"] = {"start": time.time()}
+        started.set()
         try:
             attempt("stage", run)
         finally:
+            work["end"] = time.time()
             stop.set()
             sampler.join()
+        if not overlapping(record["observations"], work):
+            record["problems"].append("missing during: no observation overlapped the stage's work")
+        slot_kept()
         record["post_stage"] = observe("post_stage")
     if cleanup:
         attempt("cleanup", cleanup)
@@ -953,10 +965,19 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
     return record
 
 
+def overlapping(observations, work):
+    """Whether an in-flight observation's span overlaps the work's."""
+    try:
+        return any(o.get("at") == "during" and o["start"] <= work["end"] and o["end"] >= work["start"]
+                   for o in observations)
+    except (KeyError, TypeError):
+        return False
+
+
 def validate(record, policy):
     """Why a stage record is not evidence of its status: each stated measurement must be the one
-    observed, an observation must fall inside the stage, and peak, over_h and status must follow
-    from the full observation list."""
+    observed, an in-flight observation's span must overlap the work's, and peak, over_h and status
+    must follow from the full observation list."""
     observations = record.get("observations")
     if not isinstance(observations, list) or not all(
             isinstance(o, dict) and type(o.get("bytes")) is int for o in observations):
@@ -969,8 +990,8 @@ def validate(record, policy):
                        ("post_stage", at("post_stage")), ("post_cleanup", at("post_cleanup"))):
         if not found or record.get(key) != found[-1]:
             problems.append("missing " + key if not found else key + " is not its observation")
-    if not at("during"):
-        problems.append("no observation while the stage ran")
+    if not isinstance(record.get("work"), dict) or not overlapping(observations, record["work"]):
+        problems.append("no observation overlapped the stage's work")
     values = [o["bytes"] for o in observations]
     if record.get("peak_observed") != (max(values) if values else None):
         problems.append("peak_observed is not the largest observation")

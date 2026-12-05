@@ -105,6 +105,7 @@ def guarded(out, host_name):
                               cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
     record['exit_code'] = result.get('exit_code')
     record['validation'] = budget.validate(record, policy)
+    out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
     (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
                       'post_cleanup': record['post_cleanup'], 'problems': record['problems']}))
