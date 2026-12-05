@@ -15,6 +15,8 @@ import inspect
 import json
 import os
 import re
+import select
+import shutil
 import signal
 import socket
 import stat
@@ -266,9 +268,28 @@ def group_alive(group):
     return True
 
 
-def end_group(group):
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(group, signal.SIGKILL)
+def exited(pid, timeout=None):
+    """Wait up to timeout seconds, None for no limit, for child pid to exit, without reaping it: until
+    it is reaped its number, and its process group's, cannot be given to another process. True once
+    it has exited or is no longer this process's child."""
+    if hasattr(os, "waitid"):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            try:
+                if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:
+                    return True
+            except ChildProcessError:
+                return True
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+    queue = select.kqueue()  # macOS has no waitid; its kqueue reports an exit without reaping
+    try:
+        event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                              fflags=select.KQ_NOTE_EXIT)
+        return bool(queue.control([event], 1, timeout))  # a zombie or gone pid answers at once, as an error
+    finally:
+        queue.close()
 
 
 # Runs beside a Windows holder that has started stage children. It holds the job open, so the job's
@@ -321,15 +342,17 @@ def open_job(name):
     return job, keeper
 
 
-def join_job(job, pid):
-    """Put a child created suspended into job, then let it run, so all it starts is in the job too."""
+def join_jobs(jobs, pid):
+    """Put a child created suspended into each of jobs, outermost first, then let it run, so all it
+    starts is in them too."""
     ctypes, wintypes, kernel = _win()
     handle = kernel.OpenProcess(0x0901, False, pid)  # TERMINATE, SET_QUOTA, SUSPEND_RESUME
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        if not kernel.AssignProcessToJobObject(job, handle):
-            raise ctypes.WinError(ctypes.get_last_error())
+        for job in jobs:
+            if not kernel.AssignProcessToJobObject(job, handle):
+                raise ctypes.WinError(ctypes.get_last_error())
         resume = ctypes.WinDLL("ntdll").NtResumeProcess
         resume.argtypes = (wintypes.HANDLE,)
         status = resume(handle)
@@ -337,6 +360,29 @@ def join_job(job, pid):
             raise OSError(f"cannot resume process {pid}: NTSTATUS {status & 0xFFFFFFFF:#x}")
     finally:
         kernel.CloseHandle(handle)
+
+
+def start_in_job(command, options, outer=None):
+    """Start command suspended, put it in a job of its own, nested in the holder's job outer when
+    given, then let it run: all it starts is in that job, which TerminateJobObject ends as a whole.
+    Returns the process and its job's handle."""
+    ctypes, wintypes, kernel = _win()
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        process = subprocess.Popen(command, creationflags=options.pop("creationflags", 0) | 0x4, **options)
+    except BaseException:
+        kernel.CloseHandle(job)
+        raise
+    try:
+        join_jobs([j for j in (outer, job) if j], process.pid)
+    except BaseException:
+        process.kill()
+        process.wait()
+        kernel.CloseHandle(job)
+        raise
+    return process, job
 
 
 def job_alive(name):
@@ -379,7 +425,8 @@ class Lease:
     volume has hard links. No file is renamed or removed to decide who holds it. A generation
     records its holder (machine, platform, pid and process start), the roots it works in as its
     platform reaches them, and its process group: on POSIX each stage child runs in a new session
-    whose pgid lease.<n>.beat lists; on Windows they run in the job Local\\yuki-v41-<token>.
+    and starts its work only once lease.<n>.beat lists its pgid; on Windows they run in the job
+    Local\\yuki-v41-<token>, each in a job of its own nested in it.
     It ends with lease.<n>.released, or lease.<n>.recovered once a later holder has cleared what it
     left. Only its holder writes lease.<n>.beat. A holder that sees a newer generation has lost the
     slot: its heartbeat stops, its stage children are stopped and its stage fails.
@@ -403,7 +450,8 @@ class Lease:
         self.lost = None
         self.recovery = None
         self._stages = []
-        self._groups = set()
+        self._groups = {}  # POSIX stage child's pgid: its leader's process start, until it is reaped
+        self.accepted_gaps = (policy.get("reclaim") or {}).get("accepted_gaps")
         self._job = None
         self._keeper = None
         self._stop = threading.Event()
@@ -631,10 +679,13 @@ class Lease:
                     settle(os.unlink, path)
 
     def _write_beat(self):
+        """Write lease.<n>.beat; False, writing nothing, once the generation has ended."""
         with self._writing:
-            if self.held:
-                write_json(self.directory / f"lease.{self.generation}.beat",
-                           {"heartbeat": time.time(), "open_stages": list(self._stages), "groups": sorted(self._groups)})
+            if not self.held:
+                return False
+            write_json(self.directory / f"lease.{self.generation}.beat",
+                       {"heartbeat": time.time(), "open_stages": list(self._stages), "groups": sorted(self._groups)})
+            return True
 
     def _heartbeat(self):
         while not self._stop.wait(self.policy["heartbeat_seconds"]):
@@ -667,49 +718,81 @@ class Lease:
             self._stages.remove(name)
         self._write_beat()
 
+    def job(self):
+        """This generation's named Windows job, opened with its keeper for the first stage child."""
+        with self._writing:
+            if self._job is None:
+                self._job, self._keeper = open_job(job_name(self.token))
+        return self._job
+
     def spawn(self, command, **options):
         """Start one stage child in this generation's process group, recorded before it can start
-        anything else, so the slot stays live while any of its processes runs, holder or not."""
+        anything else, so the slot stays live while any of its processes runs, holder or not. On
+        POSIX the child starts in a new session as GATE, which execs the command only once
+        lease.<n>.beat names its group; if this holder dies first, or the generation has ended, the
+        gate reads end of file and exits without running it. On Windows it starts suspended and runs
+        only once it is in this generation's job."""
         if os.name == "nt":
-            with self._writing:
-                if self._job is None:
-                    self._job, self._keeper = open_job(job_name(self.token))
-            process = subprocess.Popen(command, creationflags=options.pop("creationflags", 0) | 0x4, **options)
-            try:  # created suspended (0x4): it runs only once it is in the job
-                join_job(self._job, process.pid)
-            except BaseException:
-                process.kill()
-                process.wait()
-                raise
+            process, job = start_in_job(command, options, self.job())
+            _win()[2].CloseHandle(job)
             return process
-        process = subprocess.Popen(command, start_new_session=True, **options)
-        with self._writing:
-            self._groups.add(process.pid)
+        program = executable(command, options)
+        gate, opener = os.pipe()
         try:
-            self._write_beat()
+            process = subprocess.Popen([sys.executable, "-I", "-S", "-c", GATE, str(gate), program, *command],
+                                       start_new_session=True, pass_fds=(gate,), **options)
         except BaseException:
-            self.end(process, kill=True)
+            os.close(opener)
             raise
+        finally:
+            os.close(gate)
+        published = False
+        try:
+            with self._writing:
+                self._groups[process.pid] = process_start(process.pid)
+            published = self._write_beat()
+            if published:
+                os.write(opener, b"1")
+        finally:
+            os.close(opener)
+            if not published:
+                self.end(process)  # its gate exits without running anything
+        if not published:
+            raise Busy("the build slot ended before its stage child was recorded")
         return process
 
-    def end(self, process, kill=False):
-        """Wait for a stage child, killed first when kill is set; on POSIX whatever it left in its
-        group is stopped and the group leaves the record."""
-        if kill and os.name != "nt":
-            end_group(process.pid)
-        elif kill:
-            process.kill()
+    def end(self, process):
+        """End a POSIX stage child of this holder with whatever it left in its group, and reap it
+        last. The group is signalled only while its leader is unreaped, alive or a zombie, so the
+        number is still this group's; it leaves the record before the leader is reaped, so no other
+        thread signals it once the number may be another's."""
+        if self._signal(process.pid):
+            exited(process.pid)
+            self._signal(process.pid)  # anything it started before it died
+        with self._writing:
+            self._groups.pop(process.pid, None)
         process.wait()
-        if os.name != "nt":
-            end_group(process.pid)
-            with self._writing:
-                self._groups.discard(process.pid)
-            with contextlib.suppress(OSError):
-                self._write_beat()
+        with contextlib.suppress(OSError):
+            self._write_beat()
+
+    def _signal(self, group):
+        """SIGKILL a recorded stage child's process group while its leader is still the process this
+        holder started. A leader reaped some other way, whose number may now be another group's, is
+        never signalled: its group leaves the record, and the log says so. True once signalled."""
+        with self._writing:
+            if group not in self._groups:
+                return False
+            if process_start(group) != self._groups[group]:
+                del self._groups[group]
+                self.record("group not signalled", group=group, reason="its leader was reaped elsewhere")
+                return False
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(group, signal.SIGKILL)
+            return True
 
     def _stop_children(self):
         for group in list(self._groups):
-            end_group(group)
+            self._signal(group)
         if self._job:
             _win()[2].TerminateJobObject(self._job, 1)
 
@@ -761,31 +844,118 @@ class Lease:
         self.release()
 
 
+PIPE_GRACE = 10  # seconds a stage child's pipes are still read once its tree has ended
+
+# A POSIX stage child of a holder starts as this gate and execs its command only once the holder
+# writes to the gate's pipe, after recording the child's process group. If the holder dies first,
+# the gate reads end of file and exits without running anything.
+GATE = ("import os, sys\n"
+        "gate = int(sys.argv[1])\n"
+        "if os.read(gate, 1) != b'1':\n"
+        "    sys.exit(125)\n"
+        "os.close(gate)\n"
+        "os.execv(sys.argv[2], sys.argv[3:])\n")
+
+
+def executable(command, options):
+    """The program command names, as Popen would find it in the PATH the child gets."""
+    program = str(command[0])
+    if os.path.dirname(program):
+        return program
+    env = options.get("env")
+    found = shutil.which(program, path=(os.environ if env is None else env).get("PATH", os.defpath))
+    if found is None:
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", program)
+    return found
+
+
+class Streams:
+    """A child's stdout and stderr read, and its input written, on threads of their own, so a full
+    pipe never blocks the child and nothing here waits for its exit. communicate() would reap it."""
+
+    def __init__(self, process, data):
+        self.process, self.parts, self.threads = process, {}, []
+        for name in ("stdout", "stderr"):
+            if getattr(process, name) is not None:
+                self.parts[name] = []
+                self.threads.append(threading.Thread(target=self.drain, args=(getattr(process, name).fileno(),
+                                                                               self.parts[name]), daemon=True))
+        if process.stdin is not None:
+            self.threads.append(threading.Thread(target=self.feed, args=(process.stdin, data or b""), daemon=True))
+        for thread in self.threads:
+            thread.start()
+
+    @staticmethod
+    def drain(fd, chunks):
+        with contextlib.suppress(OSError):
+            while chunk := os.read(fd, 65536):
+                chunks.append(chunk)
+
+    @staticmethod
+    def feed(stream, data):
+        for operation in (lambda: stream.write(data), stream.close):
+            with contextlib.suppress(OSError):  # the child stopped reading
+                operation()
+
+    def collect(self):
+        """(stdout, stderr) as read until each pipe closed, waiting at most PIPE_GRACE seconds. A pipe
+        still open then is held by a process that left the tree: it is left to that process."""
+        deadline = time.monotonic() + PIPE_GRACE
+        for thread in self.threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if not any(thread.is_alive() for thread in self.threads):
+            for name in self.parts:
+                getattr(self.process, name).close()
+        return tuple(b"".join(list(self.parts[name])) if name in self.parts else None for name in ("stdout", "stderr"))
+
+
 def execute(command, *, input=None, capture_output=False, timeout=None, check=False, **options):
-    """subprocess.run for a stage child. In a process holding the slot, the child runs in its own
-    process group recorded in the lease (Lease.spawn), and whatever it leaves running is stopped
-    when it ends. A process that inherited the slot keeps its children in its own group."""
-    if not HELD:
-        return subprocess.run(command, input=input, capture_output=capture_output, timeout=timeout, check=check,
-                              **options)
-    lease = HELD[-1]
+    """subprocess.run for a stage child, which ends with its whole tree when it exits, times out or
+    this process is interrupted. On Windows every child runs in a job of its own, nested in the
+    holder's job when this process holds the slot, and the job is terminated. A POSIX child of a
+    holder runs in its own process group recorded in the lease (Lease.spawn), signalled while its
+    leader is unreaped. A POSIX process that inherited the slot shares its group with the stage child
+    its holder started: it kills its own child, and the holder ends the group when that stage child
+    ends. The output is read here, never by communicate(), which reaps the child before its group
+    can be signalled; once the tree has ended the pipes are read for at most PIPE_GRACE seconds."""
+    if any(options.get(name) for name in ("text", "universal_newlines", "encoding", "errors")):
+        raise ValueError("execute() reads and returns bytes")
+    lease = HELD[-1] if HELD else None
     if capture_output:
         options["stdout"] = options["stderr"] = subprocess.PIPE
     if input is not None:
         options["stdin"] = subprocess.PIPE
-    process = lease.spawn(command, **options)
+    job = None
+    if os.name == "nt":
+        process, job = start_in_job(command, options, lease.job() if lease else None)
+    elif lease:
+        process = lease.spawn(command, **options)
+    else:
+        process = subprocess.Popen(command, **options)
+    streams = Streams(process, input)
+    done = False
     try:
-        output, errors = process.communicate(input, timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        lease.end(process, kill=True)
-        if os.name == "nt":
-            error.stdout, error.stderr = process.communicate()
-        raise
-    except BaseException:
-        lease.end(process, kill=True)
-        raise
-    lease.end(process)
-    result = subprocess.CompletedProcess(process.args, process.returncode, output, errors)
+        if lease and os.name != "nt":
+            done = exited(process.pid, timeout)
+        else:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout)
+                done = True
+    finally:  # on an exit, a timeout and an interrupt alike
+        if job is not None:
+            _win()[2].TerminateJobObject(job, 1)
+            process.wait()
+            _win()[2].CloseHandle(job)
+        elif lease:
+            lease.end(process)
+        else:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+        output, errors = streams.collect()
+    if not done:
+        raise subprocess.TimeoutExpired(command, timeout, output, errors)
+    result = subprocess.CompletedProcess(command, process.returncode, output, errors)
     if check:
         result.check_returncode()
     return result
