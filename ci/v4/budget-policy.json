@@ -71,6 +71,9 @@
     "heartbeat_seconds": 30,
     "stale_seconds": 600
   },
+  "reclaim": {
+    "accepted_gaps": null
+  },
   "observation": {
     "interval_seconds": 5,
     "method": "complete walk of the controlled root plus every ignored, untracked and linked-worktree path of the three repositories"
@@ -78,6 +81,8 @@
   "notes": [
     "Category limits are soft guidance; the only hard build-capacity line is hard_limit_bytes per host.",
     "Observations prove the checked moments only, not every instant between them.",
-    "No OS quota is required; no cross-host lease exists."
+    "No OS quota is required; no cross-host lease exists.",
+    "env_root belongs to slot holders; a build that uses it outside the slot is the operator's error.",
+    "reclaim.accepted_gaps: open-file probe gaps the operator inspected and accepts for the warning-line reclaim, as {\"identities\": [[uid, executable], ...], \"reason\": ...}; null accepts none."
   ]
 }

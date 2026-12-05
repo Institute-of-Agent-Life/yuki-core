@@ -2039,6 +2039,7 @@ def suite_tests(ctx, root, budget, policy, base):
             work_fn, measure = lasting(counter(values))  # the suite runs until it is sampled once
             with mock.patch.object(budget, "host", return_value=cfg), \
                     mock.patch.object(budget, "observe_host", side_effect=lambda _, m=measure: m()), \
+                    mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
                     mock.patch.object(suite, "run", side_effect=lambda _, w=work_fn, e=suite_exit: w() or e):
                 code = suite.guarded(out, "fixture")
             record = json.loads((host / "out-k16-stage.json").read_text(encoding="utf-8"))
@@ -2260,6 +2261,7 @@ def driver_tests(ctx, root, budget, policy, base):
     when the card or the K16 stage fails."""
     import contextlib
     import io
+    from unittest import mock
     if str(root / "ci") not in sys.path:
         sys.path.insert(0, str(root / "ci"))
     windows = load(root, "ci/windows.py", "windows_module")
@@ -2283,7 +2285,7 @@ def driver_tests(ctx, root, budget, policy, base):
                     "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"])}
         printed = io.StringIO()
         try:
-            with contextlib.redirect_stdout(printed):
+            with contextlib.redirect_stdout(printed), mock.patch.object(budget.inventory, "default_probe", quiet_probe):
                 exit_code = drive(settings, roots=roots, policy=policy, measure=counter(values))
         except Exception as error:
             exit_code = type(error).__name__
@@ -2646,7 +2648,7 @@ def env_root_tests(ctx, budget, policy, base):
     holder = budget.Lease(base / "env-root" / "lock", "env-root", policy, {"controlled_root": root, "env_root": env_root})
     holder.acquire(timeout=0)
     try:
-        holder.reclaim()
+        holder.reclaim(probe=quiet_probe)
     finally:
         holder.release()
     ctx.check("reclaim empties the build target where the environment put it",
@@ -2971,7 +2973,7 @@ def group_tests(ctx, root, budget, policy, base):
         (cfg["lock"] / "lease.0").write_text(generation_record(
             budget, 0, pid=sleeper.pid, start=budget.process_start(sleeper.pid), token=their_token,
             roots=holding.roots()), encoding="utf-8")
-        result = holding.reclaim()
+        result = holding.reclaim(probe=quiet_probe)
         ctx.check("a warning-line reclaim keeps the shared build output and a running generation's run directory",
                   (Path(env["CARGO_TARGET_DIR"]) / "still-running.o").exists()
                   and (cfg["controlled_root"] / "runs" / their_token).exists()
@@ -2982,7 +2984,7 @@ def group_tests(ctx, root, budget, policy, base):
     finally:
         sleeper.kill()
         sleeper.wait()
-    holding.reclaim()
+    holding.reclaim(probe=quiet_probe)
     ctx.check("once that generation is gone, the reclaim clears the shared build output and its run directory",
               not (Path(env["CARGO_TARGET_DIR"]) / "still-running.o").exists()
               and not (cfg["controlled_root"] / "runs" / their_token).exists())
@@ -3581,8 +3583,12 @@ def reclaim_probe_tests(ctx, root, budget, policy, base):
     def started_meanwhile(self, *args, **kwargs):  # another generation of this side starts after the first look
         looks.append(1)
         return [] if len(looks) == 1 else [(7, "e" * 32)]
-    with mock.patch.object(budget.Lease, "_others_running", started_meanwhile):
-        result, files = reclaimed("recheck", probe=quiet_probe)
+    lease, files = fixture("recheck")
+    try:
+        with mock.patch.object(budget.Lease, "_others_running", started_meanwhile):
+            result = lease.reclaim(probe=quiet_probe)
+    finally:
+        lease.release()
     ctx.check("a generation that starts during the reclaim keeps every shared directory not yet emptied",
               not files["CARGO_TARGET_DIR"].exists() and files["YUKI_E2E_OUTPUT"].exists() and files["TMPDIR"].exists())
 

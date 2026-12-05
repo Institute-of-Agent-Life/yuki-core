@@ -796,24 +796,62 @@ class Lease:
         if self._job:
             _win()[2].TerminateJobObject(self._job, 1)
 
-    def reclaim(self):
+    def reclaim(self, probe=None, accepted_gaps=None):
         """The warning-line reclaim, run by the holder: empty this side's shared build targets,
         end-to-end output and temporaries, and remove every run directory but this holder's and
-        those of generations that still run. The shared directories stay while any other generation
-        of this side runs, since its processes may use them. Both roots must be reached without links."""
+        those of generations that still run. env_root belongs to slot holders: a build that uses it
+        outside the slot is the operator's error, yet the reclaim still looks before it deletes.
+        Before each directory it checks that it still holds the slot and which other generations
+        of this side run, since its processes may use the shared ones, then runs the open-file
+        probe (inventory.default_probe) on what it would remove. A directory held open, or one the
+        probe could not fully check, is kept and recorded, unless the operator accepted the
+        probe's gaps in the call or in budget-policy.json (reclaim.accepted_gaps). Both roots must
+        be reached without links. Directories are named by root and relative path."""
         for root in (self.host["controlled_root"], self.host["env_root"]):
             if os.path.lexists(root):
                 real_dir(root)
-        running = self._others_running(mine=self.generation)
-        result = {"removed": 0, "running_generations": [n for n, _ in running]}
-        if running:
-            result["kept"] = "shared build output, while another generation of this side runs"
-        else:
-            result["removed"] += sum(empty(Path(self.host["env_root"]) / self.names[name]) for name in REGENERABLE)
-        result["removed"] += empty(Path(self.host["controlled_root"]) / "runs",
-                                   keep={self.token} | {token for _, token in running})
+        probe = probe or inventory.default_probe
+        accepted = self.accepted_gaps if accepted_gaps is None else accepted_gaps
+        result = {"removed": 0, "skipped": {}, "running_generations": []}
+        targets = [("env_root", self.names[name], True) for name in REGENERABLE] + [("controlled_root", "runs", False)]
+        for root, relative, shared in targets:
+            label, directory = f"{root}/{relative}", Path(self.host[root]) / relative
+            if not self.still_held():
+                result["skipped"][label] = "the build slot was lost"
+                continue
+            running = self._others_running(mine=self.generation)
+            result["running_generations"] = sorted(set(result["running_generations"]) | {n for n, _ in running})
+            if shared and running:
+                result["skipped"][label] = "another generation of this side runs"
+                continue
+            keep = set() if shared else {self.token} | {token for _, token in running}
+            if not os.path.lexists(directory):
+                continue
+            real_dir(directory)
+            paths = [directory] if shared else [directory / name for name in os.listdir(directory) if name not in keep]
+            if not paths:
+                continue
+            why = self._in_use(probe, paths, accepted)
+            if why:
+                result["skipped"][label] = why
+                continue
+            result["removed"] += empty(directory, keep=keep)
         self.record("reclaimed", **result)
         return result
+
+    @staticmethod
+    def _in_use(probe, paths, accepted):
+        """Why paths must stay, by the open-file probe, or None."""
+        try:
+            found = probe(paths)
+        except Exception as error:
+            return f"the open-file probe failed: {type(error).__name__}"
+        handles = sum(len(held) for held in (found.get("held") or {}).values())  # it was asked about paths only
+        if handles:
+            return f"held open: {handles} handle(s)"
+        if found.get("incomplete_paths") or inventory.unaccepted(found, accepted):
+            return "the open-file probe could not check it, and no accepted gap covers it"
+        return None
 
     def release(self):
         """Stop the heartbeat and whatever the generation still runs, then end it."""
