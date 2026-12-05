@@ -15,6 +15,7 @@ import inspect
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -163,14 +164,44 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-def alive(pid):
-    if os.name == "nt":
+_WIN = None
+
+
+def _win():
+    """ctypes, wintypes and kernel32 with the signatures the lease uses (Windows only)."""
+    global _WIN
+    if _WIN is None:
         import ctypes
+        from ctypes import wintypes
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle, dword, boolean = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
+        for name, restype, argtypes in (
+                ("CreateJobObjectW", handle, (ctypes.c_void_p, wintypes.LPCWSTR)),
+                ("OpenJobObjectW", handle, (dword, boolean, wintypes.LPCWSTR)),
+                ("QueryInformationJobObject", boolean, (handle, ctypes.c_int, ctypes.c_void_p, dword, ctypes.c_void_p)),
+                ("AssignProcessToJobObject", boolean, (handle, handle)),
+                ("TerminateJobObject", boolean, (handle, wintypes.UINT)),
+                ("OpenProcess", handle, (dword, boolean, dword)),
+                ("GetExitCodeProcess", boolean, (handle, ctypes.POINTER(dword))),
+                ("GetProcessTimes", boolean, (handle,) + (ctypes.POINTER(ctypes.c_ulonglong),) * 4),
+                ("DuplicateHandle", boolean, (handle, handle, handle, ctypes.POINTER(handle), dword, boolean, dword)),
+                ("GetCurrentProcess", handle, ()),
+                ("CloseHandle", boolean, (handle,))):
+            function = getattr(kernel, name)
+            function.restype, function.argtypes = restype, argtypes
+        _WIN = ctypes, wintypes, kernel
+    return _WIN
+
+
+def alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        ctypes, wintypes, kernel = _win()
         handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             return False
-        code = ctypes.c_ulong()
+        code = wintypes.DWORD()
         kernel.GetExitCodeProcess(handle, ctypes.byref(code))
         kernel.CloseHandle(handle)
         return code.value == 259  # STILL_ACTIVE
@@ -183,54 +214,215 @@ def alive(pid):
     return True
 
 
+def process_start(pid):
+    """When process pid started, as text, or None when this platform cannot tell. A later process
+    given the same pid has another start."""
+    try:
+        if sys.platform == "linux":
+            with open(f"/proc/{pid}/stat", "rb") as handle:
+                return handle.read().rsplit(b")", 1)[1].split()[19].decode()  # field 22, starttime
+        if sys.platform == "darwin":
+            import ctypes
+            import struct
+            mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+            info, size = ctypes.create_string_buffer(1024), ctypes.c_size_t(1024)
+            if ctypes.CDLL(None).sysctl(mib, 4, info, ctypes.byref(size), None, 0) or size.value < 16:
+                return None
+            return "{}.{:06d}".format(*struct.unpack_from("qi", info, 0))  # kp_proc.p_starttime
+        if os.name == "nt":
+            ctypes, wintypes, kernel = _win()
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return None
+            try:
+                times = [ctypes.c_ulonglong() for _ in range(4)]
+                return str(times[0].value) if kernel.GetProcessTimes(handle, *map(ctypes.byref, times)) else None
+            finally:
+                kernel.CloseHandle(handle)
+    except (OSError, IndexError, ValueError):
+        return None
+    return None
+
+
+def group_alive(group):
+    """Whether any process of POSIX process group `group` runs."""
+    if not isinstance(group, int) or group <= 1:
+        return False
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def end_group(group):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(group, signal.SIGKILL)
+
+
+# Runs beside a Windows holder that has started stage children. It holds the job open, so the job's
+# name still finds it after the holder dies, until the holder and the job's last process are gone.
+KEEPER = r"""
+import ctypes, sys, time
+from ctypes import wintypes
+kernel = ctypes.WinDLL("kernel32")
+kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+kernel.WaitForSingleObject.restype = wintypes.DWORD
+kernel.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.c_void_p)
+job, holder = int(sys.argv[1]), int(sys.argv[2])
+info = ctypes.create_string_buffer(48)
+while kernel.WaitForSingleObject(holder, 1000) == 258 or (
+        kernel.QueryInformationJobObject(job, 1, info, 48, None) and int.from_bytes(info.raw[40:44], "little")):
+    time.sleep(0.5)
+"""
+
+
+def job_name(token):
+    return "Local\\yuki-v41-" + token
+
+
+def open_job(name):
+    """Create the named job a Windows holder's stage children run in, with its keeper."""
+    ctypes, wintypes, kernel = _win()
+
+    class Security(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", wintypes.BOOL)]
+    job = kernel.CreateJobObjectW(ctypes.byref(Security(ctypes.sizeof(Security), None, True)), name)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    me, current = wintypes.HANDLE(), kernel.GetCurrentProcess()
+    if not kernel.DuplicateHandle(current, current, current, ctypes.byref(me), 0x00100000, True, 0):  # SYNCHRONIZE
+        error = ctypes.get_last_error()
+        kernel.CloseHandle(job)
+        raise ctypes.WinError(error)
+    try:
+        keeper = subprocess.Popen(
+            [sys.executable, "-c", KEEPER, str(job), str(me.value)],
+            startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": [job, me.value]}),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+    except BaseException:
+        kernel.CloseHandle(job)
+        raise
+    finally:
+        kernel.CloseHandle(me)
+    return job, keeper
+
+
+def join_job(job, pid):
+    """Put a child created suspended into job, then let it run, so all it starts is in the job too."""
+    ctypes, wintypes, kernel = _win()
+    handle = kernel.OpenProcess(0x0901, False, pid)  # TERMINATE, SET_QUOTA, SUSPEND_RESUME
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not kernel.AssignProcessToJobObject(job, handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+        resume = ctypes.WinDLL("ntdll").NtResumeProcess
+        resume.argtypes = (wintypes.HANDLE,)
+        status = resume(handle)
+        if status:
+            raise OSError(f"cannot resume process {pid}: NTSTATUS {status & 0xFFFFFFFF:#x}")
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def job_alive(name):
+    """Whether any process of the named job runs. Once nothing holds the job open, the name is gone."""
+    ctypes, wintypes, kernel = _win()
+    handle = kernel.OpenJobObjectW(0x0004, False, name)  # JOB_OBJECT_QUERY
+    if not handle:
+        return ctypes.get_last_error() not in (2, 3)  # not found; any other refusal counts as running
+    try:
+        info = ctypes.create_string_buffer(48)  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        if not kernel.QueryInformationJobObject(handle, 1, info, 48, None):
+            return True
+        return int.from_bytes(info.raw[40:44], "little") > 0  # ActiveProcesses
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def write_json(path, value):
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(value, handle, indent=2)
-    os.replace(temporary, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, indent=2)
+        settle(os.replace, temporary, path)  # Windows refuses it while a waiter reads the old file
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+GENERATION = re.compile(r"lease\.(\d+)")
+LEGACY = "lease.json"  # the single lease before generations; read once, as generation 0
+HELD = []  # the leases this process holds, newest last; execute() starts children in the newest
 
 
 class Lease:
     """The host's single build slot, shared by Windows and WSL processes through plain files only.
 
-    lease.json names the holder and its token. It is written whole to a temporary file and
-    published with an exclusive hard link, so it is never empty, and it is never rewritten.
-    Only its holder writes beat-<token>.json (heartbeat and open stages). Every removal of
-    lease.json happens under the guard file after a byte-for-byte recheck, so a waiter acting
-    on what it read earlier never removes a newer holder. A stale lease is moved aside; the
-    next holder closes its stages and clears the temporary files before using the slot."""
+    The slot passes through generations lease.0, lease.1, ...; the highest one present is current.
+    A waiter takes the slot by creating the next generation exclusively, written whole where the
+    volume has hard links. No file is renamed or removed to decide who holds it. A generation
+    records its holder (machine, platform, pid and process start), the roots it works in as its
+    platform reaches them, and its process group: on POSIX each stage child runs in a new session
+    whose pgid lease.<n>.beat lists; on Windows they run in the job Local\\yuki-v41-<token>.
+    It ends with lease.<n>.released, or lease.<n>.recovered once a later holder has cleared what it
+    left. Only its holder writes lease.<n>.beat. A holder that sees a newer generation has lost the
+    slot: its heartbeat stops, its stage children are stopped and its stage fails.
 
-    def __init__(self, directory, owner, policy, temporary=None):
+    A generation is live while, seen from its own machine and platform, its holder (the same pid
+    with the same start) or any process of its group runs, whatever its heartbeat; seen from the
+    other platform, while its heartbeat is fresh. An empty or unparseable lease is live until its
+    mtime is older than the stale threshold. Only the holder deletes generations, and only ended
+    ones below its predecessor, so a waiter still looking at an older one finds its successor."""
+
+    def __init__(self, directory, owner, policy, host=None):
         self.directory = Path(directory)
         self.owner = owner
         self.policy = policy["lease"]
-        self.temporary = [Path(t) for t in (temporary or [self.directory / "tmp"])]
-        self.path = self.directory / "lease.json"
-        self.guard = self.directory / "guard"
-        self.log = self.directory / "lease-log.jsonl"
+        self.names = policy["controlled_env"]
+        self.host = host
         self.token = uuid.uuid4().hex
-        self.beat = self.directory / f"beat-{self.token}.json"
+        self.generation = None
         self.held = False
+        self.lost = None
         self.recovery = None
         self._stages = []
-        self._reasons = {}
+        self._groups = set()
+        self._job = None
+        self._keeper = None
         self._stop = threading.Event()
         self._writing = threading.Lock()
         self._beat_thread = None
 
-    def record(self, event, **extra):
-        with open(self.log, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"at": now(), "event": event, "owner": self.owner,
-                                     "platform": platform_name(), **extra}) + "\n")
+    def path(self, n):
+        return self.directory / f"lease.{n}"
 
-    def state(self):
-        return {"token": self.token, "owner": self.owner, "platform": platform_name(),
-                "machine": socket.gethostname(), "pid": os.getpid(), "started": now(), "heartbeat": time.time()}
+    def roots(self):
+        if self.host is None:
+            return None
+        return {"controlled_root": str(self.host["controlled_root"]), "env_root": str(self.host["env_root"])}
+
+    def record(self, event, **extra):
+        with open(self.directory / "lease-log.jsonl", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": now(), "event": event, "owner": self.owner, "platform": platform_name(),
+                                     "generation": self.generation, **extra}) + "\n")
+
+    def state(self, n):
+        return {"format": 2, "generation": n, "token": self.token, "owner": self.owner, "platform": platform_name(),
+                "machine": socket.gethostname(), "pid": os.getpid(), "start": process_start(os.getpid()),
+                "started": now(), "heartbeat": time.time(), "roots": self.roots(),
+                "job": job_name(self.token) if os.name == "nt" else None}
 
     def _publish(self, target, content):
         """Create target with content, or return False when it exists. Where the volume has hard
         links, target is never seen empty. Without them (exFAT) it is created exclusively, then
-        written, and stale() reads it as busy while it is half written."""
+        written, and a reader takes it as live while it is half written."""
         temporary = self.directory / f"{target.name}.{self.token}.tmp"
         temporary.write_bytes(content)
         try:
@@ -245,153 +437,218 @@ class Lease:
             temporary.unlink(missing_ok=True)
         return exclusive(target, content)
 
-    def stale(self, seen, path=None):
-        """Why the lease (or guard) whose bytes are seen is stale, or None while its holder may live."""
-        path = path or self.path
-        holder = parse(seen)
+    def _generations(self):
+        names = os.listdir(self.directory)
+        found = sorted({int(m.group(1)) for name in names if (m := GENERATION.fullmatch(name))})
+        return ([0] if LEGACY in names and 0 not in found else []) + found
+
+    def current(self):
+        """The highest generation present, or -1. A generation created while the directory was
+        listed is found by looking one past the highest listed."""
+        found = self._generations()
+        n = found[-1] if found else -1
+        while os.path.lexists(self.path(n + 1)):
+            n += 1
+        return n
+
+    def _generation(self, n):
+        """(bytes, holder, path) of generation n: bytes None when it is gone, holder None when it
+        cannot be parsed. Generation 0 may be the single lease of the format before generations."""
+        path = self.path(n)
+        data = read(path)
+        if data is None and n == 0 and os.path.lexists(self.directory / LEGACY):
+            path = self.directory / LEGACY
+            data = read(path)
+        return data, (None if data is None else parse(data)), path
+
+    def _ended(self, n):
+        return any(os.path.lexists(self.directory / f"lease.{n}.{end}") for end in ("released", "recovered"))
+
+    def _beat(self, n, holder):
+        """Generation n's heartbeat file as a dict, {} when it has none, None when it cannot be read."""
+        name = f"lease.{n}.beat" if "generation" in holder else f"beat-{holder.get('token')}.json"
+        try:
+            data = read(self.directory / name)
+        except OSError:
+            return None
+        return {} if data is None else parse(data)
+
+    @staticmethod
+    def _same_side(holder):
+        return holder.get("machine") == socket.gethostname() and holder.get("platform") == platform_name()
+
+    def _running(self, n, holder):
+        """Why generation n, a holder of this machine and platform, still runs, or None."""
+        pid, start = holder.get("pid"), holder.get("start")
+        if alive(pid):
+            now_start = process_start(pid)
+            if start is None or now_start is None or now_start == start:
+                return "its holder runs"
+        if holder.get("job"):
+            return "its job still runs" if os.name == "nt" and job_alive(holder["job"]) else None
+        beat = self._beat(n, holder)
+        if beat is None:
+            return "its process groups cannot be read"
+        groups = [g for g in beat.get("groups", []) if group_alive(g)]
+        return f"its process group {groups[0]} still runs" if groups else None
+
+    def judge(self, n):
+        """("live" | "stale" | "ended" | "gone", why) for generation n."""
+        if self._ended(n):
+            return "ended", "released or recovered"
+        data, holder, path = self._generation(n)
+        if data is None:
+            return "gone", "removed by a newer holder"
+        stale = self.policy["stale_seconds"]
         if holder is None:
             try:
                 age = time.time() - path.stat().st_mtime
             except FileNotFoundError:
-                return None
-            return "unreadable lease" if age > self.policy["stale_seconds"] else None
-        same_machine = holder.get("machine") == socket.gethostname() and holder.get("platform") == platform_name()
-        pid = holder.get("pid")
-        if same_machine and isinstance(pid, int) and pid > 0 and not alive(pid):
-            return "process gone"
-        beat = holder.get("heartbeat", 0)
-        if holder.get("token"):
-            try:
-                beat = max(beat, json.loads(self.directory.joinpath(f"beat-{holder['token']}.json")
-                                            .read_bytes())["heartbeat"])
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError, KeyError):
-                return None  # a heartbeat being replaced; judge it on the next pass
-        if time.time() - beat > self.policy["stale_seconds"]:
-            return "heartbeat expired"
-        return None
+                return "gone", "removed by a newer holder"
+            return ("stale", "unreadable lease") if age > stale else ("live", "a lease being written")
+        if self._same_side(holder):
+            why = self._running(n, holder)
+            return ("live", why) if why else ("stale", "its holder and its process group are gone")
+        beat = self._beat(n, holder)
+        if beat is None:
+            return "live", "its heartbeat is being replaced"
+        beats = [b for b in (holder.get("heartbeat"), beat.get("heartbeat")) if isinstance(b, (int, float))]
+        if time.time() - max(beats, default=0) > stale:
+            return "stale", "heartbeat expired"
+        return "live", "its heartbeat is fresh"
+
+    def _others_running(self, mine=None):
+        """Generations of this machine and platform, other than mine, that never ended and still run."""
+        running = []
+        for n in self._generations():
+            if n == mine or self._ended(n):
+                continue
+            _, holder, _ = self._generation(n)
+            if holder and self._same_side(holder) and self._running(n, holder):
+                running.append((n, holder.get("token")))
+        return running
 
     def acquire(self, timeout=0):
         """Take the slot, waiting up to timeout seconds. Returns the recovery record, or None."""
         self.directory.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + timeout
-        while not self._publish(self.path, json.dumps(self.state()).encode()):
-            seen = read(self.path)
-            if seen is None:
+        while True:
+            n = self.current()
+            verdict, why = self.judge(n) if n >= 0 else ("ended", "no generation yet")
+            if verdict == "gone":
                 continue
-            reason = self.stale(seen)
-            if reason:
-                if not self._move_aside(seen, reason):
-                    time.sleep(0.05)  # another process holds the guard
-                continue
+            if verdict != "live":
+                running = self._others_running()
+                if not running:
+                    if self._publish(self.path(n + 1), json.dumps(self.state(n + 1)).encode()):
+                        if self.current() == n + 1:
+                            break
+                        # this waiter's view was old: a newer generation already held the slot
+                        exclusive(self.directory / f"lease.{n + 1}.released", b"{}")
+                    continue
+                verdict, why = "live", f"generation {running[0][0]} of this side still runs"
             if time.monotonic() >= deadline:
-                holder = parse(seen) or {}
-                self.record("busy", holder=holder.get("owner"))
-                raise Busy(f"slot held by {holder.get('owner')} on {holder.get('platform')}")
+                holder = self._generation(n)[1] or {}
+                self.record("busy", holder=holder.get("owner"), held_by=n, reason=why)
+                raise Busy(f"slot held by {holder.get('owner')} on {holder.get('platform')}: {why}")
             time.sleep(0.2)
+        self.generation = n + 1
         self.held = True
+        HELD.append(self)
         self._write_beat()
         self.recovery = self._recover()
+        self._prune()
         self.record("acquired", recovered=bool(self.recovery))
         self._beat_thread = threading.Thread(target=self._heartbeat, daemon=True)
         self._beat_thread.start()
         return self.recovery
 
-    @contextlib.contextmanager
-    def _guarded(self):
-        """Yield True while this process alone holds the guard, False when another one does."""
-        mine = json.dumps(self.state()).encode()
-        if not self._publish(self.guard, mine):
-            seen = read(self.guard)
-            if seen is not None and self.stale(seen, self.guard):
-                aside = self._take(self.guard, seen, "guard")
-                if aside:
-                    settle(os.unlink, aside)
-                    self.record("guard recovered", holder=(parse(seen) or {}).get("owner"))
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            if read(self.guard) == mine:
-                settle(os.unlink, self.guard)
-
-    def _take(self, path, seen, kind):
-        """Move path aside if it still holds exactly the bytes seen; put back anything else."""
-        aside = self.directory / f"stale-{uuid.uuid4().hex}.{kind}"
-        try:
-            settle(os.rename, path, aside)
-        except FileNotFoundError:
-            return None
-        if aside.read_bytes() == seen:
-            return aside
-        try:
-            os.link(aside, path)
-        except FileExistsError:
-            pass
-        except OSError as error:
-            if error.errno not in LINKLESS:
-                raise
-            exclusive(path, aside.read_bytes())
-        settle(os.unlink, aside)
-        self.record("moved back", kind=kind)
-        return None
-
-    def _move_aside(self, seen, reason):
-        """Under the guard, move the lease aside when it is still exactly the stale one seen.
-        False when the guard is busy."""
-        with self._guarded() as alone:
-            if not alone:
-                return False
-            if read(self.path) == seen and self.stale(seen):
-                aside = self._take(self.path, seen, "json")
-                if aside:
-                    self.record("moved aside", stale_owner=(parse(seen) or {}).get("owner"), reason=reason)
-                    self._reasons[aside.name] = reason
-            return True
-
     def _recover(self):
-        """Close the stages and clear the temporaries of every lease moved aside. Runs as the holder."""
-        result = None
-        for aside in sorted(self.directory.glob("stale-*.json")):
-            holder = parse(read(aside) or b"") or {}
-            stages = list(holder.get("open_stages", []))
-            if holder.get("token"):
-                beat = self.directory / f"beat-{holder['token']}.json"
-                with contextlib.suppress(OSError, ValueError):
-                    stages += json.loads(beat.read_bytes()).get("open_stages", [])
-                with contextlib.suppress(FileNotFoundError):
-                    settle(os.unlink, beat)
-            result = {"stale_owner": holder.get("owner"), "reason": self._reasons.pop(aside.name, "moved aside"),
-                      "aborted_stages": stages}
-            try:
-                result["cleared_temporary_entries"] = sum(empty(d) for d in self.temporary)
-            except OSError as error:
-                result["temporary_refused"] = str(error)
-            self.record("recovered", **result)
-            settle(os.unlink, aside)
-        return result
+        """Close what each earlier generation of this side left once its holder and process group are
+        gone: its open stages are recorded as aborted, and its temporaries and run directory, at the
+        roots it recorded, are cleared. Those roots must be this holder's own. A generation of the
+        other platform is left, and recorded as skipped, for a holder there, which can see its
+        processes and reach its paths. Returns one entry per generation, or None."""
+        results = []
+        for n in self._generations():
+            if n >= self.generation or self._ended(n):
+                continue
+            _, holder, _ = self._generation(n)
+            holder = holder or {}
+            beat = self._beat(n, holder) or {}
+            entry = {"generation": n, "stale_owner": holder.get("owner"), "platform": holder.get("platform"),
+                     "aborted_stages": list(holder.get("open_stages", [])) + list(beat.get("open_stages", []))}
+            results.append(entry)
+            same = self._same_side(holder)
+            if same and self._running(n, holder):
+                entry["skipped"] = "its holder or process group still runs"
+            elif holder.get("roots") is None:
+                entry["cleared_temporary_entries"] = 0
+                entry["note"] = "it recorded no roots"
+            elif not same:
+                entry["skipped"] = (f"left for a {holder.get('platform')} holder on {holder.get('machine')}, "
+                                    "which can see its processes and reach its paths")
+            elif holder["roots"] != self.roots():
+                entry["refused"] = "it recorded other roots than this holder's"
+            else:
+                try:
+                    runs = Path(holder["roots"]["controlled_root"]) / "runs"
+                    cleared = empty(Path(holder["roots"]["env_root"]) / self.names["TMPDIR"])
+                    if holder.get("token") and os.path.lexists(runs / holder["token"]):
+                        real_dir(runs)
+                        inventory_remove(runs / holder["token"])
+                        cleared += 1
+                    entry["cleared_temporary_entries"] = cleared
+                except OSError as error:
+                    entry["temporary_refused"] = str(error)  # stays pending; a later holder tries again
+            if "skipped" in entry or "temporary_refused" in entry:
+                self.record("recovery skipped", **entry)
+                continue
+            exclusive(self.directory / f"lease.{n}.recovered", json.dumps(entry).encode())
+            self.record("recovered", **entry)
+        return results or None
+
+    def _prune(self):
+        """Delete ended generations below this holder's predecessor, the format before generations
+        with generation 0."""
+        for n in self._generations():
+            if n >= self.generation - 1 or not self._ended(n):
+                continue
+            paths = [self.path(n), *self.directory.glob(f"lease.{n}.*")]
+            if n == 0:
+                paths += [self.directory / LEGACY, self.directory / "guard",
+                          *self.directory.glob("beat-*.json"), *self.directory.glob("stale-*")]
+            for path in paths:
+                with contextlib.suppress(OSError):
+                    settle(os.unlink, path)
 
     def _write_beat(self):
         with self._writing:
             if self.held:
-                for attempt in range(5):
-                    try:
-                        write_json(self.beat, {"heartbeat": time.time(), "open_stages": list(self._stages)})
-                        return
-                    except PermissionError:  # Windows: a waiter is reading the old heartbeat
-                        time.sleep(0.05)
+                write_json(self.directory / f"lease.{self.generation}.beat",
+                           {"heartbeat": time.time(), "open_stages": list(self._stages), "groups": sorted(self._groups)})
 
     def _heartbeat(self):
         while not self._stop.wait(self.policy["heartbeat_seconds"]):
             try:
-                if (parse(read(self.path) or b"") or {}).get("token") != self.token:
-                    self.record("lost", reason="the lease is no longer this holder's")
+                if not self.still_held():
                     return
                 self._write_beat()
             except OSError:
                 continue
+
+    def still_held(self):
+        """False once a newer generation exists: the slot was taken from this holder, whose stage
+        children are then stopped."""
+        if not self.held or self.lost:
+            return False
+        newer = self.current()
+        if newer > self.generation:
+            self.lost = f"generation {newer} took the slot"
+            self.record("lost", reason=self.lost)
+            self._stop_children()
+            return False
+        return True
 
     def open_stage(self, name):
         self._stages.append(name)
@@ -402,27 +659,91 @@ class Lease:
             self._stages.remove(name)
         self._write_beat()
 
+    def spawn(self, command, **options):
+        """Start one stage child in this generation's process group, recorded before it can start
+        anything else, so the slot stays live while any of its processes runs, holder or not."""
+        if os.name == "nt":
+            with self._writing:
+                if self._job is None:
+                    self._job, self._keeper = open_job(job_name(self.token))
+            process = subprocess.Popen(command, creationflags=options.pop("creationflags", 0) | 0x4, **options)
+            try:  # created suspended (0x4): it runs only once it is in the job
+                join_job(self._job, process.pid)
+            except BaseException:
+                process.kill()
+                process.wait()
+                raise
+            return process
+        process = subprocess.Popen(command, start_new_session=True, **options)
+        with self._writing:
+            self._groups.add(process.pid)
+        try:
+            self._write_beat()
+        except BaseException:
+            self.end(process, kill=True)
+            raise
+        return process
+
+    def end(self, process, kill=False):
+        """Wait for a stage child, killed first when kill is set; on POSIX whatever it left in its
+        group is stopped and the group leaves the record."""
+        if kill and os.name != "nt":
+            end_group(process.pid)
+        elif kill:
+            process.kill()
+        process.wait()
+        if os.name != "nt":
+            end_group(process.pid)
+            with self._writing:
+                self._groups.discard(process.pid)
+            with contextlib.suppress(OSError):
+                self._write_beat()
+
+    def _stop_children(self):
+        for group in list(self._groups):
+            end_group(group)
+        if self._job:
+            _win()[2].TerminateJobObject(self._job, 1)
+
+    def reclaim(self):
+        """The warning-line reclaim, run by the holder: empty this side's shared build targets,
+        end-to-end output and temporaries, and remove every run directory but this holder's and
+        those of generations that still run. The shared directories stay while any other generation
+        of this side runs, since its processes may use them. Both roots must be reached without links."""
+        for root in (self.host["controlled_root"], self.host["env_root"]):
+            if os.path.lexists(root):
+                real_dir(root)
+        running = self._others_running(mine=self.generation)
+        result = {"removed": 0, "running_generations": [n for n, _ in running]}
+        if running:
+            result["kept"] = "shared build output, while another generation of this side runs"
+        else:
+            result["removed"] += sum(empty(Path(self.host["env_root"]) / self.names[name]) for name in REGENERABLE)
+        result["removed"] += empty(Path(self.host["controlled_root"]) / "runs",
+                                   keep={self.token} | {token for _, token in running})
+        self.record("reclaimed", **result)
+        return result
+
     def release(self):
-        """Stop the heartbeat, then remove the lease only while it is still this holder's."""
+        """Stop the heartbeat and whatever the generation still runs, then end it."""
         if not self.held:
             return
         self._stop.set()
         if self._beat_thread:
             self._beat_thread.join()
+        mine = self.still_held()
         with self._writing:
             self.held = False
-        mine = False
-        while True:
-            with self._guarded() as alone:
-                if alone:
-                    mine = (parse(read(self.path) or b"") or {}).get("token") == self.token
-                    if mine:
-                        settle(os.unlink, self.path)
-                    break
-            time.sleep(0.05)
-        with contextlib.suppress(FileNotFoundError):
-            settle(os.unlink, self.beat)
-        self.record("released" if mine else "lost", reason=None if mine else "replaced before release")
+        if self in HELD:
+            HELD.remove(self)
+        self._stop_children()
+        if self._job:
+            self._keeper.kill()
+            self._keeper.wait()
+            _win()[2].CloseHandle(self._job)
+            self._job = None
+        exclusive(self.directory / f"lease.{self.generation}.released", json.dumps({"at": now()}).encode())
+        self.record("released" if mine else "lost", reason=None if mine else self.lost)
 
     def __enter__(self):
         self.acquire(timeout=self.policy.get("wait_seconds", 3600))
@@ -432,12 +753,42 @@ class Lease:
         self.release()
 
 
+def execute(command, *, input=None, capture_output=False, timeout=None, check=False, **options):
+    """subprocess.run for a stage child. In a process holding the slot, the child runs in its own
+    process group recorded in the lease (Lease.spawn), and whatever it leaves running is stopped
+    when it ends. A process that inherited the slot keeps its children in its own group."""
+    if not HELD:
+        return subprocess.run(command, input=input, capture_output=capture_output, timeout=timeout, check=check,
+                              **options)
+    lease = HELD[-1]
+    if capture_output:
+        options["stdout"] = options["stderr"] = subprocess.PIPE
+    if input is not None:
+        options["stdin"] = subprocess.PIPE
+    process = lease.spawn(command, **options)
+    try:
+        output, errors = process.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        lease.end(process, kill=True)
+        if os.name == "nt":
+            error.stdout, error.stderr = process.communicate()
+        raise
+    except BaseException:
+        lease.end(process, kill=True)
+        raise
+    lease.end(process)
+    result = subprocess.CompletedProcess(process.args, process.returncode, output, errors)
+    if check:
+        result.check_returncode()
+    return result
+
+
 LINKLESS = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM)  # os.link on a volume without hard links
 
 
 def settle(operation, *args):
     """operation(*args), retried while Windows refuses it because another process has the file open
-    for a moment, as every reader of the lease or guard does."""
+    for a moment, as every reader of a lease file does."""
     for attempt in range(40):
         try:
             return operation(*args)
@@ -462,7 +813,7 @@ def exclusive(target, content):
 
 def read(path):
     """path's bytes, or None when it does not exist. Windows refuses a read while another process
-    renames the file; that passes within moments."""
+    replaces the file; that passes within moments."""
     for attempt in range(40):
         try:
             return Path(path).read_bytes()
@@ -475,7 +826,7 @@ def read(path):
 
 
 def parse(data):
-    """A lease or guard as a dict, or None when it is empty or not one."""
+    """A lease as a dict, or None when it is empty or not one."""
     try:
         value = json.loads(data)
     except (TypeError, ValueError):
@@ -484,24 +835,31 @@ def parse(data):
 
 
 def held_by(directory, token, policy):
-    """The holder of directory's slot when token is its live lease; raises Busy otherwise."""
+    """The holder of directory's slot when token is its current, live generation; raises Busy otherwise."""
     probe = Lease(directory, "inherited", policy)
-    seen = read(probe.path)
-    holder = parse(seen or b"") or {}
-    if not token or holder.get("token") != token or probe.stale(seen):
+    n = probe.current() if probe.directory.is_dir() else -1
+    holder = probe._generation(n)[1] if n >= 0 else None
+    if not token or not holder or holder.get("token") != token or probe.judge(n)[0] != "live":
         raise Busy("the inherited build slot is not held by its token")
     return holder
 
 
+def real_dir(path):
+    """path when it is a directory reached without any link: no component of its own path is a
+    symbolic link or junction, so it names where its files really are. Raises OSError otherwise."""
+    absolute = Path(path).absolute()
+    if not absolute.is_dir() or absolute.resolve() != absolute:
+        raise OSError(f"{path} is not a directory reached without links")
+    return absolute
+
+
 def empty(directory, keep=()):
     """Remove every entry of a controlled-root directory except those named in keep, and return how
-    many went. Refused, removing nothing, when the directory is a link or junction or does not
-    resolve to itself inside its parent."""
+    many went. Refused, removing nothing, unless the directory is reached without any link."""
     directory = Path(directory)
     if not os.path.lexists(directory):
         return 0
-    if inventory.is_link(directory) or directory.resolve() != directory.parent.resolve() / directory.name:
-        raise OSError(f"{directory} is a link or leaves its parent; nothing removed")
+    real_dir(directory)
     removed = 0
     for child in directory.iterdir():
         if child.name not in keep:
@@ -511,16 +869,6 @@ def empty(directory, keep=()):
 
 
 REGENERABLE = ("CARGO_TARGET_DIR", "YUKI_E2E_OUTPUT", "TMPDIR")
-
-
-def reclaim(policy, root, keep=None, env_root=None):
-    """The warning-line reclaim: empty the controlled root's build targets, end-to-end output and
-    temporaries, and remove each run directory but keep's. Run directories are named by their
-    holder's lease token and only the slot holder calls this, so every other run has finished
-    or died; a run still waiting for the slot has no directory yet."""
-    root = Path(root)
-    removed = sum(empty(Path(env_root or root) / policy["controlled_env"][name]) for name in REGENERABLE)
-    return removed + empty(root / "runs", keep={keep})
 
 
 def inventory_remove(path):

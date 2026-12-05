@@ -48,7 +48,7 @@ def build_slot(card):
         budget.held_by(cfg["lock"], token, policy)
         yield {"slot": "inherited", "host": cfg["name"]}
         return
-    with budget.Lease(cfg["lock"], "check:" + card, policy, [cfg["env_root"] / "tmp"]) as lease:
+    with budget.Lease(cfg["lock"], "check:" + card, policy, cfg) as lease:
         os.environ["YUKI_V4_LEASE"] = lease.token
         try:
             yield {"slot": "taken", "host": cfg["name"], "recovery": lease.recovery}

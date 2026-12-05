@@ -66,7 +66,7 @@ def drive(S, roots=None, policy=None, measure=None):
     env_root = cfg["env_root"]
     transfer = cfg["platforms"][budget.platform_key(entry)]["transfer"]
     evidence = {"out": transfer / (S["run_id"] + "-out.zip"), "k16": transfer / (S["run_id"] + "-k16.json")}
-    lease = budget.Lease(cfg["lock"], "core:" + S["card"], policy, [env_root / "tmp"])
+    lease = budget.Lease(cfg["lock"], "core:" + S["card"], policy, cfg)
     result = {}
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
@@ -97,20 +97,20 @@ def drive(S, roots=None, policy=None, measure=None):
             if S["mode"] == "suite":
                 if not (Path(env["CARGO_HOME"]) / "registry").exists():
                     fetch = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
-                    subprocess.run(["cargo", "fetch", "--locked"], cwd=run, env=fetch, check=True)
+                    budget.execute(["cargo", "fetch", "--locked"], cwd=run, env=fetch, check=True)
                 command = [sys.executable, "ci/suite.py", "--out", str(out)]
             else:
                 command = [sys.executable, "ci/check.py", S["card"], "--out", str(out)]
                 command += ["--fault", S["fault"]] if S["fault"] else []
-            result["exit_code"] = subprocess.run(command, cwd=run, env=env).returncode
+            result["exit_code"] = budget.execute(command, cwd=run, env=env).returncode
             if result["exit_code"]:
                 raise RuntimeError(f"{S['card']} exited {result['exit_code']}")
             if S["host_candidate"]:
                 pack = [sys.executable, "ci/host_candidate.py", "--manifest", str(out / "manifest.json"),
                         "--out", str(out / "handoff")]
-                subprocess.run(pack + (["--development"] if S["dirty"] else []), cwd=run, env=env, check=True)
+                budget.execute(pack + (["--development"] if S["dirty"] else []), cwd=run, env=env, check=True)
             if S["release_candidate"]:
-                subprocess.run([sys.executable, "ci/candidate_job.py", "native", "--manifest", str(out / "manifest.json"),
+                budget.execute([sys.executable, "ci/candidate_job.py", "native", "--manifest", str(out / "manifest.json"),
                                 "--out", str(out / "release-host")], cwd=run, env=env, check=True)
 
         def cleanup():
@@ -121,11 +121,10 @@ def drive(S, roots=None, policy=None, measure=None):
             if run.exists():
                 budget.inventory_remove(run)
             snapshot.unlink(missing_ok=True)
-            budget.empty(env_root / "tmp")
+            budget.empty(env_root / policy["controlled_env"]["TMPDIR"])
 
         record = budget.stage(S["platform"] + ":" + S["card"], stage, measure or (lambda: budget.observe_host(cfg)),
-                              policy, reclaim=lambda: budget.reclaim(policy, root, lease.token, env_root=env_root), cleanup=cleanup,
-                              lease=lease)
+                              policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease)
     finally:
         lease.release()
     record.update(recovery=lease.recovery, exit_code=result.get("exit_code"), validation=budget.validate(record, policy))

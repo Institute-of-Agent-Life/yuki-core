@@ -56,11 +56,13 @@ def guard_tests(ctx, budget, policy, base):
     ctx.equal("peak is the largest single observation", record["peak_observed"], h + 1)
     results["h_plus_one"] = record
 
-    record = budget.stage("at-h", lambda: None, counter([h, h, h, 0]), policy, cleanup=lambda: None, interval=0)
+    work, measure = lasting(counter([h, h, h, 0]))
+    record = budget.stage("at-h", work, measure, policy, cleanup=lambda: None, interval=0)
     ctx.equal("exactly H passes", record["status"], "pass")
 
     order = []
-    record = budget.stage("warning", lambda: order.append("run"), counter([warn + 1, warn - 1000, warn - 1000, 0]),
+    work, measure = lasting(counter([warn + 1, warn - 1000, warn - 1000, 0]))
+    record = budget.stage("warning", lambda: (order.append("run"), work()), measure,
                           policy, reclaim=lambda: order.append("reclaim"), cleanup=lambda: None, interval=0)
     ctx.equal("over the warning line, reclaim runs before the stage", order, ["reclaim", "run"])
     ctx.check("the reclaim is recorded", record["reclaimed"] and record["status"] == "pass")
@@ -90,6 +92,7 @@ def guard_tests(ctx, budget, policy, base):
               budget.validate({k: v for k, v in results["warning"].items() if k != "post_cleanup"}, policy) != [])
 
     root = base / "controlled"
+    root.mkdir()
     env = budget.controlled_env(policy, root)
     ctx.equal("the controlled environment is clean", budget.check_env(env, policy, root), [])
     for name in policy["required_env"]:
@@ -119,7 +122,7 @@ import sys, time
 sys.path.insert(0, sys.argv[1])
 import budget
 policy = budget.load_policy()
-lease = budget.Lease(sys.argv[2], sys.argv[3], policy)
+lease = budget.Lease(sys.argv[2], sys.argv[3], policy, {"controlled_root": sys.argv[5], "env_root": sys.argv[5]})
 lease.acquire(timeout=0)
 lease.open_stage("held-stage")
 print("held", flush=True)
@@ -130,11 +133,14 @@ lease.release()
 
 def lease_tests(ctx, root, budget, policy, base):
     host_a, host_b = base / "host-a", base / "host-b"
+    roots_a = base / "host-a-roots"
+    roots_a.mkdir()
+    place = {"controlled_root": roots_a, "env_root": roots_a}
     transitions = []
     script = base / "holder.py"
     script.write_text(HOLDER, encoding="utf-8")
-    holder = subprocess.Popen([sys.executable, str(script), str(root / "ci/v4"), str(host_a), "core", "60"],
-                              stdout=subprocess.PIPE, text=True)
+    holder = subprocess.Popen([sys.executable, str(script), str(root / "ci/v4"), str(host_a), "core", "60",
+                               str(roots_a)], stdout=subprocess.PIPE, text=True)
     try:
         ctx.equal("first build process takes the host slot", holder.stdout.readline().strip(), "held")
         second = budget.Lease(host_a, "extensions", policy)
@@ -145,8 +151,8 @@ def lease_tests(ctx, root, budget, policy, base):
         ctx.check("another host's slot is independent", True)
         transitions.append({"host": "b", "owner": "desktop", "result": "acquired"})
         other.release()
-        (host_a / "tmp" / "leftover.bin").parent.mkdir(parents=True, exist_ok=True)
-        (host_a / "tmp" / "leftover.bin").write_bytes(b"x" * 4096)
+        (roots_a / "tmp" / "leftover.bin").parent.mkdir(parents=True, exist_ok=True)
+        (roots_a / "tmp" / "leftover.bin").write_bytes(b"x" * 4096)
         if os.name == "nt":
             holder.kill()
         else:
@@ -157,14 +163,14 @@ def lease_tests(ctx, root, budget, policy, base):
         if holder.poll() is None:
             holder.kill()
             holder.wait()
-    third = budget.Lease(host_a, "desktop", policy)
-    recovery = third.acquire(timeout=5)
-    ctx.check("the next owner recovers a killed holder's slot", recovery is not None and recovery["stale_owner"] == "core")
-    ctx.check("recovery closes the killed stage as aborted", "held-stage" in recovery["aborted_stages"])
-    ctx.check("recovery clears the killed holder's temporary files", not (host_a / "tmp" / "leftover.bin").exists())
+    third = budget.Lease(host_a, "desktop", policy, place)
+    recovery = (third.acquire(timeout=5) or [{}])[0]
+    ctx.check("the next owner recovers a killed holder's slot", recovery.get("stale_owner") == "core")
+    ctx.check("recovery closes the killed stage as aborted", "held-stage" in recovery.get("aborted_stages", []))
+    ctx.check("recovery clears the killed holder's temporary files", not (roots_a / "tmp" / "leftover.bin").exists())
     transitions.append({"host": "a", "owner": "desktop", "result": "recovered", "recovery": recovery})
     third.release()
-    fourth = budget.Lease(host_a, "core", policy)
+    fourth = budget.Lease(host_a, "core", policy, place)
     ctx.equal("a released slot is taken without recovery", fourth.acquire(timeout=0), None)
     fourth.release()
     log = [json.loads(line) for line in (host_a / "lease-log.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -1351,70 +1357,77 @@ def dead_holder(budget):
 
 
 def slot_tests(ctx, root, budget, policy, base):
-    """B1: a stale slot passes to exactly one waiter, and a holder never writes another holder's lease."""
+    """B1 and B9: a stale slot passes to exactly one waiter, and a holder never writes another
+    holder's generation."""
     from unittest import mock
     work = base / "slot"
 
-    # Two waiters read the same stale lease. A takes over first; B then acts on what it read earlier.
+    # Two waiters judged the same dead holder, here the lease of the format before generations, read
+    # as generation 0. A takes over first; B then acts on what it saw earlier.
     race = work / "race"
     race.mkdir(parents=True)
-    stale = dead_holder(budget)
-    (race / "lease.json").write_text(stale, encoding="utf-8")
+    (race / "lease.json").write_text(dead_holder(budget), encoding="utf-8")
     first, second = budget.Lease(race, "A", policy), budget.Lease(race, "B", policy)
     first.acquire(timeout=0)
-    holder = (race / "lease.json").read_bytes()
-    served = []
-    real_text, real_bytes = Path.read_text, Path.read_bytes
+    holder = (race / "lease.1").read_bytes()
+    seen = []
+    real_current, real_running = budget.Lease.current, budget.Lease._others_running
 
-    def earlier(read):
-        def replay(self, *args, **kwargs):
-            if self == race / "lease.json" and not served:
-                served.append(True)
-                return stale if read is real_text else stale.encode()
-            return read(self, *args, **kwargs)
-        return replay
-    with mock.patch.object(Path, "read_text", earlier(real_text)), \
-            mock.patch.object(Path, "read_bytes", earlier(real_bytes)):
-        try:
-            second.acquire(timeout=0.5)
-        except budget.Busy:
-            pass
+    def earlier(self):
+        if self is second and not seen:
+            seen.append("current")
+            return 0
+        return real_current(self)
+
+    def nothing_ran(self, *args, **kwargs):
+        if self is second and seen == ["current"]:
+            seen.append("running")
+            return []
+        return real_running(self, *args, **kwargs)
+    with mock.patch.object(budget.Lease, "current", earlier), \
+            mock.patch.object(budget.Lease, "_others_running", nothing_ran):
+        outcome = attempt(second, 0.5)
     ctx.check("a waiter acting on a stale lease it read earlier leaves the new holder alone",
-              first.held and not second.held and (race / "lease.json").read_bytes() == holder)
+              first.held and outcome == "busy" and not second.held and (race / "lease.1").read_bytes() == holder
+              and not (race / "lease.2").exists())
     second.release()
     first.release()
 
-    # The old holder is judged stale and replaced; its late writes must not reach the new lease.
+    # Seen from the other platform only the heartbeat tells, and the old holder's expired. It is
+    # replaced; it must notice, and its late writes must not reach the new generation.
     late = work / "late"
     old = budget.Lease(late, "old", policy)
     old.acquire(timeout=0)
     expired = time.time() + policy["lease"]["stale_seconds"] + 5
-    with mock.patch.object(budget.time, "time", return_value=expired):
+    with mock.patch.object(budget.time, "time", return_value=expired), \
+            mock.patch.object(budget.Lease, "_same_side", staticmethod(lambda holder: False)):
         new = budget.Lease(late, "new", policy)
         new.acquire(timeout=0)
-    replaced = (late / "lease.json").read_bytes()
+    replaced = {name: (late / name).read_bytes() for name in ("lease.1", "lease.1.beat")}
+    kept = old.still_held()
     old.open_stage("late-stage")
     old.close_stage("late-stage")
     old.release()
-    ctx.check("an old holder's stage updates and release leave the new holder's lease as it was",
-              new.held and (late / "lease.json").is_file() and (late / "lease.json").read_bytes() == replaced)
+    ctx.check("a holder that sees a newer generation knows it lost the slot", kept is False and bool(old.lost))
+    ctx.check("an old holder's stage updates and release leave the new holder's generation as it was",
+              new.held and all((late / name).read_bytes() == data for name, data in replaced.items())
+              and not (late / "lease.1.released").exists())
     new.release()
-    ctx.check("the new holder's release frees the slot", not (late / "lease.json").exists())
+    after = budget.Lease(late, "after", policy)
+    ctx.check("the new holder's release frees the slot",
+              (late / "lease.1.released").exists() and attempt(after, 0) == "held" and after.generation == 2)
+    after.release()
 
     # A lease without content counts as stale once it is older than the threshold, never before.
     empty = work / "empty"
     empty.mkdir()
-    (empty / "lease.json").write_bytes(b"")
-    ctx.rejects("a fresh empty lease is waited for, not taken", budget.Busy,
-                lambda: budget.Lease(empty, "eager", policy).acquire(timeout=0))
+    (empty / "lease.0").write_bytes(b"")
+    ctx.equal("a fresh empty lease is waited for, not taken", attempt(budget.Lease(empty, "eager", policy), 0), "busy")
     old_enough = time.time() - policy["lease"]["stale_seconds"] - 10
-    os.utime(empty / "lease.json", (old_enough, old_enough))
+    os.utime(empty / "lease.0", (old_enough, old_enough))
     patient = budget.Lease(empty, "patient", policy)
-    try:
-        patient.acquire(timeout=0)
-    except budget.Busy:
-        pass
-    ctx.check("an empty lease older than the stale threshold is recovered", patient.held)
+    attempt(patient, 0)
+    ctx.check("an empty lease older than the stale threshold is recovered", patient.held and patient.generation == 1)
     patient.release()
 
     # A process killed while it writes its lease leaves the slot free, not held by nobody.
@@ -1423,23 +1436,22 @@ def slot_tests(ctx, root, budget, policy, base):
     script.write_text(KILLED_WRITER, encoding="utf-8")
     subprocess.run([sys.executable, str(script), str(root / "ci/v4"), str(killed)], capture_output=True)
     after = budget.Lease(killed, "after-kill", policy)
-    try:
-        after.acquire(timeout=0)
-    except budget.Busy:
-        pass
+    attempt(after, 0)
     ctx.check("a holder killed while writing its lease leaves the slot free", after.held)
     after.release()
 
-    # release() waits for a heartbeat in flight, so no part of the lease is left behind.
+    # release() waits for a heartbeat in flight, so none is written once the generation has ended.
     beating = work / "beating"
     fast = dict(policy, lease=dict(policy["lease"], heartbeat_seconds=0.001))
     quick = budget.Lease(beating, "quick", fast)
     quick.acquire(timeout=0)
     time.sleep(0.2)
     quick.release()
+    last = (beating / "lease.0.beat").read_bytes()
     time.sleep(0.1)
-    ctx.check("a released slot leaves no lease behind, even with a heartbeat in flight",
-              not (beating / "lease.json").exists())
+    ctx.check("a released generation ends and its heartbeat stops, even with a beat in flight",
+              (beating / "lease.0.released").exists() and (beating / "lease.0.beat").read_bytes() == last
+              and not list(beating.glob("*.tmp")))
 
     # Four processes contend for a slot whose holder died; no two of them ever hold it at once.
     crowd = work / "crowd"
@@ -1460,10 +1472,11 @@ def record_tests(ctx, budget, policy):
     """B4: every stage record holds an in-flight observation and a failure from any step, and
     validate() derives the peak and status from the observations themselves."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
-    short = budget.stage("short", lambda: None, counter([10, 20, 30, 0]), policy, cleanup=lambda: None)
+    work, measure = lasting(counter([10, 20, 30, 0]))
+    short = budget.stage("short", work, measure, policy, cleanup=lambda: None)
     ctx.check("a short stage still takes an observation while it runs",
               any(o["at"] == "during" for o in short["observations"]))
-    ctx.equal("a short stage's record validates", budget.validate(short, policy), [])
+    ctx.equal("a short stage sampled once while it works validates", budget.validate(short, policy), [])
 
     def failing(label):
         def step():
@@ -1508,6 +1521,11 @@ def fixture_roots_host(base, name):
     return host
 
 
+def fixture_roots(host):
+    """The roots a fixture host's lease records: its controlled root, which is also its env root."""
+    return {"controlled_root": str(host / "controlled"), "env_root": str(host / "controlled")}
+
+
 def ordering_tests(ctx, root, budget, policy, base):
     """B2: a refused or dry-run cleanup takes no slot, so it never runs a recovery that deletes, and a
     recovery never follows a temporary root that is a link."""
@@ -1520,14 +1538,13 @@ def ordering_tests(ctx, root, budget, policy, base):
                              ("an applied plan with a wrong digest", ["--approve", "0" * 64, "--apply"]),
                              ("an approved dry run", ["--approve", approved])):
         host = fixture_roots_host(work, label.replace(" ", "-"))
-        stale = dead_holder(budget)
-        (host / "lock/lease.json").write_text(stale, encoding="utf-8")
+        (host / "lock/lease.0").write_text(generation_record(budget, 0, roots=fixture_roots(host)), encoding="utf-8")
+        before = lease_files(host / "lock")
         subprocess.run([sys.executable, str(root / "ci/v4/clean.py"), "apply", str(plan), *arguments,
                         "--host", "fixture"], capture_output=True,
                        env=dict(os.environ, YUKI_V4_ROOTS_PATH=str(host / "roots.json")))
         ctx.check(label + " takes no slot and clears no temporary file",
-                  (host / "controlled/tmp/leftover.bin").is_file()
-                  and (host / "lock/lease.json").read_text(encoding="utf-8") == stale)
+                  (host / "controlled/tmp/leftover.bin").is_file() and lease_files(host / "lock") == before)
 
     host = fixture_roots_host(work, "linked-tmp")
     outside = work / "outside-tmp"
@@ -1535,14 +1552,12 @@ def ordering_tests(ctx, root, budget, policy, base):
     (outside / "precious.txt").write_text("not a temporary\n", encoding="utf-8")
     shutil_rmtree(host / "controlled/tmp")
     dir_link(host / "controlled/tmp", outside)
-    (host / "lock/lease.json").write_text(dead_holder(budget), encoding="utf-8")
-    lease = budget.Lease(host / "lock", "after-dead", policy, [host / "controlled/tmp"])
-    try:
-        lease.acquire(timeout=0)
-    except OSError:
-        pass
+    (host / "lock/lease.0").write_text(generation_record(budget, 0, roots=fixture_roots(host)), encoding="utf-8")
+    lease = budget.Lease(host / "lock", "after-dead", policy, fixture_roots(host))
+    recovery = (attempt(lease, 0) == "held" and lease.recovery or [{}])[0]
     ctx.check("a recovery does not follow a temporary root that is a link",
-              (outside / "precious.txt").is_file())
+              (outside / "precious.txt").is_file() and "temporary_refused" in recovery
+              and not (host / "lock/lease.0.recovered").exists())
     lease.release()
 
 
@@ -1661,8 +1676,9 @@ def build_slot_tests(ctx, root, budget, policy, base):
     ctx.check("a token that is not the live lease's is refused",
               forged["status"] == "failed" and "slot" in (forged["failure"] or ""))
     log = [json.loads(line) for line in (host / "lock/lease-log.jsonl").read_text(encoding="utf-8").splitlines()]
+    probe = budget.Lease(host / "lock", "probe", policy)
     ctx.check("a card that builds takes a free slot itself and releases it",
-              (taken.get("build_slot") or {}).get("slot") == "taken" and not (host / "lock/lease.json").exists()
+              (taken.get("build_slot") or {}).get("slot") == "taken" and probe.judge(probe.current())[0] == "ended"
               and any(e["event"] == "released" and e["owner"] == "check:CORE-005" for e in log))
 
     try:
@@ -1809,9 +1825,13 @@ def driver_tests(ctx, root, budget, policy, base):
 
     def attempt(run_id, code, values, wait=30):
         snapshot = transfer / (run_id + ".zip")
+        sent = {"roots": transfer / (run_id + "-roots.json"), "policy": transfer / (run_id + "-policy.json")}
+        sent["roots"].write_text(json.dumps(roots), encoding="utf-8")
+        sent["policy"].write_text(json.dumps(policy), encoding="utf-8")
         settings = {"run_id": run_id, "zip_sha256": fake_snapshot(snapshot, code), "host": "fixture", "platform": "any",
                     "snapshot": str(snapshot), "mode": "card", "card": "CORE-060", "fault": None,
-                    "host_candidate": False, "release_candidate": False, "dirty": False, "wait_seconds": wait}
+                    "host_candidate": False, "release_candidate": False, "dirty": False, "wait_seconds": wait,
+                    "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"])}
         printed = io.StringIO()
         try:
             with contextlib.redirect_stdout(printed):
@@ -1986,9 +2006,9 @@ def runner_tests(ctx, root, budget, policy, base):
 
 
 def linkless_tests(ctx, budget, policy, base):
-    """B1 on a volume without hard links, such as the Mac's exFAT controlled root (Errno 45 in
-    core060-guard/final-rust-mac): the lease is still created exclusively with its content, and a
-    lease caught half written reads as busy until it is stale."""
+    """B1 and B9 on a volume without hard links, such as the Mac's exFAT controlled root (Errno 45 in
+    core060-guard/final-rust-mac): each generation is still created exclusively with its content,
+    and one caught half written reads as busy until it is stale by its mtime."""
     import errno
     from unittest import mock
     work = base / "linkless"
@@ -1996,67 +2016,70 @@ def linkless_tests(ctx, budget, policy, base):
 
     def no_link(*args, **kwargs):
         raise OSError(errno.ENOTSUP, "Operation not supported")
-
-    def attempt(lease, timeout):
-        try:
-            lease.acquire(timeout=timeout)
-            return "held"
-        except budget.Busy:
-            return "busy"
-        except OSError as error:
-            return str(error)
     first, second = budget.Lease(work, "A", policy), budget.Lease(work, "B", policy)
     with mock.patch.object(budget.os, "link", no_link):
         took = attempt(first, 0)
-        lease = budget.parse(budget.read(work / "lease.json") or b"")
-        ctx.check("without hard links the lease is still published with its holder's token",
+        lease = budget.parse(budget.read(work / "lease.0") or b"")
+        ctx.check("without hard links a generation is still published with its holder's token",
                   took == "held" and lease is not None and lease.get("token") == first.token)
         waited = attempt(second, 0.3)
         ctx.check("without hard links a second holder still waits", waited == "busy" and not second.held)
         if first.held:
             first.release()
         attempt(second, 1)
-        lease = budget.parse(budget.read(work / "lease.json") or b"")
+        lease = budget.parse(budget.read(work / "lease.1") or b"")
         ctx.check("without hard links the slot passes on after release",
                   second.held and lease is not None and lease.get("token") == second.token)
         if second.held:
             second.release()
-    (work / "lease.json").write_bytes(b'{"tok')
-    ctx.check("a lease caught half written is busy while younger than the stale threshold",
-              budget.Lease(work, "C", policy).stale(b'{"tok') is None)
-    (work / "lease.json").unlink()
+    half = work / "half"
+    half.mkdir()
+    (half / "lease.0").write_bytes(b'{"tok')
+    ctx.equal("a generation caught half written is busy while younger than the stale threshold",
+              attempt(budget.Lease(half, "C", policy), 0), "busy")
+    old_enough = time.time() - policy["lease"]["stale_seconds"] - 10
+    os.utime(half / "lease.0", (old_enough, old_enough))
+    later = budget.Lease(half, "D", policy)
+    ctx.check("a generation left half written is taken over once older than the stale threshold",
+              attempt(later, 0) == "held" and later.generation == 1)
+    later.release()
     return {"first": took, "second": waited}
 
 
 def sharing_tests(ctx, budget, policy, base):
-    """B1 on Windows: a lease or guard another process is reading cannot be renamed or removed for
-    that moment (WinError 32 in core060-guard/final-win). The holder retries instead of failing."""
+    """B1 on Windows: a file another process is reading cannot be replaced or removed for that moment
+    (WinError 32 in core060-guard/final-win). The holder retries its heartbeat and its pruning
+    instead of failing."""
     from unittest import mock
     work = base / "sharing"
     work.mkdir()
-    (work / "lease.json").write_text(dead_holder(budget), encoding="utf-8")
-    real = {"unlink": os.unlink, "rename": os.rename}
+    for n in range(2):
+        cycle = budget.Lease(work, f"cycle-{n}", policy)
+        cycle.acquire(timeout=0)
+        cycle.release()
+    real = {"unlink": os.unlink, "replace": os.replace}
     refused = set()
 
-    def open_elsewhere(kind):
-        def operation(path, *args, **kwargs):
-            if Path(path).name in ("guard", "lease.json") and (kind, Path(path).name) not in refused:
-                refused.add((kind, Path(path).name))
-                raise PermissionError(13, "being used by another process", str(path))
-            return real[kind](path, *args, **kwargs)
+    def open_elsewhere(kind, names):
+        def operation(*args, **kwargs):
+            name = Path(args[-1]).name
+            if name in names and (kind, name) not in refused:
+                refused.add((kind, name))
+                raise PermissionError(13, "being used by another process", str(args[-1]))
+            return real[kind](*args, **kwargs)
         return operation
     lease = budget.Lease(work, "sharing", policy)
     outcome = "released"
-    with mock.patch.object(budget.os, "unlink", open_elsewhere("unlink")), \
-            mock.patch.object(budget.os, "rename", open_elsewhere("rename")):
+    with mock.patch.object(budget.os, "unlink", open_elsewhere("unlink", {"lease.0"})), \
+            mock.patch.object(budget.os, "replace", open_elsewhere("replace", {"lease.2.beat"})):
         try:
             lease.acquire(timeout=0)
             lease.release()
         except (OSError, budget.Busy) as error:
             outcome = repr(error)
-    ctx.check("a lease or guard open in another process for a moment is renamed or removed once it is free",
-              outcome == "released" and len(refused) == 3
-              and not (work / "lease.json").exists() and not (work / "guard").exists())
+    ctx.check("a heartbeat or a pruned generation open in another process for a moment is written or removed once it is free",
+              outcome == "released" and refused == {("unlink", "lease.0"), ("replace", "lease.2.beat")}
+              and not (work / "lease.0").exists() and (work / "lease.2.beat").exists())
     return {"refused_once": sorted(f"{kind} {name}" for kind, name in refused)}
 
 
@@ -2158,6 +2181,7 @@ def env_root_tests(ctx, budget, policy, base):
     cargo registry's disk use several times and which has no hard links or Unix modes; the
     environment goes to a root on the system volume, while the quarantine stays beside the repositories."""
     root, env_root = base / "env-root" / "controlled", base / "env-root" / "environment"
+    root.mkdir(parents=True)
     env = budget.controlled_env(policy, root, env_root=env_root)
     ctx.check("every controlled variable points into the environment root",
               all(Path(v).parent == env_root or env_root in Path(v).parents for v in env.values()))
@@ -2169,7 +2193,12 @@ def env_root_tests(ctx, budget, policy, base):
               budget.check_env(dict(env, TMPDIR=str(base / "elsewhere")), policy, root, env_root=env_root) != [])
     (env_root / policy["controlled_env"]["CARGO_TARGET_DIR"] / "debug").mkdir(parents=True, exist_ok=True)
     (env_root / policy["controlled_env"]["CARGO_TARGET_DIR"] / "debug" / "x.o").write_bytes(b"o" * 64)
-    budget.reclaim(policy, root, env_root=env_root)
+    holder = budget.Lease(base / "env-root" / "lock", "env-root", policy, {"controlled_root": root, "env_root": env_root})
+    holder.acquire(timeout=0)
+    try:
+        holder.reclaim()
+    finally:
+        holder.release()
     ctx.check("reclaim empties the build target where the environment put it",
               not any((env_root / policy["controlled_env"]["CARGO_TARGET_DIR"]).iterdir()))
     if budget.platform_name() == "macos":
@@ -2743,10 +2772,9 @@ def run(ctx):
     clean = load(ctx.root, "ci/v4/clean.py", "clean")
     policy, protected = policy_tests(ctx, ctx.root, budget)
     environment_tests(ctx, ctx.root)
-    env_root_tests(ctx, budget, policy, ctx.working / "env-roots")
+    env_root_tests(ctx, budget, policy, resolved(ctx.working / "env-roots"))
     roots_source_tests(ctx, budget, inventory)
-    base = ctx.working / "fixture"
-    base.mkdir(parents=True)
+    base = resolved(ctx.working / "fixture")  # every root under it is reached without links
     guards = guard_tests(ctx, budget, policy, base)
     guards.update(review_tests(ctx, ctx.root, budget, policy, base))
     transitions = lease_tests(ctx, ctx.root, budget, policy, base)

@@ -76,7 +76,6 @@ def guarded(out, host_name):
     Everything checkable without side effects is checked before the slot is taken. Exits 0 only
     when the suite and the K16 stage both pass."""
     import os
-    import subprocess
     sys.path.insert(0, str(ROOT / 'ci/v4'))
     import budget
     if out.exists():
@@ -92,18 +91,18 @@ def guarded(out, host_name):
     def stage():
         if not (Path(os.environ['CARGO_HOME']) / 'registry').exists():
             fetch = {k: v for k, v in os.environ.items() if k != 'CARGO_NET_OFFLINE'}
-            subprocess.run(['cargo', 'fetch', '--locked'], cwd=ROOT, env=fetch, check=True)
+            budget.execute(['cargo', 'fetch', '--locked'], cwd=ROOT, env=fetch, check=True)
         result['exit_code'] = run(out)
         if result['exit_code']:
             raise RuntimeError('the suite exited ' + str(result['exit_code']))
 
     env_root = cfg['env_root']
-    with budget.Lease(cfg['lock'], 'core:suite', policy, [env_root / 'tmp']) as lease:
+    with budget.Lease(cfg['lock'], 'core:suite', policy, cfg) as lease:
         os.environ.update(budget.controlled_env(policy, root, env_root), YUKI_V4_HOST=cfg['name'],
                           YUKI_V4_LEASE=lease.token)
         record = budget.stage(cfg['name'] + ':suite', stage, lambda: budget.observe_host(cfg), policy,
-                              reclaim=lambda: budget.reclaim(policy, root, lease.token, env_root),
-                              cleanup=lambda: budget.empty(env_root / 'tmp'), lease=lease)
+                              reclaim=lease.reclaim, lease=lease,
+                              cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
     record['exit_code'] = result.get('exit_code')
     record['validation'] = budget.validate(record, policy)
     (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
