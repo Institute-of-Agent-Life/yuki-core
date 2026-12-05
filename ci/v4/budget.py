@@ -580,8 +580,8 @@ class Lease:
         # This side cannot see the other platform's job or process group, and a stopped heartbeat
         # proves nothing about them. Safety over liveness: a dead Windows holder blocks WSL until a
         # Windows run recovers it, and the other way round.
-        return "live", (f"a {holder.get('platform')} generation on {holder.get('machine')}: "
-                        "only a holder there can see its processes and end it")
+        return "live", (f"a {holder.get('platform')} generation: only a holder on its own platform can see "
+                        "its processes and end it")
 
     def _others_running(self, mine=None):
         """Generations of this machine and platform, other than mine, that never ended and still run."""
@@ -652,8 +652,8 @@ class Lease:
                 entry["cleared_temporary_entries"] = 0
                 entry["note"] = "it recorded no roots"
             elif not same:
-                entry["skipped"] = (f"left for a {holder.get('platform')} holder on {holder.get('machine')}, "
-                                    "which can see its processes and reach its paths")
+                entry["skipped"] = (f"left for a {holder.get('platform')} holder, which can see its processes "
+                                    "and reach its paths")
             elif holder["roots"] != self.roots():
                 entry["refused"] = "it recorded other roots than this holder's"
             else:
