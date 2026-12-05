@@ -4069,6 +4069,8 @@ LONGEST_DATA_FOLDER = "profile-wire-anthropic-anthropic_messages"
 def merge_gate_tests(ctx, budget, policy, base):
     """What the first full suites on PR #158's merge commit hit, each on a path no single card took."""
     from unittest import mock
+    if str(ctx.root / "ci") not in sys.path:
+        sys.path.insert(0, str(ctx.root / "ci"))
     # Windows: the suite's own `cargo fetch` failed with WinError 2. CreateProcess looks a bare
     # program up on the parent's PATH, never on the PATH the child is given, as POSIX does.
     folder = base / "bin"
@@ -4174,8 +4176,6 @@ def merge_gate_tests(ctx, budget, policy, base):
     ctx.equal("suite --k16 and a card that takes the slot both build with the platform's settings",
               seen, {"suite": "1", "check": "1"})
     # The merge gate read suite.json alone, so a suite whose K16 stage failed could still merge.
-    if str(ctx.root / "ci") not in sys.path:
-        sys.path.insert(0, str(ctx.root / "ci"))
     matrix = load(ctx.root, "ci/local_matrix.py", "local_matrix_module")
     registry = json.dumps({"cards": {"CORE-001": {"artifact": "a.json"}}}).encode()
     work, measure = lasting(counter([10, 10, 10, 0]))
