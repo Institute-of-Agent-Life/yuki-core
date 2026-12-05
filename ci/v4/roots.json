@@ -4,6 +4,7 @@
     "{workspace}": "the directory holding the yuki-core checkout",
     "{home}": "the CI user's home directory"
   },
+  "views": "a path written for another platform is reached from this one through the longest matching prefix in this platform's views",
   "hosts": {
     "mac": {
       "platforms": {
@@ -32,17 +33,35 @@
       "platforms": {
         "windows": {
           "controlled_root": "D:/yuki-v41/windows",
-          "transfer": "D:/yuki-v41/transfer"
+          "transfer": "D:/yuki-v41/transfer",
+          "tooling_profile": "{home}/yuki-core-tooling/environment.json",
+          "views": {
+            "/mnt/d/": "D:/",
+            "/": "//wsl$/yuki-v41-ci/"
+          }
         },
         "linux": {
           "controlled_root": "/var/yuki-v41/linux",
           "transfer": "/mnt/d/yuki-v41/transfer",
+          "wsl_exe": "C:\\Program Files\\WSL\\wsl.exe",
           "wsl_distribution": "yuki-v41-ci",
           "wsl_user": "ci",
-          "memory_max": "2G"
+          "memory_max": "2G",
+          "toolchain_env": {
+            "RUSTUP_HOME": "/opt/yuki-v41/rustup"
+          },
+          "path_prepend": [
+            "/opt/yuki-v41/cargo/bin"
+          ],
+          "views": {
+            "D:/": "/mnt/d/"
+          }
         }
       },
-      "repos": {},
+      "repos": {
+        "core": "D:/yuki-core-validation-20261104",
+        "desktop": "D:/Yuki-Desktop"
+      },
       "protected": [
         "D:/Yuki-Bocchi",
         "D:/bocchi",

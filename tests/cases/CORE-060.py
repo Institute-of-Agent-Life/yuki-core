@@ -1132,13 +1132,245 @@ def build_slot_tests(ctx, root, budget, policy, base):
                               "taken": taken.get("build_slot")}}
 
 
+def measurement_tests(ctx, root, budget, inventory, policy, base):
+    """B5: a host is measured from one platform root list, each root reached once from whichever side
+    holds the slot; a root that cannot be reached or a directory git cannot open fails it."""
+    from unittest import mock
+    roots = budget.load_roots()
+    seen = {}
+    for side in ("windows", "linux"):
+        with mock.patch.object(budget, "platform_name", return_value=side):
+            seen[side] = sorted(str(p).replace("\\", "/") for p in budget.host(roots, "hjw").get("measured", []))
+    ctx.equal("from Windows, hjw is its two controlled roots and the shared transfer, once each", seen["windows"],
+              ["//wsl$/yuki-v41-ci/var/yuki-v41/linux", "D:/yuki-v41/transfer", "D:/yuki-v41/windows"])
+    ctx.equal("from WSL, hjw is the same three roots, once each", seen["linux"],
+              ["/mnt/d/yuki-v41/transfer", "/mnt/d/yuki-v41/windows", "/var/yuki-v41/linux"])
+    with mock.patch.object(budget, "platform_name", return_value="windows"):
+        hjw = budget.host(roots, "hjw")
+    ctx.check("roots.json names hjw's repositories, so a cleanup there finds their owner",
+              any("Yuki-Desktop" in str(p) for p in hjw["repos"].values()))
+
+    work = base / "measure"
+    sides = {name: work / name for name in ("side-a", "side-b", "transfer")}
+    for name, path in sides.items():
+        path.mkdir(parents=True)
+        if name != "transfer":
+            (path / "build.o").write_bytes(b"b" * 100)
+    two = {"format": 1, "hosts": {"two": {
+        "platforms": {"a": {"controlled_root": str(sides["side-a"]), "transfer": str(sides["transfer"])},
+                      "b": {"controlled_root": str(sides["side-b"]), "transfer": str(sides["transfer"])}},
+        "repos": {}, "protected": [], "toolchains": [], "archive": str(work / "archive"), "lock": str(work / "lock")}}}
+    cfg = budget.host(two, "two")
+    totals = [budget.observe_host(cfg) if "measured" in cfg else None for _ in range(3)]
+    ctx.check("repeated observations count each side once and never accumulate",
+              len(set(totals)) == 1 and totals[0] is not None and totals[0] >= 200)
+    shutil_rmtree(sides["side-b"])
+    ctx.rejects("a side that cannot be reached fails the observation", OSError, lambda: budget.observe_host(cfg))
+
+    repo = work / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    with mock.patch.object(budget.inventory, "status_entries", return_value=[("!?", "sealed")]):
+        ctx.rejects("a directory git cannot open fails the observation, never counts as zero", OSError,
+                    lambda: budget.observe_host(dict(cfg, measured=[], repos={"core": repo})))
+    return {"hjw_measured": seen}
+
+
+RUN_CHECK = """import json, pathlib, sys
+out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
+out.mkdir(parents=True)
+(out / "manifest.json").write_text(json.dumps({"status": STATUS}), encoding="utf-8")
+sys.exit(CODE)
+"""
+
+
+def fake_snapshot(path, code):
+    """A source snapshot whose ci/check.py writes a manifest and exits with code."""
+    files = {"ci/check.py": RUN_CHECK.replace("STATUS", repr("verified" if code == 0 else "failed"))
+             .replace("CODE", str(code)).encode()}
+    listed = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    source = {"files": listed, "tree_sha256": hashlib.sha256(json.dumps(listed, sort_keys=True).encode()).hexdigest()}
+    path.write_bytes(zipped({**files, ".yuki-source.json": json.dumps(source).encode()}))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def zipped(files):
+    import io
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        for name, data in files.items():
+            bundle.writestr(name, data)
+    return buffer.getvalue()
+
+
+def driver_tests(ctx, root, budget, policy, base):
+    """B6 and B3: the host-side driver takes the slot before it unpacks or measures, reclaims only
+    runs of finished or dead holders, records and cleans up a run refused over H, and exits non-zero
+    when the card or the K16 stage fails."""
+    import contextlib
+    import io
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    windows = load(root, "ci/windows.py", "windows_module")
+    drive = getattr(windows, "drive", None)
+    h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
+    work = base / "driver"
+    controlled, transfer, lock = work / "controlled", work / "transfer", work / "lock"
+    transfer.mkdir(parents=True)
+    roots = {"format": 1, "hosts": {"fixture": {
+        "platforms": {"any": {"controlled_root": str(controlled), "transfer": str(transfer)}},
+        "repos": {}, "protected": [], "toolchains": [], "archive": str(work / "archive"), "lock": str(lock)}}}
+
+    def attempt(run_id, code, values, wait=30):
+        snapshot = transfer / (run_id + ".zip")
+        settings = {"run_id": run_id, "zip_sha256": fake_snapshot(snapshot, code), "host": "fixture", "platform": "any",
+                    "snapshot": str(snapshot), "mode": "card", "card": "CORE-060", "fault": None,
+                    "host_candidate": False, "release_candidate": False, "dirty": False, "wait_seconds": wait}
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                exit_code = drive(settings, roots=roots, policy=policy, measure=counter(values))
+        except Exception as error:
+            exit_code = type(error).__name__
+        marked = [line for line in printed.getvalue().splitlines() if line.startswith("YUKI-V4-RUN ")]
+        report = json.loads(marked[-1][len("YUKI-V4-RUN "):]) if marked else None
+        k16 = transfer / (run_id + "-k16.json")
+        return {"exit": exit_code, "report": report, "snapshot_left": snapshot.exists(),
+                "k16": json.loads(k16.read_text(encoding="utf-8")) if k16.exists() else None,
+                "runs": sorted(p.name for p in (controlled / "runs").iterdir()) if (controlled / "runs").exists() else []}
+
+    if drive is None:
+        ctx.check("the host-side driver is importable from the snapshot as windows.drive", False)
+        return {}
+    holder = budget.Lease(lock, "another-run", policy)
+    holder.acquire(timeout=0)
+    try:
+        waited = attempt("waits", 0, [0], wait=0.5)
+    finally:
+        holder.release()
+    ctx.check("a driver that cannot take the slot creates, unpacks and measures nothing",
+              waited["exit"] == "Busy" and waited["runs"] == [] and waited["snapshot_left"] and waited["k16"] is None)
+
+    (controlled / "runs/0123dead").mkdir(parents=True)
+    (controlled / "runs/0123dead/left.o").write_bytes(b"d" * 32)
+    waiting = transfer / "waiting-run.zip"
+    waiting.write_bytes(b"a run still waiting for the slot")
+    reclaimed = attempt("reclaims", 0, [warn + 1, 10, 10, 10, 0])
+    ctx.check("over the warning line the driver removes a finished run's directory and keeps a waiting run",
+              reclaimed["k16"] is not None and reclaimed["k16"]["reclaimed"] and reclaimed["runs"] == []
+              and waiting.exists())
+    ctx.check("a passing run exits 0 and reports the digests of both evidence files",
+              reclaimed["exit"] == 0 and reclaimed["report"] is not None
+              and reclaimed["report"]["evidence"].get("k16") == hashlib.sha256(
+                  (transfer / "reclaims-k16.json").read_bytes()).hexdigest()
+              and "out" in reclaimed["report"]["evidence"])
+
+    over = attempt("over-h", 0, [h + 1, h + 1, h + 1])
+    ctx.check("a run refused over H still writes its failing K16 record and removes its own snapshot",
+              over["exit"] == 1 and over["k16"] is not None and over["k16"]["status"] == "fail"
+              and not over["snapshot_left"] and over["runs"] == [])
+    failed = attempt("card-fails", 1, [10, 10, 10, 0])
+    ctx.check("a failing card makes the driver exit non-zero with a failing stage",
+              failed["exit"] == 1 and failed["k16"] is not None and failed["k16"]["status"] == "fail")
+    return {name: {k: v for k, v in result.items() if k != "k16"} for name, result in
+            (("waited", waited), ("reclaimed", reclaimed), ("over_h", over), ("card_fails", failed))}
+
+
+def runner_tests(ctx, root, budget, policy, base):
+    """B7 and B3: the Mac side checks the card against the registry before any name or command, names
+    run files by a fresh UUID, takes every remote path from roots.json quoted for cmd.exe, deletes
+    the remote evidence only after both files are fetched and verified, and fails with K16."""
+    import re
+    import uuid
+    from unittest import mock
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    windows = load(root, "ci/windows.py", "windows_module")
+    work = base / "runner"
+    work.mkdir()
+    roots = budget.load_roots()
+    roots["hosts"]["mac"]["platforms"]["macos"]["controlled_root"] = str(work / "mac")
+    hjw = roots["hosts"]["hjw"]
+    hjw["platforms"]["windows"]["transfer"] = "D:/yuki v41/transfer"
+    hjw["platforms"]["linux"]["transfer"] = "/mnt/d/yuki v41/transfer"
+    (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
+    source = {"files": {"ci/checks.json": "0"}, "tree_sha256": "f" * 64, "commit": None, "dirty": False}
+    passing = budget.stage("fixture", lambda: None, counter([10, 10, 10, 0]), policy, cleanup=lambda: None)
+    over_h = budget.stage("over", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy)
+    manifest = zipped({"manifest.json": json.dumps({"status": "verified"}).encode()})
+    local = work / "mac/transfer"
+    real = subprocess.run
+
+    def scenario(card, fetch, linux=False, record=passing):
+        calls = []
+        k16 = json.dumps(record).encode()
+
+        def fake(command, *args, **kwargs):
+            if command[0] not in ("ssh", "scp"):
+                return real(command, *args, **kwargs)
+            calls.append([str(part) for part in command])
+            text = " ".join(map(str, command))
+            if command[0] == "ssh" and ("driver.py" in text or "launch.sh" in text):
+                digests = {"out": hashlib.sha256(manifest).hexdigest(), "k16": hashlib.sha256(k16).hexdigest()}
+                line = "YUKI-V4-RUN " + json.dumps({"exit_code": 0, "k16": record["status"], "evidence": digests})
+                return subprocess.CompletedProcess(command, 0, stdout="driver output\n" + line + "\n", stderr="")
+            if command[0] == "scp" and str(command[-1]).startswith(str(local)) and fetch:
+                run_id = re.search(r"([0-9a-f]{32})-out\.zip", text).group(1)
+                (local / (run_id + "-out.zip")).write_bytes(manifest)
+                (local / (run_id + "-k16.json")).write_bytes(k16 if fetch == "ok" else k16 + b" ")
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        argv = ["windows.py", card, "--out", str(work / ("out-" + uuid.uuid4().hex)), *(["--linux"] if linux else [])]
+        with mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(work / "roots.json")}), \
+                mock.patch.object(sys, "argv", argv), mock.patch.object(windows, "source_identity", return_value=source), \
+                mock.patch.object(windows.subprocess, "run", side_effect=fake):
+            try:
+                code = windows.main()
+            except SystemExit as stop:
+                code = stop.code
+            except Exception as error:
+                code = type(error).__name__
+        return code, calls, sorted(p.name for p in local.iterdir()) if local.exists() else []
+
+    def deletes_evidence(calls):
+        return [i for i, c in enumerate(calls) if c[0] == "ssh" and "-k16.json" in c[-1] and "del " in c[-1]]
+
+    code, calls, left = scenario("CORE 060", "ok")
+    ctx.check("a card outside the registry is refused before any file or command",
+              code not in (0, None) and calls == [] and left == [])
+    code, calls, left = scenario("CORE-060", "ok", linux=True)
+    uploads = [c for c in calls if c[0] == "scp" and not c[-1].startswith(str(local))]
+    names = sorted(Path(a).name for c in uploads for a in c[2:-1])
+    ctx.check("run files are named by a fresh UUID, never by the card",
+              bool(names) and all(re.fullmatch(r"[0-9a-f]{32}(\.zip|-driver\.py|-launch\.sh)", n) for n in names))
+    commands = [c[-1] for c in calls if c[0] == "ssh"]
+    ctx.check("remote paths come from roots.json and stay one argument after OpenSSH joins them",
+              any('"/mnt/d/yuki v41/transfer/' in c for c in commands)
+              and any('"D:\\yuki v41\\transfer\\' in c for c in commands)
+              and not any("yuki-v41/transfer" in c or "yuki-v41\\transfer" in c for c in commands))
+    fetched = [i for i, c in enumerate(calls) if c[0] == "scp" and c[-1].startswith(str(local))]
+    ctx.check("both evidence files are fetched and verified before the remote copy is deleted",
+              code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
+    for fetch, label in ((None, "a failed fetch"), ("changed", "a fetched file that differs from the driver's digest")):
+        code, calls, left = scenario("CORE-060", fetch)
+        ctx.check(label + " keeps the remote evidence and fails the run",
+                  code not in (0, None) and not deletes_evidence(calls))
+    code, calls, left = scenario("CORE-060", "ok", record=over_h)
+    ctx.check("the runner exits non-zero when the K16 stage fails though the card passed", code not in (0, None))
+    return {"upload_names": names}
+
+
 def review_tests(ctx, root, budget, policy, base):
     """The first review's capacity-guard findings, one function per finding."""
+    inventory = sys.modules["inventory"]
     return {"slot": slot_tests(ctx, root, budget, policy, base),
             "records": record_tests(ctx, budget, policy),
             "ordering": ordering_tests(ctx, root, budget, policy, base),
             "suite": suite_tests(ctx, root, budget, policy, base),
-            "build_slot": build_slot_tests(ctx, root, budget, policy, base)}
+            "build_slot": build_slot_tests(ctx, root, budget, policy, base),
+            "measurement": measurement_tests(ctx, root, budget, inventory, policy, base),
+            "driver": driver_tests(ctx, root, budget, policy, base),
+            "runner": runner_tests(ctx, root, budget, policy, base)}
 
 
 def policy_tests(ctx, root, budget):

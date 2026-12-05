@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -41,25 +41,49 @@ def load_roots(path=None):
 
 
 def expand(text, workspace=None):
-    workspace = Path(workspace or inventory.workspace())
-    return Path(text.replace("{workspace}", str(workspace)).replace("{home}", str(Path.home())))
+    if "{workspace}" in text:
+        text = text.replace("{workspace}", str(workspace or inventory.workspace()))
+    return Path(text.replace("{home}", str(Path.home())))
+
+
+def view(text, views):
+    """A roots.json path as this platform reaches it: unchanged when it is written for this platform,
+    else rewritten through the longest matching prefix of views."""
+    native = PureWindowsPath(text).drive if platform_name() == "windows" else text.startswith("/")
+    if not native:
+        for prefix in sorted(views, key=len, reverse=True):
+            if text.startswith(prefix):
+                return views[prefix] + text[len(prefix):]
+    return text
 
 
 def host(roots, name=None, workspace=None):
-    """One host's entry with placeholders expanded. name defaults to this machine's host."""
+    """One host's entry with placeholders expanded and every path as this platform reaches it.
+    name defaults to this machine's host. measured lists each platform's controlled root and
+    transfer directory once: together with the repositories' build output, the host's K16 total."""
     name = name or current_host()
     entry = roots["hosts"][name]
+    key = platform_key(entry)
+    views = entry["platforms"][key].get("views", {})
+
+    def place(text):
+        return expand(view(text, views), workspace)
+    measured = []
+    for spec in entry["platforms"].values():
+        for root in (place(spec[k]) for k in ("controlled_root", "transfer") if k in spec):
+            if root not in measured:
+                measured.append(root)
     return {
         "name": name,
         "platforms": {p: {k: (expand(v, workspace) if k in ("controlled_root", "transfer") else v)
                           for k, v in spec.items()} for p, spec in entry["platforms"].items()},
-        "controlled_root": expand(entry["platforms"][platform_key(entry)]["controlled_root"], workspace),
-        "repos": {k: expand(v, workspace) for k, v in entry["repos"].items()},
-        "protected": [expand(p, workspace) for p in entry["protected"]],
-        "toolchains": [expand(p, workspace) for p in entry["toolchains"]],
-        "archive": expand(entry["archive"], workspace),
-        "lock": expand(entry["lock"][platform_key(entry)] if isinstance(entry["lock"], dict) else entry["lock"],
-                       workspace),
+        "controlled_root": place(entry["platforms"][key]["controlled_root"]),
+        "measured": measured,
+        "repos": {k: place(v) for k, v in entry["repos"].items()},
+        "protected": [place(p) for p in entry["protected"]],
+        "toolchains": [place(p) for p in entry["toolchains"]],
+        "archive": place(entry["archive"]),
+        "lock": place(entry["lock"][key] if isinstance(entry["lock"], dict) else entry["lock"]),
     }
 
 
@@ -543,9 +567,16 @@ def validate(record, policy):
 
 
 def observe_host(cfg):
-    """One complete observation: the controlled root, plus every ignored, untracked and
-    linked-worktree path of the host's repositories. Tracked source and .git are not build output."""
-    paths = [cfg["controlled_root"]]
+    """One complete observation of the host: each controlled root and transfer directory in
+    cfg["measured"], reached once from this side, plus every ignored, untracked and linked-worktree
+    path of its repositories. Tracked source and .git are not build output. A root that cannot be
+    reached, a directory git cannot open or any unreadable entry fails the observation; nothing
+    is counted as zero."""
+    paths = []
+    for top in cfg["measured"]:
+        if not top.is_dir():
+            raise OSError(f"cannot reach {top}")
+        paths.append(top)
     for repo in cfg["repos"].values():
         if not (repo / ".git").exists():
             continue
@@ -553,6 +584,9 @@ def observe_host(cfg):
         trees = inventory.worktrees(repo)
         if entries is None or trees is None:
             raise OSError("git cannot read " + repo.name)
+        sealed = [rel for code, rel in entries if code == "!?"]
+        if sealed:
+            raise OSError(f"git cannot open {sealed[0]} in {repo.name}")
         paths += [repo / rel.rstrip("/") for code, rel in entries if code in ("!!", "??")]
         paths += [Path(w["worktree"]) for w in trees if repo.resolve() not in Path(w["worktree"]).resolve().parents]
     unique = inventory.outermost([{"path": str(p), "kind": "path", "classification": "keep", "reasons": []}
