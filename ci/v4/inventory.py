@@ -1335,19 +1335,30 @@ def latest_candidates(repo, text):
     return found
 
 
+def latest_roots(repo, text):
+    """Protected roots that keep the single latest candidate set where it is. None when the newest
+    index cannot be read: the latest is then unknown."""
+    packages = latest_candidates(repo, text)
+    if packages is None:
+        return None
+    # The index stays too: without it the next plan could not tell which packages are the latest.
+    match = LATEST_INDEX.search(text or "")
+    index = [Path(repo) / match.group(1)] if match else []
+    return [{"path": str(p), "kind": "protected", "reason": "single latest candidate"} for p in index + packages]
+
+
 def repo_root(path):
-    """A checkout scanned with its receipts, followed by its single latest candidate packages kept
-    in place; or a plain directory."""
+    """A checkout scanned with its receipts, followed by its single latest candidate set kept in
+    place; or a plain directory."""
     path = Path(path)
     if not (path / ".git").exists():
         return [{"path": str(path), "kind": "plain"}]
     text = progress_text(path)
-    latest = None if text is None else latest_candidates(path, text)
+    latest = None if text is None else latest_roots(path, text)
     root = {"path": str(path), "kind": "git-repo", "receipts": receipt_refs(text) if text else {}}
     if text is None or latest is None:
         root["receipts_failed"] = True  # receipts or the latest candidate are unknown: hold artifacts
-    return [root] + [{"path": str(p), "kind": "protected", "reason": "single latest candidate"}
-                     for p in latest or []]
+    return [root] + (latest or [])
 
 
 def host_roots(host):

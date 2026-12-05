@@ -6,7 +6,7 @@ python ci/v4/clean.py apply DECIDED --approve SHA256 [--apply] [--report OUT]
 
 The plan's exact bytes must hash to --approve. Without --apply nothing changes. Each run first
 reads again what no action may touch: protected and toolchain roots, the archive, the quarantine,
-and each repository's current latest candidate packages; a repository whose latest candidate cannot
+and each repository's current latest candidate index and packages; a repository whose latest cannot
 be read stands whole. An action is refused outside the host's repositories and controlled root, in
 or around one of those, on a link, or when its decision does not fit its unit. It is skipped when
 its identity cannot be read, when its fingerprint, worktree status or open files changed since
@@ -151,7 +151,7 @@ def owner(path, host):
 def standing_roots(host):
     """What no action of this run may touch, whatever its plan says, read when the run starts:
     protected and toolchain roots, the archive and the quarantine, and each repository's latest
-    candidate packages as its progress document names them now. A repository whose latest candidate
+    candidate index and packages as its progress document names them now. A repository whose latest candidate
     cannot be read stands whole. [(path, what it is)]"""
     roots = [(p, "a protected root") for p in host["protected"]]
     roots += [(p, "a toolchain root") for p in host.get("toolchains", ())]

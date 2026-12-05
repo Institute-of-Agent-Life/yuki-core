@@ -695,13 +695,16 @@ def latest_tests(ctx, inventory, base):
     ctx.equal("an index that cannot be read stops the latest selection",
               inventory.latest_candidates(repo, "最新 `artifacts/CORE-039/gone/verified-candidates.json`。"), None)
     roots = [{"path": str(repo), "kind": "git-repo", "receipts": inventory.receipt_refs(text)}]
-    roots += [{"path": str(p), "kind": "protected", "reason": "single latest candidate"} for p in latest or []]
+    roots += inventory.latest_roots(repo, text) or []
     plan = inventory.plan(inventory.scan(roots, probe=lambda paths: {"held": {}, "complete": True}))
     doomed = {Path(a["path"]).resolve() for a in plan["actions"] if a["action"] not in ("keep", "review")}
     ctx.check("the latest package stays in place",
               not any(p == packages["new"].resolve() or p in packages["new"].resolve().parents for p in doomed))
     ctx.check("an older candidate package is reclaimable",
               any(p == packages["old"].resolve() or p in packages["old"].resolve().parents for p in doomed))
+    newest = (repo / "artifacts/CORE-039/new/verified-candidates.json").resolve()
+    ctx.check("the newest candidate index stays, so the next plan still knows the latest",
+              not any(p == newest or p in newest.parents for p in doomed))
     ctx.check("the latest package's build log beside it is reclaimable",
               (packages["new"].parent / "build.log").resolve() in doomed)
 
