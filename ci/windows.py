@@ -170,11 +170,11 @@ def main():
     if out.exists():
         parser.exit(2, "output exists; choose a new attempt\n")
     roots = budget.load_roots()
-    cfg = budget.host(roots, args.host)
+    platforms = roots["hosts"][args.host]["platforms"]  # remote paths stay text, never this machine's paths
     platform = "linux" if args.linux else "windows"
-    spec = cfg["platforms"][platform]
-    shared = str(cfg["platforms"]["windows"]["transfer"])  # the transfer directory as SSH on Windows sees it
-    here = str(spec["transfer"])  # and as the driver on this platform sees it
+    spec = platforms[platform]
+    shared = platforms["windows"]["transfer"]  # the transfer directory as SSH on Windows sees it
+    here = spec["transfer"]  # and as the driver on the run's platform sees it
     local = budget.host(roots, "mac")["controlled_root"] / "transfer"
     local.mkdir(parents=True, exist_ok=True)
     source = source_identity(ROOT)
