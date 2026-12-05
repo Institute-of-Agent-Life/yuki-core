@@ -806,7 +806,6 @@ def main():
     if not args.apply:  # a dry run changes nothing: it takes no slot, so it never runs a recovery
         report = apply(args.plan, args.approve, cfg, apply=False)
     else:
-        apply(args.plan, args.approve, cfg, apply=False)  # the whole plan is checked before the slot is taken
         with budget.Lease(cfg["lock"], "cleanup", policy, cfg):
             report = apply(args.plan, args.approve, cfg, apply=True)
     text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"

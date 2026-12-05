@@ -757,7 +757,7 @@ def worktree_archive_tests(ctx, inventory, clean, base):
               result["result"] == "failed" and (blind / ".cache/plan.txt").is_file())
 
 
-def second_review_tests(ctx, root, budget, inventory, clean, base):
+def second_review_cleanup_tests(ctx, root, budget, inventory, clean, base):
     """The second review's cleanup findings, one function per finding."""
     swapped_file_tests(ctx, inventory, clean, base / "swapped")
     group_archive_tests(ctx, inventory, clean, base / "group-archive")
@@ -2133,7 +2133,7 @@ def review_tests(ctx, root, budget, policy, base):
             "measurement": measurement_tests(ctx, root, budget, inventory, policy, base),
             "driver": driver_tests(ctx, root, budget, policy, base),
             "runner": runner_tests(ctx, root, budget, policy, base),
-            "second_review": second_review_tests(ctx, root, budget, policy, base)}
+            "second_review": second_review_guard_tests(ctx, root, budget, policy, base)}
 
 
 def policy_tests(ctx, root, budget):
@@ -2726,7 +2726,7 @@ def plan_check_tests(ctx, root, budget, policy, base):
               and lease_files(host / "lock") == ["lease.0"] and not (host / "lock/lease-log.jsonl").exists())
 
 
-def second_review_tests(ctx, root, budget, policy, base):
+def second_review_guard_tests(ctx, root, budget, policy, base):
     """The second review's capacity-guard findings, one function per finding."""
     return {"generations": generation_tests(ctx, root, budget, policy, base),
             "groups": group_tests(ctx, root, budget, policy, base),
@@ -2797,7 +2797,7 @@ def run(ctx):
     standing_tests(ctx, inventory, clean, base / "standing")
     quarantine_tests(ctx, inventory, clean, base / "quarantine")
     worktree_archive_tests(ctx, inventory, clean, base / "worktree-archives")
-    second_review_tests(ctx, ctx.root, budget, inventory, clean, base / "second-review")
+    second_review_cleanup_tests(ctx, ctx.root, budget, inventory, clean, base / "second-review")
     # Fixtures live under TMPDIR, which on the Mac is in the home directory: evidence names it as {home}.
     policy, protected, transitions, cleanup, guards = (portable_tree(budget, v) for v in
                                                        (policy, protected, transitions, cleanup, guards))
