@@ -6,7 +6,8 @@
     "mac": {
       "python": "3.12.7",
       "volume": "external exFAT volume, 1.8 TiB, 643 GiB free",
-      "appledouble_pack_sidecars_removed": 3
+      "appledouble_pack_sidecars_removed": 3,
+      "env_root": "{home}/.yuki-v41/mac-env on APFS; the controlled root stays on the exFAT workspace volume"
     },
     "repos": {
       "yuki-core": {
@@ -39,7 +40,7 @@
       },
       "yuki_bocchi_service": "active",
       "wsl_python": "3.12.3",
-      "tooling_env": "cargo_home and rustup_home on C:\\Users (CORE-060 must move to D:)"
+      "tooling_env": "CARGO_HOME is controlled under D: by the K16 env root; RUSTUP_HOME stays a toolchain root under C:\\Users, which CORE-060 does not require moving"
     },
     "validator_self_test": "pass",
     "paid_api_config": {
@@ -332,37 +333,58 @@
       "wave": 0,
       "deps": [],
       "branch": "codex/v4.1-core-059",
-      "status": "in_progress",
-      "commit": null,
+      "status": "in_review",
+      "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
       "pr": null,
       "merged": false,
       "ci": {
         "macos": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "verified",
+          "receipt_sha256": "a0fe25adf0c7b7093e43f54db19617928e68630cf5256a9b3f3b8b444639d9a3",
+          "assertions": 276,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "verified",
+          "receipt_sha256": "dc9414135e9d7ee705792d07d999149b4f1a42ba2a1d30c074cdade5553df42c",
+          "k16_record_sha256": "95118fb10921d8067f4e66734fb34705b8805a8c16a19072c2b3b12fd914a36c",
+          "assertions": 243,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
         },
         "linux@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "verified",
+          "receipt_sha256": "6e2c91017d8d12029ed5943ce8a03a7d4f284685fafccffb6f2e78e0f974ab27",
+          "k16_record_sha256": "8a0810332b1bad399824881e78daff05d69199782b81b2aa29f4f04bee140b7b",
+          "assertions": 274,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
         }
       },
       "k16": {
         "mac": {
           "peak_observed": null,
-          "post_cleanup": null
+          "post_cleanup": null,
+          "note": "the card builds nothing, so check.py runs it without a K16 stage"
         },
         "hjw": {
-          "peak_observed": null,
-          "post_cleanup": null
+          "peak_observed": 84226048,
+          "post_cleanup": 100058,
+          "windows": [
+            77690063,
+            100058
+          ],
+          "linux": [
+            84226048,
+            90112
+          ]
         }
       },
       "witnesses": [],
       "blockers": [],
-      "notes": []
+      "notes": [
+        "Delivered with CORE-060 in one PR from codex/v4.1-core-060: the third reviews' inventory and probe fixes landed on that branch because the cleanup code they guard is shared.",
+        "Open-file probe on macOS matches handles by (device, inode), then by every spelling lsof may print for a target path; Linux reads /proc fd links with stat.",
+        "On macOS exFAT and msdos volumes an empty regular file's inode number is made up and changes when its vnode is recycled; identities drop it there only (statfs type checked against st_dev)."
+      ]
     },
     "CORE-060": {
       "repo": "yuki-core",
@@ -371,37 +393,107 @@
         "CORE-059"
       ],
       "branch": "codex/v4.1-core-060",
-      "status": "pending",
-      "commit": null,
+      "status": "in_review",
+      "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
       "pr": null,
       "merged": false,
       "ci": {
         "macos": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "verified",
+          "receipt_sha256": "3b373443f8fde118513b28a9ad194992f5d64e121487928215456f5ce1443e1c",
+          "assertions": 362,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "verified",
+          "receipt_sha256": "7ed4ad50126c91ef044b7c20cb778efee0b2c31e1a44213f409848a95ebfdf8c",
+          "k16_record_sha256": "02866ad84b08a8aba3a402fb402cd86a05e2e8c93bbc0abccab6d63ac860da9a",
+          "assertions": 342,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
         },
         "linux@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "verified",
+          "receipt_sha256": "a120fe42d610700e0dc8bd597c5201c939a2d9eed870e354995eb7c8c6c32499",
+          "k16_record_sha256": "9f6c0492185b34f7d0de02b42074d6902e3f15444d307ca03612af9fb40e5cc2",
+          "assertions": 357,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
         }
       },
       "k16": {
         "mac": {
           "peak_observed": null,
-          "post_cleanup": null
+          "post_cleanup": 913694720,
+          "note": "post_cleanup is the Mac host total after the last approved cleanup round"
         },
         "hjw": {
-          "peak_observed": null,
-          "post_cleanup": null
+          "peak_observed": 86757376,
+          "post_cleanup": 94208,
+          "windows": [
+            80701965,
+            88685
+          ],
+          "linux": [
+            86757376,
+            94208
+          ]
         }
       },
-      "witnesses": [],
+      "witnesses": [
+        {
+          "kind": "approved-cleanup",
+          "host": "mac",
+          "approved_plan_sha256": "9c6c1258d47b4f87159c5ba16cfcce22777fa9dd443d2214541008d11257a581",
+          "freed_bytes": 67883368448,
+          "k16_before": 210611847168,
+          "k16_after": 142593343488,
+          "archive": "{workspace}/.yuki-v41/archive/9c6c1258d47b4f87"
+        },
+        {
+          "kind": "approved-cleanup",
+          "host": "mac",
+          "approved_plan_sha256": "487110d080cc6796ef0815e10e236dae59aa3474d2cfe86d74c44c567cab431b",
+          "freed_bytes": 32356827136,
+          "k16_before": 141877559296,
+          "k16_after": 109371572224,
+          "archive": "{workspace}/.yuki-v41/archive/487110d080cc6796"
+        },
+        {
+          "kind": "approved-cleanup",
+          "host": "mac",
+          "approved_plan_sha256": "2ee5673074c0b43a20673188bb59bdedae6035ad4f79520c24ce36c1a2074dd6",
+          "freed_bytes": 68908482560,
+          "k16_before": 109371711488,
+          "k16_after": 40305811456,
+          "archive": "{workspace}/.yuki-v41/archive/2ee5673074c0b43a"
+        },
+        {
+          "kind": "approved-cleanup",
+          "host": "mac",
+          "approved_plan_sha256": "3867869a657fd0eae9bfaacc423965f1d2b567cbf6d0d0d5115012bef05b80fc",
+          "freed_bytes": 39384252416,
+          "k16_before": 40305811456,
+          "k16_after": 913694720,
+          "archive": "{workspace}/.yuki-v41/archive/3867869a657fd0ea"
+        },
+        {
+          "kind": "k16-refusal",
+          "host": "mac",
+          "card": "CORE-031",
+          "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
+          "result": "refused before any cargo call: over H before the stage"
+        }
+      ],
       "blockers": [],
-      "notes": []
+      "notes": [
+        "Governance order: CORE-059 and CORE-060 run without a K16 stage (they build nothing); the Mac was cleaned with this branch's tooling before any building card ran (bootstrap exception), from 210,611,847,168 to 913,694,720 bytes in four approved rounds.",
+        "Moved, not deleted: the Yuki slice-b oracle worktree to {workspace}/.yuki-v41/archive/manual-20261205/slice-b-oracle (MANIFEST.json beside it); Yuki-Desktop-Apple by git worktree move to {workspace}/.yuki-v41/mac/worktrees/desktop-apple.",
+        "Archived whole before deletion, each recoverable from its round's archive: core artifacts/ci/local-pr/157, Yuki-Desktop dist, docs/驗證證據 and docs/promo-video; every worktree removed was archived as a git ref under refs/archive/v41/<plan sha16>/<index> plus its untracked files.",
+        "Kept on purpose: a stale codex worktree of yuki-extensions under {home}/.codex/worktrees (0.22 GB, outside the roots); hjw files under C:\\Users that K16 does not count, left for the operator to review.",
+        "Accepted probe gaps on the Mac: system processes of other accounts lsof cannot inspect without root, listed by (uid, executable) and sampled over several probes; contactsd starts on demand under every system role account and is accepted for each.",
+        "Residual risks: a FIFO that takes a claimed file's name between lstat and open is opened and closed unread; a group larger than the descriptor hard limit, or a file on a Windows FAT volume, is skipped, never deleted; a dead Windows slot holder blocks WSL builds until a Windows run recovers its lease.",
+        "Reviews: codex Astra reviewed CORE-059/060 in three rounds and the exFAT identity fix in three more; the last round's four findings were fixed after it with tests that failed first, unreviewed by Astra.",
+        "Pre-existing: the GitHub Windows workflow already fails on main; local three-platform CI is the gate."
+      ]
     },
     "CORE-061": {
       "repo": "yuki-core",
@@ -450,7 +542,7 @@
         "CORE-059"
       ],
       "branch": "codex/v4.1-core-062",
-      "status": "pending",
+      "status": "in_progress",
       "commit": null,
       "pr": null,
       "merged": false,
@@ -3789,5 +3881,5 @@
       "CORE-047"
     ]
   ],
-  "updated_at": "2026-12-05T12:40:11+00:00"
+  "updated_at": "2026-12-05T22:31:02+00:00"
 }
