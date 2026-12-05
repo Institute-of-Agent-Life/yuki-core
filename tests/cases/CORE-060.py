@@ -1547,7 +1547,8 @@ def roots_source_tests(ctx, budget, inventory):
     roots = budget.load_roots()
     hjw = budget.host(roots, "hjw")
     ctx.check("hjw protects the installed Yuki desktop and its data",
-              any(str(p).rstrip("/") == "D:/Yuki-Desktop" for p in hjw["protected"]))
+              "D:/Yuki-Desktop" in roots["hosts"]["hjw"]["protected"]
+              and any(str(p).replace("\\", "/").lower().endswith("/yuki-desktop") for p in hjw["protected"]))
     ctx.equal("hjw names no repository it does not hold", hjw["repos"], {})
     for name, host in (("macos", "mac"), ("windows", "hjw")):
         cfg = budget.host(roots, host)
