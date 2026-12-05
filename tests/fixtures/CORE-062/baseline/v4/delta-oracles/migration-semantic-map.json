@@ -1,9 +1,10 @@
 {
-  "format": 2,
+  "format": 3,
   "repository": "YuanYeYouTao/Yuki",
   "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
   "numbering": "upstream Alembic revisions and the Rust schema reader (63) are separate sequences; rows join them by semantics, never by number",
   "rebuildable_means": "objects the migration creates, drops or rewrites that upstream marks as derived (an index, a trigger, a derived view, a projection or a backfilled column): dropping and rebuilding them loses no original fact",
+  "lost_means": "tables, columns or rows the migration creates, drops or rewrites whose data no rebuild restores once a downgrade or the upgrade discards it",
   "migrations": [
     {
       "version": "0157",
@@ -22,6 +23,9 @@
         "ix_qq_official_messages_ref",
         "ix_qq_official_messages_reply",
         "ix_qq_official_messages_inbound"
+      ],
+      "lost": [
+        "qq_official_messages"
       ],
       "downgrade_loses": "Downgrade drops qq_official_messages, so every recorded QQ official message anchor (REFIDX_ ref, passive msg_id/msg_seq, inbound anchor) is lost. No precondition.",
       "blob_sha": "19df98c4f71c95afa3bb699f106fb32eae740b11",
@@ -70,6 +74,9 @@
       "data_owner": "CORE-064",
       "rebuildable": [
         "protocol_refs_closed_work"
+      ],
+      "lost": [
+        "runtime_protocol_refs"
       ],
       "downgrade_loses": "Downgrade drops only the trigger and loses no row. The runtime_protocol_refs rows upgrade deleted for completed and cancelled Works, and the protocol objects GC reclaimed after them, are not restored.",
       "blob_sha": "88bfd28304484a19ff195377cdbe411b2ed5054a",
@@ -121,6 +128,9 @@
         "external_agent_events.instance_id",
         "external_agent_events.native_session_id",
         "ix_external_agent_events_session"
+      ],
+      "lost": [
+        "runtime_subagents.executor_json"
       ],
       "downgrade_loses": "Downgrade drops runtime_subagents.executor_json, so delegation and observation records lose which native agent ran them. instance_id and native_session_id were backfilled from payload_json and can be backfilled again.",
       "blob_sha": "88538aed0d07e782898e04c1873c1c23bd9752f7",
@@ -177,6 +187,10 @@
         "ix_proactive_turns_person_started",
         "ix_watchdog_issues_turn"
       ],
+      "lost": [
+        "proactive_turns",
+        "watchdog_issues"
+      ],
       "downgrade_loses": "Downgrade drops proactive_turns and watchdog_issues: the receipts of the private turns Yuki opened and the told-once issue rows are lost, so every open problem is told again after a re-upgrade.",
       "blob_sha": "27740283fddfb6668be926f9325f67bd12e744cd",
       "upstream_summary": "Yuki-opened private turns and the watchdog's told-once issue rows.",
@@ -229,6 +243,10 @@
       "taskbook_rollback": "新欄位無證則unknown，不把fallback鏈合成一筆費用。",
       "data_owner": "CORE-065",
       "rebuildable": [],
+      "lost": [
+        "model_invocations.request_kind",
+        "model_invocations.request_chain_id"
+      ],
       "downgrade_loses": "Downgrade drops model_invocations.request_kind and request_chain_id; the values cannot be reconstructed from the remaining rows.",
       "blob_sha": "6e5f8ea996303157d38e9374c1afe1ac635c5b79",
       "upstream_summary": "Record which request of a Main chain a model invocation is, and its chain (#649).",
@@ -278,6 +296,7 @@
         "memory_resident_sets",
         "uq_memory_resident_sets_owner"
       ],
+      "lost": [],
       "downgrade_loses": "Downgrade drops memory_resident_sets, which upstream marks as a derived view, so no fact is lost; owner-chosen core sets (source 'owner') go with it.",
       "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
       "upstream_summary": "Resident memory core sets for the layered memory P1 (#681).",
@@ -325,6 +344,7 @@
       "rebuildable": [
         "memory_facts.title"
       ],
+      "lost": [],
       "downgrade_loses": "Downgrade drops memory_facts.title. Upstream counts titles as no fact; writing them again takes new model calls through the backfill CLI.",
       "blob_sha": "394d925b6ad7e7e52680ed35447882633584bd9b",
       "upstream_summary": "Episode titles for the layered memory P2 episode index (#681).",
@@ -376,6 +396,7 @@
         "memory_resident_sets",
         "uq_memory_resident_sets_owner"
       ],
+      "lost": [],
       "downgrade_loses": "Downgrade drops memory_profiles, memory_profile_versions and memory_space_members, derived views by upstream's account, with owner-written versions, owner locks and owner-chosen members, and restores the person CHECK on memory_resident_sets. The person core sets upgrade deleted are not restored.",
       "blob_sha": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
       "upstream_summary": "Person profiles for the layered memory P4 (#227).",
@@ -438,6 +459,9 @@
         "uq_memory_episode_indexes_space",
         "ix_memory_facts_supersedes_id"
       ],
+      "lost": [
+        "memory_facts.last_injected_at"
+      ],
       "downgrade_loses": "Upgrade drops memory_facts.last_injected_at (no writer since F24); downgrade adds it back empty. Downgrade drops memory_episode_indexes, a derived view the nightly run rebuilds, with its owner locks.",
       "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
       "upstream_summary": "Episode index rows and long-term impressions for the layered memory P2.1 (#681).",
@@ -493,6 +517,7 @@
       "rebuildable": [
         "memory_profile_versions.topics_json"
       ],
+      "lost": [],
       "downgrade_loses": "Downgrade drops memory_profile_versions.topics_json; Dream treats NULL topics as due once and writes them again with new model calls.",
       "blob_sha": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
       "upstream_summary": "Profile topics (记忆意图召回评估 §2): ``memory_profile_versions.topics_json``.",
@@ -541,6 +566,7 @@
         "ux_runtime_effects_child_ordinal",
         "ux_runtime_effects_engine_call"
       ],
+      "lost": [],
       "downgrade_loses": "Nothing: downgrade recreates the three Code composition indexes from the 0096 SQL, and upgrade changed no receipt.",
       "blob_sha": "48df87c405c4c0f6315da190fe994b4a98e1a2ee",
       "upstream_summary": "Drop the Code Mode composition-child indexes on ``runtime_work_effects`` (#573).",
@@ -600,6 +626,7 @@
         "ix_memory_tool_receipts_conversation_created",
         "ix_memory_tool_receipts_expires"
       ],
+      "lost": [],
       "downgrade_loses": "Nothing when it runs: downgrade rebuilds autonomy_initiative_runs and memory_tool_receipts with every row copied. It refuses with RuntimeError while any timer run, group-less run or initiative receipt held by a Person exists.",
       "blob_sha": "a030bfb2dc10e365c05689e92880a7401e726fa2",
       "upstream_summary": "SELF can wake without a group (#541 P3): relax two group-only constraints.",
@@ -671,6 +698,7 @@
         "prompt_projection_chunks",
         "prompt_projections"
       ],
+      "lost": [],
       "downgrade_loses": "Nothing: downgrade is a no-op, rewritten own lines stay user-side, and 0170 rewrites them back.",
       "blob_sha": "386021a796bc12b4a20ff14d34fb67329f76ae3c",
       "upstream_summary": "Yuki's own frozen chat lines become user-side events, like every other chat event.",
@@ -717,6 +745,7 @@
         "prompt_projection_chunks",
         "prompt_projections"
       ],
+      "lost": [],
       "downgrade_loses": "Nothing: downgrade is a no-op and 0169 code reads the assistant-side lines unchanged.",
       "blob_sha": "94a35f38cc2ce8721e666ac28caeb3f3e150ba87",
       "upstream_summary": "Yuki's own frozen chat lines return to the assistant role (reverts 0169).",
@@ -763,6 +792,9 @@
         "prompt_projections",
         "ix_chat_events_unreferenced_outbound",
         "context_selection_source_changed"
+      ],
+      "lost": [
+        "model_context_selections"
       ],
       "downgrade_loses": "Upgrade drops model_context_selections with every selected representation; downgrade recreates it empty with its indexes and trigger, so the discarded selections are not restored. Invalidated windows rebuild from events.",
       "blob_sha": "8faf8d0cd5f50b1421879a4283ad39264397ea14",

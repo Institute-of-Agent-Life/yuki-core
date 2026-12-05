@@ -252,7 +252,8 @@ def card_facts(ctx, label, oracle, root, result):
         if "value" in found:
             ctx.equal(label + ": " + fact_id + " stays pending: A1 reads 5, the taskbook claims 4",
                       (found["status"], found["claim"], found["value"]), ("pending", 4, 5))
-    ctx.equal(label + ": each capability appears once", sorted(f["id"] for f in baseline["facts"]), sorted(oracle.FACTS))
+    ctx.equal(label + ": each capability appears once", sorted(f["id"] for f in baseline["facts"]),
+              sorted(oracle.FACTS))
     if status["model_protocols"] == "verified":
         recordings = [e for e in index["entries"] if e["kind"] == "provider_recording"]
         ctx.equal(label + ": one provider recording entry per model protocol", sorted(e["id"] for e in recordings),
@@ -362,11 +363,13 @@ def counterexamples(ctx, oracle):
         item["source"]["excerpt"] = "CLIENT_API_REVISION = 9\n"
 
     planted("#749 user projection in the current oracle is rejected",
-            {("own_line_role", "retired"), ("own_line_role", "fact")}, lambda root: edit(root, BASELINE, user_projection))
+            {("own_line_role", "retired"), ("own_line_role", "fact")},
+            lambda root: edit(root, BASELINE, user_projection))
     planted("Code execute_code in the current oracle is rejected",
             {("builtin_tools", "retired"), ("builtin_tools", "fact")}, lambda root: edit(root, BASELINE, code_tool))
     planted("rev9 DTO revision in the current oracle is rejected",
-            {("client_api_revision", "retired"), ("client_api_revision", "fact")}, lambda root: edit(root, BASELINE, rev9))
+            {("client_api_revision", "retired"), ("client_api_revision", "fact")},
+            lambda root: edit(root, BASELINE, rev9))
 
     # Round 1, B3: the compare summary is the taskbook's pinned bytes; one row fewer is not a complete tree.
     planted("r1 B3 compare summary with a row removed is rejected", {("input:compare", "sha256")},
@@ -482,7 +485,8 @@ def counterexamples(ctx, oracle):
                    lambda root: edit(root, oracle.LOCK, null_root))
     status, result = verdicts(oracle, root)
     ctx.equal("r2 B2 below the unproven root nothing is verified and no upstream file is read",
-              (sorted(i for i, s in status.items() if s == "verified" and not i.startswith(("input:", "coverage:compare"))),
+              (sorted(i for i, s in status.items()
+                      if s == "verified" and not i.startswith(("input:", "coverage:compare"))),
                result and [r["scope"] for r in result["coverage"]["upstream_reads"]]),
               (["a1"], ["commit object"]))
     planted("r2 B2 a blob listed as a tree is rejected", {("tree:migrations/versions", "listing")},
@@ -536,7 +540,8 @@ def counterexamples(ctx, oracle):
     planted("r2 B7 a column the map loses, listed as rebuildable too, is rejected",
             {("migration:0161", "rebuildable")}, lambda root: edit(root, SEMANTIC_MAP, rebuildable_too))
     planted("r2 B7 a column upstream says cannot be reconstructed, moved to rebuildable, is rejected",
-            {("migration:0161", "rebuildable")}, lambda root: edit(root, SEMANTIC_MAP, moved_to_rebuildable))
+            {("migration:0161", "rebuildable"), ("migration:0161", "loss")},
+            lambda root: edit(root, SEMANTIC_MAP, moved_to_rebuildable))
     root = probe(ctx)
     (root / SEMANTIC_MAP).unlink()
     refused = fetched(oracle, root)
