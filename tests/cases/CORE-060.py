@@ -536,14 +536,15 @@ def archive_tests(ctx, inventory, clean, base):
                                     "reason": "keep every note"}]), encoding="utf-8")
     decided = base / "notes-decided.json"
     clean.decide(plan_path, reviews, decided)
-    copy = shutil.copyfile
+    copy = shutil.copy2  # what clean.py calls; on Windows it never reaches shutil.copyfile
 
     def corrupt(source, destination, *args, **kwargs):
         result = copy(source, destination, *args, **kwargs)
         if Path(source).name == "b.txt":
-            Path(destination).write_text("second NOTE\n", encoding="utf-8")  # same size, other bytes
+            written = Path(result)
+            written.write_bytes(written.read_bytes().replace(b"note", b"NOTE"))  # same size, other bytes
         return result
-    with mock.patch.object(shutil, "copyfile", corrupt):
+    with mock.patch.object(shutil, "copy2", corrupt):
         report = outcomes(clean.apply(decided, hashlib.sha256(decided.read_bytes()).hexdigest(),
                                       fixture_host(base, notes), apply=True, probe=quiet))
     ctx.check("a directory is archived file by file, and one bad copy stops the deletion",
