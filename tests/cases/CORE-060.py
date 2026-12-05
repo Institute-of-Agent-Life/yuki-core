@@ -1480,6 +1480,15 @@ def private_paths(value, workspace):
     return [value] if isinstance(value, str) and any(place in value for place in places) else []
 
 
+def portable_tree(budget, value):
+    """value with every string, keys included, written through budget.portable()."""
+    if isinstance(value, dict):
+        return {portable_tree(budget, k): portable_tree(budget, v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [portable_tree(budget, v) for v in value]
+    return budget.portable(value) if isinstance(value, str) else value
+
+
 def private_path_tests(ctx, budget, evidence):
     """The repository is public and each card's evidence is committed: nothing CORE-060 writes, nor
     any assertion name, names this machine's home directory or workspace. Paths are written as
@@ -1604,6 +1613,9 @@ def run(ctx):
     standing_tests(ctx, inventory, clean, base / "standing")
     quarantine_tests(ctx, inventory, clean, base / "quarantine")
     worktree_archive_tests(ctx, inventory, clean, base / "worktree-archives")
+    # Fixtures live under TMPDIR, which on the Mac is in the home directory: evidence names it as {home}.
+    policy, protected, transitions, cleanup, guards = (portable_tree(budget, v) for v in
+                                                       (policy, protected, transitions, cleanup, guards))
     ctx.write("budget-policy.json", policy)
     ctx.write("protected-paths.json", protected)
     ctx.write("three-repo-slot-transitions.json", transitions)
