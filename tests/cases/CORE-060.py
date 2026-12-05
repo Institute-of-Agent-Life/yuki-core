@@ -4098,6 +4098,33 @@ def merge_gate_tests(ctx, budget, policy, base):
         tmpdir = os.fsencode(str(Path(cfg["env_root"]) / policy["controlled_env"]["TMPDIR"]))
         ctx.check("this host's controlled TMPDIR leaves room for an owner's Unix socket path",
                   len(tmpdir) <= TMPDIR_MAX_BYTES)
+    # The merge gate read suite.json alone, so a suite whose K16 stage failed could still merge.
+    if str(ctx.root / "ci") not in sys.path:
+        sys.path.insert(0, str(ctx.root / "ci"))
+    matrix = load(ctx.root, "ci/local_matrix.py", "local_matrix_module")
+    registry = json.dumps({"cards": {"CORE-001": {"artifact": "a.json"}}}).encode()
+    work, measure = lasting(counter([10, 10, 10, 0]))
+    passing = dict(budget.stage("mac:suite", work, measure, policy, cleanup=lambda: None, interval=0), exit_code=0)
+    over = dict(budget.stage("mac:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy,
+                             cleanup=lambda: None, interval=0), exit_code=0)
+
+    def refusal(record, beside):
+        suite = base / ("suite-" + os.urandom(4).hex())
+        suite.mkdir()
+        (suite / "suite.json").write_text(json.dumps({"verified": False, "registered": 0, "cards": {}, "failed": [],
+                                                     "not_finished": [], "seconds": 0}), encoding="utf-8")
+        if record is not None:
+            where = suite.parent / (suite.name + "-k16-stage.json") if beside else suite / "k16-stage.json"
+            where.write_text(json.dumps(record), encoding="utf-8")
+        try:
+            matrix.verify_suite(suite, "macos", {}, registry)
+        except (ValueError, KeyError, OSError) as error:
+            return str(error)
+        return None
+    ctx.check("the merge gate refuses a suite without a K16 stage record", "K16" in (refusal(None, True) or ""))
+    ctx.check("the merge gate refuses a suite whose K16 stage went over H", "K16" in (refusal(over, True) or ""))
+    ctx.check("the merge gate reads the K16 record the Mac writes beside the suite and hjw inside it",
+              "K16" not in (refusal(passing, True) or "K16") and "K16" not in (refusal(passing, False) or "K16"))
 
 
 def run(ctx):
