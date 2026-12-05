@@ -1085,6 +1085,15 @@ def linux_root_tests(ctx, inventory, clean, base):
         dry = outcomes(clean.apply(plan_path, sha, host, apply=False, probe=quiet))
     ctx.check("on Linux without root a dry run still reports, changing nothing",
               dry["build"]["result"] == "would apply" and (repo / ".cache/build").is_dir())
+    leases = []
+    with mock.patch.object(clean.sys, "platform", "linux"), \
+            mock.patch.object(clean.os, "geteuid", return_value=1000, create=True), \
+            mock.patch.object(clean.budget, "Lease", lambda *a, **k: leases.append(a) or mock.MagicMock()), \
+            mock.patch.object(sys, "argv", ["clean.py", "apply", str(plan_path), "--approve", sha, "--apply",
+                                            "--host", "fixture"]), \
+            mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(cli_host(base / "cli", repo))}):
+        ctx.rejects("on Linux the CLI refuses to apply without root", clean.Refused, clean.main)
+    ctx.equal("on Linux without root the CLI refuses before it takes the slot", leases, [])
 
 
 def linux_roots_tests(ctx, budget, inventory):

@@ -205,6 +205,15 @@ def load_plan(plan_path, approve=None):
     return plan
 
 
+def ready(plan_path, approve, apply, probe=None):
+    """The approved plan, refused before anything with a side effect unless it passes load_plan's checks
+    and, to apply on Linux, where only root sees every process, the run is root's."""
+    plan = load_plan(plan_path, approve)
+    if apply and probe is None and sys.platform.startswith("linux") and os.geteuid() != 0:
+        raise Refused("on Linux only root sees every process that may hold a file open; apply as root")
+    return plan
+
+
 def decide(plan_path, reviews_path, out_path):
     """Write a new plan where each reviewed unit carries the operator's decision and reason."""
     plan = load_plan(plan_path)
@@ -647,9 +656,7 @@ def checkout_changed(action, target):
 def apply(plan_path, approve, host, apply=False, probe=None):
     """freed_bytes counts, from the plan's measure, each applied action's own files and a shared file
     once the applied actions took its last name."""
-    plan = load_plan(plan_path, approve)
-    if apply and probe is None and sys.platform.startswith("linux") and os.geteuid() != 0:
-        raise Refused("on Linux only root sees every process that may hold a file open; apply as root")
+    plan = ready(plan_path, approve, apply, probe)
     accepted = (plan.get("open_probe") or {}).get("accepted_gaps")
     archive = Path(host["archive"]) / approve[:16]  # each approved plan archives into its own directory
     report = {"plan_sha256": approve, "applied": apply, "archive": str(archive), "actions": [], "freed_bytes": 0}
@@ -793,7 +800,7 @@ def main():
         decide(args.plan, args.reviews, args.out)
         print(args.out, sha256(args.out))
         return 0
-    load_plan(args.plan, args.approve)  # checked whole before the slot is taken or anything else happens
+    ready(args.plan, args.approve, args.apply)  # before the slot is taken or anything else happens
     policy = budget.load_policy()
     cfg = budget.host(budget.load_roots(), args.host)
     if not args.apply:  # a dry run changes nothing: it takes no slot, so it never runs a recovery
