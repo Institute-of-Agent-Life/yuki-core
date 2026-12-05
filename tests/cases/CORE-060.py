@@ -1325,13 +1325,13 @@ def atomic_save_tests(ctx, inventory, clean, base):
     stays."""
     repo = small_repo(base / "repo")
     host = fixture_host(base, repo)
-    rename, unlink = os.rename, os.unlink
+    rename, unlink, replace = os.rename, os.unlink, os.replace
     new = b"the editor's new version\n"
 
-    def saved(victim):  # write a new version beside the file, then rename it over the old one
+    def saved(victim):  # write a new version beside the file, then put it over the old one
         temporary = victim.with_name(victim.name + ".swp")
         temporary.write_bytes(new)
-        rename(temporary, victim)
+        replace(temporary, victim)  # Windows' rename never replaces; editors replace there
 
     def rewritten(victim):  # other bytes of the same size, written in place, the mtime put back
         info = os.lstat(victim)
