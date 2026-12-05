@@ -210,7 +210,7 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     git(repo, "worktree", "add", "-q", "--detach", str(repo / ".ci-transfer/with-receipt"), "main")
     (repo / ".ci-transfer/with-receipt/artifacts").mkdir()
     worktree_receipt = repo / ".ci-transfer/with-receipt/artifacts/out.json"
-    worktree_receipt.write_text('{"run": 1}\n', encoding="utf-8")
+    worktree_receipt.write_bytes(b'{"run": 1}\n')  # bytes: the check below compares this exact digest
     # Two names for one idle log: the group's plan and its recheck must count the file once.
     (repo / ".cache/a.log").write_bytes(b"\7" * 8)
     os.link(repo / ".cache/a.log", repo / ".cache/b.log")
