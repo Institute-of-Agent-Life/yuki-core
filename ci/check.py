@@ -74,10 +74,14 @@ def run_card(args, prepared=None):
     command = [sys.executable, str(ROOT / "tests/harness/worker.py"), args.card, str(out)]
     if args.fault:
         command.extend(["--fault", args.fault])
+    sys.path.insert(0, str(ROOT / "ci/v4"))
+    import budget
+
+    # The evidence is committed to a public repository: its paths name {workspace} and {home}.
     manifest = {
         "format_version": 1, "card": args.card, "status": "failed", "exit_code": 1,
-        "command": ["python", "ci/check.py", args.card, "--out", str(args.out)],
-        "worker_command": command, "platform": platform.platform(),
+        "command": ["python", "ci/check.py", args.card, "--out", budget.portable(str(args.out))],
+        "worker_command": [budget.portable(part) for part in command], "platform": platform.platform(),
         "tools": {"python": platform.python_version(), "sqlite": sqlite3.sqlite_version},
         "dependency_lock": "ci/checks.json", "network": "python-loopback-only",
         "cost": {"physical_provider_calls": 0, "paid_calls": 0, "source": "offline harness"},

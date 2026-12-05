@@ -14,6 +14,7 @@ import errno
 import inspect
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -52,6 +53,15 @@ def expand_text(text, workspace=None):
     if "{workspace}" in text:
         text = text.replace("{workspace}", str(workspace or inventory.workspace()))
     return text.replace("{home}", str(Path.home()))
+
+
+def portable(text, workspace=None):
+    """text with this machine's workspace and home directory written as {workspace} and {home}, the
+    placeholders expand() fills back in, so committed evidence names no machine's paths."""
+    places = [(str(workspace or inventory.workspace()), "{workspace}"), (str(Path.home()), "{home}")]
+    for real, mark in sorted(places, key=lambda place: len(place[0]), reverse=True):
+        text = re.sub(re.escape(real) + r"(?=[\\/]|$)", lambda _: mark, text)
+    return text
 
 
 def view(text, views):

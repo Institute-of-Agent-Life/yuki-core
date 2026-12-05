@@ -1091,6 +1091,9 @@ def build_slot_tests(ctx, root, budget, policy, base):
     finally:
         holder.release()
     taken = card("taken", {})
+    ctx.equal("check.py records its commands with {workspace} and {home}, never this machine's paths",
+              private_paths([[m.get("command"), m.get("worker_command")] for m in (busy, inherited, forged, taken)],
+                            budget.inventory.workspace()), [])
     ctx.check("a card that builds waits for the host's build slot and fails when it stays busy",
               busy["status"] == "failed" and "slot" in (busy["failure"] or ""))
     ctx.check("a card that builds inherits a slot whose live lease carries its token",
@@ -1471,6 +1474,33 @@ def sharing_tests(ctx, budget, policy, base):
     return {"refused_once": sorted(f"{kind} {name}" for kind, name in refused)}
 
 
+def private_paths(value, workspace):
+    """Every string in value that names this machine's home directory or workspace."""
+    places = [str(Path.home()), str(workspace)]
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in private_paths(k, workspace) + private_paths(v, workspace)]
+    if isinstance(value, (list, tuple)):
+        return [s for v in value for s in private_paths(v, workspace)]
+    return [value] if isinstance(value, str) and any(place in value for place in places) else []
+
+
+def private_path_tests(ctx, budget, evidence):
+    """The repository is public and each card's evidence is committed: nothing CORE-060 writes, nor
+    any assertion name, names this machine's home directory or workspace. Paths are written as
+    {workspace}/... or {home}/..., which expand() turns back into this machine's paths."""
+    workspace = budget.inventory.workspace()
+    portable = getattr(budget, "portable", None)
+    samples = [str(workspace / "yuki-core" / "x.py"), str(Path.home() / ".cargo" / "bin"),
+               str(workspace) + "-sibling/x.py"]
+    shown = [portable(s) for s in samples] if portable else []
+    ctx.check("evidence paths are written as {workspace}/ and {home}/, and expand() restores them",
+              len(shown) == 3 and shown[0].startswith("{workspace}") and shown[1].startswith("{home}")
+              and shown[2] == samples[2] and [str(budget.expand(s)) for s in shown[:2]] == samples[:2])
+    names = [a["name"] for a in getattr(ctx, "assertions", [])]
+    ctx.equal("no evidence file CORE-060 writes names this machine's home directory or workspace",
+              private_paths([evidence, names], workspace), [])
+
+
 def review_tests(ctx, root, budget, policy, base):
     """The first review's capacity-guard findings, one function per finding."""
     inventory = sys.modules["inventory"]
@@ -1504,7 +1534,7 @@ def policy_tests(ctx, root, budget):
     text = (root / "ci/v4/roots.json").read_text(encoding="utf-8")
     ctx.check("roots.json names no user home or workspace path", str(Path.home()) not in text
               and str(root.parent) not in text)
-    return policy, {name: {"protected": [str(p) for p in h["protected"]]} for name, h in hosts.items()}
+    return policy, {name: {"protected": [budget.portable(str(p)) for p in h["protected"]]} for name, h in hosts.items()}
 
 
 def run(ctx):
@@ -1530,5 +1560,6 @@ def run(ctx):
     ctx.write("protected-paths.json", protected)
     ctx.write("three-repo-slot-transitions.json", transitions)
     ctx.write("cleanup-before-after.json", cleanup)
+    private_path_tests(ctx, budget, [policy, protected, transitions, cleanup, guards])
     return {"guards": guards, "policy_sha256": hashlib.sha256(
         json.dumps(policy, sort_keys=True).encode()).hexdigest()}
