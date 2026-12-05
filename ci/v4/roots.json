@@ -37,7 +37,7 @@
           "tooling_profile": "{home}/yuki-core-tooling/environment.json",
           "views": {
             "/mnt/d/": "D:/",
-            "/": "//wsl$/yuki-v41-ci/"
+            "/": "wsl://yuki-v41-ci/"
           }
         },
         "linux": {

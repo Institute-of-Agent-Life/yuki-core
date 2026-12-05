@@ -10,9 +10,12 @@ python ci/v4/budget.py env [--host mac]       # the controlled environment, as J
 import argparse
 import contextlib
 import datetime
+import inspect
 import json
 import os
 import socket
+import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -41,9 +44,13 @@ def load_roots(path=None):
 
 
 def expand(text, workspace=None):
+    return Path(expand_text(text, workspace))
+
+
+def expand_text(text, workspace=None):
     if "{workspace}" in text:
         text = text.replace("{workspace}", str(workspace or inventory.workspace()))
-    return Path(text.replace("{home}", str(Path.home())))
+    return text.replace("{home}", str(Path.home()))
 
 
 def view(text, views):
@@ -60,7 +67,8 @@ def view(text, views):
 def host(roots, name=None, workspace=None):
     """One host's entry with placeholders expanded and every path as this platform reaches it.
     name defaults to this machine's host. measured lists each platform's controlled root and
-    transfer directory once: together with the repositories' build output, the host's K16 total."""
+    transfer directory once, as text: a root only another platform can read is "wsl://DISTRO/path".
+    With the repositories' build output they make the host's K16 total."""
     name = name or current_host()
     entry = roots["hosts"][name]
     key = platform_key(entry)
@@ -70,7 +78,7 @@ def host(roots, name=None, workspace=None):
         return expand(view(text, views), workspace)
     measured = []
     for spec in entry["platforms"].values():
-        for root in (place(spec[k]) for k in ("controlled_root", "transfer") if k in spec):
+        for root in (expand_text(view(spec[k], views), workspace) for k in ("controlled_root", "transfer") if k in spec):
             if root not in measured:
                 measured.append(root)
     return {
@@ -566,17 +574,72 @@ def validate(record, policy):
     return problems
 
 
+def walk(paths):
+    """Logical and allocated bytes under paths, links and junctions never followed and a file with
+    several names counted once, with every entry that could not be read."""
+    total = {"logical": 0, "allocated": 0, "unreadable": []}
+    seen, stack = set(), [str(p) for p in paths]
+    while stack:
+        path = stack.pop()
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            total["unreadable"].append(path)
+            continue
+        if stat.S_ISLNK(info.st_mode) or os.path.isjunction(path):
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            try:
+                stack.extend(os.path.join(path, name) for name in os.listdir(path))
+            except OSError:
+                total["unreadable"].append(path)
+            continue
+        if info.st_nlink > 1:
+            if (info.st_dev, info.st_ino) in seen:
+                continue
+            seen.add((info.st_dev, info.st_ino))
+        blocks = getattr(info, "st_blocks", None)
+        total["logical"] += info.st_size
+        total["allocated"] += info.st_size if blocks is None else blocks * 512
+    return total
+
+
+# walk() as a script for another platform's Python: each argument must be a directory there.
+WALK_SCRIPT = ("import json, os, stat, sys\n" + inspect.getsource(walk) +
+               "total = walk(sys.argv[1:])\n"
+               "total['unreadable'] += [p for p in sys.argv[1:] if not os.path.isdir(p)]\n"
+               "print(json.dumps(total))\n")
+WSL = "wsl://"
+
+
+def walk_in_wsl(cfg, distribution, paths):
+    """walk() run inside a WSL distribution of this host, for roots Windows cannot read itself."""
+    spec = next(s for s in cfg["platforms"].values() if s.get("wsl_distribution") == distribution)
+    done = subprocess.run([spec["wsl_exe"], "--distribution", distribution, "--user", spec["wsl_user"], "--exec",
+                           "python3.12", "-", *paths], input=WALK_SCRIPT.encode(), capture_output=True, timeout=900)
+    if done.returncode:
+        raise OSError(f"cannot measure {paths} in {distribution}: "
+                      + done.stderr.decode("utf-8", errors="replace").strip()[-300:])
+    return json.loads(done.stdout.decode("utf-8").strip().splitlines()[-1])
+
+
 def observe_host(cfg):
     """One complete observation of the host: each controlled root and transfer directory in
     cfg["measured"], reached once from this side, plus every ignored, untracked and linked-worktree
     path of its repositories. Tracked source and .git are not build output. A root that cannot be
     reached, a directory git cannot open or any unreadable entry fails the observation; nothing
     is counted as zero."""
-    paths = []
+    paths, elsewhere = [], {}
     for top in cfg["measured"]:
-        if not top.is_dir():
+        if top.startswith(WSL):
+            distribution, _, inside = top[len(WSL):].partition("/")
+            elsewhere.setdefault(distribution, []).append("/" + inside)
+        elif not Path(top).is_dir():
             raise OSError(f"cannot reach {top}")
-        paths.append(top)
+        else:
+            paths.append(Path(top))
     for repo in cfg["repos"].values():
         if not (repo / ".git").exists():
             continue
@@ -591,10 +654,12 @@ def observe_host(cfg):
         paths += [Path(w["worktree"]) for w in trees if repo.resolve() not in Path(w["worktree"]).resolve().parents]
     unique = inventory.outermost([{"path": str(p), "kind": "path", "classification": "keep", "reasons": []}
                                   for p in paths])
-    m = inventory.measure([Path(u["path"]) for u in unique])
-    if m["unreadable"]:
-        raise OSError("part of the host could not be read")
-    return max(m["logical"], m["allocated"])
+    totals = [walk(u["path"] for u in unique)]
+    totals += [walk_in_wsl(cfg, distribution, inside) for distribution, inside in elsewhere.items()]
+    unreadable = [p for total in totals for p in total["unreadable"]]
+    if unreadable:
+        raise OSError(f"{len(unreadable)} entries could not be read, first {unreadable[0]}")
+    return max(sum(t["logical"] for t in totals), sum(t["allocated"] for t in totals))
 
 
 def main():

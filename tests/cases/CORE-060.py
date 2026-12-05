@@ -1142,7 +1142,7 @@ def measurement_tests(ctx, root, budget, inventory, policy, base):
         with mock.patch.object(budget, "platform_name", return_value=side):
             seen[side] = sorted(str(p).replace("\\", "/") for p in budget.host(roots, "hjw").get("measured", []))
     ctx.equal("from Windows, hjw is its two controlled roots and the shared transfer, once each", seen["windows"],
-              ["//wsl$/yuki-v41-ci/var/yuki-v41/linux", "D:/yuki-v41/transfer", "D:/yuki-v41/windows"])
+              ["D:/yuki-v41/transfer", "D:/yuki-v41/windows", "wsl://yuki-v41-ci/var/yuki-v41/linux"])
     ctx.equal("from WSL, hjw is the same three roots, once each", seen["linux"],
               ["/mnt/d/yuki-v41/transfer", "/mnt/d/yuki-v41/windows", "/var/yuki-v41/linux"])
     with mock.patch.object(budget, "platform_name", return_value="windows"):
@@ -1166,6 +1166,33 @@ def measurement_tests(ctx, root, budget, inventory, policy, base):
               len(set(totals)) == 1 and totals[0] is not None and totals[0] >= 200)
     shutil_rmtree(sides["side-b"])
     ctx.rejects("a side that cannot be reached fails the observation", OSError, lambda: budget.observe_host(cfg))
+
+    # Windows reads the WSL root through the distribution's own Python, running the same walk().
+    inside = budget.walk([sides["side-a"]])
+    ran = subprocess.run([sys.executable, "-", str(sides["side-a"])], input=budget.WALK_SCRIPT.encode(),
+                         capture_output=True)
+    ctx.equal("the walk sent to another platform measures what the local walk does",
+              json.loads(ran.stdout) if ran.returncode == 0 else ran.stderr.decode(), inside)
+    wsl = {"measured": [str(sides["side-a"]), "wsl://ci-distro/var/ci"], "repos": {},
+           "platforms": {"linux": {"wsl_exe": "wsl.exe", "wsl_distribution": "ci-distro", "wsl_user": "ci"}}}
+    asked = []
+
+    def distro(answer, code=0):
+        def run(command, **kwargs):
+            asked.append(command)
+            return subprocess.CompletedProcess(command, code, stdout=json.dumps(answer).encode(), stderr=b"no")
+        return run
+    with mock.patch.object(budget.subprocess, "run", distro({"logical": 1000, "allocated": 1000, "unreadable": []})):
+        total = budget.observe_host(wsl)
+    ctx.check("a root only WSL can read is measured inside the distribution named in roots.json, once",
+              total == max(inside["logical"], inside["allocated"]) + 1000 and len(asked) == 1
+              and asked[0][:7] == ["wsl.exe", "--distribution", "ci-distro", "--user", "ci", "--exec", "python3.12"]
+              and asked[0][-1] == "/var/ci")
+    for label, run in (("a distribution that cannot be reached", distro({}, code=1)),
+                       ("an unreadable entry inside the distribution", distro(
+                           {"logical": 1, "allocated": 0, "unreadable": ["/var/ci"]}))):
+        with mock.patch.object(budget.subprocess, "run", run):
+            ctx.rejects(label + " fails the observation", OSError, lambda: budget.observe_host(wsl))
 
     repo = work / "repo"
     repo.mkdir()
