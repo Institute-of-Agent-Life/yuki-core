@@ -1,0 +1,1561 @@
+{
+  "format": 1,
+  "repository": "YuanYeYouTao/Yuki",
+  "a0": "329ca7c487414d2f54ddd98ff4727446ed2446cd",
+  "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "a1_tree": "3b91cceb11a240a4003f5941c4353a89d23e6d68",
+  "compare": {
+    "ahead_by": 159,
+    "files_listed": 300,
+    "verified": "GitHub compare API A0...A1 equals the taskbook compare"
+  },
+  "migrations_tree": {
+    "path": "migrations/versions",
+    "sha": "9ee5c896849849e12ffb70ea42d3ef4041622cdd",
+    "truncated": false,
+    "entries": [
+      "100644 blob 7180e7e6c88751ae24eccbd2c67a8684b68cb37f\t0048_canonical_3_8_baseline.py",
+      "100644 blob 361a729b63e2431cfc86cbbfd9a7e4ca312cb8fc\t0049_canonical_only_bridge.py",
+      "100644 blob 19f499f82780ebaaee3a4b5dccda990cd13be7be\t0050_plugin_reply_causality.py",
+      "100644 blob 407a2695b5d9662d19eb19b2aa7b2d06f4953ff1\t0051_memory_recall_evaluation.py",
+      "100644 blob b80fe6b0cdfb38f055c7bb96e1866a47c0c69205\t0052_social_operation_receipts.py",
+      "100644 blob 2ad9ca059c820b8788dbe0483bacb2a878485d8d\t0053_sandbox_task_runs.py",
+      "100644 blob 60d7120a22c6f892ffae82996bcee02912e2bc49\t0054_prompt_projections.py",
+      "100644 blob a423add1e47da2c08d9b6f64018d94ab233b6ca4\t0055_audio_transcripts.py",
+      "100644 blob 508bb230d5be0760e59a75b36c60f2941da4cf77\t0056_runtime_work.py",
+      "100644 blob 0733a14b7f06c615f974714a814e7271bbb10fd8\t0057_subagents.py",
+      "100644 blob 0dc569ad09d63fa9eb5035c91bde6b3fe49ebddd\t0058_internal_source_anchors.py",
+      "100644 blob ee9869720e666b2bdbd0c07019cb6e537805f525\t0059_runtime_recovery.py",
+      "100644 blob 67f35e1729141ee1908f2d39839ba517fba6f2b2\t0060_main_agent_entrypoints.py",
+      "100644 blob 311c15bf179d64cf89f9617b6f8a8c3c66283820\t0061_self_reflection_cycles.py",
+      "100644 blob d332873b882d73c70d86481280ece565e53621de\t0062_remove_social_rate_limits.py",
+      "100644 blob 072998a9801b844e16a652404e4cb0875bdc8e37\t0063_remove_reply_effect_cadence.py",
+      "100644 blob f0a31a4ae36edea72cd37e8632bd97dfec1283ea\t0064_remove_agent_tool_allowlist.py",
+      "100644 blob 66f7734b8c9059487ac81f0f7b5c0c7f3a4421c0\t0066_autonomy_admission.py",
+      "100644 blob 82656739403b318fd567876530a5dc35457d804d\t0067_self_initiative_memory.py",
+      "100644 blob 6f21e04684e09f19fce29189e35523c71836aad9\t0068_canonical_reply_reference.py",
+      "100644 blob d1ee4ada7b72af1b81b58aeeb7fa6c81fe65f346\t0069_social_receipt_event_reference.py",
+      "100644 blob cdf53f096aaaf70c6d496c04b949f218b1ee90f4\t0070_intrinsic_initiative_thread.py",
+      "100644 blob 1892220ce06e5ac8f544c5a526c1ea5daccc810d\t0071_self_automation_and_work_wait.py",
+      "100644 blob 64da6527e257547a6317f8644b36f9d13cee7e69\t0072_conversation_media.py",
+      "100644 blob b7b3648ae04e30899357c22d4f44dc90a8c11d40\t0073_control_execution_intents.py",
+      "100644 blob 8792085860174fb908b86c8529a8e289b2f7be98\t0074_execution_trace.py",
+      "100644 blob bc52e55e133701f711d6727b9c94385afdb21134\t0075_execution_trace_delivery.py",
+      "100644 blob 0946fe59fb8a4ebf43126dc7073b28b1d70dad41\t0076_work_observation_indexes.py",
+      "100644 blob 425ca89b9e095163cfc817b452056a7e6906414c\t0077_execution_trace_read_indexes.py",
+      "100644 blob 0f6a1040e8253335daf08c9cec6425c69cc3d869\t0078_model_invocation_time_index.py",
+      "100644 blob 4724912a0f2d3b5450e7087853b0e75be5e00f5e\t0079_model_physical_requests.py",
+      "100644 blob 8df88ed7d4702a3611dab7141b558dbbc6839573\t0080_social_sequence_plan.py",
+      "100644 blob e184603a66b1787bcc76100f4b740d4b0b7b7d99\t0081_claude_cache_write_usage.py",
+      "100644 blob 4f8a7ce1d8c4a4f90cbbb1c035f34c3d53af2f65\t0082_prompt_source_revision_closure.py",
+      "100644 blob b4ea3c81ef29b37c23884dfa0657547486b49a23\t0083_memory_receipt_reference_index.py",
+      "100644 blob eeb9b9ea2fa6d918ae1041257fbc4eca741bc3ce\t0084_cache_cleanup_indexes.py",
+      "100644 blob a020f7f4a909dc9e30193154e6a16b8ac4fd7a1d\t0085_work_query_indexes.py",
+      "100644 blob c92815e66893ea501133a7576f1de5e14f9e30de\t0086_work_effect_results.py",
+      "100644 blob 841abf4f0a7ddd776163a796cb1fd08c37eeae7e\t0087_unlimited_work_budgets.py",
+      "100644 blob 1040b3572c930d1f171136044866e26ffbb3e68d\t0088_work_protocol_objects.py",
+      "100644 blob d3177424584d95a471f334cb4900683f873f09a1\t0089_context_observation_sources.py",
+      "100644 blob eafd67afb02e938aa529972966b83516aa1aa4e4\t0090_memory_maintenance_read_indexes.py",
+      "100644 blob 1fff8c7bdf0ae37be93fc888117f318ada109642\t0091_ordinary_turn_admissions.py",
+      "100644 blob 84e696dceebc24f50b8bbe9bf1bbb0a39c02851a\t0092_reply_maintenance_read_indexes.py",
+      "100644 blob 755b4dce26ed456645b3f0ff66f60be85083e7eb\t0093_evidence_compaction_candidate_index.py",
+      "100644 blob c96b33b430296a6f2c3fe30a6123e6bdbcc3bbb0\t0094_work_abandoned_input_index.py",
+      "100644 blob eae76a424a1f4cb27cb10b39835b1db911256ac2\t0095_social_source_lookup_index.py",
+      "100644 blob 6d3dbd13e7f8b565f9d23e1f16295849b40b95ac\t0096_invocation_effect_indexes.py",
+      "100644 blob 42f3b247dae1457560804dd602e916fc45dfb907\t0097_retire_speech_output.py",
+      "100644 blob 3d2f39035fd6eb3c9c197800d7f438de9e8ce7cd\t0098_reconcile_mcp_retirement.py",
+      "100644 blob b1f504992ee61b163f9a80bb47824dcf4040b103\t0099_freeze_summary_representation.py",
+      "100644 blob 05f897c75f828cd977094676d022588e16e5c8c8\t0100_plugin_turn_work_link.py",
+      "100644 blob bcce1530df07ffe86591bcd1f49fc1b62b90ee25\t0101_canonical_effect_outcome.py",
+      "100644 blob fd5c64faad8dbd8dfdcfe3b70eca6061ed661734\t0102_memory_independent_facts.py",
+      "100644 blob d346e943cc42996a45e5989953418c3ea82c93af\t0103_remove_legacy_relationships.py",
+      "100644 blob b404b39ec93ee5bb69b550c7f59720e4eb5f185f\t0104_remove_checkpoint_byte_ceiling.py",
+      "100644 blob 729b5507064cc0ab95cba9c70fc9458592795231\t0105_work_tree_and_retired_completion_policy.py",
+      "100644 blob 53baf4708e3d59080e5b1e91c01d8eda4b398d2e\t0106_automation_original_run_version.py",
+      "100644 blob 2fbe437ca1ae1a796d38657fc46bcbe3f559ab63\t0107_query_workload_indexes.py",
+      "100644 blob 9497ac4e927f3dc996f04c6dd8c49a35461aff1e\t0108_material_delta_projection.py",
+      "100644 blob c1a52f0090f096bda9ecc59f7f3504c319b0f871\t0109_current_activation_material.py",
+      "100644 blob 1f4ebf9d89084f7cc375eff92d638a29234f15c7\t0110_scheduled_main_tasks.py",
+      "100644 blob 910a7041ca17c3a5ab5437d96116382bd71cc8f3\t0111_memory_execution_sources.py",
+      "100644 blob 554d22f22736e4942c2b2da12851a8998221fd23\t0112_common_public_history.py",
+      "100644 blob 3f01ca9bdddba48f0406bca9e66b7cd4b040bc1e\t0113_keep_private_sources_on_context_reset.py",
+      "100644 blob 56a020bfddec15918b41aa70cf045b20d5557ab7\t0114_retire_admin_agent_tools.py",
+      "100644 blob b796ed2ede3729735daf30178c4e7c6f65cfe30d\t0115_retire_reflection_auxiliary_columns.py",
+      "100644 blob 1900a86ac0e2328877d700db22a226c981e6d277\t0116_retire_detached_continuation_claims.py",
+      "100644 blob 37969dc1ce90148e918702ab4c2c148e49afdab3\t0117_retire_unused_agent_actions.py",
+      "100644 blob 1c6bcd87ce341de6ed68dda95b09fddefb25ad57\t0118_index_pending_sandbox_runs.py",
+      "100644 blob d201ac68f708594c74e380abfcddcb7ba168291e\t0119_retire_rollup_unify_compact.py",
+      "100644 blob 0272de999899105aba54a05295514bb991bc65f7\t0120_private_conversations_per_binding.py",
+      "100644 blob cfeddcfd9b9c8fdd421a82fe867684bfdb6e2cc1\t0121_personal_client_credentials.py",
+      "100644 blob 39aac099573e6ddb3958d5fe075b62813092262a\t0122_conversation_entries.py",
+      "100644 blob ee21e0856e0f8d2d7170bb09cf7827f3e841efa6\t0123_memory_operation_identity.py",
+      "100644 blob e58ac13dfd179c649d8cd487172513ba576c823a\t0124_plugin_notification_conversations.py",
+      "100644 blob db1c8ee20db5ae70b88150c4acf9d6f26a422666\t0126_monitor_canonical_targets.py",
+      "100644 blob afd31d120f7bc95384f44c3d119d7b9af51ab5a4\t0127_rebuild_canonical_targets.py",
+      "100644 blob a7dc781c93f30650b414f946da8e9dbaaa07f625\t0128_notification_media_provenance.py",
+      "100644 blob 95fc4a3d72d520377a36cb7f4d7771407c953d15\t0129_person_identity.py",
+      "100644 blob b09539727a308054ef3b3bf20a007ec1d0a54405\t0130_compact_trigger_policy.py",
+      "100644 blob 07718bec3fc78b0015fda3792f7e448c91e5659e\t0131_retire_search_extraction.py",
+      "100644 blob 82b5ff186552d66aa3d7e4a6c207a5ff481a1217\t0132_acp_sessions.py",
+      "100644 blob d609826471dcf156ca2f654b84ab9043ce0fb841\t0133_projection_chunks.py",
+      "100644 blob d8ea36fe8dc2774ccb31eb2feb6fe6b3c4552653\t0134_trace_write_indexes.py",
+      "100644 blob cb0be825a03aa1745ed017a93de2af8c82c51de0\t0135_mention_name_lookup.py",
+      "100644 blob ea571ee4ba81e074829868ce1dda2696be6b2d05\t0136_person_superuser_and_command_source.py",
+      "100644 blob 3cdb8be1014aac9325b40544f3620f5ecf5e8a1b\t0137_remove_device_read_heartbeat.py",
+      "100644 blob defe05dc2d3f61061d758290082db14dfcda4ce8\t0138_sticker_directory_index.py",
+      "100644 blob 88a954573ac7f6f2063741c1ad1b93e97f73fea7\t0139_social_emoji_intents.py",
+      "100644 blob 9c6c9a255838cc1b06593fdc0ba64213e12651fc\t0140_observed_reply_media.py",
+      "100644 blob e015bd1b46e7d1f8b262bd542e045a043e2766e2\t0141_account_assignment.py",
+      "100644 blob 6456101bb23f6fb61742dfe4476c9d401b84cc5d\t0142_indexed_mentions.py",
+      "100644 blob 30c88351e8ceab08f0bc380069ec7afa30c56f7e\t0143_backend_audit_queries.py",
+      "100644 blob 1aaef1982dc44aa785a1f1d9344ddc4552d7656d\t0144_history_search_structure.py",
+      "100644 blob 8af90fdc640fe8bc29179bcf4fda536b533f5a0f\t0145_history_search_complete.py",
+      "100644 blob b0d813086658e5d000cd83d166ac084998a9828f\t0147_character_soul.py",
+      "100644 blob 743adb793764ebfffcd8f04b13a2d3860402f579\t0148_history_source_indexes.py",
+      "100644 blob 0eb1e79d38377e30889367881a6c7a4a84ce7763\t0149_external_agents.py",
+      "100644 blob df666b46b4128b5928ec7b369ecb77310043523f\t0150_native_observation_scope.py",
+      "100644 blob 24e6a8351f2143c0c5bbb7f3a83a7c92ccb78180\t0151_automation_definitions.py",
+      "100644 blob a1e81b29c06042167b1a57428e479ced4f8ede08\t0152_desktop_local_devices.py",
+      "100644 blob 982d8c8cbf271a41d4236105cf346daf1e882110\t0153_memory_vec1.py",
+      "100644 blob 0725a7006167b4dcfa4e13287579b48111769f8a\t0154_notification_outbox_event.py",
+      "100644 blob 93f2590ebc0e0eed4035dc78e42d225082f64270\t0155_message_origin_native.py",
+      "100644 blob ab523cb2ba4f853bd073c7e5a192904c1281dcc0\t0156_active_initiative_reconcile.py",
+      "100644 blob 19df98c4f71c95afa3bb699f106fb32eae740b11\t0157_qq_official_messages.py",
+      "100644 blob 88bfd28304484a19ff195377cdbe411b2ed5054a\t0158_closed_work_protocol_refs.py",
+      "100644 blob 88538aed0d07e782898e04c1873c1c23bd9752f7\t0159_external_agent_delegation.py",
+      "100644 blob 27740283fddfb6668be926f9325f67bd12e744cd\t0160_watchdog_proactive_turns.py",
+      "100644 blob 6e5f8ea996303157d38e9374c1afe1ac635c5b79\t0161_model_invocation_request_kind.py",
+      "100644 blob 62f43e7e775e93e69f3f7fa2eba00bb996e5d80b\t0162_memory_resident_sets.py",
+      "100644 blob 394d925b6ad7e7e52680ed35447882633584bd9b\t0163_memory_episode_title.py",
+      "100644 blob 8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba\t0164_memory_profiles.py",
+      "100644 blob 9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3\t0165_memory_episode_memorable.py",
+      "100644 blob a8abd81e91ff819001e8dfb05d8be7c80665c390\t0166_memory_profile_topics.py",
+      "100644 blob 48df87c405c4c0f6315da190fe994b4a98e1a2ee\t0167_retire_code_composition_indexes.py",
+      "100644 blob a030bfb2dc10e365c05689e92880a7401e726fa2\t0168_self_initiative_without_group.py",
+      "100644 blob 386021a796bc12b4a20ff14d34fb67329f76ae3c\t0169_uniform_outbound_projection.py",
+      "100644 blob 94a35f38cc2ce8721e666ac28caeb3f3e150ba87\t0170_own_lines_assistant_again.py",
+      "100644 blob 8faf8d0cd5f50b1421879a4283ad39264397ea14\t0171_event_render_purity.py"
+    ]
+  },
+  "migrations": [
+    {
+      "version": "0157",
+      "path": "migrations/versions/0157_qq_official_messages.py",
+      "status": "verified",
+      "blob_sha": "19df98c4f71c95afa3bb699f106fb32eae740b11",
+      "bytes": 1308,
+      "sha256": "55605af9812cf6307a5f6745ec0f0fab1e8ea71ad4b4f5268bc86178c24a9d95",
+      "revision": "0157",
+      "down_revision": "0156",
+      "summary": "QQ official Bot message facts: REFIDX_, passive msg_id/msg_seq and inbound anchors.",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            11,
+            36
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            39,
+            40
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            12,
+            24
+          ],
+          "source": "op.execute(\"\"\"CREATE TABLE qq_official_messages ( presence_id VARCHAR(36) NOT NULL REFERENCES accoun"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            25,
+            28
+          ],
+          "source": "op.execute( \"CREATE INDEX ix_qq_official_messages_ref ON qq_official_messages\" \"(presence_id, ref_id"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            29,
+            32
+          ],
+          "source": "op.execute( \"CREATE INDEX ix_qq_official_messages_reply ON qq_official_messages\" \"(presence_id, repl"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            33,
+            36
+          ],
+          "source": "op.execute( \"CREATE INDEX ix_qq_official_messages_inbound ON qq_official_messages\" \"(presence_id, ch"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            40,
+            40
+          ],
+          "source": "op.execute(\"DROP TABLE qq_official_messages\")"
+        }
+      ]
+    },
+    {
+      "version": "0158",
+      "path": "migrations/versions/0158_closed_work_protocol_refs.py",
+      "status": "verified",
+      "blob_sha": "88bfd28304484a19ff195377cdbe411b2ed5054a",
+      "bytes": 1171,
+      "sha256": "a24dbe02002240d07764d00bd15c4c3668a2e03a8e286d2663585dd6616059e3",
+      "revision": "0158",
+      "down_revision": "0157",
+      "summary": "Release private protocol refs of Works that can no longer resume.",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            16,
+            25
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            28,
+            29
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            17,
+            20
+          ],
+          "source": "op.execute(\"\"\"CREATE TRIGGER IF NOT EXISTS protocol_refs_closed_work AFTER UPDATE OF state ON runtim"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            21,
+            25
+          ],
+          "source": "op.execute( \"DELETE FROM runtime_protocol_refs WHERE work_id IN (\" \"SELECT id FROM runtime_work AS w"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            29,
+            29
+          ],
+          "source": "op.execute(\"DROP TRIGGER IF EXISTS protocol_refs_closed_work\")"
+        }
+      ]
+    },
+    {
+      "version": "0159",
+      "path": "migrations/versions/0159_external_agent_delegation.py",
+      "status": "verified",
+      "blob_sha": "88538aed0d07e782898e04c1873c1c23bd9752f7",
+      "bytes": 1737,
+      "sha256": "01e9c19ed904075e7c9a8df088adc1d0694853736460f0895204a49e3b451ad4",
+      "revision": "0159",
+      "down_revision": "0158",
+      "summary": "Delegation executor facts and session-addressable external-agent events.",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            19,
+            33
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            36,
+            40
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            20,
+            20
+          ],
+          "source": "op.execute(\"ALTER TABLE runtime_subagents ADD COLUMN executor_json TEXT\")"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            21,
+            21
+          ],
+          "source": "op.execute(\"ALTER TABLE external_agent_events ADD COLUMN instance_id VARCHAR(36)\")"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            22,
+            22
+          ],
+          "source": "op.execute(\"ALTER TABLE external_agent_events ADD COLUMN native_session_id TEXT\")"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            23,
+            29
+          ],
+          "source": "op.execute( \"UPDATE external_agent_events SET \" \"instance_id = (SELECT i.id FROM external_agent_inst"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            30,
+            33
+          ],
+          "source": "op.execute( \"CREATE INDEX ix_external_agent_events_session ON external_agent_events \" \"(instance_id,"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            37,
+            37
+          ],
+          "source": "op.execute(\"DROP INDEX IF EXISTS ix_external_agent_events_session\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            38,
+            38
+          ],
+          "source": "op.execute(\"ALTER TABLE external_agent_events DROP COLUMN native_session_id\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            39,
+            39
+          ],
+          "source": "op.execute(\"ALTER TABLE external_agent_events DROP COLUMN instance_id\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            40,
+            40
+          ],
+          "source": "op.execute(\"ALTER TABLE runtime_subagents DROP COLUMN executor_json\")"
+        }
+      ]
+    },
+    {
+      "version": "0160",
+      "path": "migrations/versions/0160_watchdog_proactive_turns.py",
+      "status": "verified",
+      "blob_sha": "27740283fddfb6668be926f9325f67bd12e744cd",
+      "bytes": 2381,
+      "sha256": "03675fed693c0bcdc953dfae034c542b3d5f16749a0a3d165c24299f71c1007f",
+      "revision": "0160",
+      "down_revision": "0159",
+      "summary": "Yuki-opened private turns and the watchdog's told-once issue rows.",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            18,
+            51
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            54,
+            59
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            19,
+            36
+          ],
+          "source": "op.execute( \"\"\"CREATE TABLE proactive_turns ( id VARCHAR(36) NOT NULL PRIMARY KEY, source_kind VARCH"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            37,
+            37
+          ],
+          "source": "op.execute(\"CREATE INDEX ix_proactive_turns_state ON proactive_turns (state, updated)\")"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            38,
+            40
+          ],
+          "source": "op.execute( \"CREATE INDEX ix_proactive_turns_person_started ON proactive_turns (person_id, started)\""
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            41,
+            50
+          ],
+          "source": "op.execute( \"\"\"CREATE TABLE watchdog_issues ( person_id VARCHAR(36) NOT NULL REFERENCES persons (id)"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            51,
+            51
+          ],
+          "source": "op.execute(\"CREATE INDEX ix_watchdog_issues_turn ON watchdog_issues (turn_id)\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            55,
+            55
+          ],
+          "source": "op.execute(\"DROP INDEX IF EXISTS ix_watchdog_issues_turn\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            56,
+            56
+          ],
+          "source": "op.execute(\"DROP TABLE IF EXISTS watchdog_issues\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            57,
+            57
+          ],
+          "source": "op.execute(\"DROP INDEX IF EXISTS ix_proactive_turns_person_started\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            58,
+            58
+          ],
+          "source": "op.execute(\"DROP INDEX IF EXISTS ix_proactive_turns_state\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            59,
+            59
+          ],
+          "source": "op.execute(\"DROP TABLE IF EXISTS proactive_turns\")"
+        }
+      ]
+    },
+    {
+      "version": "0161",
+      "path": "migrations/versions/0161_model_invocation_request_kind.py",
+      "status": "verified",
+      "blob_sha": "6e5f8ea996303157d38e9374c1afe1ac635c5b79",
+      "bytes": 970,
+      "sha256": "a292c428f7ed29621e308c01e9022ddf3f568540cb532eb959bdaddcb3a9c458",
+      "revision": "0161",
+      "down_revision": "0160",
+      "summary": "Record which request of a Main chain a model invocation is, and its chain (#649).",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            20,
+            22
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            25,
+            28
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.add_column",
+          "lines": [
+            21,
+            21
+          ],
+          "source": "op.add_column(\"model_invocations\", sa.Column(\"request_kind\", sa.String(32)))"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.add_column",
+          "lines": [
+            22,
+            22
+          ],
+          "source": "op.add_column(\"model_invocations\", sa.Column(\"request_chain_id\", sa.String(64)))"
+        },
+        {
+          "function": "downgrade",
+          "call": "batch.drop_column",
+          "lines": [
+            27,
+            27
+          ],
+          "source": "batch.drop_column(\"request_chain_id\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "batch.drop_column",
+          "lines": [
+            28,
+            28
+          ],
+          "source": "batch.drop_column(\"request_kind\")"
+        }
+      ]
+    },
+    {
+      "version": "0162",
+      "path": "migrations/versions/0162_memory_resident_sets.py",
+      "status": "verified",
+      "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
+      "bytes": 2518,
+      "sha256": "0e7063fe502beecce6a978290ab05da0ad86b727aed3c9d6b0848a8cb294d829",
+      "revision": "0162",
+      "down_revision": "0161",
+      "summary": "Resident memory core sets for the layered memory P1 (#681).",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            18,
+            60
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            63,
+            65
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.create_table",
+          "lines": [
+            19,
+            50
+          ],
+          "source": "op.create_table( \"memory_resident_sets\", sa.Column(\"id\", sa.Integer(), primary_key=True, autoincreme"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.create_index",
+          "lines": [
+            51,
+            60
+          ],
+          "source": "op.create_index( \"uq_memory_resident_sets_owner\", \"memory_resident_sets\", [ \"owner_kind\", sa.text(\"C"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_index",
+          "lines": [
+            64,
+            64
+          ],
+          "source": "op.drop_index(\"uq_memory_resident_sets_owner\", table_name=\"memory_resident_sets\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_table",
+          "lines": [
+            65,
+            65
+          ],
+          "source": "op.drop_table(\"memory_resident_sets\")"
+        }
+      ]
+    },
+    {
+      "version": "0163",
+      "path": "migrations/versions/0163_memory_episode_title.py",
+      "status": "verified",
+      "blob_sha": "394d925b6ad7e7e52680ed35447882633584bd9b",
+      "bytes": 884,
+      "sha256": "3fafb694d99f19d9d75f3351e30841511ac5fd84a06d9d15f16c3990b5af9cba",
+      "revision": "0163",
+      "down_revision": "0162",
+      "summary": "Episode titles for the layered memory P2 episode index (#681).",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            21,
+            22
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            25,
+            26
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.add_column",
+          "lines": [
+            22,
+            22
+          ],
+          "source": "op.add_column(\"memory_facts\", sa.Column(\"title\", sa.Text()))"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_column",
+          "lines": [
+            26,
+            26
+          ],
+          "source": "op.drop_column(\"memory_facts\", \"title\")"
+        }
+      ]
+    },
+    {
+      "version": "0164",
+      "path": "migrations/versions/0164_memory_profiles.py",
+      "status": "verified",
+      "blob_sha": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
+      "bytes": 7207,
+      "sha256": "9fc13ca90d87b3cf38cc1aa164e3f89d78da766074f25905ae119a42ee877f8a",
+      "revision": "0164",
+      "down_revision": "0163",
+      "summary": "Person profiles for the layered memory P4 (#227).",
+      "definitions": [
+        {
+          "name": "_PERSON_OWNER",
+          "lines": [
+            26,
+            26
+          ]
+        },
+        {
+          "name": "_SPACE_SELF_OWNER",
+          "lines": [
+            27,
+            30
+          ]
+        },
+        {
+          "name": "_RESIDENT_COLUMNS",
+          "lines": [
+            31,
+            34
+          ]
+        },
+        {
+          "name": "_rebuild_resident_sets",
+          "lines": [
+            37,
+            81
+          ]
+        },
+        {
+          "name": "upgrade",
+          "lines": [
+            84,
+            150
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            153,
+            158
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "_rebuild_resident_sets",
+          "call": "op.create_table",
+          "lines": [
+            38,
+            64
+          ],
+          "source": "op.create_table( \"_memory_resident_sets_rebuild\", sa.Column(\"id\", sa.Integer(), primary_key=True, au"
+        },
+        {
+          "function": "_rebuild_resident_sets",
+          "call": "op.execute",
+          "lines": [
+            65,
+            68
+          ],
+          "source": "op.execute( f\"INSERT INTO _memory_resident_sets_rebuild ({_RESIDENT_COLUMNS})\" f\" SELECT {_RESIDENT_"
+        },
+        {
+          "function": "_rebuild_resident_sets",
+          "call": "op.drop_index",
+          "lines": [
+            69,
+            69
+          ],
+          "source": "op.drop_index(\"uq_memory_resident_sets_owner\", table_name=\"memory_resident_sets\")"
+        },
+        {
+          "function": "_rebuild_resident_sets",
+          "call": "op.drop_table",
+          "lines": [
+            70,
+            70
+          ],
+          "source": "op.drop_table(\"memory_resident_sets\")"
+        },
+        {
+          "function": "_rebuild_resident_sets",
+          "call": "op.rename_table",
+          "lines": [
+            71,
+            71
+          ],
+          "source": "op.rename_table(\"_memory_resident_sets_rebuild\", \"memory_resident_sets\")"
+        },
+        {
+          "function": "_rebuild_resident_sets",
+          "call": "op.create_index",
+          "lines": [
+            72,
+            81
+          ],
+          "source": "op.create_index( \"uq_memory_resident_sets_owner\", \"memory_resident_sets\", [ \"owner_kind\", sa.text(\"C"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            85,
+            85
+          ],
+          "source": "op.execute(\"DELETE FROM memory_resident_sets WHERE owner_kind = 'person'\")"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.create_table",
+          "lines": [
+            87,
+            106
+          ],
+          "source": "op.create_table( \"memory_profiles\", sa.Column(\"id\", sa.Integer(), primary_key=True, autoincrement=Tr"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.create_table",
+          "lines": [
+            107,
+            127
+          ],
+          "source": "op.create_table( \"memory_profile_versions\", sa.Column(\"id\", sa.Integer(), primary_key=True, autoincr"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.create_table",
+          "lines": [
+            128,
+            149
+          ],
+          "source": "op.create_table( \"memory_space_members\", sa.Column( \"space_id\", sa.String(36), sa.ForeignKey(\"spaces"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.create_index",
+          "lines": [
+            150,
+            150
+          ],
+          "source": "op.create_index(\"ix_memory_space_members_person\", \"memory_space_members\", [\"person_id\"])"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_index",
+          "lines": [
+            154,
+            154
+          ],
+          "source": "op.drop_index(\"ix_memory_space_members_person\", table_name=\"memory_space_members\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_table",
+          "lines": [
+            155,
+            155
+          ],
+          "source": "op.drop_table(\"memory_space_members\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_table",
+          "lines": [
+            156,
+            156
+          ],
+          "source": "op.drop_table(\"memory_profile_versions\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_table",
+          "lines": [
+            157,
+            157
+          ],
+          "source": "op.drop_table(\"memory_profiles\")"
+        }
+      ]
+    },
+    {
+      "version": "0165",
+      "path": "migrations/versions/0165_memory_episode_memorable.py",
+      "status": "verified",
+      "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
+      "bytes": 3777,
+      "sha256": "e30218453a8fd51c35fdd9505ab1e6f3f63662f5f1c61e189c99eb564bfb8cd2",
+      "revision": "0165",
+      "down_revision": "0164",
+      "summary": "Episode index rows and long-term impressions for the layered memory P2.1 (#681).",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            29,
+            80
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            83,
+            88
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.create_table",
+          "lines": [
+            30,
+            59
+          ],
+          "source": "op.create_table( \"memory_episode_indexes\", sa.Column(\"id\", sa.Integer(), primary_key=True, autoincre"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.create_index",
+          "lines": [
+            60,
+            66
+          ],
+          "source": "op.create_index( \"uq_memory_episode_indexes_private\", \"memory_episode_indexes\", [\"owner_person_id\"],"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.create_index",
+          "lines": [
+            67,
+            73
+          ],
+          "source": "op.create_index( \"uq_memory_episode_indexes_space\", \"memory_episode_indexes\", [\"owner_space_id\"], un"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.create_index",
+          "lines": [
+            74,
+            79
+          ],
+          "source": "op.create_index( \"ix_memory_facts_supersedes_id\", \"memory_facts\", [\"supersedes_id\"], sqlite_where=sa"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.drop_column",
+          "lines": [
+            80,
+            80
+          ],
+          "source": "op.drop_column(\"memory_facts\", \"last_injected_at\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.add_column",
+          "lines": [
+            84,
+            84
+          ],
+          "source": "op.add_column(\"memory_facts\", sa.Column(\"last_injected_at\", sa.DateTime(timezone=True)))"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_index",
+          "lines": [
+            85,
+            85
+          ],
+          "source": "op.drop_index(\"ix_memory_facts_supersedes_id\", table_name=\"memory_facts\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_index",
+          "lines": [
+            86,
+            86
+          ],
+          "source": "op.drop_index(\"uq_memory_episode_indexes_space\", table_name=\"memory_episode_indexes\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_index",
+          "lines": [
+            87,
+            87
+          ],
+          "source": "op.drop_index(\"uq_memory_episode_indexes_private\", table_name=\"memory_episode_indexes\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_table",
+          "lines": [
+            88,
+            88
+          ],
+          "source": "op.drop_table(\"memory_episode_indexes\")"
+        }
+      ]
+    },
+    {
+      "version": "0166",
+      "path": "migrations/versions/0166_memory_profile_topics.py",
+      "status": "verified",
+      "blob_sha": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
+      "bytes": 748,
+      "sha256": "bf31598a9a2020c3de2d5a6efe2a6532579bd259b823e39093b6eeebb295c639",
+      "revision": "0166",
+      "down_revision": "0165",
+      "summary": "Profile topics (记忆意图召回评估 §2): ``memory_profile_versions.topics_json``.",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            18,
+            19
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            22,
+            23
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.add_column",
+          "lines": [
+            19,
+            19
+          ],
+          "source": "op.add_column(\"memory_profile_versions\", sa.Column(\"topics_json\", sa.Text()))"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.drop_column",
+          "lines": [
+            23,
+            23
+          ],
+          "source": "op.drop_column(\"memory_profile_versions\", \"topics_json\")"
+        }
+      ]
+    },
+    {
+      "version": "0167",
+      "path": "migrations/versions/0167_retire_code_composition_indexes.py",
+      "status": "verified",
+      "blob_sha": "48df87c405c4c0f6315da190fe994b4a98e1a2ee",
+      "bytes": 1904,
+      "sha256": "43768dde1704f5e426b724eec58a1057980a84cf06d1deb52aaa57fe533f52c5",
+      "revision": "0167",
+      "down_revision": "0166",
+      "summary": "Drop the Code Mode composition-child indexes on ``runtime_work_effects`` (#573).",
+      "definitions": [
+        {
+          "name": "INDEXES",
+          "lines": [
+            17,
+            21
+          ]
+        },
+        {
+          "name": "upgrade",
+          "lines": [
+            24,
+            26
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            29,
+            31
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            26,
+            26
+          ],
+          "source": "op.execute(f\"DROP INDEX IF EXISTS {name}\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            31,
+            31
+          ],
+          "source": "op.execute(statement)"
+        }
+      ]
+    },
+    {
+      "version": "0168",
+      "path": "migrations/versions/0168_self_initiative_without_group.py",
+      "status": "verified",
+      "blob_sha": "a030bfb2dc10e365c05689e92880a7401e726fa2",
+      "bytes": 9314,
+      "sha256": "9a6271cfea42a85a4f836cf6b35c0afeecbfdd24e846c09c038182536b4cab1a",
+      "revision": "0168",
+      "down_revision": "0167",
+      "summary": "SELF can wake without a group (#541 P3): relax two group-only constraints.",
+      "definitions": [
+        {
+          "name": "RUN_COLUMNS",
+          "lines": [
+            30,
+            34
+          ]
+        },
+        {
+          "name": "RECEIPT_COLUMNS",
+          "lines": [
+            36,
+            41
+          ]
+        },
+        {
+          "name": "_runs",
+          "lines": [
+            44,
+            77
+          ]
+        },
+        {
+          "name": "_receipts",
+          "lines": [
+            80,
+            118
+          ]
+        },
+        {
+          "name": "RUN_SCHEMA",
+          "lines": [
+            121,
+            137
+          ]
+        },
+        {
+          "name": "RECEIPT_SCHEMA",
+          "lines": [
+            139,
+            151
+          ]
+        },
+        {
+          "name": "_rebuild",
+          "lines": [
+            154,
+            164
+          ]
+        },
+        {
+          "name": "upgrade",
+          "lines": [
+            167,
+            181
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            184,
+            209
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "_rebuild",
+          "call": "op.execute",
+          "lines": [
+            159,
+            159
+          ],
+          "source": "op.execute(create.format(name=temporary))"
+        },
+        {
+          "function": "_rebuild",
+          "call": "op.execute",
+          "lines": [
+            160,
+            160
+          ],
+          "source": "op.execute(f\"INSERT INTO {temporary} ({columns}) SELECT {columns} FROM {table}\")"
+        },
+        {
+          "function": "_rebuild",
+          "call": "op.execute",
+          "lines": [
+            161,
+            161
+          ],
+          "source": "op.execute(f\"DROP TABLE {table}\")"
+        },
+        {
+          "function": "_rebuild",
+          "call": "op.execute",
+          "lines": [
+            162,
+            162
+          ],
+          "source": "op.execute(f\"ALTER TABLE {temporary} RENAME TO {table}\")"
+        },
+        {
+          "function": "_rebuild",
+          "call": "op.execute",
+          "lines": [
+            164,
+            164
+          ],
+          "source": "op.execute(statement)"
+        },
+        {
+          "function": "downgrade",
+          "call": "bind.exec_driver_sql",
+          "lines": [
+            191,
+            191
+          ],
+          "source": "bind.exec_driver_sql(check + \" LIMIT 1\")"
+        }
+      ]
+    },
+    {
+      "version": "0169",
+      "path": "migrations/versions/0169_uniform_outbound_projection.py",
+      "status": "verified",
+      "blob_sha": "386021a796bc12b4a20ff14d34fb67329f76ae3c",
+      "bytes": 3585,
+      "sha256": "3b7b18ed08d795f70d5120dd1c7ed052579fa9b8837cc7b9c4055bee378e023c",
+      "revision": "0169",
+      "down_revision": "0168",
+      "summary": "Yuki's own frozen chat lines become user-side events, like every other chat event.",
+      "definitions": [
+        {
+          "name": "_SHRINK",
+          "lines": [
+            29,
+            29
+          ]
+        },
+        {
+          "name": "_dump",
+          "lines": [
+            32,
+            33
+          ]
+        },
+        {
+          "name": "_as_user",
+          "lines": [
+            36,
+            45
+          ]
+        },
+        {
+          "name": "upgrade",
+          "lines": [
+            48,
+            96
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            99,
+            100
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            50,
+            55
+          ],
+          "source": "connection.execute( text( \"SELECT view_key, epoch_id, ordinal, payload_json FROM prompt_projection_c"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            62,
+            73
+          ],
+          "source": "connection.execute( text( \"UPDATE prompt_projection_chunks SET payload_json = :payload \" \"WHERE view"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            77,
+            83
+          ],
+          "source": "connection.execute( text( \"UPDATE prompt_projections SET byte_size = byte_size - :size \" \"WHERE view"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            84,
+            89
+          ],
+          "source": "connection.execute( text( \"SELECT id, payload_json FROM model_context_selections \" 'WHERE payload_js"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            93,
+            96
+          ],
+          "source": "connection.execute( text(\"UPDATE model_context_selections SET payload_json = :payload WHERE id = :id"
+        }
+      ]
+    },
+    {
+      "version": "0170",
+      "path": "migrations/versions/0170_own_lines_assistant_again.py",
+      "status": "verified",
+      "blob_sha": "94a35f38cc2ce8721e666ac28caeb3f3e150ba87",
+      "bytes": 5032,
+      "sha256": "24d8fe81c4af9a93ec7d1f9e08199c3f8c9acfb27401c28f971e4fc0407a88ff",
+      "revision": "0170",
+      "down_revision": "0169",
+      "summary": "Yuki's own frozen chat lines return to the assistant role (reverts 0169).",
+      "definitions": [
+        {
+          "name": "_GROW",
+          "lines": [
+            31,
+            31
+          ]
+        },
+        {
+          "name": "_USER_LINE",
+          "lines": [
+            32,
+            32
+          ]
+        },
+        {
+          "name": "_dump",
+          "lines": [
+            35,
+            36
+          ]
+        },
+        {
+          "name": "_user_line",
+          "lines": [
+            39,
+            47
+          ]
+        },
+        {
+          "name": "_outbound",
+          "lines": [
+            50,
+            58
+          ]
+        },
+        {
+          "name": "_as_assistant",
+          "lines": [
+            61,
+            65
+          ]
+        },
+        {
+          "name": "upgrade",
+          "lines": [
+            68,
+            129
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            132,
+            133
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "_outbound",
+          "call": "connection.execute",
+          "lines": [
+            57,
+            57
+          ],
+          "source": "connection.execute(query, {\"ids\": ids[offset : offset + 500]})"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            72,
+            78
+          ],
+          "source": "connection.execute( text( \"SELECT view_key, epoch_id, ordinal, payload_json FROM prompt_projection_c"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            82,
+            88
+          ],
+          "source": "connection.execute( text( \"SELECT id, payload_json FROM model_context_selections \" \"WHERE payload_js"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            102,
+            113
+          ],
+          "source": "connection.execute( text( \"UPDATE prompt_projection_chunks SET payload_json = :payload \" \"WHERE view"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            117,
+            123
+          ],
+          "source": "connection.execute( text( \"UPDATE prompt_projections SET byte_size = byte_size + :size \" \"WHERE view"
+        },
+        {
+          "function": "upgrade",
+          "call": "connection.execute",
+          "lines": [
+            126,
+            129
+          ],
+          "source": "connection.execute( text(\"UPDATE model_context_selections SET payload_json = :payload WHERE id = :id"
+        }
+      ]
+    },
+    {
+      "version": "0171",
+      "path": "migrations/versions/0171_event_render_purity.py",
+      "status": "verified",
+      "blob_sha": "8faf8d0cd5f50b1421879a4283ad39264397ea14",
+      "bytes": 3828,
+      "sha256": "9064f2f92680c3c6fc458989a51f3a9dce1e950f4287e5a67b7154c8d75f020d",
+      "revision": "0171",
+      "down_revision": "0170",
+      "summary": "Event rendering is pure: retire selected representations, rebuild public windows.",
+      "definitions": [
+        {
+          "name": "upgrade",
+          "lines": [
+            36,
+            49
+          ]
+        },
+        {
+          "name": "downgrade",
+          "lines": [
+            52,
+            81
+          ]
+        }
+      ],
+      "statements": [
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            37,
+            37
+          ],
+          "source": "op.execute(\"DROP TRIGGER IF EXISTS context_selection_source_changed\")"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            38,
+            38
+          ],
+          "source": "op.execute(\"DROP TABLE model_context_selections\")"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            39,
+            43
+          ],
+          "source": "op.execute( \"UPDATE prompt_projections SET tail_ordinal=0, item_count=0, byte_size=2, \" \"revision=re"
+        },
+        {
+          "function": "upgrade",
+          "call": "op.execute",
+          "lines": [
+            44,
+            49
+          ],
+          "source": "op.execute( \"CREATE INDEX ix_chat_events_unreferenced_outbound \" \"ON chat_events (canonical_conversa"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            53,
+            53
+          ],
+          "source": "op.execute(\"DROP INDEX ix_chat_events_unreferenced_outbound\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            54,
+            64
+          ],
+          "source": "op.execute( \"CREATE TABLE model_context_selections (\" \"id INTEGER NOT NULL, view_key VARCHAR(64) NOT"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            65,
+            65
+          ],
+          "source": "op.execute(\"CREATE INDEX ix_context_selection_view ON model_context_selections (view_key, id)\")"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            66,
+            69
+          ],
+          "source": "op.execute( \"CREATE INDEX ix_context_selection_scope \" \"ON model_context_selections (conversation_id"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            70,
+            73
+          ],
+          "source": "op.execute( \"CREATE INDEX ix_context_selection_range \" \"ON model_context_selections (view_key, gener"
+        },
+        {
+          "function": "downgrade",
+          "call": "op.execute",
+          "lines": [
+            74,
+            81
+          ],
+          "source": "op.execute( \"\"\"CREATE TRIGGER context_selection_source_changed AFTER UPDATE OF prompt_source_revisio"
+        }
+      ]
+    }
+  ]
+}

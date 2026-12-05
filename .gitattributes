@@ -20,3 +20,6 @@ native/vec1/sqlite3.h -text
 
 # Fixed Windows consumer acceptance, with original byte-level digests.
 fixtures/compat/ext-067/** -text -diff
+
+# Upstream migration bytes pinned by baseline/v4/upstream-0171.lock.json.
+baseline/v4/delta-oracles/migrations/** -text

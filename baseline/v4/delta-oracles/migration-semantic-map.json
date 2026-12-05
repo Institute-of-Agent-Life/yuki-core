@@ -1,0 +1,462 @@
+{
+  "format": 1,
+  "repository": "YuanYeYouTao/Yuki",
+  "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "numbering": "upstream Alembic revisions and the Rust schema reader (63) are separate sequences; rows join them by semantics, never by number",
+  "rebuildable_means": "objects the migration creates or changes that upstream marks as derived (an index, a trigger, a derived view or a backfilled column): dropping and rebuilding them loses no original fact",
+  "migrations": [
+    {
+      "version": "0157",
+      "file": "0157_qq_official_messages.py",
+      "status": "verified",
+      "semantics": "QQ官方Bot接入的訊息定位與欄位",
+      "cards": [
+        "CORE-072",
+        "CORE-041",
+        "EXT-081"
+      ],
+      "data_owner": "CORE-072",
+      "rebuildable": [
+        "ix_qq_official_messages_ref",
+        "ix_qq_official_messages_reply",
+        "ix_qq_official_messages_inbound"
+      ],
+      "rollback": "保原事件與native namespace；不能以新增欄位推斷已上線。",
+      "failure_acceptance": "同message ID不同Bot/平台不可碰撞；舊OneBot事件不補造官方ID。",
+      "blob_sha": "19df98c4f71c95afa3bb699f106fb32eae740b11",
+      "upstream_summary": "QQ official Bot message facts: REFIDX_, passive msg_id/msg_seq and inbound anchors.",
+      "ddl_lines": {
+        "upgrade": [
+          11,
+          36
+        ],
+        "downgrade": [
+          39,
+          40
+        ]
+      }
+    },
+    {
+      "version": "0158",
+      "file": "0158_closed_work_protocol_refs.py",
+      "status": "verified",
+      "semantics": "終態Work協議引用釋放與禁止重新掛載",
+      "cards": [
+        "CORE-064",
+        "CORE-042"
+      ],
+      "data_owner": "CORE-064",
+      "rebuildable": [
+        "protocol_refs_closed_work"
+      ],
+      "rollback": "先核reader與清理閉包，不能靠恢復已刪blob當downgrade。",
+      "failure_acceptance": "先commit closed再到late callback，refs不得復活；GC不刪仍有owner的已付結果。",
+      "blob_sha": "88bfd28304484a19ff195377cdbe411b2ed5054a",
+      "upstream_summary": "Release private protocol refs of Works that can no longer resume.",
+      "ddl_lines": {
+        "upgrade": [
+          16,
+          25
+        ],
+        "downgrade": [
+          28,
+          29
+        ]
+      }
+    },
+    {
+      "version": "0159",
+      "file": "0159_external_agent_delegation.py",
+      "status": "verified",
+      "semantics": "外部Agent委派資料與子任務路徑",
+      "cards": [
+        "CORE-064",
+        "EXT-012",
+        "EXT-013",
+        "EXT-051"
+      ],
+      "data_owner": "CORE-064",
+      "rebuildable": [
+        "instance_id",
+        "native_session_id",
+        "ix_external_agent_events_session"
+      ],
+      "rollback": "保原native ID、關係、scope、原journal；無法接管保持舊owner。",
+      "failure_acceptance": "同native session＋不同source不得相互接管；control提交原子、重啟不再派。",
+      "blob_sha": "88538aed0d07e782898e04c1873c1c23bd9752f7",
+      "upstream_summary": "Delegation executor facts and session-addressable external-agent events.",
+      "ddl_lines": {
+        "upgrade": [
+          19,
+          33
+        ],
+        "downgrade": [
+          36,
+          40
+        ]
+      }
+    },
+    {
+      "version": "0160",
+      "file": "0160_watchdog_proactive_turns.py",
+      "status": "verified",
+      "semantics": "看門狗主動輪事實及來源",
+      "cards": [
+        "CORE-071",
+        "EXT-080"
+      ],
+      "data_owner": "CORE-071",
+      "rebuildable": [
+        "ix_proactive_turns_state",
+        "ix_proactive_turns_person_started",
+        "ix_watchdog_issues_turn"
+      ],
+      "rollback": "舊report-only說明由#667修正，不把過期描述當最終狀態。",
+      "failure_acceptance": "探測零付費；報告派發有root預算；SELF無真人授權不能跨域取消。",
+      "blob_sha": "27740283fddfb6668be926f9325f67bd12e744cd",
+      "upstream_summary": "Yuki-opened private turns and the watchdog's told-once issue rows.",
+      "ddl_lines": {
+        "upgrade": [
+          18,
+          51
+        ],
+        "downgrade": [
+          54,
+          59
+        ]
+      }
+    },
+    {
+      "version": "0161",
+      "file": "0161_model_invocation_request_kind.py",
+      "status": "verified",
+      "semantics": "模型呼叫用途request_kind",
+      "cards": [
+        "CORE-065",
+        "EXT-049",
+        "EXT-037"
+      ],
+      "data_owner": "CORE-065",
+      "rebuildable": [],
+      "rollback": "新欄位無證則unknown，不把fallback鏈合成一筆費用。",
+      "failure_acceptance": "未知原用途不能補成main；每physical attempt有自己的用途與費用來源。",
+      "blob_sha": "6e5f8ea996303157d38e9374c1afe1ac635c5b79",
+      "upstream_summary": "Record which request of a Main chain a model invocation is, and its chain (#649).",
+      "ddl_lines": {
+        "upgrade": [
+          20,
+          22
+        ],
+        "downgrade": [
+          25,
+          28
+        ]
+      }
+    },
+    {
+      "version": "0162",
+      "file": "0162_memory_resident_sets.py",
+      "status": "verified",
+      "semantics": "常駐段P1等集合及版本",
+      "cards": [
+        "CORE-068",
+        "CORE-041",
+        "EXT-079"
+      ],
+      "data_owner": "CORE-068",
+      "rebuildable": [
+        "memory_resident_sets",
+        "uq_memory_resident_sets_owner"
+      ],
+      "rollback": "原facts不改身份；衍生集合可重建，不復活忘記來源。",
+      "failure_acceptance": "私有來源不入群system；Dream收尾與水位一致，失敗交易不半套用。",
+      "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
+      "upstream_summary": "Resident memory core sets for the layered memory P1 (#681).",
+      "ddl_lines": {
+        "upgrade": [
+          18,
+          60
+        ],
+        "downgrade": [
+          63,
+          65
+        ]
+      }
+    },
+    {
+      "version": "0163",
+      "file": "0163_memory_episode_title.py",
+      "status": "verified",
+      "semantics": "經歷標題與目錄需求",
+      "cards": [
+        "CORE-068",
+        "EXT-035"
+      ],
+      "data_owner": "CORE-068",
+      "rebuildable": [],
+      "rollback": "歷史無標題不得造原話，依新版derive有標示地補。",
+      "failure_acceptance": "改標題/敘事保同episode；不得當新經歷重買或重入候選池。",
+      "blob_sha": "394d925b6ad7e7e52680ed35447882633584bd9b",
+      "upstream_summary": "Episode titles for the layered memory P2 episode index (#681).",
+      "ddl_lines": {
+        "upgrade": [
+          21,
+          22
+        ],
+        "downgrade": [
+          25,
+          26
+        ]
+      }
+    },
+    {
+      "version": "0164",
+      "file": "0164_memory_profiles.py",
+      "status": "verified",
+      "semantics": "P4公共／私人人物畫像",
+      "cards": [
+        "CORE-069",
+        "CORE-041",
+        "EXT-079"
+      ],
+      "data_owner": "CORE-069",
+      "rebuildable": [
+        "memory_profiles",
+        "memory_profile_versions",
+        "memory_space_members",
+        "ix_memory_space_members_person",
+        "memory_resident_sets",
+        "uq_memory_resident_sets_owner"
+      ],
+      "rollback": "資料與衍生profile版本分離，來源消失拒讀並清閉包。",
+      "failure_acceptance": "public/private及來源逐條驗ACL；合併人物不擴張私人可見。",
+      "blob_sha": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
+      "upstream_summary": "Person profiles for the layered memory P4 (#227).",
+      "ddl_lines": {
+        "upgrade": [
+          84,
+          150
+        ],
+        "downgrade": [
+          153,
+          158
+        ]
+      }
+    },
+    {
+      "version": "0165",
+      "file": "0165_memory_episode_memorable.py",
+      "status": "verified",
+      "semantics": "經歷印象／P2.1目錄選取",
+      "cards": [
+        "CORE-068",
+        "EXT-035",
+        "EXT-079"
+      ],
+      "data_owner": "CORE-068",
+      "rebuildable": [
+        "memory_episode_indexes",
+        "uq_memory_episode_indexes_private",
+        "uq_memory_episode_indexes_space",
+        "ix_memory_facts_supersedes_id"
+      ],
+      "rollback": "原批次與paid checkpoint保留，不對舊庫整體重抽取。",
+      "failure_acceptance": "最近15離池比較一次，至多10印象，月份不跨受眾漏數。",
+      "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
+      "upstream_summary": "Episode index rows and long-term impressions for the layered memory P2.1 (#681).",
+      "ddl_lines": {
+        "upgrade": [
+          29,
+          80
+        ],
+        "downgrade": [
+          83,
+          88
+        ]
+      }
+    },
+    {
+      "version": "0166",
+      "file": "0166_memory_profile_topics.py",
+      "status": "verified",
+      "semantics": "畫像可查話題、版本與查詢來源",
+      "cards": [
+        "CORE-069",
+        "CORE-070"
+      ],
+      "data_owner": "CORE-069",
+      "rebuildable": [
+        "topics_json"
+      ],
+      "rollback": "話題是衍生索引，不成第二身份真源；重建不增加權限。",
+      "failure_acceptance": "無權profile不得進詞法/IDF候選池；topic數量及改版對拍原合同。",
+      "blob_sha": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
+      "upstream_summary": "Profile topics (记忆意图召回评估 §2): ``memory_profile_versions.topics_json``.",
+      "ddl_lines": {
+        "upgrade": [
+          18,
+          19
+        ],
+        "downgrade": [
+          22,
+          23
+        ]
+      }
+    },
+    {
+      "version": "0167",
+      "file": "0167_retire_code_composition_indexes.py",
+      "status": "verified",
+      "semantics": "Code composition專用索引退役",
+      "cards": [
+        "CORE-063",
+        "EXT-074",
+        "CORE-042"
+      ],
+      "data_owner": "CORE-063",
+      "rebuildable": [
+        "ix_runtime_effects_parent",
+        "ux_runtime_effects_child_ordinal",
+        "ux_runtime_effects_engine_call"
+      ],
+      "rollback": "只刪Code專用機制，已付／未知保唯讀；不回滾成可執行alias。",
+      "failure_acceptance": "新工具不可達VM；歷史unknown讀取不觸發execute；通用效果順序仍在。",
+      "blob_sha": "48df87c405c4c0f6315da190fe994b4a98e1a2ee",
+      "upstream_summary": "Drop the Code Mode composition-child indexes on ``runtime_work_effects`` (#573).",
+      "ddl_lines": {
+        "upgrade": [
+          24,
+          26
+        ],
+        "downgrade": [
+          29,
+          31
+        ]
+      }
+    },
+    {
+      "version": "0168",
+      "file": "0168_self_initiative_without_group.py",
+      "status": "verified",
+      "semantics": "SELF不再強制依附群",
+      "cards": [
+        "CORE-071",
+        "EXT-080",
+        "EXT-054"
+      ],
+      "data_owner": "CORE-071",
+      "rebuildable": [
+        "ix_autonomy_runs_active",
+        "ix_autonomy_runs_reconcile",
+        "trg_autonomy_initiative_runs_presence_id_kind_{event}",
+        "ix_memory_tool_receipts_initiative",
+        "ix_memory_tool_receipts_canonical_person_id",
+        "uq_memory_tool_receipts_source_call",
+        "ix_memory_tool_receipts_canonical_space_id",
+        "ix_memory_tool_receipts_conversation_created",
+        "ix_memory_tool_receipts_expires"
+      ],
+      "rollback": "保原accepted initiative及seed，停用群不抹去原Work。",
+      "failure_acceptance": "無group仍可正確SELF；timer預設關；無群不偽造groupId。",
+      "blob_sha": "a030bfb2dc10e365c05689e92880a7401e726fa2",
+      "upstream_summary": "SELF can wake without a group (#541 P3): relax two group-only constraints.",
+      "ddl_lines": {
+        "upgrade": [
+          167,
+          181
+        ],
+        "downgrade": [
+          184,
+          209
+        ]
+      }
+    },
+    {
+      "version": "0169",
+      "file": "0169_uniform_outbound_projection.py",
+      "status": "verified",
+      "semantics": "曾改自有發言投影至user，已由0170撤回",
+      "cards": [
+        "CORE-067",
+        "CORE-041"
+      ],
+      "data_owner": "CORE-067",
+      "rebuildable": [
+        "prompt_projection_chunks",
+        "prompt_projections"
+      ],
+      "rollback": "僅接受歷史輸入解碼；新程式不單獨啟用已撤方案。",
+      "failure_acceptance": "導入該歷史schema不將user當現行正例；不雙重翻轉新事件。",
+      "blob_sha": "386021a796bc12b4a20ff14d34fb67329f76ae3c",
+      "upstream_summary": "Yuki's own frozen chat lines become user-side events, like every other chat event.",
+      "ddl_lines": {
+        "upgrade": [
+          48,
+          96
+        ],
+        "downgrade": [
+          99,
+          100
+        ]
+      }
+    },
+    {
+      "version": "0170",
+      "file": "0170_own_lines_assistant_again.py",
+      "status": "verified",
+      "semantics": "撤回#749並恢復assistant投影",
+      "cards": [
+        "CORE-067",
+        "CORE-041"
+      ],
+      "data_owner": "CORE-067",
+      "rebuildable": [
+        "prompt_projection_chunks",
+        "prompt_projections"
+      ],
+      "rollback": "投影可以失效重建，原事件／已付請求不改。",
+      "failure_acceptance": "0169輸入正確轉至當期assistant；無新增send或模型付費。",
+      "blob_sha": "94a35f38cc2ce8721e666ac28caeb3f3e150ba87",
+      "upstream_summary": "Yuki's own frozen chat lines return to the assistant role (reverts 0169).",
+      "ddl_lines": {
+        "upgrade": [
+          68,
+          129
+        ],
+        "downgrade": [
+          132,
+          133
+        ]
+      }
+    },
+    {
+      "version": "0171",
+      "file": "0171_event_render_purity.py",
+      "status": "verified",
+      "semantics": "純函數事件呈現、刪selected表/trigger、重建公開窗口",
+      "cards": [
+        "CORE-067",
+        "CORE-076"
+      ],
+      "data_owner": "CORE-067",
+      "rebuildable": [
+        "prompt_projections",
+        "ix_chat_events_unreferenced_outbound"
+      ],
+      "rollback": "downgrade只建空selected表/索引/trigger，不能還原已刪選擇；已忘quote不可復活。",
+      "failure_acceptance": "有效投影reason=event_render_purity；paid journals不變；群文件未有nativeID索引按原會話/方向過濾。",
+      "blob_sha": "8faf8d0cd5f50b1421879a4283ad39264397ea14",
+      "upstream_summary": "Event rendering is pure: retire selected representations, rebuild public windows.",
+      "ddl_lines": {
+        "upgrade": [
+          36,
+          49
+        ],
+        "downgrade": [
+          52,
+          81
+        ]
+      }
+    }
+  ]
+}
