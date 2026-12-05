@@ -395,7 +395,7 @@ def card_facts(ctx, label, oracle, root, result):
         needed = {step[0] for step in OWNER_ROWS[version] if isinstance(step, tuple) and len(step) == 2}
         if all(status["migration:" + v] == "verified" for v in needed):
             vanished = owner_rows_lost(root, lock, version)
-            ctx.check(f"{label}: {version} on SQLite keeps the rows it must, and lost names every owner row it discards",
+            ctx.check(f"{label}: {version} on SQLite keeps the rows it must, and lost names each owner row it discards",
                       None not in vanished and vanished <= set(row(semantic, version)["lost"]))
 
     commits = entry(index, "coverage:compare-commits")
@@ -824,12 +824,11 @@ def round_three(ctx, oracle, held, planted, recording, gemini, chat):
     # B6: the capability sources are the oracle's own frozen copies, never the taskbook's.
     root = probe(ctx)
     for mirror in oracle.SOURCE_COPIES.values():
-        (root / mirror).unlink()
+        (root / mirror).unlink(missing_ok=True)
     status, result = verdicts(oracle, root)
-    found["r3 B6 without the taskbook copies"] = sorted(outcome(oracle, root))
+    found["r3 B6 without the taskbook copies"] = without = sorted(outcome(oracle, root))
     ctx.equal("r3 B6 the oracle reads its capability sources from its own copies, not the taskbook's",
-              (found["r3 B6 without the taskbook copies"], status.get("builtin_tools"), status.get("connector_version")),
-              ([], "verified", "verified"))
+              (without, status.get("builtin_tools"), status.get("connector_version")), ([], "verified", "verified"))
 
     # B7: fetch signs a hand-written judgment only when check would; one check rejects is written pending.
     root = probe(ctx)

@@ -1,5 +1,5 @@
 {
-  "format": 3,
+  "format": 4,
   "repository": "YuanYeYouTao/Yuki",
   "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
   "numbering": "upstream Alembic revisions and the Rust schema reader (63) are separate sequences; rows join them by semantics, never by number",
@@ -48,7 +48,8 @@
           "table qq_official_messages"
         ],
         "drops": [],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
@@ -56,6 +57,7 @@
           "table qq_official_messages"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -98,6 +100,9 @@
         "drops": [],
         "writes": [
           "runtime_protocol_refs"
+        ],
+        "deletes": [
+          "runtime_protocol_refs"
         ]
       },
       "downgrade": {
@@ -106,6 +111,7 @@
           "trigger protocol_refs_closed_work"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -155,7 +161,8 @@
         "drops": [],
         "writes": [
           "external_agent_events"
-        ]
+        ],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
@@ -166,6 +173,7 @@
           "index ix_external_agent_events_session"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -213,7 +221,8 @@
           "table watchdog_issues"
         ],
         "drops": [],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
@@ -225,6 +234,7 @@
           "table watchdog_issues"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -266,7 +276,8 @@
           "column model_invocations.request_kind"
         ],
         "drops": [],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
@@ -275,6 +286,7 @@
           "column model_invocations.request_kind"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -316,7 +328,8 @@
           "table memory_resident_sets"
         ],
         "drops": [],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
@@ -325,6 +338,7 @@
           "table memory_resident_sets"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -363,7 +377,8 @@
           "column memory_facts.title"
         ],
         "drops": [],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
@@ -371,6 +386,7 @@
           "column memory_facts.title"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -378,7 +394,7 @@
     {
       "version": "0164",
       "file": "0164_memory_profiles.py",
-      "status": "verified",
+      "status": "pending",
       "semantics": "P4公共／私人人物畫像",
       "cards": [
         "CORE-069",
@@ -422,6 +438,9 @@
         "drops": [],
         "writes": [
           "memory_resident_sets"
+        ],
+        "deletes": [
+          "memory_resident_sets"
         ]
       },
       "downgrade": {
@@ -436,9 +455,11 @@
           "table memory_space_members"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
-      }
+      },
+      "reason": "the hand-written judgment does not hold: rebuildable: memory_resident_sets cannot be rebuilt, by the map's losses or upstream's own words; loss: the losses are not what the bytes discard: upgrade deletes rows of memory_resident_sets; upstream says memory_resident_sets cannot be rebuilt"
     },
     {
       "version": "0165",
@@ -485,7 +506,8 @@
         "drops": [
           "column memory_facts.last_injected_at"
         ],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [
@@ -498,6 +520,7 @@
           "table memory_episode_indexes"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -536,7 +559,8 @@
           "column memory_profile_versions.topics_json"
         ],
         "drops": [],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
@@ -544,6 +568,7 @@
           "column memory_profile_versions.topics_json"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -587,7 +612,8 @@
           "index ux_runtime_effects_child_ordinal",
           "index ux_runtime_effects_engine_call"
         ],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [
@@ -597,6 +623,7 @@
         ],
         "drops": [],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -656,7 +683,8 @@
           "trigger trg_autonomy_initiative_runs_presence_id_kind_update"
         ],
         "drops": [],
-        "writes": []
+        "writes": [],
+        "deletes": []
       },
       "downgrade": {
         "creates": [
@@ -675,6 +703,7 @@
         ],
         "drops": [],
         "writes": [],
+        "deletes": [],
         "refuses_when": [
           "SELECT 1 FROM autonomy_initiative_runs WHERE owner='timer' OR space_id IS NULL LIMIT 1",
           "SELECT 1 FROM memory_tool_receipts WHERE initiative_run_id IS NOT NULL AND canonical_person_id IS NOT NULL LIMIT 1"
@@ -719,12 +748,14 @@
           "model_context_selections",
           "prompt_projection_chunks",
           "prompt_projections"
-        ]
+        ],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
         "drops": [],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -766,12 +797,14 @@
           "model_context_selections",
           "prompt_projection_chunks",
           "prompt_projections"
-        ]
+        ],
+        "deletes": []
       },
       "downgrade": {
         "creates": [],
         "drops": [],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }
@@ -819,7 +852,8 @@
         ],
         "writes": [
           "prompt_projections"
-        ]
+        ],
+        "deletes": []
       },
       "downgrade": {
         "creates": [
@@ -833,6 +867,7 @@
           "index ix_chat_events_unreferenced_outbound"
         ],
         "writes": [],
+        "deletes": [],
         "refuses_when": [],
         "refusal": null
       }

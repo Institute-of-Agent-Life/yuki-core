@@ -2,14 +2,18 @@
 
 check() needs no network. It recomputes every fact from committed bytes and binds those bytes to values
 pinned outside the data it checks: A1, which CORE-059's source lock must name, through the commit object
-and each tree down to the file, and the taskbook's own SHA256SUMS for the taskbook inputs. Each entry is
-judged on its own and is verified only when it and every entry it depends on verify: a pending entry keeps
-its reason, a rejected one says why, and one bad entry never hides or crashes the rest.
+and each tree down to the file, and the taskbook's own SHA256SUMS for the taskbook inputs. Each committed
+document is held to its header, and each of its rows is known by the document and its position, so an
+ambiguous row is a problem of that row alone. Each entry is judged on its own and is verified only when it
+and every entry it depends on verify: a pending entry keeps its reason, a rejected one says why, and one bad
+entry never hides or crashes the rest.
 
-fetch() reads the same inputs through the same reader and refuses, writing nothing, while any of them fails.
-It then reads only what it needs from GitHub through `gh api`: the A1 commit object, the trees on each
-pinned path, and the blobs the checkout does not already hold. It rewrites
-baseline/v4/upstream-0171.lock.json and baseline/v4/delta-oracles/.
+fetch() reads the same inputs through the same reader and refuses, writing nothing, while any of them, or the
+hand-written semantic map, fails. It then reads only what it needs from GitHub through `gh api`: the A1
+commit object, the trees on each pinned path, and the blobs the checkout does not already hold. It rewrites
+baseline/v4/upstream-0171.lock.json and baseline/v4/delta-oracles/, and deletes only the files A1's tree or
+the program names there that this run could not pin. A hand-written judgment check would reject is written
+pending, and fetch returns its problems.
 
 Upstream Alembic revisions and the Rust schema reader are separate sequences; the semantic map joins
 them by meaning, never by number.
@@ -36,6 +40,8 @@ A0 = "329ca7c487414d2f54ddd98ff4727446ed2446cd"
 A1 = "b4d04bf937150fa0b4e724acd1dfb365338e1faf"
 LOCK = "baseline/v4/upstream-0171.lock.json"
 ORACLES = "baseline/v4/delta-oracles"
+SEMANTIC_MAP = ORACLES + "/migration-semantic-map.json"
+BASELINE = ORACLES + "/feature-parity-baseline.json"
 RECORDINGS = "provider-recordings"
 # CORE-059's source lock names the oracle commit this card must pin.
 CORE_059 = "baseline/v4/source-lock.json"
@@ -44,14 +50,15 @@ MIGRATION_MAP = TASKBOOK + "/audit/migration-map.json"
 COMPARE = TASKBOOK + "/audit/source/upstream-yuki-delta/compare-329ca7c-to-HEAD.json"
 # The taskbook's own checksums pin every taskbook file check() reads.
 TASKBOOK_SUMS = TASKBOOK + "/SHA256SUMS.txt"
-INPUTS = {"input:compare": COMPARE, "input:migration-map": MIGRATION_MAP}
-# Capability sources the taskbook bundle already holds byte for byte; every other one is under ORACLES/sources.
+# Capability sources the taskbook bundle also holds byte for byte: fetch takes their bytes from there before it
+# downloads them. check() reads every capability source from the oracle's own copy under ORACLES/sources.
 SOURCE_COPIES = {
     "docs/architecture/tool-kernel.md": TASKBOOK + "/audit/source/upstream-yuki-delta/tool-kernel.md",
     "packages/yuki-agent-connector/pyproject.toml": TASKBOOK + "/audit/source/upstream-yuki-delta/connector-pyproject.toml",
 }
 MIGRATIONS_DIR = "migrations/versions"
 VERSIONS = [f"{n:04d}" for n in range(157, 172)]
+MIGRATION_IDS = {version: "migration:" + version for version in VERSIONS}
 # GitHub's compare API lists at most 300 changed files for a whole comparison.
 COMPARE_FILE_CAP = 300
 
@@ -78,6 +85,7 @@ NUMBERING = ("upstream Alembic revisions and the Rust schema reader (63) are sep
 UNREBUILDABLE = {
     "0161": (("model_invocations.request_kind", "model_invocations.request_chain_id"),
              "neither value can be reconstructed from them"),
+    "0164": (("memory_resident_sets",), "does not restore deleted person rows"),
     "0165": (("memory_facts.last_injected_at",), "old values are not restored"),
     "0171": (("model_context_selections",), "the discarded selections are not restored"),
 }
@@ -87,6 +95,17 @@ TRUNCATED = {
                 "the changed tree; CORE-063 to CORE-073 read their own domain diffs"),
     "commits": "the compare lists fewer commits than it counts",
 }
+
+# The header each committed document carries, and the type of each field that holds its body.
+LOCK_HEADER = {"format": 2, "repository": REPOSITORY, "a0": A0, "a1": A1}
+MAP_HEADER = {"format": 4, "repository": REPOSITORY, "a1": A1, "numbering": NUMBERING,
+              "rebuildable_means": REBUILDABLE_MEANS, "lost_means": LOST_MEANS}
+BASELINE_HEADER = {"format": 1, "repository": REPOSITORY, "commit": A1}
+DOCUMENTS = {"lock": (LOCK, LOCK_HEADER, {"a1_commit": str, "trees": dict, "migrations": list}),
+             "semantic-map": (SEMANTIC_MAP, MAP_HEADER, {"migrations": list}),
+             "feature-parity-baseline": (BASELINE, BASELINE_HEADER, {"facts": list})}
+# The header of what check() returns for the card to write: the index and the coverage record.
+OUTPUT_HEADER = {"format": 4, "repository": REPOSITORY, "a0": A0, "a1": A1}
 
 
 def text(value):
@@ -102,23 +121,87 @@ def holding(**fields):
     return lambda value: fits(value, fields)
 
 
+def every(shape):
+    """A non-empty list whose every item has the shape."""
+    return lambda value: isinstance(value, list) and bool(value) and all(shape(item) for item in value)
+
+
 def objects(**fields):
     """A non-empty list of JSON objects, each holding every field in its shape."""
-    return lambda value: isinstance(value, list) and bool(value) and all(fits(item, fields) for item in value)
+    return every(holding(**fields))
+
+
+def either(*shapes):
+    return lambda value: any(shape(value) for shape in shapes)
+
+
+def among(*values):
+    return lambda value: isinstance(value, str) and value in values
+
+
+def count(value):
+    return type(value) is int and value >= 0
+
+
+def git_object(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
+def part(value):
+    """A typed content part as OpenAI and Anthropic shape it: a text part holds text, any other part holds a
+    non-empty string, object or list besides its type."""
+    if not (isinstance(value, dict) and text(value.get("type"))):
+        return False
+    if value["type"] in ("text", "input_text", "output_text"):
+        return text(value.get("text"))
+    return any(isinstance(v, (str, dict, list)) and bool(v) for key, v in value.items() if key != "type")
+
+
+def message(*roles):
+    """A message from one of the roles that holds content, as text or parts, or tool calls."""
+    return lambda value: isinstance(value, dict) and among(*roles)(value.get("role")) and (
+        either(text, every(part))(value.get("content"))
+        or every(holding(function=holding(name=text)))(value.get("tool_calls")))
+
+
+def gemini_content(value):
+    """Gemini content: parts that each hold text, inline data, a function call or a function response."""
+    return (holding(parts=every(either(holding(text=text), holding(inlineData=holding(mimeType=text, data=text)),
+                                       holding(functionCall=holding(name=text)),
+                                       holding(functionResponse=holding(name=text)))))(value)
+            and value.get("role", "user") in ("user", "model", "function"))
+
+
+def responses_input(value):
+    return message("system", "developer", "user", "assistant")(value) if isinstance(value, dict) and (
+        "role" in value) else part(value)
+
+
+def responses_output(value):
+    return message("assistant")(value) if isinstance(value, dict) and value.get("type") == "message" else part(value)
 
 
 # One recorded exchange of each model protocol: (request path ending, request body fields, response body fields).
 EXCHANGES = {
-    "chat_completions": (r"/chat/completions$", {"model": text, "messages": objects(role=text)},
-                         {"choices": objects(message=holding(role=text))}),
-    "responses": (r"/responses$", {"model": text, "input": lambda value: text(value) or objects()(value)},
-                  {"output": objects(type=text)}),
+    "chat_completions": (r"/chat/completions$",
+                         {"model": text,
+                          "messages": every(message("system", "developer", "user", "assistant", "tool"))},
+                         {"choices": objects(message=message("assistant"))}),
+    "responses": (r"/responses$", {"model": text, "input": either(text, every(responses_input))},
+                  {"output": every(responses_output)}),
     "anthropic_messages": (r"/messages$", {"model": text, "max_tokens": lambda value: type(value) is int and value > 0,
-                                           "messages": objects(role=text)},
-                           {"content": objects(type=text)}),
-    "gemini": (r":(?:streamG|g)enerateContent$", {"contents": objects(parts=objects())},
-               {"candidates": objects(content=holding(parts=objects()))}),
+                                           "messages": every(message("user", "assistant"))},
+                           {"content": every(part)}),
+    "gemini": (r":(?:streamG|g)enerateContent$", {"contents": every(gemini_content)},
+               {"candidates": objects(content=gemini_content)}),
 }
+
+# What each taskbook input holds once its bytes match SHA256SUMS.
+COMPARE_SHAPE = holding(base_commit=git_object, head_commit=git_object, ahead_by=count, total_commits=count,
+                        files_changed_count=count, commits=objects(sha=git_object),
+                        files_changed_summary=objects(filename=text, status=text, additions=count, deletions=count))
+TASKBOOK_ROW = holding(version=text, filename=text, semantics=text, cards=every(text), failure_acceptance=text,
+                       rollback=text)
 
 # A tree line exactly as the API lists it: `<mode> <type> <40-hex sha>\t<name>`, the type the mode implies.
 LISTING = re.compile(r"(100644|100755|120000|040000|160000) (blob|tree|commit) ([0-9a-f]{40})\t([^/\0]+)")
@@ -314,7 +397,9 @@ def statement_events(sql):
         return [("create" if match[2].upper() == "ADD" else "drop", "column", match[1] + "." + match[3])]
     if match := re.match(r"ALTER TABLE (\w+) RENAME TO (\w+)", sql, re.I):
         return [("drop", "table", match[1]), ("create", "table", match[2])]
-    if match := re.match(r"(?:INSERT INTO|UPDATE|DELETE FROM) (\w+)", sql, re.I):
+    if match := re.match(r"DELETE FROM (\w+)", sql, re.I):
+        return [("delete", "table", match[1])]
+    if match := re.match(r"(?:INSERT INTO|UPDATE) (\w+)", sql, re.I):
         return [("write", "table", match[1])]
     if re.match(r"SELECT\b", sql, re.I):
         return []
@@ -322,7 +407,7 @@ def statement_events(sql):
 
 
 def events(calls):
-    """(action, kind, name) of every schema change and row write in recorded calls."""
+    """(action, kind, name) of every schema change, row write and row deletion in recorded calls."""
     found = []
     for name, *args in calls:
         if name in ("execute", "query"):
@@ -342,16 +427,19 @@ def events(calls):
 
 
 def literal_writes(tree, function):
-    """Tables the SQL literals of one function write, run or not: the rows a data migration rewrites."""
+    """Row writes and deletions the SQL literals of one function make, run or not: the rows a data migration
+    rewrites or removes."""
     body = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == function)
-    return {match[1] for node in ast.walk(body) if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            for match in [re.match(r"\s*(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)", node.value)] if match}
+    return [event for node in ast.walk(body) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and re.match(r"\s*(?:INSERT INTO|UPDATE|DELETE FROM)\s+\w", node.value)
+            for event in statement_events(node.value.strip())]
 
 
-def schema_change(calls, writes):
-    """What one direction leaves behind: objects it creates or drops for good, and tables whose rows it writes."""
-    created, dropped, transient, writes = set(), set(), set(), set(writes)
-    for action, kind, name in events(calls):
+def schema_change(calls, literals):
+    """What one direction leaves behind: objects it creates or drops for good, tables whose rows it writes, and
+    tables whose rows it deletes."""
+    created, dropped, transient, writes, deletes = set(), set(), set(), set(), set()
+    for action, kind, name in events(calls) + literals:
         item = kind + " " + name
         if action == "create":
             dropped.discard(item)
@@ -363,8 +451,20 @@ def schema_change(calls, writes):
             dropped.add(item)
         else:
             writes.add(name)
+            if action == "delete":
+                deletes.add(name)
     gone = transient | {item.split(" ", 1)[1] for item in dropped}
-    return {"creates": sorted(created), "drops": sorted(dropped), "writes": sorted(writes - gone)}
+    return {"creates": sorted(created), "drops": sorted(dropped), "writes": sorted(writes - gone),
+            "deletes": sorted(deletes - gone)}
+
+
+def derive(version, data):
+    """What a migration's bytes do, with the data upstream's own words in them say nothing restores. Raises
+    ValueError when those words are not in the bytes."""
+    unrebuildable, words = UNREBUILDABLE.get(version, ((), ""))
+    if words not in " ".join(data.decode("utf-8").split()):
+        raise ValueError("A1's bytes do not say: " + words)
+    return {**semantics(data), "unrebuildable": unrebuildable}
 
 
 def semantics(data):
@@ -439,7 +539,7 @@ TREE_PATHS = tree_paths()
 
 
 def source_path(path):
-    return SOURCE_COPIES.get(path, ORACLES + "/sources/" + path)
+    return ORACLES + "/sources/" + path
 
 
 def agrees(claim, value):
@@ -511,50 +611,133 @@ def judged(entry, judge, *args):
         return [problem(entry, "malformed", f"{type(error).__name__}: {error}")]
 
 
-def document(path, name, problems):
-    """A committed JSON object, or {} with that document's problem when it is missing or not an object."""
+def decoded(data):
+    """The JSON value of bytes, or the ValueError that says why they are not UTF-8 JSON."""
     try:
-        value = json.loads(path.read_bytes().decode("utf-8")) if path.is_file() else None
+        return json.loads(data.decode("utf-8"))
     except ValueError as error:
-        value = error
-    if not isinstance(value, dict):
-        problems.append(problem(name, "malformed", f"{path.name} is not a committed JSON object"))
-        return {}
-    return value
+        return error
+
+
+def committed(path):
+    """The bytes of a committed file, or None when there is none."""
+    return path.read_bytes() if path.is_file() else None
+
+
+def taskbook_problem(entry_id, value):
+    """(rule, detail) when a taskbook input whose bytes SHA256SUMS pins does not hold what the oracle reads."""
+    if isinstance(value, ValueError):
+        return "decode", "the pinned bytes are not UTF-8 JSON: " + str(value)
+    if entry_id == "input:compare":
+        if not COMPARE_SHAPE(value):
+            return "shape", "the compare holds its commits, its files and their counts in their shapes"
+        if (value["base_commit"], value["head_commit"]) != (A0, A1):
+            return "pin", f"the taskbook compare does not span {A0}...{A1}"
+        return None
+    if not (isinstance(value, list) and all(TASKBOOK_ROW(row) for row in value)):
+        return "shape", "the migration map is a list of rows, each with its version, file, semantics, cards and texts"
+    if sorted(row["version"] for row in value) != VERSIONS:
+        return "versions", "the migration map lists 0157 through 0171, each once"
+    return None
 
 
 def read_inputs(root):
-    """What both entry points trust, each file read once: CORE-059's pin of A1, then each taskbook input parsed
-    from the very bytes whose sha256 the taskbook's SHA256SUMS pins. Returns (index entries, {verified input id:
-    its parsed value}, problems)."""
+    """What both entry points trust, each file read once: CORE-059's pin of A1, the taskbook's SHA256SUMS, and each
+    taskbook input parsed from the very bytes whose sha256 SHA256SUMS pins, then held to its shape. Returns (index
+    entries, {verified input id: its value}, problems). A problem stays on its input, and an input resting on a
+    rejected one is never trusted."""
     entries, trusted, found = [], {}, []
-    pin = {"id": "input:core-059", "kind": "input", "path": CORE_059, "status": "verified"}
-    oracle = document(root / CORE_059, "input:core-059", []).get("oracle")
+    entries.append({"id": "input:core-059", "kind": "input", "path": CORE_059, "status": "verified"})
+    data = committed(root / CORE_059)
+    pin = decoded(data) if data is not None else None
+    oracle = pin.get("oracle") if isinstance(pin, dict) else None
     named = (oracle.get("repository"), oracle.get("current_reference_commit")) if isinstance(oracle, dict) else None
     if named == (REPOSITORY, A1):
-        trusted[pin["id"]] = A1
+        trusted["input:core-059"] = A1
     else:
-        found.append(problem(pin["id"], "pin", f"{CORE_059} does not name {A1} of {REPOSITORY}, the oracle's A1"))
-    entries.append(pin)
-    sums = {}
-    if (root / TASKBOOK_SUMS).is_file():
-        for line in (root / TASKBOOK_SUMS).read_text(encoding="utf-8").splitlines():
-            digest, _, name = line.partition("  ")
-            sums[TASKBOOK + "/" + name] = digest
-    for entry_id, relative in INPUTS.items():
-        data = (root / relative).read_bytes() if (root / relative).is_file() else None
-        entry = {"id": entry_id, "kind": "input", "path": relative, "sha256": None if data is None else sha256(data),
-                 "pinned_by": TASKBOOK_SUMS, "status": "verified"}
+        found.append(problem("input:core-059", "pin",
+                             f"{CORE_059} does not name {A1} of {REPOSITORY}, the oracle's A1"))
+    entries.append({"id": "input:taskbook-sums", "kind": "input", "path": TASKBOOK_SUMS, "status": "verified"})
+    data = committed(root / TASKBOOK_SUMS)
+    try:
+        lines = data.decode("utf-8").splitlines() if data is not None else None
+    except UnicodeDecodeError:
+        lines = None
+    matches = [re.fullmatch(r"([0-9a-f]{64})  (.+)", line) for line in lines or []]
+    if lines is None or not all(matches):
+        found.append(problem("input:taskbook-sums", "decode",
+                             f"{TASKBOOK_SUMS} is not UTF-8 lines of a sha256, two spaces and a file name"))
+    else:
+        sums = {}
+        for match in matches:
+            sums.setdefault(TASKBOOK + "/" + match[2], []).append(match[1])
+        trusted["input:taskbook-sums"] = sums
+    for entry_id, relative in (("input:compare", COMPARE), ("input:migration-map", MIGRATION_MAP)):
+        entry = {"id": entry_id, "kind": "input", "path": relative, "sha256": None, "pinned_by": TASKBOOK_SUMS,
+                 "status": "verified", "depends": ["input:taskbook-sums"]}
         entries.append(entry)
-        if data is None or entry["sha256"] != sums.get(relative):
-            found.append(problem(entry_id, "sha256", f"{relative} does not hash to the sha256 {TASKBOOK_SUMS} pins"))
+        if "input:taskbook-sums" not in trusted:
+            continue
+        data = committed(root / relative)
+        entry["sha256"] = None if data is None else sha256(data)
+        if data is None or trusted["input:taskbook-sums"].get(relative) != [entry["sha256"]]:
+            found.append(problem(entry_id, "sha256",
+                                 f"{relative} does not hash to the one sha256 {TASKBOOK_SUMS} pins"))
+            continue
+        value = decoded(data)
+        why = taskbook_problem(entry_id, value)
+        if why:
+            found.append(problem(entry_id, *why))
         else:
-            trusted[entry_id] = json.loads(data.decode("utf-8"))
-    compare = trusted.get("input:compare")
-    if compare is not None and (compare.get("base_commit"), compare.get("head_commit")) != (A0, A1):
-        found.append(problem("input:compare", "pin", f"the taskbook compare does not span {A0}...{A1}"))
-        del trusted["input:compare"]
+            trusted[entry_id] = {row["version"]: row for row in value} if entry_id == "input:migration-map" else value
     return entries, trusted, found
+
+
+def documents(root):
+    """Each committed document as an index entry, its value ({} when it is not a JSON object), and the problems
+    of its header and body. Every row of a document depends on it, so a rejected document signs none of them."""
+    entries, values, found = [], {}, []
+    for name, (relative, header, body) in DOCUMENTS.items():
+        entries.append({"id": name, "kind": "document", "path": relative, "status": "verified"})
+        data = committed(root / relative)
+        value = decoded(data) if data is not None else None
+        if not isinstance(value, dict):
+            found.append(problem(name, "malformed", relative + " is not a committed JSON object"))
+            value = {}
+        else:
+            if {key: v for key, v in value.items() if key not in body} != header:
+                found.append(problem(name, "header", "the header is not the oracle's " + json.dumps(header)))
+            if not all(isinstance(value.get(key), shape) for key, shape in body.items()):
+                found.append(problem(name, "body", "the document holds " + ", ".join(
+                    f"{key} as a {shape.__name__}" for key, shape in body.items())))
+        values[name] = value
+    return entries, values, found
+
+
+def identify(name, rows, key, known):
+    """Each row of a committed list, known by its document and position. Returns ({key: row} for each row whose key
+    is known and appears once, the index id of each position, and a `row` entry and problem for every other row:
+    an ambiguous or unknown row never takes another entry's verdict."""
+    rows = rows if isinstance(rows, list) else []
+    keys = [row.get(key) if isinstance(row, dict) else None for row in rows]
+    unique, ids, entries, found = {}, [], [], []
+    for position, (row, value) in enumerate(zip(rows, keys)):
+        if isinstance(value, str) and value in known and keys.count(value) == 1:
+            unique[value] = row
+            ids.append(known[value])
+            continue
+        entry_id = f"{name}[{position}]"
+        ids.append(entry_id)
+        entries.append({"id": entry_id, "kind": "row", "document": name, "position": position, "status": "verified",
+                        "depends": [name]})
+        if not isinstance(value, str):
+            found.append(problem(entry_id, "malformed", f"the row is not an object with a {key}"))
+        elif value not in known:
+            found.append(problem(entry_id, "unknown", f"no reader of the oracle judges the {key} {value!r}"))
+        else:
+            rows_of_value = ", ".join(str(i) for i, k in enumerate(keys) if k == value)
+            found.append(problem(entry_id, "duplicate", f"rows {rows_of_value} all claim the {key} {value}"))
+    return unique, ids, entries, found
 
 
 def a1_listings(lock):
@@ -563,7 +746,8 @@ def a1_listings(lock):
     form, and the listing hashes to the tree its parent names."""
     raw, trees = lock.get("a1_commit"), lock.get("trees")
     trees = trees if isinstance(trees, dict) else {}
-    entries = [{"id": "a1", "kind": "commit", "object": A1, "status": "verified", "depends": ["input:core-059"]}]
+    entries = [{"id": "a1", "kind": "commit", "object": A1, "status": "verified",
+                "depends": ["input:core-059", "lock"]}]
     found = [] if sorted(trees) == TREE_PATHS else [
         problem("lock", "trees", "the lock holds the trees on the pinned paths, no more and no fewer")]
     named, listings = {}, {}
@@ -595,70 +779,41 @@ def a1_listings(lock):
     return entries, found, listings
 
 
-def verified_migration(entry, version, previous, migration, at_a1, directory):
+def a1_name(at_a1, version):
+    """The one file A1's migrations tree holds for a version, or None when it holds none or several. This name, never
+    a path the lock states, is where the version's committed bytes live."""
+    names = [name for name, (kind, _) in at_a1.items() if kind == "blob" and name.startswith(version + "_")]
+    return names[0] if len(names) == 1 else None
+
+
+def verified_migration(entry, version, previous, migration, at_a1, name, directory):
     """Problems of a migration the lock signs and, when its bytes are A1's, what its upgrade and downgrade do."""
-    path = migration["path"]
-    name = path.rpartition("/")[2]
-    found = []
-    if path != MIGRATIONS_DIR + "/" + name or not name.startswith(version + "_"):
-        found.append(problem(entry, "path", path + " is not a " + version + " file in " + MIGRATIONS_DIR))
-    if at_a1.get(name) != ("blob", migration["blob_sha"]):
-        found.append(problem(entry, "tree", "the blob is not the one A1 names at " + path))
+    if at_a1[name] != ("blob", migration["blob_sha"]):
+        return [problem(entry, "tree", "the blob is not the one A1 names at " + migration["path"])], None
     file = directory / "migrations" / name
     if not file.is_file():
-        return found + [problem(entry, "file", "committed bytes are missing: migrations/" + name)], None
+        return [problem(entry, "file", "committed bytes are missing: migrations/" + name)], None
     data = file.read_bytes()
     actual = hashes(data)
     mismatched = [problem(entry, key, f"committed bytes give {actual[key]}, the lock says {migration[key]}")
                   for key in ("bytes", "sha256", "blob_sha") if actual[key] != migration[key]]
     if mismatched:
-        return found + mismatched, None
+        return mismatched, None
     try:
         facts = ddl(data)
     except (SyntaxError, UnicodeDecodeError, ValueError) as error:
-        return found + [problem(entry, "ddl", "committed bytes do not parse: " + str(error))], None
-    found += [problem(entry, "ddl", key + " differs from the committed bytes")
-              for key in ("revision", "down_revision", "summary", "definitions", "statements")
-              if facts[key] != migration[key]]
+        return [problem(entry, "ddl", "committed bytes do not parse: " + str(error))], None
+    found = [problem(entry, "ddl", key + " differs from the committed bytes")
+             for key in ("revision", "down_revision", "summary", "definitions", "statements")
+             if facts[key] != migration[key]]
     if (migration["down_revision"], migration["revision"]) != (previous, version):
         found.append(problem(entry, "chain", "revision does not follow " + previous))
     if found:
         return found, None
     try:
-        derived = semantics(data)
+        return [], derive(version, data)
     except Exception as error:
         return [problem(entry, "semantics", f"{type(error).__name__}: {error}")], None
-    unrebuildable, words = UNREBUILDABLE.get(version, ((), ""))
-    if words not in " ".join(data.decode("utf-8").split()):
-        return [problem(entry, "unrebuildable", "A1's bytes do not say: " + words)], None
-    return [], {**derived, "unrebuildable": unrebuildable}
-
-
-def semantic_row(migration, taskbook_row, authored, derived):
-    """One map row: the taskbook's text, the hand-written judgment and what the bytes do. It is signed only
-    when the lock signs the bytes and a person has written every judgment field."""
-    judgment = {key: authored.get(key) for key in AUTHORED}
-    judged_by_hand = None not in judgment.values()
-    row = {"version": migration["version"], "file": taskbook_row["filename"],
-           "status": migration["status"] if judged_by_hand else "pending",
-           "semantics": taskbook_row["semantics"], "cards": taskbook_row["cards"],
-           "failure_acceptance": taskbook_row["failure_acceptance"], "taskbook_rollback": taskbook_row["rollback"],
-           **judgment}
-    if migration["status"] == "verified":
-        row.update(blob_sha=migration["blob_sha"], upstream_summary=migration["summary"],
-                   ddl_lines={d["name"]: d["lines"] for d in migration["definitions"]
-                              if d["name"] in ("upgrade", "downgrade")},
-                   upgrade=derived["upgrade"], downgrade=derived["downgrade"])
-        if not judged_by_hand:
-            row["reason"] = NO_JUDGMENT
-    else:
-        row["reason"] = migration.get("reason")
-    return row
-
-
-def semantic_map(rows):
-    return {"format": 3, "repository": REPOSITORY, "a1": A1, "numbering": NUMBERING,
-            "rebuildable_means": REBUILDABLE_MEANS, "lost_means": LOST_MEANS, "migrations": rows}
 
 
 def mentions(text, name):
@@ -666,16 +821,11 @@ def mentions(text, name):
     return re.search(r"(?<!\w)" + re.escape(name.rpartition(".")[2]) + r"(?!\w)", text) is not None
 
 
-def map_row_problems(entry, migration, mapped, taskbook_row, derived):
-    """A map row matches its lock row, taskbook row and bytes; its hand-written judgment holds against the DDL,
-    contradicts neither itself nor upstream's words, and its loss text names what is lost."""
-    expected = semantic_row(migration, taskbook_row, mapped, derived)
-    differ = sorted(key for key in expected.keys() | mapped.keys() if expected.get(key) != mapped.get(key))
-    found = [problem(entry, "semantic_map", "the row differs from the lock, the taskbook and the bytes in "
-                     + ", ".join(differ))] if differ else []
-    judgment = {key: mapped.get(key) for key in AUTHORED}
-    if None in judgment.values():
-        return found
+def judgment_problems(entry, judgment, taskbook_row, derived):
+    """Problems of a complete hand-written judgment: its owner is one of the migration's cards, it contradicts
+    neither itself nor upstream's words, and, once the bytes verify, it holds against what they do and its loss
+    text names what is lost."""
+    found = []
     if judgment["data_owner"] not in taskbook_row["cards"]:
         found.append(problem(entry, "owner", "the data owner is not one of the migration's cards"))
     rebuildable, lost, loses = judgment["rebuildable"], judgment["lost"], judgment["downgrade_loses"]
@@ -696,6 +846,8 @@ def map_row_problems(entry, migration, mapped, taskbook_row, derived):
     silent = [f"{direction} drops {item}" for direction in ("upgrade", "downgrade")
               for item in derived[direction]["drops"]
               if item.split(" ", 1)[0] in ("table", "column") and item.split(" ", 1)[1] not in rebuildable + lost]
+    silent += [f"{direction} deletes rows of {table}" for direction in ("upgrade", "downgrade")
+               for table in derived[direction]["deletes"] if table not in lost]
     silent += [f"upgrade neither creates, drops nor rewrites {name}" for name in lost if name not in changed]
     silent += [f"upstream says {name} cannot be rebuilt" for name in derived["unrebuildable"] if name not in lost]
     silent += [f"the loss text does not name {name}" for name in lost if not mentions(loses, name)]
@@ -705,34 +857,83 @@ def map_row_problems(entry, migration, mapped, taskbook_row, derived):
     return found
 
 
+def semantic_row(entry, migration, taskbook_row, authored, derived):
+    """One map row, from the taskbook's text, the hand-written judgment and what the bytes do, and the problems of
+    that judgment. The row is signed only when the lock signs the bytes and a person's judgment of them holds."""
+    judgment = {key: authored.get(key) for key in AUTHORED}
+    judged_by_hand = None not in judgment.values()
+    found = judgment_problems(entry, judgment, taskbook_row, derived) if judged_by_hand else []
+    row = {"version": migration["version"], "file": taskbook_row["filename"],
+           "status": migration["status"] if judged_by_hand and not found else "pending",
+           "semantics": taskbook_row["semantics"], "cards": taskbook_row["cards"],
+           "failure_acceptance": taskbook_row["failure_acceptance"], "taskbook_rollback": taskbook_row["rollback"],
+           **judgment}
+    if migration["status"] == "verified":
+        row.update(blob_sha=migration["blob_sha"], upstream_summary=migration["summary"],
+                   ddl_lines={d["name"]: d["lines"] for d in migration["definitions"]
+                              if d["name"] in ("upgrade", "downgrade")},
+                   upgrade=derived["upgrade"], downgrade=derived["downgrade"])
+        if not judged_by_hand:
+            row["reason"] = NO_JUDGMENT
+        elif found:
+            row["reason"] = "the hand-written judgment does not hold: " + "; ".join(
+                p["rule"] + ": " + p["detail"] for p in found)
+    else:
+        row["reason"] = migration.get("reason")
+    return row, found
+
+
+def semantic_map(rows):
+    return {**MAP_HEADER, "migrations": rows}
+
+
+def map_row_problems(entry, migration, mapped, taskbook_row, derived):
+    """A map row is the row fetch writes from its lock row, taskbook row and bytes, and its hand-written judgment
+    holds. A judgment that fails is reported for itself, whatever status the row claims."""
+    expected, found = semantic_row(entry, migration, taskbook_row, mapped, derived)
+    ignored = ("status", "reason") if found else ()
+    differ = sorted(key for key in expected.keys() | mapped.keys()
+                    if key not in ignored and expected.get(key) != mapped.get(key))
+    return ([problem(entry, "semantic_map", "the row differs from the lock, the taskbook and the bytes in "
+                     + ", ".join(differ))] if differ else []) + found
+
+
 def judge_migration(version, previous, migration, mapped, taskbook, at_a1, directory):
-    """The problems of one migration, judged only once A1's listing of its directory and the taskbook map verify."""
+    """The problems of one migration, judged only once A1's listing of its directory and the taskbook map verify.
+    Its file is the one A1's tree names for the version, never a path the lock states."""
     entry = "migration:" + version
+    if migration is None:
+        return [problem(entry, "lock", "the lock has no single row for " + version)]
     if at_a1 is None or taskbook is None:
         return []
-    if version not in taskbook:
-        return [problem(entry, "taskbook", "the taskbook's migration map has no row for " + version)]
+    name = a1_name(at_a1, version)
+    path = MIGRATIONS_DIR + "/" + name if name else None
+    found = [] if migration.get("path") == path else [problem(
+        entry, "path", f"the lock names {migration.get('path')}, but A1's tree holds "
+        + (path or f"no single {version}_* file"))]
     derived = None
     if migration.get("status") == "verified":
-        found, derived = verified_migration(entry, version, previous, migration, at_a1, directory)
+        if found or not path:
+            return found or [problem(entry, "tree", f"A1's tree holds no single {version}_* file to verify")]
+        found, derived = verified_migration(entry, version, previous, migration, at_a1, name, directory)
         if derived is None:
             return found
     elif migration.get("status") == "pending":
-        found = [] if migration.get("reason") else [problem(entry, "reason", "a pending migration names why")]
-        if list((directory / "migrations").glob(version + "_*")):
-            found.append(problem(entry, "file", "a pending migration has committed bytes"))
+        found += [] if migration.get("reason") else [problem(entry, "reason", "a pending migration names why")]
+        if name and (directory / "migrations" / name).is_file():
+            found.append(problem(entry, "file", "a pending migration has committed bytes: migrations/" + name))
     else:
-        return [problem(entry, "status", "status is verified or pending")]
-    if not isinstance(mapped, dict):
-        return found + [problem(entry, "semantic_map", "the map has no row for " + version)]
+        return found + [problem(entry, "status", "status is verified or pending")]
+    if mapped is None:
+        return found + [problem(entry, "semantic_map", "the map has no single row for " + version)]
     return found + map_row_problems(entry, migration, mapped, taskbook[version], derived)
 
 
 def migration_entry(version, migration, mapped):
     """The index entry of one migration: its bytes as the lock signs them, its status as the map row has it."""
-    mapped = mapped if isinstance(mapped, dict) else {}
+    migration, mapped = migration or {}, mapped or {}
     entry = {"id": "migration:" + version, "kind": "migration", "status": mapped.get("status", migration.get("status")),
-             "depends": [tree_id(MIGRATIONS_DIR), "input:migration-map"]}
+             "depends": [tree_id(MIGRATIONS_DIR), "input:migration-map", "lock", "semantic-map"]}
     if isinstance(migration.get("path"), str):
         entry.update(path=migration["path"], file="migrations/" + migration["path"].rpartition("/")[2])
     if migration.get("status") == "verified":
@@ -742,46 +943,30 @@ def migration_entry(version, migration, mapped):
     return entry
 
 
-def rows_by_version(rows):
-    rows = rows if isinstance(rows, list) else []
-    return {row["version"]: row for row in rows if isinstance(row, dict) and isinstance(row.get("version"), str)}
-
-
-def judge_migrations(lock, committed_map, taskbook, listings, directory):
-    found = []
-    for name, rows in (("lock", lock.get("migrations")), ("semantic-map", committed_map.get("migrations"))):
-        if not isinstance(rows, list) or [row.get("version") if isinstance(row, dict) else None
-                                          for row in rows] != VERSIONS:
-            found.append(problem(name, "versions", "the " + name + " lists 0157 through 0171 once each, in order"))
-    locked, mapped = rows_by_version(lock.get("migrations")), rows_by_version(committed_map.get("migrations"))
-    header = {k: v for k, v in semantic_map(None).items() if k != "migrations"}
-    if {k: v for k, v in committed_map.items() if k != "migrations"} != header:
-        found.append(problem("semantic-map", "header", "the map header differs from the oracle's"))
+def judge_migrations(locked, mapped, taskbook, listings, directory):
     at_a1 = listings.get(MIGRATIONS_DIR)
     later = sorted(n for n in at_a1 or {} if n[:4].isdigit() and n[:4] > VERSIONS[-1])
-    if later:
-        found.append(problem("lock", "head", "migrations after 0171 at A1: " + ", ".join(later)))
+    found = [problem("lock", "head", "migrations after 0171 at A1: " + ", ".join(later))] if later else []
     entries, previous = [], f"{int(VERSIONS[0]) - 1:04d}"
     for version in VERSIONS:
-        if version in locked:
-            entries.append(migration_entry(version, locked[version], mapped.get(version)))
-            found += judged("migration:" + version, judge_migration, version, previous, locked[version],
-                            mapped.get(version), taskbook, at_a1, directory)
+        entries.append(migration_entry(version, locked.get(version), mapped.get(version)))
+        found += judged("migration:" + version, judge_migration, version, previous, locked.get(version),
+                        mapped.get(version), taskbook, at_a1, directory)
         previous = version
     return entries, found
 
 
-def judge_fact(item, listings, root, read):
-    """A fact is what A1's bytes read; the source is read only once A1's listing of its directory verifies."""
-    fact_id = item["id"]
+def judge_fact(fact_id, item, listings, root, read):
+    """A fact is what A1's bytes read; the source is read only once A1's listing of its directory verifies, and what
+    it reads is kept in `read` whatever the baseline's row says."""
     path = FACTS[fact_id][0]
     directory, _, name = path.rpartition("/")
     if directory not in listings:
         return []
     file = root / source_path(path)
     if not file.is_file():
-        reason = item.get("reason")
-        if text(reason) and item == pending_fact(fact_id, reason):
+        reason = item.get("reason") if item else None
+        if item is None or (text(reason) and item == pending_fact(fact_id, reason)):
             return []
         return [problem(fact_id, "source", "without committed source bytes a fact stays pending with its reason")]
     data = file.read_bytes()
@@ -789,41 +974,35 @@ def judge_fact(item, listings, root, read):
     if listings[directory].get(name) != ("blob", sha):
         return [problem(fact_id, "source", source_path(path) + " is not the blob A1 names at " + path)]
     read[fact_id] = expected = read_fact(fact_id, path, sha, data.decode("utf-8"))
-    differ = sorted(key for key in item.keys() | expected.keys() if item.get(key) != expected.get(key))
-    if differ:
+    differ = sorted(key for key in (item or {}).keys() | expected.keys() if (item or {}).get(key) != expected.get(key))
+    if item is not None and differ:
         return [problem(fact_id, "fact", "differs from what the pinned bytes read in " + ", ".join(differ))]
     return []
 
 
-def judge_facts(baseline, listings, root):
-    """Index entries and problems for each capability, which appears once, carries no retired value, and is what
-    its pinned source bytes read; and {fact id: the fact as those bytes read it}."""
-    facts, read = baseline.get("facts"), {}
-    found = [] if isinstance(facts, list) and all(isinstance(item, dict) for item in facts) else [
-        problem("feature-parity-baseline", "malformed", "facts is a list of objects")]
-    facts = [item for item in facts if isinstance(item, dict)] if isinstance(facts, list) else []
-    ids = [item.get("id") if isinstance(item.get("id"), str) else repr(item.get("id")) for item in facts]
-    found += [problem(fact_id, "missing", "the baseline has no " + fact_id) for fact_id in FACTS if fact_id not in ids]
-    found += [problem(fact_id, "duplicate", "one fact per id")
-              for fact_id in sorted({i for i in ids if ids.count(i) > 1})]
-    found += [problem(fact_id, "unknown", "no reader can verify this fact") for fact_id in ids if fact_id not in FACTS]
-    entries = []
-    for fact_id, item in zip(ids, facts):
-        value = item.get("value")
-        found += [problem(fact_id, "retired", RETIRED[(fact_id, v)])
-                  for v in (value if isinstance(value, list) else [value])
-                  if isinstance(v, (str, int)) and (fact_id, v) in RETIRED]
-        entry = {"kind": "capability", **item}
-        entry.update(id=fact_id, kind="capability",
-                     depends=[tree_id(FACTS[fact_id][0].rpartition("/")[0])] if fact_id in FACTS else [])
-        entries.append(entry)
-        if fact_id in FACTS and ids.count(fact_id) == 1:
-            found += judged(fact_id, judge_fact, item, listings, root, read)
+def judge_facts(facts, ids, rows, listings, root):
+    """Index entries and problems for each capability, which has one row, carries no retired value, and is what its
+    pinned source bytes read; and {fact id: the fact as those bytes read it}."""
+    found, read, entries = [], {}, []
+    for entry_id, item in zip(ids, rows):
+        if isinstance(item, dict) and item.get("id") in FACTS:
+            value = item.get("value")
+            found += [problem(entry_id, "retired", RETIRED[(item["id"], v)])
+                      for v in (value if isinstance(value, list) else [value])
+                      if isinstance(v, (str, int)) and (item["id"], v) in RETIRED]
+    for fact_id, (path, _, _) in FACTS.items():
+        item = facts.get(fact_id)
+        entries.append({**(item or {}), "id": fact_id, "kind": "capability",
+                        "depends": [tree_id(path.rpartition("/")[0]), "feature-parity-baseline"]})
+        if item is None:
+            found.append(problem(fact_id, "missing", "the baseline has no single row for " + fact_id))
+        found += judged(fact_id, judge_fact, fact_id, item, listings, root, read)
     return entries, found, read
 
 
 def recording_entries(protocols, directory):
-    """One entry per model protocol: pending while no recording exists, verified only for a real exchange."""
+    """One entry per model protocol A1 enumerates: pending while no recording exists, verified only for a real
+    exchange, and rejected with the declaration it rests on."""
     entries, found = [], []
     for protocol in protocols:
         entry = {"id": "provider_recording:" + protocol, "kind": "provider_recording", "owner": "CORE-066",
@@ -886,28 +1065,31 @@ def settle(entries, problems):
     return verdicts
 
 
-def stamped(items, entry_id, verdicts):
-    """Committed items, each carrying the status its index entry was judged to have."""
-    unjudged = {"status": "rejected", "rejected": ["no index entry judges it"]}
-    return [{**{k: v for k, v in item.items() if k not in ("status", "rejected")},
-             **verdicts.get(entry_id(item), unjudged)} if isinstance(item, dict) else item for item in items]
+def stamped(items, ids, verdicts):
+    """Committed rows, each carrying the status its own index entry was judged to have."""
+    return [{**{k: v for k, v in item.items() if k not in ("status", "rejected")}, **verdicts[entry_id]}
+            if isinstance(item, dict) else item for entry_id, item in zip(ids, items)]
 
 
 def coverage_report(index):
-    """What the oracle read in full from upstream: every commit, tree, migration and source it did not reject."""
+    """What the oracle read in full from upstream: every commit, tree, migration and source it did not reject, each
+    with the entry it serves, that entry's status and, when pending, its reason."""
     reads = []
     for entry in index["entries"]:
         if entry["status"] == "rejected":
             continue
+        judged_as = {"id": entry["id"], "status": entry["status"],
+                     **({"reason": entry.get("reason")} if entry["status"] == "pending" else {})}
         if entry["kind"] == "commit":
-            reads.append({"path": None, "object": entry["object"], "scope": "commit object"})
+            reads.append({**judged_as, "path": None, "object": entry["object"], "scope": "commit object"})
         elif entry["kind"] == "tree":
-            reads.append({"path": entry["path"], "object": entry["object"], "scope": "tree listing"})
+            reads.append({**judged_as, "path": entry["path"], "object": entry["object"], "scope": "tree listing"})
         elif entry["kind"] == "migration" and "blob_sha" in entry:
-            reads.append({"path": entry["path"], "object": entry["blob_sha"], "scope": "full file"})
-        elif entry["kind"] == "capability" and "blob_sha" in entry.get("source", {}):
-            reads.append({"path": entry["source"]["path"], "object": entry["source"]["blob_sha"], "scope": "full file"})
-    return {"format": 3, "inputs": [e for e in index["entries"] if e["kind"] == "input"],
+            reads.append({**judged_as, "path": entry["path"], "object": entry["blob_sha"], "scope": "full file"})
+        elif entry["kind"] == "capability" and "blob_sha" in (entry.get("source") or {}):
+            reads.append({**judged_as, "path": entry["source"]["path"], "object": entry["source"]["blob_sha"],
+                          "scope": "full file"})
+    return {**OUTPUT_HEADER, "inputs": [e for e in index["entries"] if e["kind"] == "input"],
             "entries": [e for e in index["entries"] if e["kind"] == "coverage"], "upstream_reads": reads}
 
 
@@ -926,31 +1108,33 @@ def check(root=ROOT):
     root = Path(root)
     directory = root / ORACLES
     entries, trusted, problems = read_inputs(root)
-    lock = document(root / LOCK, "lock", problems)
-    baseline = document(directory / "feature-parity-baseline.json", "feature-parity-baseline", problems)
-    committed_map = document(directory / "migration-semantic-map.json", "semantic-map", problems)
-    if (lock.get("repository"), lock.get("a0"), lock.get("a1")) != (REPOSITORY, A0, A1):
-        problems.append(problem("lock", "pin", "the lock is not pinned to A0 and A1 of " + REPOSITORY))
-    if (baseline.get("repository"), baseline.get("commit")) != (REPOSITORY, A1):
-        problems.append(problem("feature-parity-baseline", "pin", "facts are not read at A1 of " + REPOSITORY))
+    found_entries, values, found = documents(root)
+    entries += found_entries
+    problems += found
+    lock, committed_map, baseline = values["lock"], values["semantic-map"], values["feature-parity-baseline"]
+    rows = {"lock": (lock.get("migrations"), "version", MIGRATION_IDS),
+            "semantic-map": (committed_map.get("migrations"), "version", MIGRATION_IDS),
+            "feature-parity-baseline": (baseline.get("facts"), "id", {fact_id: fact_id for fact_id in FACTS})}
+    unique, ids = {}, {}
+    for name, (items, key, known) in rows.items():
+        unique[name], ids[name], found_entries, found = identify(name, items, key, known)
+        entries += found_entries
+        problems += found
     found_entries, found, listings = a1_listings(lock)
     entries += found_entries
     problems += found
-    if "input:core-059" not in trusted:
+    if "input:core-059" not in trusted or any(p["entry"] == "lock" for p in problems):
         listings = {}
-    taskbook = trusted.get("input:migration-map")
-    found_entries, found = judge_migrations(lock, committed_map, rows_by_version(taskbook) if taskbook else None,
-                                            listings, directory)
+    found_entries, found = judge_migrations(unique["lock"], unique["semantic-map"],
+                                            trusted.get("input:migration-map"), listings, directory)
     entries += found_entries
     problems += found
-    found_entries, found, read = judge_facts(baseline, listings, root)
+    facts = rows["feature-parity-baseline"][0]
+    found_entries, found, read = judge_facts(unique["feature-parity-baseline"], ids["feature-parity-baseline"],
+                                             facts if isinstance(facts, list) else [], listings, root)
     entries += found_entries
     problems += found
-    protocols = []
-    if (read.get("model_protocols", {}).get("status") == "verified"
-            and not any(p["entry"] == "model_protocols" for p in problems)):
-        protocols = read["model_protocols"]["value"]
-    found_entries, found = recording_entries(protocols, directory)
+    found_entries, found = recording_entries(read.get("model_protocols", {}).get("value") or [], directory)
     entries += found_entries + coverage_entries(trusted.get("input:compare"), listings)
     problems += found
     verdicts = settle(entries, problems)
@@ -958,13 +1142,14 @@ def check(root=ROOT):
     for entry in entries:
         counts = summary.setdefault(entry["kind"], {"verified": 0, "pending": 0, "rejected": 0})
         counts[entry["status"]] += 1
-    index = {"format": 3, "repository": REPOSITORY, "a0": A0, "a1": A1, "summary": summary, "entries": entries}
-    rows = committed_map.get("migrations") if isinstance(committed_map.get("migrations"), list) else []
-    facts = baseline.get("facts") if isinstance(baseline.get("facts"), list) else []
+    index = {**OUTPUT_HEADER, "summary": summary, "entries": entries}
+
+    def stamped_rows(name):
+        items = rows[name][0]
+        return stamped(items, ids[name], verdicts) if isinstance(items, list) else []
     return {"lock": lock, "index": index, "coverage": coverage_report(index), "problems": problems,
-            "semantic_map": {**committed_map,
-                             "migrations": stamped(rows, lambda r: "migration:" + str(r.get("version")), verdicts)},
-            "baseline": {**baseline, "facts": stamped(facts, lambda f: str(f.get("id")), verdicts)}}
+            "semantic_map": {**committed_map, "migrations": stamped_rows("semantic-map")},
+            "baseline": {**baseline, "facts": stamped_rows("feature-parity-baseline")}}
 
 
 def gh(path):
@@ -974,17 +1159,18 @@ def gh(path):
     return json.loads(result.stdout)
 
 
-def pinned_bytes(file, sha, download=True):
-    """Blob sha's bytes: the committed file when it already holds them, else downloaded into it."""
+def pinned_bytes(file, sha, mirror=None):
+    """Blob sha's bytes: the committed file when it already holds them, else the taskbook's copy when it holds
+    the same blob, else downloaded; written into the committed file."""
     if file.is_file():
         data = file.read_bytes()
         if blob_sha(data) == sha:
             return data
-    if not download:
-        raise LookupError(f"{file.name} is not blob {sha}")
-    data = base64.b64decode(gh(f"repos/{REPOSITORY}/git/blobs/{sha}")["content"])
-    if blob_sha(data) != sha:
-        raise LookupError("downloaded bytes do not hash to blob " + sha)
+    data = committed(mirror) if mirror is not None else None
+    if data is None or blob_sha(data) != sha:
+        data = base64.b64decode(gh(f"repos/{REPOSITORY}/git/blobs/{sha}")["content"])
+        if blob_sha(data) != sha:
+            raise LookupError("downloaded bytes do not hash to blob " + sha)
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(data)
     return data
@@ -1031,76 +1217,80 @@ def a1_trees(root_tree):
 
 def fetch_migration(version, at_a1, directory):
     """The lock row of one migration and what its bytes do, derived from the very bytes verified as A1's blob."""
-    names = [name for name in at_a1 if name.startswith(version + "_")]
-    if len(names) != 1:
-        return {"version": version, "status": "pending", "reason": f"{len(names)} files named {version}_* at A1"}, None
-    path = MIGRATIONS_DIR + "/" + names[0]
+    name = a1_name(at_a1, version)
+    if name is None:
+        return {"version": version, "status": "pending",
+                "reason": f"A1's {MIGRATIONS_DIR} holds no single {version}_* file"}, None
+    path = MIGRATIONS_DIR + "/" + name
     try:
-        data = pinned_bytes(directory / "migrations" / names[0], at_a1[names[0]])
+        data = pinned_bytes(directory / "migrations" / name, at_a1[name][1])
     except LookupError as error:
         return {"version": version, "path": path, "status": "pending", "reason": "fetch failed: " + str(error)}, None
-    return {"version": version, "path": path, "status": "verified", **hashes(data), **ddl(data)}, semantics(data)
+    return {"version": version, "path": path, "status": "verified", **hashes(data), **ddl(data)}, derive(version, data)
 
 
 def fetch_fact(fact_id, at_a1, root):
     path = FACTS[fact_id][0]
     directory, _, name = path.rpartition("/")
-    if name not in at_a1[directory]:
+    kind, sha = at_a1[directory].get(name, (None, None))
+    if kind != "blob":
         return pending_fact(fact_id, "A1 has no " + path)
+    mirror = root / SOURCE_COPIES[path] if path in SOURCE_COPIES else None
     try:
-        data = pinned_bytes(root / source_path(path), at_a1[directory][name], download=path not in SOURCE_COPIES)
+        data = pinned_bytes(root / source_path(path), sha, mirror)
     except LookupError as error:
         return pending_fact(fact_id, "fetch failed: " + str(error))
-    return read_fact(fact_id, path, at_a1[directory][name], data.decode("utf-8"))
+    return read_fact(fact_id, path, sha, data.decode("utf-8"))
 
 
-def managed(root):
-    """The files the committed lock and baseline name under ORACLES: the only files fetch may retire."""
-    directory, files = root / ORACLES, set()
-    for migration in rows_by_version(document(root / LOCK, "lock", []).get("migrations")).values():
-        name = str(migration.get("path")).rpartition("/")[2]
-        if migration.get("path") == MIGRATIONS_DIR + "/" + name and re.fullmatch(r"\d{4}_\w+\.py", name):
-            files.add(directory / "migrations" / name)
-    facts = document(directory / "feature-parity-baseline.json", "feature-parity-baseline", []).get("facts")
-    for item in facts if isinstance(facts, list) else []:
-        path = FACTS.get(item.get("id") if isinstance(item, dict) else None, (None,))[0]
-        if path and path not in SOURCE_COPIES and "blob_sha" in (item.get("source") or {}):
-            files.add(root / source_path(path))
-    return files
+def authored_rows(root):
+    """The hand-written judgments fetch keeps, by version, and the problems that make it refuse: a map that is not
+    a JSON object with a migrations list, or rows it cannot tell apart. Without a map there is no judgment yet."""
+    data = committed(root / SEMANTIC_MAP)
+    existing = decoded(data) if data is not None else {"migrations": []}
+    if not (isinstance(existing, dict) and isinstance(existing.get("migrations"), list)):
+        return {}, [problem("semantic-map", "malformed", "the hand-written map is not a JSON object with a list of "
+                            "migrations, so fetch would lose its judgments")]
+    authored, _, _, found = identify("semantic-map", existing["migrations"], "version", MIGRATION_IDS)
+    return authored, found
 
 
 def fetch(root=ROOT):
-    """Rewrite the lock and the oracles from A1 and return [], or return the input problems and write nothing.
-    Bytes already committed as A1's blobs are kept, not refetched; a managed file this run retires is removed."""
+    """Rewrite the lock and the oracles from A1 and return the problems of hand-written judgments it wrote pending,
+    or return the input problems and write nothing. Bytes already committed as A1's blobs are kept, not refetched;
+    of the files A1's tree or the program names under ORACLES, those this run could not pin are removed."""
     root = Path(root)
     directory = root / ORACLES
     _, trusted, refused = read_inputs(root)
-    if refused:
-        return refused
+    authored, ambiguous = authored_rows(root)
+    if refused or ambiguous:
+        return refused + ambiguous
     raw = a1_commit_object()
     same_compare(trusted["input:compare"])
     trees = a1_trees(commit_tree(raw.encode("utf-8")))
-    at_a1 = {path: {line.split("\t", 1)[1]: line.split("\t", 1)[0].split()[2] for line in lines}
-             for path, lines in trees.items()}
-    previous = managed(root)
-    fetched = [fetch_migration(version, at_a1[MIGRATIONS_DIR], directory) for version in VERSIONS]
+    at_a1 = {path: listing(lines) for path, lines in trees.items()}
+    fetched = {version: fetch_migration(version, at_a1[MIGRATIONS_DIR], directory) for version in VERSIONS}
     facts = [fetch_fact(fact_id, at_a1, root) for fact_id in FACTS]
-    taskbook = rows_by_version(trusted["input:migration-map"])
-    existing = directory / "migration-semantic-map.json"
-    authored = rows_by_version(document(existing, "semantic-map", []).get("migrations"))
-    rows = [semantic_row(migration, taskbook[migration["version"]], authored.get(migration["version"], {}), derived)
-            for migration, derived in fetched]
-    keep = {directory / "migrations" / m["path"].rpartition("/")[2] for m, _ in fetched if m["status"] == "verified"}
+    rows, wrong = [], []
+    for version, (migration, derived) in fetched.items():
+        row, found = semantic_row("migration:" + version, migration, trusted["input:migration-map"][version],
+                                  authored.get(version, {}), derived)
+        rows.append(row)
+        wrong += found
+    oracle_files = {directory / "migrations" / name for version in VERSIONS
+                    if (name := a1_name(at_a1[MIGRATIONS_DIR], version))}
+    oracle_files |= {root / source_path(path) for path, _, _ in FACTS.values()}
+    keep = {directory / "migrations" / m["path"].rpartition("/")[2] for m, _ in fetched.values()
+            if m["status"] == "verified"}
     keep |= {root / source_path(f["source"]["path"]) for f in facts if "blob_sha" in f["source"]}
-    for retired in previous - keep:
+    for retired in oracle_files - keep:
         if retired.is_file():
             retired.unlink()
-    write_json(root / LOCK, {"format": 2, "repository": REPOSITORY, "a0": A0, "a1": A1, "a1_commit": raw,
-                             "trees": trees, "migrations": [migration for migration, _ in fetched]})
-    write_json(directory / "feature-parity-baseline.json",
-               {"format": 1, "repository": REPOSITORY, "commit": A1, "facts": facts})
-    write_json(existing, semantic_map(rows))
-    return []
+    write_json(root / LOCK, {**LOCK_HEADER, "a1_commit": raw, "trees": trees,
+                             "migrations": [migration for migration, _ in fetched.values()]})
+    write_json(root / BASELINE, {**BASELINE_HEADER, "facts": facts})
+    write_json(root / SEMANTIC_MAP, semantic_map(rows))
+    return wrong
 
 
 def main():
