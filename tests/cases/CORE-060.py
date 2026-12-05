@@ -5,7 +5,6 @@ cleanup touches only what an approved plan still describes."""
 import contextlib
 import hashlib
 import importlib.util
-import itertools
 import json
 import os
 import shutil
@@ -1321,38 +1320,63 @@ def third_review_cleanup_tests(ctx, root, budget, inventory, clean, base):
 
 
 @contextlib.contextmanager
-def churning_empty_inodes():
-    """exFAT on macOS gives an empty file, which holds no cluster, an inode number it makes up, and makes up
-    another once the file's vnode is recycled, as a long walk or a cleanup does. Here every lstat shows an
-    empty regular file a new one; every other entry is shown as it is."""
-    real_os_lstat, real_path_lstat, count = os.lstat, Path.lstat, itertools.count(1)
+def recycled_empty_inodes(inventory, made_up=True, recycled=True):
+    """macOS's exFAT gives an empty file, which holds no cluster, an inode number it makes up, and another
+    once the file's vnode is recycled, as a long walk or a cleanup between plan and apply does; while the
+    file is held open, a name and the handle show the same number. Here the volume reads as one that makes
+    them up when made_up is true, else as one whose inodes are real, where another number means another
+    file; when recycled is true, lstat and fstat both show every empty regular file another number."""
+    real_os_lstat, real_os_fstat, real_path_lstat = os.lstat, os.fstat, Path.lstat
 
     class Shown:
         def __init__(self, info):
-            self._info, self.st_ino = info, info.st_ino + next(count) * 7919
+            self._info, self.st_ino = info, info.st_ino + 7919
 
         def __getattr__(self, name):
             return getattr(self._info, name)
 
     def shown(info):
-        return Shown(info) if stat.S_ISREG(info.st_mode) and info.st_size == 0 else info
+        return Shown(info) if recycled and stat.S_ISREG(info.st_mode) and info.st_size == 0 else info
     with mock.patch.object(os, "lstat", lambda path, *a, **k: shown(real_os_lstat(path, *a, **k))), \
-            mock.patch.object(Path, "lstat", lambda self: shown(real_path_lstat(self))):
+            mock.patch.object(os, "fstat", lambda fd: shown(real_os_fstat(fd))), \
+            mock.patch.object(Path, "lstat", lambda self: shown(real_path_lstat(self))), \
+            mock.patch.object(inventory, "made_up_inodes", lambda device, path: made_up):
         yield
 
 
 def empty_file_claim_tests(ctx, inventory, clean, base):
-    """An empty file the plan approved is deleted even though exFAT gave it another made-up inode number
-    between plan and apply, and again while it was claimed into quarantine: it holds no bytes to lose."""
+    """An empty file the plan approved goes even though macOS's exFAT gave it another made-up inode number
+    between plan and apply. One saved over right before the move by another empty file, with the same
+    mtime, is another file on a volume whose inodes are real, and stays: it may hold bytes outside its
+    data, in a resource fork or extended attributes, that a digest of the data never reads."""
     repo = small_repo(base / "repo")
     host = fixture_host(base, repo)
     (repo / "artifacts").mkdir(exist_ok=True)
-    (repo / "artifacts/empty.bin").write_bytes(b"")
-    plan_path, sha = one_action(inventory, repo, "empty.bin", base / "empty.json")
-    with churning_empty_inodes():
+    empty = repo / "artifacts/empty.bin"
+    empty.write_bytes(b"")
+    with recycled_empty_inodes(inventory, made_up=True, recycled=False):
+        plan_path, sha = one_action(inventory, repo, "empty.bin", base / "recycled.json")
+    with recycled_empty_inodes(inventory, made_up=True):
         result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get("empty.bin", {})
     ctx.check("an empty file whose made-up inode number changes between plan and apply, as on exFAT, is deleted",
-              result.get("result") == "applied" and not (repo / "artifacts/empty.bin").exists())
+              result.get("result") == "applied" and not empty.exists())
+    empty.write_bytes(b"")
+    plan_path, sha = one_action(inventory, repo, "empty.bin", base / "replaced.json")
+    rename, fired = os.rename, []
+
+    def replaced_first(source, destination, *args, **kwargs):
+        if not fired and norm(source) == norm(empty):
+            fired.append(True)
+            info = os.lstat(empty)
+            spare = empty.with_name("empty.new")
+            spare.write_bytes(b"")
+            os.utime(spare, ns=(info.st_atime_ns, info.st_mtime_ns))
+            os.replace(spare, empty)
+        return rename(source, destination, *args, **kwargs)
+    with mock.patch.object(os, "rename", replaced_first):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get("empty.bin", {})
+    ctx.check("an empty file saved over by another empty one right before the move stays, the action skipped",
+              fired == [True] and result.get("result") == "skipped" and empty.exists())
 
 
 def atomic_save_tests(ctx, inventory, clean, base):
@@ -3857,6 +3881,33 @@ def interrupt_tests(ctx, root, budget, policy, base):
     return {"outcome": outcome}
 
 
+def vanishing_entry_tests(ctx, budget, base):
+    """A directory being deleted while the observation walks it, which Windows reports as access denied
+    until it goes, is gone, not unreadable; one that stays unreadable still fails the observation."""
+    tree = base / "vanishing"
+    (tree / "going").mkdir(parents=True)
+    (tree / "stuck").mkdir()
+    (tree / "kept.bin").write_bytes(b"1" * 10)
+    real, refused = os.listdir, []
+
+    def listdir(path):
+        name = Path(path).name
+        if name == "going" and not refused:
+            refused.append(name)
+            os.rmdir(path)  # its delete completes right after the walk is told no
+            raise PermissionError(13, "Access is denied", str(path))
+        if name == "stuck":
+            raise PermissionError(13, "Access is denied", str(path))
+        return real(path)
+    with mock.patch.object(os, "listdir", listdir):
+        total = budget.walk([tree])
+    names = [Path(p).name for p in total["unreadable"]]
+    ctx.check("a directory deleted while the walk reads it is gone, not unreadable",
+              refused == ["going"] and "going" not in names and total["logical"] == 10)
+    ctx.check("a directory that stays unreadable still fails the observation", names == ["stuck"])
+    return {"refused_then_gone": refused, "unreadable": names}
+
+
 def third_review_guard_tests(ctx, root, budget, policy, base):
     """The third review's capacity-guard findings, B10 to B16."""
     return {"timeouts": timeout_tests(ctx, root, budget, policy, base),
@@ -3867,7 +3918,8 @@ def third_review_guard_tests(ctx, root, budget, policy, base):
             "reclaim_probe": reclaim_probe_tests(ctx, root, budget, policy, base),
             "make_dirs": make_dir_tests(ctx, root, budget, policy, base),
             "precheck": precheck_tests(ctx, root, budget, policy, base),
-            "interrupt": interrupt_tests(ctx, root, budget, policy, base)}
+            "interrupt": interrupt_tests(ctx, root, budget, policy, base),
+            "vanishing": vanishing_entry_tests(ctx, budget, base)}
 
 
 def run(ctx):

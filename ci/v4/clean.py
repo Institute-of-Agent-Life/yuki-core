@@ -422,24 +422,40 @@ def quarantine(target, host, slot):
     return place
 
 
-def claim(targets, planned, host, slot, touched, claimed):
+def claim(targets, planned, host, slot, touched, claimed, pinned):
     """Move a file action's files, a single file or a group's members, into the unit's quarantine slot,
     on the same volume, so a writer that names one afterwards makes a new file instead of losing it.
-    First each must be the regular file the plan measured: their identities, as lstat shows them and as
-    touched lets the run's own removals stand, sum to the plan's, before and after each one's bytes are
-    read. Each file then moves and is appended to claimed as (where it is, where it was, its lstat
-    before the move). In the slot each must be the file that left: the same device, inode, size and mtime,
-    holding the same bytes. A rename moves the change time, so that alone is not compared. Anything else
-    raises Skipped, and the caller moves back what claimed holds."""
+    On POSIX each file is first held open, its handle added to pinned for the caller to close, and its
+    name must show the file the handle holds. Then each must be the regular file the plan measured: their
+    identities, as lstat shows them and as touched lets the run's own removals stand, sum to the plan's,
+    before and after each one's bytes are read. Each file then moves and is appended to claimed as (where
+    it is, where it was, its lstat before the move, its handle or None). In the slot each must be the file
+    that left (held_file), holding the same bytes. Anything else raises Skipped, and the caller moves back
+    what claimed holds."""
+    handles = []
+    if os.name != "nt":
+        room_for_handles(len(pinned) + len(targets))
+    for target in targets if os.name != "nt" else ():  # Windows cannot rename a file held open
+        try:
+            handles.append(os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
+        except FileNotFoundError:
+            raise Skipped(f"gone since the last check: {target}")
+        except OSError as error:
+            raise Skipped(f"cannot be held open: {target}: {error.strerror or error}")
+        pinned.append(handles[-1])
+    handles = handles or [None] * len(targets)
+
     def marks():
         found = []
-        for target in targets:
+        for target, handle in zip(targets, handles):
             try:
                 info = os.lstat(target)
             except FileNotFoundError:
                 raise Skipped(f"gone since the last check: {target}")
             if not stat.S_ISREG(info.st_mode):
                 raise Skipped(f"no longer a regular file: {target}")
+            if handle is not None and not same_file(info, os.fstat(handle)):
+                raise Skipped(f"another file than the one held open: {target}")
             found.append((info, inventory.identity(target.name, info, target,
                                                    ctime=inventory.planned_change(info, touched))))
         return found
@@ -451,20 +467,40 @@ def claim(targets, planned, host, slot, touched, claimed):
     if None in digests or [mark for _, mark in marks()] != known:
         raise Skipped("changed while its bytes were read")
     room = quarantine_slot(host, slot, targets[0])
-    for target, (info, _) in zip(targets, before):
+    for target, (info, _), handle in zip(targets, before, handles):
         os.rename(target, room / target.name)
-        claimed.append((room / target.name, target, info))
-    for (place, target, info), digest in zip(claimed, digests):
-        if not same_file(os.lstat(place), info) or inventory.read_receipt(place)[0] != digest:
+        claimed.append((room / target.name, target, info, handle))
+    for (place, target, info, handle), digest in zip(claimed, digests):
+        if not held_file(place, info, handle) or inventory.read_receipt(place)[0] != digest:
             raise Skipped(f"what moved into quarantine from {target} is another file or holds other bytes")
 
 
+def room_for_handles(count):
+    """Raise this process's soft limit on open files so a group's members can all be held at once, as far
+    as the hard limit allows; an open past it fails, and claim() skips the action."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = count + 256  # the run's own files besides
+    if soft != resource.RLIM_INFINITY and want > soft:
+        with contextlib.suppress(ValueError, OSError):
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want if hard == resource.RLIM_INFINITY else min(want, hard), hard))
+
+
 def same_file(now, before):
-    """now shows the regular file before showed, unwritten: the same device, inode, size and mtime. An
-    empty file is compared without its inode, which exFAT makes up and changes (inventory.stable_inode)."""
-    def mark(info):
-        return info.st_dev, inventory.stable_inode(info), info.st_size, info.st_mtime_ns
-    return stat.S_ISREG(now.st_mode) and stat.S_ISREG(before.st_mode) and mark(now) == mark(before)
+    """now shows the regular file before showed, unwritten: the same device, inode, size and mtime."""
+    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == \
+        (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+
+
+def held_file(place, info, handle):
+    """place shows the regular file claimed as info, unwritten: the size and mtime info showed, and the
+    file the handle holds open, or on Windows, where none is held, the device and inode info showed, which
+    NTFS keeps across a rename. macOS's exFAT may give an empty file another made-up inode number when it
+    is renamed; the handle and the name then show the same one."""
+    now = os.lstat(place)
+    held = os.fstat(handle) if handle is not None else info
+    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == (held.st_dev, held.st_ino) and \
+        (now.st_size, now.st_mtime_ns) == (info.st_size, info.st_mtime_ns)
 
 
 def restore(place, target):
@@ -478,7 +514,7 @@ def release(claimed):
     """Move claimed files back where they were, never over whatever took a name meanwhile: such a file
     stays in quarantine, and Refused names it."""
     stuck = []
-    for place, target, _ in reversed(claimed):
+    for place, target, *_ in reversed(claimed):
         try:
             rename_new(place, target)
         except OSError as error:
@@ -914,7 +950,7 @@ def apply(plan, approve, host, apply=False, probe=None):
         repo = worktree_repo(action, target) if is_tree else None
         temporary = Path(host["env_root"]) / "tmp" if is_tree else None
         slot = f"{approve[:16]}-{index}"
-        place, moved, claimed = target, None, []
+        place, moved, claimed, pinned = target, None, [], []
         try:
             if staging.exists():  # unpublished copies from an attempt that stopped
                 budget.inventory_remove(staging)
@@ -934,13 +970,13 @@ def apply(plan, approve, host, apply=False, probe=None):
             elif action["kind"] in ("worktree", "clone"):
                 raise Skipped("no longer a directory")
             else:  # a file, or every member of a group, each claimed into the unit's quarantine slot
-                claim(targets, action["fingerprint"], host, slot, touched, claimed)
+                claim(targets, action["fingerprint"], host, slot, touched, claimed, pinned)
             if not is_tree:
-                staged = collect(action, [(place, target)] if moved else [(p, t) for p, t, _ in claimed],
+                staged = collect(action, [(place, target)] if moved else [(p, t) for p, t, *_ in claimed],
                                  base, name, staging)
             # the copies are of what the plan approved, and nothing reached the unit while they were made
             if moved and fingerprint([place], touched) != action["fingerprint"] or not all(
-                    same_file(os.lstat(p), before) for p, _, before in claimed):
+                    held_file(p, before, handle) for p, _, before, handle in claimed):
                 raise Skipped("changed while archiving")
             entry["archived"] = publish(staged, archive)
             if is_tree:  # git drops its record of the worktree; its files are already in quarantine
@@ -957,7 +993,7 @@ def apply(plan, approve, host, apply=False, probe=None):
             try:
                 if place != target:
                     remove_tree(place, action, touched)
-                for path, _, before in going:
+                for path, _, before, _ in going:
                     unlink_noting(path, before, touched)
                 (place if place != target else going[0][0]).parent.rmdir()
             except (OSError, Refused) as error:
@@ -975,6 +1011,8 @@ def apply(plan, approve, host, apply=False, probe=None):
             entry.update(result=result, reason=reason)
             return False
         finally:  # a failure here leaves the action's own result as it is
+            for handle in pinned:
+                os.close(handle)
             try:
                 if staging.exists():
                     budget.inventory_remove(staging)

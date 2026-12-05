@@ -1280,23 +1280,36 @@ def validate(record, policy):
 
 def walk(paths):
     """Logical and allocated bytes under paths, links and junctions never followed and a file with
-    several names counted once, with every entry that could not be read."""
+    several names counted once, with every entry that could not be read. Windows refuses an entry whose
+    delete is pending, as one a running card removes, until it goes: an entry refused is read again a few
+    times, and counts as nothing once gone, as unreadable only while it stays."""
     total = {"logical": 0, "allocated": 0, "unreadable": []}
     seen, stack = set(), [str(p) for p in paths]
+
+    def settled(read, path):  # read(path), or None once path is gone
+        for attempt in range(5):
+            try:
+                return read(path)
+            except FileNotFoundError:
+                return None
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     while stack:
         path = stack.pop()
         try:
-            info = os.lstat(path)
-        except FileNotFoundError:
-            continue
+            info = settled(os.lstat, path)
         except OSError:
             total["unreadable"].append(path)
+            continue
+        if info is None:
             continue
         if stat.S_ISLNK(info.st_mode) or os.path.isjunction(path):
             continue
         if stat.S_ISDIR(info.st_mode):
             try:
-                stack.extend(os.path.join(path, name) for name in os.listdir(path))
+                stack.extend(os.path.join(path, name) for name in settled(os.listdir, path) or ())
             except OSError:
                 total["unreadable"].append(path)
             continue
@@ -1312,7 +1325,7 @@ def walk(paths):
 
 # walk() as a script for another platform's Python: each argument must be a directory there,
 # reached without links.
-WALK_SCRIPT = ("import json, os, stat, sys\n" + inspect.getsource(walk) +
+WALK_SCRIPT = ("import json, os, stat, sys, time\n" + inspect.getsource(walk) +
                "total = walk(sys.argv[1:])\n"
                "total['unreadable'] += [p for p in sys.argv[1:]\n"
                "                        if not os.path.isdir(p) or os.path.realpath(p) != os.path.abspath(p)]\n"

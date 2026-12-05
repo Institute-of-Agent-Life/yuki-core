@@ -4,7 +4,6 @@ historical counts come from unique card IDs, and the three-repo pins are locked.
 import contextlib
 import hashlib
 import importlib.util
-import itertools
 import json
 import os
 import shutil
@@ -1258,38 +1257,49 @@ def real_sources(ctx, inventory, root):
 
 
 @contextlib.contextmanager
-def churning_empty_inodes():
-    """exFAT on macOS gives an empty file, which holds no cluster, an inode number it makes up, and makes up
-    another once the file's vnode is recycled, as a long walk or a cleanup does. Here every lstat shows an
-    empty regular file a new one; every other entry is shown as it is."""
-    real_os_lstat, real_path_lstat, count = os.lstat, Path.lstat, itertools.count(1)
+def recycled_empty_inodes(inventory, made_up=True, recycled=True):
+    """macOS's exFAT gives an empty file, which holds no cluster, an inode number it makes up, and another
+    once the file's vnode is recycled, as a long walk or a cleanup between plan and apply does; while the
+    file is held open, a name and the handle show the same number. Here the volume reads as one that makes
+    them up when made_up is true, else as one whose inodes are real, where another number means another
+    file; when recycled is true, lstat and fstat both show every empty regular file another number."""
+    real_os_lstat, real_os_fstat, real_path_lstat = os.lstat, os.fstat, Path.lstat
 
     class Shown:
         def __init__(self, info):
-            self._info, self.st_ino = info, info.st_ino + next(count) * 7919
+            self._info, self.st_ino = info, info.st_ino + 7919
 
         def __getattr__(self, name):
             return getattr(self._info, name)
 
     def shown(info):
-        return Shown(info) if stat.S_ISREG(info.st_mode) and info.st_size == 0 else info
+        return Shown(info) if recycled and stat.S_ISREG(info.st_mode) and info.st_size == 0 else info
     with mock.patch.object(os, "lstat", lambda path, *a, **k: shown(real_os_lstat(path, *a, **k))), \
-            mock.patch.object(Path, "lstat", lambda self: shown(real_path_lstat(self))):
+            mock.patch.object(os, "fstat", lambda fd: shown(real_os_fstat(fd))), \
+            mock.patch.object(Path, "lstat", lambda self: shown(real_path_lstat(self))), \
+            mock.patch.object(inventory, "made_up_inodes", lambda device, path: made_up):
         yield
 
 
 def empty_inode_tests(ctx, inventory, base):
-    """A fingerprint counts an empty file without its inode number, which exFAT makes up and changes; a file
-    with bytes still counts with it, so one saved over by another of the same size and mtime shows."""
+    """A fingerprint counts an empty file without the inode number a volume makes up for it, as macOS's
+    exFAT does, and with its inode everywhere else; a file with bytes always counts with it."""
     tree = base / "empty-inode"
     tree.mkdir(parents=True)
     (tree / "empty.log").write_bytes(b"")
     (tree / "full.log").write_bytes(b"bytes")
+    for made_up, says in ((True, "on a volume that makes up an empty file's inode number, a new number leaves "
+                                 "the fingerprint as it was"),
+                          (False, "on a volume with real inode numbers, an empty file under another number is "
+                                  "another file")):
+        with recycled_empty_inodes(inventory, made_up=made_up, recycled=False):
+            planned = inventory.fingerprint(inventory.measure([tree]))
+        with recycled_empty_inodes(inventory, made_up=made_up):
+            recycled = inventory.fingerprint(inventory.measure([tree]))
+        ctx.check(says, (recycled == planned) is made_up)
     before = inventory.fingerprint(inventory.measure([tree]))
-    with churning_empty_inodes():
-        churned = inventory.fingerprint(inventory.measure([tree]))
-    ctx.check("an empty file whose made-up inode number changes, as exFAT's does, leaves its tree's fingerprint as it was",
-              churned == before)
+    ctx.check("this host reads its own temporary volume's inode numbers as real",
+              not inventory.made_up_inodes(os.lstat(tree).st_dev, tree) or sys.platform == "darwin")
     full, spare = tree / "full.log", tree / "full.tmp"
     info = full.stat()
     spare.write_bytes(b"bytes")
@@ -1297,6 +1307,27 @@ def empty_inode_tests(ctx, inventory, base):
     os.utime(full, ns=(info.st_atime_ns, info.st_mtime_ns))
     ctx.check("a file with bytes saved over by another of the same size and mtime still changes the fingerprint",
               inventory.fingerprint(inventory.measure([tree])) != before)
+
+
+def probe_name_tests(ctx, inventory, base):
+    """A process whose open file lies at or below a target by the name the probe reads holds that target even
+    when the device and inode it reports are no longer the file's, as when exFAT made up another number
+    after the writer reopened it. A name can only add a hold, never clear one."""
+    if os.name == "nt":
+        return  # the Windows probe tries an exclusive open of each file and reads no names
+    target = base / "probe-name"
+    target.mkdir(parents=True)
+    (target / "out.log").write_bytes(b"")
+    stale = (os.lstat(target).st_dev, 1)
+    opened = {(str(target / "out.log"), stale)}
+    source = "darwin_processes" if sys.platform == "darwin" else "linux_processes"
+    with mock.patch.object(inventory, source, lambda *a: ([], set(), opened, [])):
+        found = inventory.posix_probe([target])
+    ctx.check("a file a process holds by a name below the target holds it, whatever inode the probe read",
+              target in found["held"] or str(target) in found["held"])
+    with mock.patch.object(inventory, source, lambda *a: ([], set(), {(str(base / "elsewhere.log"), stale)}, [])):
+        found = inventory.posix_probe([target])
+    ctx.check("a name outside every target holds nothing", not found["held"])
 
 
 def run(ctx):
@@ -1320,6 +1351,7 @@ def run(ctx):
     reclassified_group_tests(ctx, inventory, ctx.working / "fixture")
     latest_package_tests(ctx, inventory, ctx.working / "fixture")
     empty_inode_tests(ctx, inventory, ctx.working / "fixture")
+    probe_name_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()

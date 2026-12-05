@@ -80,21 +80,59 @@ def identity(name, info, path, times=True, ctime=None):
     restores mtime, so an equal-length rewrite still changes it. POSIX reports it as st_ctime; Windows
     reports creation time there, so the change time is read from the file itself. None when it cannot
     be. Without times, an entry counts by name, type, size, device and inode only. ctime, when given,
-    stands for the change time the entry shows. An empty regular file counts without its inode: exFAT
-    gives a file with no cluster an inode number it makes up, and another once the file's vnode is
-    recycled, while an empty file holds no bytes a replacement could lose."""
+    stands for the change time the entry shows. An empty regular file on a volume that makes up its
+    inode number (made_up_inodes) counts without it: that number changes once the file's vnode is
+    recycled, while an empty file there holds no bytes a replacement could lose. Everywhere else an
+    empty file under another inode is another file, which may hold bytes outside its data."""
     changed = 0 if not times else ctime if ctime is not None else \
         info.st_ctime_ns if os.name != "nt" else windows_change_time(path)
     if changed is None:
         return None
     text = f"{os.fsencode(name).hex()}\0{stat.S_IFMT(info.st_mode)}\0{info.st_size}\0" \
-           f"{info.st_mtime_ns if times else 0}\0{changed}\0{info.st_dev}\0{stable_inode(info)}"
+           f"{info.st_mtime_ns if times else 0}\0{changed}\0{info.st_dev}\0{stable_inode(info, path)}"
     return int.from_bytes(hashlib.sha256(text.encode()).digest(), "big")
 
 
-def stable_inode(info):
-    """info's inode number, or 0 for an empty regular file, whose number exFAT makes up and changes."""
-    return 0 if stat.S_ISREG(info.st_mode) and info.st_size == 0 else info.st_ino
+def stable_inode(info, path):
+    """info's inode number, or 0 for an empty regular file at path on a volume that makes the number up."""
+    empty = stat.S_ISREG(info.st_mode) and info.st_size == 0
+    return 0 if empty and made_up_inodes(info.st_dev, path) else info.st_ino
+
+
+VOLUME_TYPES = {}
+
+
+def made_up_inodes(device, path):
+    """Whether the volume holding path, whose device is device, makes up an empty file's inode number:
+    macOS's exFAT and FAT drivers give a file with no cluster a number near 2**64 and another once its
+    vnode is recycled or the file is renamed, as measured on exFAT. A volume whose type cannot be read
+    counts as one with real numbers, so its identities only get stricter."""
+    if sys.platform != "darwin":
+        return False
+    if device not in VOLUME_TYPES:
+        VOLUME_TYPES[device] = volume_type(path)
+    return VOLUME_TYPES[device] in (b"exfat", b"msdos")
+
+
+def volume_type(path):
+    """The file system type macOS's statfs names for path, or None."""
+    import ctypes
+
+    class StatFS(ctypes.Structure):  # struct statfs with 64-bit inodes
+        _fields_ = [("f_bsize", ctypes.c_uint32), ("f_iosize", ctypes.c_int32), ("f_blocks", ctypes.c_uint64),
+                    ("f_bfree", ctypes.c_uint64), ("f_bavail", ctypes.c_uint64), ("f_files", ctypes.c_uint64),
+                    ("f_ffree", ctypes.c_uint64), ("f_fsid", ctypes.c_int32 * 2), ("f_owner", ctypes.c_uint32),
+                    ("f_type", ctypes.c_uint32), ("f_flags", ctypes.c_uint32), ("f_fssubtype", ctypes.c_uint32),
+                    ("f_fstypename", ctypes.c_char * 16), ("f_mntonname", ctypes.c_char * 1024),
+                    ("f_mntfromname", ctypes.c_char * 1024), ("f_flags_ext", ctypes.c_uint32),
+                    ("f_reserved", ctypes.c_uint32 * 7)]
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        call = libc["statfs$INODE64"]  # Intel names the 64-bit form apart; Apple silicon has only it
+    except AttributeError:
+        call = libc.statfs
+    found = StatFS()
+    return found.f_fstypename if call(os.fsencode(path), ctypes.byref(found)) == 0 else None
 
 
 @functools.cache
@@ -1118,7 +1156,9 @@ def identities(paths):
 def posix_probe(paths, proc="/proc"):
     """Files held open (descriptor, cwd or mapping) by the processes this probe can inspect, and every
     listed process it could not. What a process holds belongs to a target when its device and inode are
-    those of the target or an entry below it; the name a tool prints for it is only a label."""
+    those of the target or an entry below it, or when the name the tool prints for it lies at or below the
+    target: a volume that makes up inode numbers may show a reopened file under another one. A name can
+    only add a hold, never clear one."""
     me = os.getuid()
     try:
         if sys.platform == "darwin":
@@ -1135,9 +1175,15 @@ def posix_probe(paths, proc="/proc"):
     gaps = probe_gaps([p for p in processes if p[0] != os.getpid()], inspected)
     index, unwalked = identities(paths)
     failures += [f"cannot read every entry below {path}" for path in unwalked]
-    held = {}
+    held, tops = {}, [(text, top) for top in paths for text in {os.fspath(top), os.path.realpath(top)}]
+
+    def named(name):
+        return next((top for text, top in tops if name == text or name.startswith(text.rstrip(os.sep) + os.sep)),
+                    None)
     for name, found in opened:
         owner = index.get(found)
+        if owner is None and isinstance(name, str):
+            owner = named(name)
         if owner is not None:
             held.setdefault(owner, []).append(name)
     return {"held": held, "complete": not gaps and not failures, "gaps": gaps, "failures": failures,
