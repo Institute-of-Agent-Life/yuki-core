@@ -10,6 +10,7 @@ python ci/v4/budget.py env [--host mac]       # the controlled environment, as J
 import argparse
 import contextlib
 import datetime
+import errno
 import inspect
 import json
 import os
@@ -210,7 +211,9 @@ class Lease:
                 "machine": socket.gethostname(), "pid": os.getpid(), "started": now(), "heartbeat": time.time()}
 
     def _publish(self, target, content):
-        """Create target with content, or return False when it exists. Never leaves it empty."""
+        """Create target with content, or return False when it exists. Where the volume has hard
+        links, target is never seen empty. Without them (exFAT) it is created exclusively, then
+        written, and stale() reads it as busy while it is half written."""
         temporary = self.directory / f"{target.name}.{self.token}.tmp"
         temporary.write_bytes(content)
         try:
@@ -218,8 +221,12 @@ class Lease:
             return True
         except FileExistsError:
             return False
+        except OSError as error:
+            if error.errno not in LINKLESS:
+                raise
         finally:
             temporary.unlink(missing_ok=True)
+        return exclusive(target, content)
 
     def stale(self, seen, path=None):
         """Why the lease (or guard) whose bytes are seen is stale, or None while its holder may live."""
@@ -302,8 +309,14 @@ class Lease:
             return None
         if aside.read_bytes() == seen:
             return aside
-        with contextlib.suppress(FileExistsError):
+        try:
             os.link(aside, path)
+        except FileExistsError:
+            pass
+        except OSError as error:
+            if error.errno not in LINKLESS:
+                raise
+            exclusive(path, aside.read_bytes())
         aside.unlink()
         self.record("moved back", kind=kind)
         return None
@@ -398,6 +411,22 @@ class Lease:
 
     def __exit__(self, *exc):
         self.release()
+
+
+LINKLESS = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM)  # os.link on a volume without hard links
+
+
+def exclusive(target, content):
+    """Create target only if it does not exist, then write content. False when it exists."""
+    try:
+        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))
+    except FileExistsError:
+        return False
+    with os.fdopen(handle, "wb") as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return True
 
 
 def read(path):

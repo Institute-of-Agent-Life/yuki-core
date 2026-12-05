@@ -1396,10 +1396,54 @@ def runner_tests(ctx, root, budget, policy, base):
     return {"upload_names": names}
 
 
+def linkless_tests(ctx, budget, policy, base):
+    """B1 on a volume without hard links, such as the Mac's exFAT controlled root (Errno 45 in
+    core060-guard/final-rust-mac): the lease is still created exclusively with its content, and a
+    lease caught half written reads as busy until it is stale."""
+    import errno
+    from unittest import mock
+    work = base / "linkless"
+    work.mkdir()
+
+    def no_link(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    def attempt(lease, timeout):
+        try:
+            lease.acquire(timeout=timeout)
+            return "held"
+        except budget.Busy:
+            return "busy"
+        except OSError as error:
+            return str(error)
+    first, second = budget.Lease(work, "A", policy), budget.Lease(work, "B", policy)
+    with mock.patch.object(budget.os, "link", no_link):
+        took = attempt(first, 0)
+        lease = budget.parse(budget.read(work / "lease.json") or b"")
+        ctx.check("without hard links the lease is still published with its holder's token",
+                  took == "held" and lease is not None and lease.get("token") == first.token)
+        waited = attempt(second, 0.3)
+        ctx.check("without hard links a second holder still waits", waited == "busy" and not second.held)
+        if first.held:
+            first.release()
+        attempt(second, 1)
+        lease = budget.parse(budget.read(work / "lease.json") or b"")
+        ctx.check("without hard links the slot passes on after release",
+                  second.held and lease is not None and lease.get("token") == second.token)
+        if second.held:
+            second.release()
+    (work / "lease.json").write_bytes(b'{"tok')
+    ctx.check("a lease caught half written is busy while younger than the stale threshold",
+              budget.Lease(work, "C", policy).stale(b'{"tok') is None)
+    (work / "lease.json").unlink()
+    return {"first": took, "second": waited}
+
+
 def review_tests(ctx, root, budget, policy, base):
     """The first review's capacity-guard findings, one function per finding."""
     inventory = sys.modules["inventory"]
     return {"slot": slot_tests(ctx, root, budget, policy, base),
+            "linkless": linkless_tests(ctx, budget, policy, base),
             "records": record_tests(ctx, budget, policy),
             "ordering": ordering_tests(ctx, root, budget, policy, base),
             "suite": suite_tests(ctx, root, budget, policy, base),
