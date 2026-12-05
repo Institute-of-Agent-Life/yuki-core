@@ -1430,10 +1430,9 @@ def repo_root(path):
 
 
 def host_roots(host):
-    """Every root a host's inventory scans. roots.json is the one list of a host's repositories,
-    scanned areas, protected roots and toolchains; budget and clean read the same list."""
-    if host not in ("macos", "windows"):
-        return repo_root(ROOT)
+    """Every root a host's inventory scans, as this platform reaches it. roots.json is the one list of a
+    host's repositories, scanned areas, protected roots and toolchains; budget and clean read the same
+    list. host: macos, windows or linux; hjw is both of the last two."""
     here = str(Path(__file__).resolve().parent)
     if here not in sys.path:
         sys.path.insert(0, here)

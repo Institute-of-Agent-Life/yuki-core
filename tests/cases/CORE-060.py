@@ -759,6 +759,8 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     tampered_index_tests(ctx, inventory, clean, base / "tampered-index")
     nested_receipt_tests(ctx, inventory, clean, base / "nested-receipts")
     linux_root_tests(ctx, inventory, clean, base / "linux-root")
+    linux_roots_tests(ctx, budget, inventory)
+    real_path_tests(ctx, inventory, clean, base / "real-paths")
 
 
 def one_action(inventory, repo, name, path):
@@ -1077,6 +1079,37 @@ def linux_root_tests(ctx, inventory, clean, base):
         dry = outcomes(clean.apply(plan_path, sha, host, apply=False, probe=quiet))
     ctx.check("on Linux without root a dry run still reports, changing nothing",
               dry["build"]["result"] == "would apply" and (repo / ".cache/build").is_dir())
+
+
+def linux_roots_tests(ctx, budget, inventory):
+    """From WSL the inventory scans hjw's roots.json list as Linux reaches it, the list budget and clean
+    read: the same protected roots and toolchains, through the platform's views."""
+    roots = budget.load_roots()
+    with mock.patch.object(budget, "platform_name", return_value="linux"):
+        cfg = budget.host(roots, "hjw")
+        scanned = inventory.host_roots("linux")
+    protected = sorted(r["path"] for r in scanned if r["kind"] == "protected" and r.get("reason") != "single latest candidate")
+    ctx.equal("linux: the inventory protects exactly what roots.json protects", protected,
+              sorted(str(p) for p in cfg["protected"]))
+    ctx.equal("linux: the inventory's toolchains are roots.json's",
+              sorted(r["path"] for r in scanned if r["kind"] == "toolchain"), sorted(str(p) for p in cfg["toolchains"]))
+    ctx.check("linux: a protected D: root is reached through /mnt/d", "/mnt/d/Yuki-Bocchi" in protected)
+
+
+def real_path_tests(ctx, inventory, clean, base):
+    """A protected root named through a link still covers what lies at its real path: refusal compares
+    real paths, following links for the comparison only."""
+    repo = small_repo(base / "repo")
+    data = repo / ".cache/bocchi-data"
+    data.mkdir(parents=True)
+    (data / "session.log").write_text("the protected root's own file\n", encoding="utf-8")
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet)))
+    dir_link(base / "protected-link", data)  # the host names its protected root through this link
+    host = dict(fixture_host(base, repo), protected=[base / "protected-link"])
+    result = outcomes(clean.apply(plan_path, sha, host, probe=quiet))["bocchi-data"]
+    ctx.check("a child reached through a protected root's real path is refused",
+              result["result"] == "refused" and "protected" in result.get("reason", ""))
 
 
 def environment_tests(ctx, root):

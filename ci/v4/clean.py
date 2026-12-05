@@ -174,16 +174,20 @@ def standing_roots(host):
                 roots.append((repo, "a repository whose latest candidate cannot be read"))
             elif root["kind"] == "protected":
                 roots.append((root["path"], "the latest candidate"))
-    return [(inventory.norm(Path(p)), what) for p, what in roots]
+    return [(inventory.norm(Path(p)), Path(p).resolve(), what) for p, what in roots]
 
 
 def refusal(action, host, targets, standing):
+    """Why an action may not touch its targets, or None. A target is compared with each standing root
+    by name and by real path, links followed for the comparison only, so a root named through a link
+    still covers what lies at its real path."""
     for target in targets:
         base, _ = owner(target, host)
         if base is None:
             return "outside the host's repositories and controlled root"
-        for root, what in standing:
-            if target == root or root in target.parents or target in root.parents:
+        for root, real, what in standing:
+            if any(one == other or other in one.parents or one in other.parents
+                   for one in (target, target.resolve()) for other in (root, real)):
                 return "inside or around " + what
         if inventory.is_link(target):
             return "a link; links are never deleted by a plan"
