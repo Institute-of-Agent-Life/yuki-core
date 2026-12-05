@@ -9,8 +9,8 @@ import re
 import shutil
 from pathlib import Path
 
-# Everything check() and fetch() may read: the lock, the oracles and the taskbook inputs.
-INPUTS = ("baseline/v4", "docs/taskbook/v4.1")
+# What a probe copies: everything check() and fetch() read, the lock, the oracles and the taskbook.
+CHECKOUT = ("baseline/v4", "docs/taskbook/v4.1")
 MIGRATIONS = "baseline/v4/delta-oracles/migrations/"
 BASELINE = "baseline/v4/delta-oracles/feature-parity-baseline.json"
 SEMANTIC_MAP = "baseline/v4/delta-oracles/migration-semantic-map.json"
@@ -73,7 +73,7 @@ class GitHub:
         self.tree = re.match(r"tree ([0-9a-f]{40})\n", self.raw).group(1)
         self.trees = {oracle.tree_sha(lines): lines for lines in lock["trees"].values()}
         self.blobs = {blob_sha(p.read_bytes()): p.read_bytes()
-                      for base in INPUTS for p in (root / base).rglob("*") if p.is_file()}
+                      for base in CHECKOUT for p in (root / base).rglob("*") if p.is_file()}
         self.compare = read(root, oracle.COMPARE)
 
     def verification(self):
@@ -95,9 +95,6 @@ class GitHub:
         path = path[len(prefix):]
         if path == "git/commits/" + o.A1:
             return {"sha": o.A1, "tree": {"sha": self.tree}, "verification": self.verification()}
-        if path in ("commits/" + o.A0, "commits/" + o.A1):
-            sha = path.split("/")[1]
-            return {"sha": sha, "commit": {"tree": {"sha": self.tree}, "verification": self.verification()}}
         if path == f"compare/{o.A0}...{o.A1}":
             c = self.compare
             return {"ahead_by": c["ahead_by"], "base_commit": {"sha": c["base_commit"]},
@@ -217,7 +214,7 @@ def counterexamples(ctx, oracle):
 
     def probe():
         root = ctx.working / f"probe-{next(serial)}"
-        for relative in INPUTS:
+        for relative in CHECKOUT:
             shutil.copytree(ctx.root / relative, root / relative)
         return root
 
