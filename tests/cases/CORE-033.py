@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 from tests.harness.personal import matches_reply
+from tests.harness.cargo_target import cargo_binary
 
 
 def key():
@@ -654,9 +655,7 @@ def run(ctx):
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     return {
         "binary_sha256": sha(
-            ctx.root
-            / "target/debug"
-            / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
+            cargo_binary(ctx.root)
         ),
         "validated_routes": sorted(routes),
         "delivered_artifact": delivered_files,

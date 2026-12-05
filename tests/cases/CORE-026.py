@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 from tests.harness.service import Service, previous_schema
 from tests.peers.onebot.peer import Peer
+from tests.harness.cargo_target import cargo_binary
 
 
 def run(ctx):
@@ -395,7 +396,7 @@ def run(ctx):
     built=subprocess.run([sys.executable,str(ctx.root/"ci/publish-contract.py"),"build","--out",str(ctx.output/"sdk-distributions"),"--verify-work",str(ctx.working/"memory-sdk")],capture_output=True,text=True,timeout=120)
     ctx.write("memory-sdk-build.json",{"exit_code":built.returncode,"stderr":built.stderr})
     ctx.equal("memory candidate has independently verified SDK packages",built.returncode,0)
-    binary=ctx.root/"target/debug"/("yuki-core.exe" if os.name=="nt" else "yuki-core")
+    binary=cargo_binary(ctx.root)
     return {
         "binary_sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),
         "host_idl_sha256":hashlib.sha256((ctx.root/"sdk/rust/src/host-preview.json").read_bytes()).hexdigest(),

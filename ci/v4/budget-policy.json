@@ -1,0 +1,88 @@
+{
+  "format": 1,
+  "source": "docs/taskbook/v4.1/audit/budget-policy.json",
+  "source_sha256": "a1b9a6e5574a34e917d0ee4b2ed91237d93950c423b656bcd8eeed4b7a0c67e6",
+  "scope": "per host, the three repositories' build output and the controlled root together",
+  "hard_limit_bytes": 3221225472,
+  "warning_bytes": 2684354560,
+  "categories": {
+    "core_target": {
+      "label": "核心活躍target（ci／必要release）",
+      "soft_guidance_bytes": 1610612736
+    },
+    "ext_target": {
+      "label": "擴展保留Rust共享Workspace target",
+      "soft_guidance_bytes": 671088640
+    },
+    "python_build": {
+      "label": "venv、wheel、build隔離環境",
+      "soft_guidance_bytes": 268435456
+    },
+    "web_build": {
+      "label": "admin-web純靜態建置暫存依賴及dist；不含Electron",
+      "soft_guidance_bytes": 67108864
+    },
+    "latest": {
+      "label": "本機單一候選集合：當期Host/SDK/插件＋至多一個OS/arch的Desktop候選",
+      "soft_guidance_bytes": 268435456
+    },
+    "evidence": {
+      "label": "全部本機薄證據",
+      "soft_guidance_bytes": 67108864
+    },
+    "shared_cache_and_temp": {
+      "label": "三倉Cargo/uv/pip/npm/Electron/Playwright共用cache、下載與暫存",
+      "soft_guidance_bytes": 536870912
+    },
+    "desktop_build": {
+      "label": "Desktop node_modules/out/connector runtime/unpacked/安裝測試副本與打包暫存（同機計入）",
+      "soft_guidance_bytes": 1073741824
+    }
+  },
+  "controlled_env": {
+    "CARGO_TARGET_DIR": "cargo-target",
+    "CARGO_HOME": "cargo-home",
+    "UV_CACHE_DIR": "cache/uv",
+    "PIP_CACHE_DIR": "cache/pip",
+    "npm_config_cache": "cache/npm",
+    "ELECTRON_CACHE": "cache/electron",
+    "ELECTRON_BUILDER_CACHE": "cache/electron-builder",
+    "PLAYWRIGHT_BROWSERS_PATH": "cache/playwright",
+    "YUKI_E2E_OUTPUT": "e2e",
+    "TMPDIR": "tmp",
+    "TEMP": "tmp",
+    "TMP": "tmp"
+  },
+  "required_env": [
+    "CARGO_TARGET_DIR",
+    "CARGO_HOME",
+    "UV_CACHE_DIR",
+    "PIP_CACHE_DIR",
+    "npm_config_cache",
+    "ELECTRON_CACHE",
+    "ELECTRON_BUILDER_CACHE",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "YUKI_E2E_OUTPUT",
+    "TMPDIR",
+    "TEMP",
+    "TMP"
+  ],
+  "lease": {
+    "heartbeat_seconds": 30,
+    "stale_seconds": 600
+  },
+  "reclaim": {
+    "accepted_gaps": null
+  },
+  "observation": {
+    "interval_seconds": 5,
+    "method": "complete walk of the controlled root plus every ignored, untracked and linked-worktree path of the three repositories"
+  },
+  "notes": [
+    "Category limits are soft guidance; the only hard build-capacity line is hard_limit_bytes per host.",
+    "Observations prove the checked moments only, not every instant between them.",
+    "No OS quota is required; no cross-host lease exists.",
+    "env_root belongs to slot holders; a build that uses it outside the slot is the operator's error.",
+    "reclaim.accepted_gaps: open-file probe gaps the operator inspected and accepts for the warning-line reclaim, as {\"identities\": [[uid, executable], ...], \"reason\": ...}; null accepts none."
+  ]
+}

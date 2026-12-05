@@ -14,6 +14,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 from tests.harness.service import Service
+from tests.harness.cargo_target import cargo_binary
 
 
 def run(ctx):
@@ -143,7 +144,7 @@ def run(ctx):
     ctx.write('history-sdk-build.json',{'exit_code':built.returncode,'stderr':built.stderr})
     ctx.equal('history candidate contains independently verified SDK packages',built.returncode,0)
     external=external_history(ctx,ctx.working/'history-sdk')
-    binary=ctx.root/'target/debug'/('yuki-core.exe' if os.name=='nt' else 'yuki-core')
+    binary=cargo_binary(ctx.root)
     return {'binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),
             'host_idl_sha256':hashlib.sha256((ctx.root/'sdk/rust/src/host-preview.json').read_bytes()).hexdigest(),
             'history_declaration_sha256':hashlib.sha256((ctx.root/'fixtures/history/v4-query-declaration.json').read_bytes()).hexdigest(),

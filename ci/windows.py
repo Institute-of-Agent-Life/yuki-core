@@ -1,8 +1,24 @@
-"""Ship a hashed source snapshot to the authorized SSH test machine."""
+"""Run a card or the whole suite on the SSH test host, inside its controlled roots.
+
+python ci/windows.py CORE-NNN --out OUT          # Windows, one card
+python ci/windows.py suite --out OUT             # Windows, every registered card
+python ci/windows.py suite --linux --out OUT     # Linux, in the host's WSL CI distribution on D:
+
+Every remote path comes from ci/v4/roots.json. The hashed source snapshot travels through the
+host's transfer directory, never C:\\Users, under a fresh UUID. On the host the driver takes the
+single build slot before it creates, unpacks or measures anything; keeps every cache, temporary
+and target directory in the controlled root (CARGO_TARGET_DIR is shared between runs); measures
+the whole host before, during and after the stage; and removes its snapshot and run directory.
+It leaves two evidence files and reports their digests. They are deleted from the host only once
+both are fetched here and match.
+"""
 
 import argparse
-import base64
 import json
+import os
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 import uuid
@@ -12,96 +28,268 @@ from pathlib import Path
 from source import digest, source_identity
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ci/v4"))
+import budget  # noqa: E402
+
+HOST_CANDIDATES = {"CORE-026", "CORE-013", "CORE-015", "CORE-014", "CORE-032", "CORE-033", "CORE-034", "CORE-038",
+                   "CORE-050", "CORE-036", "CORE-035", "CORE-051", "CORE-048", "CORE-058", "CORE-037", "CORE-055",
+                   "CORE-057"}
+MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
+# wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
+# "--distribution" is not an option, and wsl.exe runs the whole line in the default distribution.
+UNQUOTED = re.compile(r"[A-Za-z0-9._/:+-]+")
+
+# Runs on the host with its own Python. It takes the slot before anything is unpacked, so the
+# driver itself is imported from the verified snapshot, and it uses exactly the roots and policy the
+# launcher used, checked against their digests. SETTINGS is filled in per run.
+DRIVER = r'''
+import hashlib, json, sys
+S = json.loads(SETTINGS)
 
 
-def remote(host, script, capture=False):
-    encoded = base64.b64encode(script.encode()).decode()
-    command = 'python -c "import base64;exec(base64.b64decode(\'' + encoded + '\'))"'
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                           host, command], check=True, capture_output=capture, text=True)
+def sent(path, expected):
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise SystemExit(path + " is not what the launcher sent")
+    return data
+
+
+sent(S["snapshot"], S["zip_sha256"])
+roots, policy = (json.loads(sent(S[name + "_path"], S[name + "_sha256"])) for name in ("roots", "policy"))
+sys.path[:0] = [S["snapshot"] + "/ci/v4", S["snapshot"] + "/ci"]
+import windows
+sys.exit(windows.drive(S, roots, policy))
+'''
+
+
+def drive(S, roots, policy, measure=None):
+    """The host side of one run: take the slot, then measure, unpack and run in one K16 stage, with
+    the roots and policy the launcher sent; the run's own processes read the same files. Prints MARK
+    and its result as the last line. Exits 0 only when the card or suite and the K16 stage both pass."""
+    snapshot = Path(S["snapshot"])
+    entry = roots["hosts"][S["host"]]
+    cfg = budget.host(roots, S["host"])
+    spec = entry["platforms"][budget.platform_key(entry)]
+    root = cfg["controlled_root"]
+    env_root = cfg["env_root"]
+    transfer = cfg["platforms"][budget.platform_key(entry)]["transfer"]
+    evidence = {"out": transfer / (S["run_id"] + "-out.zip"), "k16": transfer / (S["run_id"] + "-k16.json")}
+    lease = budget.Lease(cfg["lock"], "core:" + S["card"], policy, cfg)
+    result = {}
+    try:
+        lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
+        controlled = budget.controlled_env(policy, root, env_root)
+        run = root / "runs" / lease.token  # named by its holder: reclaim keeps only the current one
+        out = run / "out"
+
+        def stage():
+            budget.make_real_dir(run)
+            with zipfile.ZipFile(snapshot) as bundle:
+                for member in bundle.infolist():
+                    if not (run / member.filename).resolve().is_relative_to(run.resolve()):
+                        raise ValueError("snapshot path escapes the run directory")
+                bundle.extractall(run)
+            source_identity(run)
+            env = dict(os.environ, **controlled, **spec.get("toolchain_env", {}))
+            env.update(YUKI_V4_HOST=S["host"], YUKI_V4_LEASE=lease.token, YUKI_V4_ROOTS_PATH=S["roots_path"],
+                       YUKI_V4_POLICY_PATH=S["policy_path"])
+            prepend = list(spec.get("path_prepend", []))
+            if spec.get("tooling_profile"):
+                # The host's read-only Rust and MinGW installation; caches and targets stay in the controlled root.
+                profile = json.loads(budget.expand(spec["tooling_profile"]).read_text(encoding="utf-8"))
+                env.update(RUSTUP_HOME=profile["rustup_home"], YUKI_MINGW_BIN=profile["mingw_bin"])
+                prepend += [str(Path(profile["cargo_home"]) / "bin"), profile["mingw_bin"]]
+            env["PATH"] = os.pathsep.join(prepend + [env.get("PATH", "")])
+            problems = budget.check_env(env, policy, root, env_root)
+            if problems:
+                raise RuntimeError("; ".join(problems))
+            if S["mode"] == "suite":
+                if not (Path(env["CARGO_HOME"]) / "registry").exists():
+                    fetch = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
+                    budget.execute(["cargo", "fetch", "--locked"], cwd=run, env=fetch, check=True)
+                command = [sys.executable, "ci/suite.py", "--out", str(out)]
+            else:
+                command = [sys.executable, "ci/check.py", S["card"], "--out", str(out)]
+                command += ["--fault", S["fault"]] if S["fault"] else []
+            result["exit_code"] = budget.execute(command, cwd=run, env=env).returncode
+            if result["exit_code"]:
+                raise RuntimeError(f"{S['card']} exited {result['exit_code']}")
+            if S["host_candidate"]:
+                pack = [sys.executable, "ci/host_candidate.py", "--manifest", str(out / "manifest.json"),
+                        "--out", str(out / "handoff")]
+                budget.execute(pack + (["--development"] if S["dirty"] else []), cwd=run, env=env, check=True)
+            if S["release_candidate"]:
+                budget.execute([sys.executable, "ci/candidate_job.py", "native", "--manifest", str(out / "manifest.json"),
+                                "--out", str(out / "release-host")], cwd=run, env=env, check=True)
+
+        def pack():
+            with zipfile.ZipFile(evidence["out"], "w", zipfile.ZIP_DEFLATED) as bundle:
+                for file in sorted(out.rglob("*")) if out.exists() else []:
+                    if file.is_file():
+                        bundle.write(file, file.relative_to(out))
+
+        def cleanup():
+            pack()
+            if run.exists():
+                budget.inventory_remove(run)
+            snapshot.unlink(missing_ok=True)
+            budget.empty(env_root / policy["controlled_env"]["TMPDIR"])
+
+        def save(record):  # also when Ctrl-C ends the stage
+            if not evidence["out"].exists():
+                pack()  # the stage ran no cleanup: its slot was lost, so it deletes nothing
+            record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
+                          validation=budget.validate(record, policy))
+            evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
+
+        record = budget.stage(S["platform"] + ":" + S["card"], stage, measure or (lambda: budget.observe_host(cfg)),
+                              policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease, save=save)
+    finally:
+        lease.release()
+    passed = record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
+    print(MARK + json.dumps({"run_id": S["run_id"], "exit_code": record["exit_code"], "k16": record["status"],
+                             "peak_observed": record["peak_observed"], "post_cleanup": record["post_cleanup"],
+                             "evidence": {k: digest(p.read_bytes()) for k, p in evidence.items() if p.exists()}}),
+          flush=True)
+    return 0 if passed else 1
+
+
+def cmd(*arguments):
+    """One cmd.exe command line (the Windows OpenSSH shell) with every argument double-quoted."""
+    for argument in arguments:
+        if any(c in argument for c in '"%^&|<>\r\n'):
+            raise ValueError("an argument cmd.exe cannot carry: " + argument)
+    return " ".join('"' + argument + '"' for argument in arguments)
+
+
+def windows_path(path):
+    return str(path).replace("/", "\\")
+
+
+def ssh(host, command, capture=False):
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, command],
+                          capture_output=capture, text=True)
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("card")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("card", help="a registered card, or 'suite' for every card")
     parser.add_argument("--host", default="hjw")
-    parser.add_argument("--host-candidate",action="store_true",help="also package the exact verified host or personal candidate")
+    parser.add_argument("--linux", action="store_true", help="run in the host's WSL CI distribution")
+    parser.add_argument("--host-candidate", action="store_true", help="also package the exact verified host or personal candidate")
     parser.add_argument("--release-candidate", action="store_true", help="package a clean verified CORE-039 release on HJW")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--fault", choices=["swap", "empty"])
     args = parser.parse_args()
     out = args.out.resolve()
+    if args.card != "suite" and args.card not in json.loads((ROOT / "ci/checks.json").read_bytes())["cards"]:
+        parser.exit(2, "not a registered card: " + args.card + "\n")
     if args.release_candidate and (args.card != "CORE-039" or args.host_candidate):
         parser.error("release packaging requires CORE-039")
+    if args.host_candidate and args.card not in HOST_CANDIDATES:
+        parser.exit(2, "host candidate requires one of " + ", ".join(sorted(HOST_CANDIDATES)) + "\n")
     if out.exists():
         parser.exit(2, "output exists; choose a new attempt\n")
-    if args.host_candidate and args.card not in {"CORE-026", "CORE-013", "CORE-015", "CORE-014", "CORE-032","CORE-033","CORE-034","CORE-038","CORE-050","CORE-036","CORE-035","CORE-051","CORE-048","CORE-058","CORE-037","CORE-055","CORE-057"}:parser.exit(2,"host candidate requires CORE-026, CORE-013, CORE-015, CORE-014, CORE-032, CORE-033, CORE-034, CORE-038, CORE-050, CORE-036, CORE-035, CORE-051, CORE-048, CORE-058, CORE-037, CORE-055 or CORE-057\n")
+    # Exactly these bytes go to the driver, which checks them against their digests and uses them.
+    sent = {"roots": budget.roots_path().read_bytes(), "policy": budget.policy_path().read_bytes()}
+    roots, policy = json.loads(sent["roots"]), json.loads(sent["policy"])
+    platforms = roots["hosts"][args.host]["platforms"]  # remote paths stay text, never this machine's paths
+    platform = "linux" if args.linux else "windows"
+    spec = platforms[platform]
+    shared = platforms["windows"]["transfer"]  # the transfer directory as SSH on Windows sees it
+    here = spec["transfer"]  # and as the driver on the run's platform sees it
+    if args.linux and not all(UNQUOTED.fullmatch(value) for value in (spec["wsl_distribution"], here)):
+        parser.exit(2, "the WSL distribution and transfer path must be plain text wsl.exe takes unquoted\n")
+    local = budget.host(roots, "mac")["controlled_root"] / "transfer"
+    local.mkdir(parents=True, exist_ok=True)
     source = source_identity(ROOT)
-    run_id = args.card + "-" + source["tree_sha256"][:12] + "-" + uuid.uuid4().hex[:8]
-    cache = ROOT / ".cache/windows" / run_id
-    cache.mkdir(parents=True, exist_ok=False)
-    archive = cache / "source.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-        for name in source["files"]:
-            bundle.write(ROOT / name, name)
-        bundle.writestr(".yuki-source.json", json.dumps(source, ensure_ascii=False))
-    incoming = run_id + ".zip"
-    subprocess.run(["scp", "-q", str(archive), args.host + ":" + incoming], check=True)
-    script = f'''
-from pathlib import Path
-import hashlib, json, subprocess, sys, zipfile
-archive=Path.home()/{incoming!r}
-assert hashlib.sha256(archive.read_bytes()).hexdigest()=={digest(archive.read_bytes())!r}
-profile_file=Path.home()/'yuki-core-tooling/environment.json'
-profile=json.loads(profile_file.read_text(encoding='utf-8')) if profile_file.is_file() else {{}}
-root=Path(profile.get('workspace',str(Path.home()/'yuki-core-validation')))/{run_id!r}
-root.mkdir(parents=True,exist_ok=False)
-with zipfile.ZipFile(archive) as z:
-    for member in z.infolist():
-        assert (root/member.filename).resolve().is_relative_to(root.resolve())
-    z.extractall(root)
-sys.path.insert(0,str(root/'ci'))
-from source import source_identity
-source_identity(root)
-command=[sys.executable,'ci/check.py',{args.card!r},'--out','artifacts/run']
-if {args.fault!r}: command.extend(['--fault',{args.fault!r}])
-import os
-env=dict(os.environ)
-temporary=root/'.cache'/'test-temp'
-temporary.mkdir(parents=True,exist_ok=True)
-env.update(TEMP=str(temporary),TMP=str(temporary))
-if profile.get('cargo_home'):
-    env.update(CARGO_HOME=profile['cargo_home'],RUSTUP_HOME=profile['rustup_home'])
-    env['PATH']=str(Path(profile['cargo_home'])/'bin')+os.pathsep+env['PATH']
-if profile.get('mingw_bin'):
-    env['YUKI_MINGW_BIN']=profile['mingw_bin']
-    env['PATH']=profile['mingw_bin']+os.pathsep+env['PATH']
-r=subprocess.run(command,cwd=root,env=env)
-if r.returncode==0 and {args.host_candidate!r}:
-    pack=[sys.executable,'ci/host_candidate.py','--manifest','artifacts/run/manifest.json','--out','artifacts/run/handoff']
-    if {source['dirty']!r}: pack.append('--development')
-    subprocess.run(pack,cwd=root,env=env,check=True)
-if r.returncode==0 and {args.release_candidate!r}:
-    subprocess.run([sys.executable,'ci/candidate_job.py','native','--manifest','artifacts/run/manifest.json','--out','artifacts/run/release-host'],cwd=root,env=env,check=True)
-with zipfile.ZipFile(Path.home()/{(run_id+'-artifacts.zip')!r},'w',zipfile.ZIP_DEFLATED) as z:
-    for file in sorted((root/'artifacts/run').rglob('*')):
-        if file.is_file(): z.write(file,file.relative_to(root/'artifacts/run'))
-print(json.dumps({{'windows_root':str(root),'exit_code':r.returncode}}))
-'''
-    remote(args.host, script)
-    result_zip = cache / "artifacts.zip"
-    subprocess.run(["scp", "-q", args.host + ":" + run_id + "-artifacts.zip",
-                    str(result_zip)], check=True)
-    out.mkdir(parents=True, exist_ok=False)
-    with zipfile.ZipFile(result_zip) as bundle:
-        for member in bundle.infolist():
-            if not (out / member.filename).resolve().is_relative_to(out):
-                raise ValueError("artifact path escapes output")
-        bundle.extractall(out)
-    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    print(json.dumps({"out": str(out), "status": manifest["status"],
-                      "source_commit": source["commit"], "source_tree": source["tree_sha256"]}))
-    return manifest["exit_code"]
+    run_id = uuid.uuid4().hex
+    launch = run_id + "-launch.sh"
+    inputs = [run_id + ".zip", run_id + "-driver.py", run_id + "-roots.json", run_id + "-policy.json"]
+    inputs += [launch] if args.linux else []
+    outputs = [run_id + "-out.zip", run_id + "-k16.json"]
+    report = None
+    verified = published = False
+    try:
+        for name in sent:
+            (local / f"{run_id}-{name}.json").write_bytes(sent[name])
+        with zipfile.ZipFile(local / inputs[0], "w", zipfile.ZIP_DEFLATED) as bundle:
+            for name in source["files"]:
+                bundle.write(ROOT / name, name)
+            bundle.writestr(".yuki-source.json", json.dumps(source, ensure_ascii=False))
+        values = {"run_id": run_id, "zip_sha256": digest((local / inputs[0]).read_bytes()), "host": args.host,
+                  "platform": platform, "snapshot": here + "/" + inputs[0], "mode": "suite" if args.card == "suite" else "card",
+                  "card": args.card, "fault": args.fault, "host_candidate": args.host_candidate,
+                  "release_candidate": args.release_candidate, "dirty": source["dirty"],
+                  **{f"{name}_path": f"{here}/{run_id}-{name}.json" for name in sent},
+                  **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
+        (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
+        if args.linux:
+            # systemd needs a moment after the distribution boots; the driver runs as the CI user
+            # under a memory ceiling so the shared WSL VM keeps room for the other distributions.
+            (local / launch).write_text(
+                "for i in $(seq 60); do systemctl show-environment >/dev/null 2>&1 && break; sleep 1; done\n"
+                f"exec systemd-run --quiet --wait --collect --pipe -p MemoryMax={shlex.quote(spec['memory_max'])} "
+                f"-p User={shlex.quote(spec['wsl_user'])} python3.12 {shlex.quote(here + '/' + inputs[1])}\n",
+                encoding="utf-8", newline="\n")
+        ssh(args.host, "if not exist " + cmd(windows_path(shared)) + " mkdir " + cmd(windows_path(shared)))
+        subprocess.run(["scp", "-q", *[str(local / name) for name in inputs], args.host + ":" + shared + "/"], check=True)
+        if args.linux:
+            command = " ".join([cmd(spec["wsl_exe"]), "--distribution", spec["wsl_distribution"], "--user", "root",
+                                "--exec", "/bin/sh", here + "/" + launch])
+        else:
+            command = cmd("python", windows_path(shared + "/" + inputs[1]))
+        ran = ssh(args.host, command, capture=True)
+        print(ran.stdout or "", end="", flush=True)
+        print(ran.stderr or "", end="", file=sys.stderr, flush=True)
+        marked = [line for line in (ran.stdout or "").splitlines() if line.startswith(MARK)]
+        report = json.loads(marked[-1][len(MARK):]) if marked else None
+        subprocess.run(["scp", "-q", *[args.host + ":" + shared + "/" + name for name in outputs], str(local) + "/"],
+                       check=False)
+        fetched = {"out": local / outputs[0], "k16": local / outputs[1]}
+        verified = report is not None and all(
+            path.is_file() and digest(path.read_bytes()) == report["evidence"].get(name) for name, path in fetched.items())
+        remote = [shared + "/" + name for name in outputs]
+        if not verified:
+            print(json.dumps({"status": "failed", "failure": "evidence not fetched and verified; kept on the host",
+                              "remote_evidence": remote}))
+            return 1
+        # The output appears whole or not at all, and only then does the host's copy go.
+        partial = out.parent / f".{out.name}.{run_id}.partial"
+        try:
+            partial.mkdir(parents=True)
+            with zipfile.ZipFile(fetched["out"]) as bundle:
+                for member in bundle.infolist():
+                    if not (partial / member.filename).resolve().is_relative_to(partial.resolve()):
+                        raise ValueError("artifact path escapes output")
+                bundle.extractall(partial)
+            (partial / "k16-stage.json").write_bytes(fetched["k16"].read_bytes())
+            os.rename(partial, out)
+        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            if partial.exists():
+                shutil.rmtree(partial, ignore_errors=True)
+            print(json.dumps({"status": "failed", "failure": "verified evidence could not be published: " + str(error),
+                              "local_evidence": [str(p) for p in fetched.values()], "remote_evidence": remote}))
+            return 1
+        published = True
+        record = json.loads(fetched["k16"].read_bytes())
+        ssh(args.host, "del /q " + cmd(*[windows_path(name) for name in remote]))
+    finally:
+        ssh(args.host, "del /q " + cmd(*[windows_path(shared + "/" + name) for name in inputs]) + " 2>nul & exit 0")
+        # A verified archive that could not be published here stays, as its remote copy does.
+        for name in inputs + (outputs if published or not verified else []):
+            (local / name).unlink(missing_ok=True)
+    summary = out / ("suite.json" if args.card == "suite" else "manifest.json")
+    summary = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else {}
+    status = ("verified" if summary.get("verified") else "failed") if args.card == "suite" else summary.get("status", "failed")
+    problems = budget.validate(record, policy)
+    passed = status == "verified" and record["status"] == "pass" and not problems and report.get("exit_code") == 0
+    print(json.dumps({"out": str(out), "platform": platform, "status": status if passed else "failed",
+                      "card_status": status, "k16": record["status"], "k16_problems": record["problems"] + problems,
+                      "peak_observed": record["peak_observed"], "source_commit": source["commit"],
+                      "source_tree": source["tree_sha256"]}))
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

@@ -82,9 +82,9 @@ def tested_contents(receipt, profile, personal=False, card=None):
     proof = receipt(proof_name)
     data = json.loads(proof)
     sdk = json.loads(receipt("sdk-distributions/candidate.json"))
-    binary = (
-        ROOT / "target" / profile / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
-    )
+    # cargo ran from ROOT, so a relative CARGO_TARGET_DIR is relative to it.
+    target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+    binary = target / profile / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
     raw = binary.read_bytes()
     if digest(raw) != data["binary_sha256"]:
         raise ValueError("binary differs from exercised host")

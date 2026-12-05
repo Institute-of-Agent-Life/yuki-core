@@ -1,0 +1,115 @@
+{
+  "format": 1,
+  "placeholders": {
+    "{workspace}": "the directory holding the yuki-core checkout",
+    "{home}": "the CI user's home directory"
+  },
+  "views": "a path written for another platform is reached from this one through the longest matching prefix in this platform's views",
+  "hosts": {
+    "mac": {
+      "platforms": {
+        "macos": {
+          "controlled_root": "{workspace}/.yuki-v41/mac",
+          "env_root": "{home}/.yuki-v41/mac-env"
+        }
+      },
+      "repos": {
+        "core": "{workspace}/yuki-core",
+        "extensions": "{workspace}/yuki-extensions",
+        "desktop": "{workspace}/Yuki-Desktop"
+      },
+      "protected": [
+        "{workspace}/Yuki",
+        "{workspace}/gpt.md"
+      ],
+      "toolchains": [
+        "{home}/.cargo/bin",
+        "{home}/.rustup"
+      ],
+      "archive": "{workspace}/.yuki-v41/archive",
+      "lock": "{workspace}/.yuki-v41/mac/lock",
+      "scan": [],
+      "reasons": {
+        "{workspace}/Yuki": "independent Yuki-QQbot fork with uncommitted user work; not a v4.1 repository",
+        "{workspace}/gpt.md": "paid API configuration; never read or touched by v4.1 tooling"
+      }
+    },
+    "hjw": {
+      "ssh_alias": "hjw",
+      "platforms": {
+        "windows": {
+          "controlled_root": "D:/yuki-v41/windows",
+          "transfer": "D:/yuki-v41/transfer",
+          "tooling_profile": "{home}/yuki-core-tooling/environment.json",
+          "views": {
+            "/mnt/d/": "D:/",
+            "/": "wsl://yuki-v41-ci/"
+          }
+        },
+        "linux": {
+          "controlled_root": "/var/yuki-v41/linux",
+          "transfer": "/mnt/d/yuki-v41/transfer",
+          "wsl_exe": "C:\\Program Files\\WSL\\wsl.exe",
+          "wsl_distribution": "yuki-v41-ci",
+          "wsl_user": "ci",
+          "memory_max": "2G",
+          "toolchain_env": {
+            "RUSTUP_HOME": "/opt/yuki-v41/rustup"
+          },
+          "path_prepend": [
+            "/opt/yuki-v41/cargo/bin"
+          ],
+          "views": {
+            "D:/": "/mnt/d/"
+          }
+        }
+      },
+      "repos": {},
+      "protected": [
+        "D:/Yuki-Bocchi",
+        "D:/bocchi",
+        "D:/HJW-Archive",
+        "D:/Yuki-Desktop"
+      ],
+      "protected_wsl_distributions": [
+        "Yuki-Bocchi"
+      ],
+      "toolchains": [
+        "D:/yuki-v41/toolchain",
+        "D:/yuki-v41/wsl",
+        "{home}/yuki-core-tooling"
+      ],
+      "archive": "D:/yuki-v41/archive",
+      "lock": {
+        "windows": "D:/yuki-v41/lock",
+        "linux": "/mnt/d/yuki-v41/lock"
+      },
+      "reasons": {
+        "D:/Yuki-Bocchi": "Yuki-Bocchi data volume and QQ login",
+        "D:/bocchi": "unidentified Bocchi data; never cleaned by v4.1",
+        "D:/HJW-Archive": "user archive; not a v4.1 root",
+        "D:/Yuki-Desktop": "installed Yuki desktop app and its product data; not a repository"
+      },
+      "scan": [
+        {
+          "path": "D:/yuki-v41",
+          "kind": "plain"
+        },
+        {
+          "path": "{home}",
+          "kind": "ci-zips"
+        },
+        {
+          "path": "{home}",
+          "kind": "plain",
+          "match": [
+            "yuki-*"
+          ],
+          "skip": [
+            "yuki-core-tooling"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -7,13 +7,14 @@ import hashlib,json,os,sqlite3,subprocess,sys,time,tomllib
 from pathlib import Path
 from contextlib import closing
 from tests.peers.chat.recorder import Recorder
+from tests.harness.cargo_target import cargo_binary
 
 
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def revision(raw,secret):return int(sha(hashlib.sha256(raw).digest()+hashlib.sha256(secret).digest())[:13],16)+1
 
 def run(ctx):
-    binary=ctx.root/'target/debug'/('yuki-core.exe' if os.name=='nt' else 'yuki-core')
+    binary=cargo_binary(ctx.root)
     fixtures=ctx.root/'tests/fixtures/import/model-v4'
     provenance=json.loads((fixtures/'provenance.json').read_text())
     ctx.equal('retained source inputs contain only the 20 CI cases and defaults',len(provenance['members'])==21 and all(not name.startswith('._') for name in provenance['members']),True)
