@@ -16,6 +16,7 @@ both are fetched here and match.
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -33,6 +34,9 @@ HOST_CANDIDATES = {"CORE-026", "CORE-013", "CORE-015", "CORE-014", "CORE-032", "
                    "CORE-050", "CORE-036", "CORE-035", "CORE-051", "CORE-048", "CORE-058", "CORE-037", "CORE-055",
                    "CORE-057"}
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
+# wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
+# "--distribution" is not an option, and wsl.exe runs the whole line in the default distribution.
+UNQUOTED = re.compile(r"[A-Za-z0-9._/:+-]+")
 
 # Runs on the host with its own Python. It takes the slot before anything is unpacked, so the
 # driver itself is imported from the verified snapshot. SETTINGS is filled in per run.
@@ -175,6 +179,8 @@ def main():
     spec = platforms[platform]
     shared = platforms["windows"]["transfer"]  # the transfer directory as SSH on Windows sees it
     here = spec["transfer"]  # and as the driver on the run's platform sees it
+    if args.linux and not all(UNQUOTED.fullmatch(value) for value in (spec["wsl_distribution"], here)):
+        parser.exit(2, "the WSL distribution and transfer path must be plain text wsl.exe takes unquoted\n")
     local = budget.host(roots, "mac")["controlled_root"] / "transfer"
     local.mkdir(parents=True, exist_ok=True)
     source = source_identity(ROOT)
@@ -203,12 +209,13 @@ def main():
         ssh(args.host, "if not exist " + cmd(windows_path(shared)) + " mkdir " + cmd(windows_path(shared)))
         subprocess.run(["scp", "-q", *[str(local / name) for name in inputs], args.host + ":" + shared + "/"], check=True)
         if args.linux:
-            command = cmd(spec["wsl_exe"], "--distribution", spec["wsl_distribution"], "--user", "root",
-                          "--exec", "/bin/sh", here + "/" + inputs[2])
+            command = " ".join([cmd(spec["wsl_exe"]), "--distribution", spec["wsl_distribution"], "--user", "root",
+                                "--exec", "/bin/sh", here + "/" + inputs[2]])
         else:
             command = cmd("python", windows_path(shared + "/" + inputs[1]))
         ran = ssh(args.host, command, capture=True)
-        print(ran.stdout, end="", flush=True)
+        print(ran.stdout or "", end="", flush=True)
+        print(ran.stderr or "", end="", file=sys.stderr, flush=True)
         marked = [line for line in (ran.stdout or "").splitlines() if line.startswith(MARK)]
         report = json.loads(marked[-1][len(MARK):]) if marked else None
         subprocess.run(["scp", "-q", *[args.host + ":" + shared + "/" + name for name in outputs], str(local) + "/"],

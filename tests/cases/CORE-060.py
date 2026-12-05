@@ -1320,8 +1320,6 @@ def runner_tests(ctx, root, budget, policy, base):
     roots["hosts"]["mac"]["platforms"]["macos"]["controlled_root"] = str(work / "mac")
     hjw = roots["hosts"]["hjw"]
     hjw["platforms"]["windows"]["transfer"] = "D:/yuki v41/transfer"
-    hjw["platforms"]["linux"]["transfer"] = "/mnt/d/yuki v41/transfer"
-    (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
     source = {"files": {"ci/checks.json": "0"}, "tree_sha256": "f" * 64, "commit": None, "dirty": False}
     passing = budget.stage("fixture", lambda: None, counter([10, 10, 10, 0]), policy, cleanup=lambda: None)
     over_h = budget.stage("over", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy)
@@ -1329,7 +1327,9 @@ def runner_tests(ctx, root, budget, policy, base):
     local = work / "mac/transfer"
     real = subprocess.run
 
-    def scenario(card, fetch, linux=False, record=passing):
+    def scenario(card, fetch, linux=False, record=passing, wsl_transfer="/mnt/d/yuki-v41-fixture/transfer"):
+        hjw["platforms"]["linux"]["transfer"] = wsl_transfer
+        (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
         calls = []
         k16 = json.dumps(record).encode()
 
@@ -1372,9 +1372,15 @@ def runner_tests(ctx, root, budget, policy, base):
               bool(names) and all(re.fullmatch(r"[0-9a-f]{32}(\.zip|-driver\.py|-launch\.sh)", n) for n in names))
     commands = [c[-1] for c in calls if c[0] == "ssh"]
     ctx.check("remote paths come from roots.json and stay one argument after OpenSSH joins them",
-              any('"/mnt/d/yuki v41/transfer/' in c for c in commands)
+              any("/mnt/d/yuki-v41-fixture/transfer/" in c for c in commands)
               and any('"D:\\yuki v41\\transfer\\' in c for c in commands)
               and not any("yuki-v41/transfer" in c or "yuki-v41\\transfer" in c for c in commands))
+    # wsl.exe matches its options on the raw command line: a quoted "--distribution" is not an
+    # option, and the whole line runs in the default distribution (core060-guard/lin-03).
+    ctx.check("wsl.exe gets its options and values unquoted, so the line never reaches the default distribution",
+              any(re.fullmatch(r'"C:\\Program Files\\WSL\\wsl\.exe" --distribution yuki-v41-ci --user root '
+                               r'--exec /bin/sh /mnt/d/yuki-v41-fixture/transfer/[0-9a-f]{32}-launch\.sh', c)
+                  for c in commands))
     fetched = [i for i, c in enumerate(calls) if c[0] == "scp" and c[-1].startswith(str(local))]
     ctx.check("both evidence files are fetched and verified before the remote copy is deleted",
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
@@ -1384,6 +1390,9 @@ def runner_tests(ctx, root, budget, policy, base):
                   code not in (0, None) and not deletes_evidence(calls))
     code, calls, left = scenario("CORE-060", "ok", record=over_h)
     ctx.check("the runner exits non-zero when the K16 stage fails though the card passed", code not in (0, None))
+    code, calls, left = scenario("CORE-060", "ok", linux=True, wsl_transfer="/mnt/d/yuki v41/transfer")
+    ctx.check("a WSL path wsl.exe cannot take unquoted is refused before any file or command",
+              code not in (0, None) and calls == [] and left == [])
     return {"upload_names": names}
 
 
