@@ -54,7 +54,7 @@ def build_slot(card):
         return
     with budget.Lease(cfg["lock"], "check:" + card, policy, cfg) as lease:
         controlled = dict(budget.controlled_env(policy, cfg["controlled_root"], cfg["env_root"]),
-                          YUKI_V4_HOST=cfg["name"], YUKI_V4_LEASE=lease.token)
+                          **budget.toolchain_env(cfg), YUKI_V4_HOST=cfg["name"], YUKI_V4_LEASE=lease.token)
         saved = {name: os.environ.get(name) for name in controlled}
         os.environ.update(controlled)
         try:

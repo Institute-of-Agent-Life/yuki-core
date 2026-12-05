@@ -120,6 +120,7 @@ def host(roots, name=None, workspace=None):
         # Caches, targets and temporaries may need a filesystem the controlled root's volume lacks.
         "env_root": place(entry["platforms"][key].get("env_root") or entry["platforms"][key]["controlled_root"]),
         "measured": measured,
+        "platform": key,
         "repos": {k: place(v) for k, v in entry["repos"].items()},
         "protected": [place(p) for p in entry["protected"]],
         "toolchains": [place(p) for p in entry["toolchains"]],
@@ -129,6 +130,12 @@ def host(roots, name=None, workspace=None):
         "archive": place(entry["archive"]),
         "lock": place(entry["lock"][key] if isinstance(entry["lock"], dict) else entry["lock"]),
     }
+
+
+def toolchain_env(cfg):
+    """The settings this host gives its platform's builds, such as CARGO_BUILD_JOBS under a memory
+    ceiling. Every entry point that takes the slot applies them, as the remote driver does."""
+    return dict(cfg["platforms"][cfg["platform"]].get("toolchain_env", {}))
 
 
 def platform_name():

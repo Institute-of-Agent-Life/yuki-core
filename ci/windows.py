@@ -91,7 +91,7 @@ def drive(S, roots, policy, measure=None):
                         raise ValueError("snapshot path escapes the run directory")
                 bundle.extractall(run)
             source_identity(run)
-            env = dict(os.environ, **controlled, **spec.get("toolchain_env", {}))
+            env = dict(os.environ, **controlled, **budget.toolchain_env(cfg))
             env.update(YUKI_V4_HOST=S["host"], YUKI_V4_LEASE=lease.token, YUKI_V4_ROOTS_PATH=S["roots_path"],
                        YUKI_V4_POLICY_PATH=S["policy_path"])
             prepend = list(spec.get("path_prepend", []))

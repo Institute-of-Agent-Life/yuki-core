@@ -115,8 +115,8 @@ def guarded(out, host_name):
 
     env_root = cfg['env_root']
     with budget.Lease(cfg['lock'], 'core:suite', policy, cfg) as lease:
-        os.environ.update(budget.controlled_env(policy, root, env_root), YUKI_V4_HOST=cfg['name'],
-                          YUKI_V4_LEASE=lease.token)
+        os.environ.update(budget.controlled_env(policy, root, env_root), **budget.toolchain_env(cfg),
+                          YUKI_V4_HOST=cfg['name'], YUKI_V4_LEASE=lease.token)
         record = budget.stage(cfg['name'] + ':suite', stage, lambda: budget.observe_host(cfg), policy,
                               reclaim=lease.reclaim, lease=lease, save=save,
                               cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
