@@ -4122,9 +4122,13 @@ def merge_gate_tests(ctx, budget, policy, base):
               roots["hosts"]["hjw"]["platforms"]["linux"].get("toolchain_env", {}).get("CARGO_BUILD_JOBS"), "1")
     # Mac: TMPDIR moved from /tmp into the controlled environment, and CORE-050's owners could not
     # bind data/operator.sock. sun_path holds 104 bytes on macOS and 108 on Linux, with the NUL.
+    # A card that builds runs in the slot, so its working directory is yc-XXXXXXXX in the host's
+    # controlled TMPDIR; this card does not build, so its own may lie elsewhere.
     if os.name != "nt":
-        socket_path = os.fsencode(str(ctx.working / LONGEST_DATA_FOLDER / "operator.sock"))
-        ctx.check("the longest owner socket path in a card's working directory fits sun_path",
+        cfg = budget.host(roots)
+        working = Path(cfg["env_root"]) / policy["controlled_env"]["TMPDIR"] / "yc-xxxxxxxx"
+        socket_path = os.fsencode(str(working / LONGEST_DATA_FOLDER / "operator.sock"))
+        ctx.check("the longest owner socket path a building card makes in the controlled TMPDIR fits sun_path",
                   len(socket_path) < (104 if sys.platform == "darwin" else 108))
         # A controlled TMPDIR that refuses writes must fail the card, not move it to /tmp.
         if os.geteuid() != 0:
