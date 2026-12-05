@@ -40,7 +40,7 @@ def load_roots(path=None):
 
 
 def expand(text, workspace=None):
-    workspace = Path(workspace or ROOT.parent)
+    workspace = Path(workspace or inventory.workspace())
     return Path(text.replace("{workspace}", str(workspace)).replace("{home}", str(Path.home())))
 
 

@@ -175,11 +175,12 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     repo = work / "repo"
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
-    (repo / ".gitignore").write_text(".cache/\ntarget/\nartifacts/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".cache/\ntarget/\nartifacts/\n.ci-transfer/\n", encoding="utf-8")
     (repo / "src.txt").write_text("source\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "base")
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    quiet = lambda paths: {"held": {}, "complete": True, "method": "stub", "scope": "fixture"}  # noqa: E731
     (repo / "target/debug").mkdir(parents=True)
     (repo / "target/debug/app.o").write_bytes(b"\1" * 8192)
     receipt = repo / "artifacts/CORE-950/run/receipt.json"
@@ -203,6 +204,14 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     (worktrees / "unmerged/notes.md").write_text("untracked note\n", encoding="utf-8")
     (worktrees / "unmerged/.cache").mkdir()
     (worktrees / "unmerged/.cache/ignored-plan.txt").write_text("ignored only copy\n", encoding="utf-8")
+    # A clean merged worktree whose only ignored file is a receipt the progress document names.
+    git(repo, "worktree", "add", "-q", "--detach", str(repo / ".ci-transfer/with-receipt"), "main")
+    (repo / ".ci-transfer/with-receipt/artifacts").mkdir()
+    worktree_receipt = repo / ".ci-transfer/with-receipt/artifacts/out.json"
+    worktree_receipt.write_text('{"run": 1}\n', encoding="utf-8")
+    # Two names for one idle log: the group's plan and its recheck must count the file once.
+    (repo / ".cache/a.log").write_bytes(b"\7" * 8)
+    os.link(repo / ".cache/a.log", repo / ".cache/b.log")
     outside = work / "outside"
     outside.mkdir()
     (outside / "precious.txt").write_text("not ours\n", encoding="utf-8")
@@ -212,9 +221,11 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     (protected / "login.db").write_bytes(b"\5" * 1024)
     sha = hashlib.sha256(receipt.read_bytes()).hexdigest()
     roots = [{"path": str(repo), "kind": "git-repo", "receipts": inventory.receipt_refs(
-        f"回條 `artifacts/CORE-950/run/receipt.json` SHA-256 `{sha}`。")},
+        f"回條 `artifacts/CORE-950/run/receipt.json` SHA-256 `{sha}`。\n"
+        f"回條 `.ci-transfer/with-receipt/artifacts/out.json` SHA-256 "
+        f"`{hashlib.sha256(worktree_receipt.read_bytes()).hexdigest()}`。")},
              {"path": str(protected), "kind": "protected"}]
-    units = inventory.scan(roots)
+    units = inventory.scan(roots, probe=quiet)
     plan = inventory.plan(units)
     host = {"name": "fixture", "repos": {"core": repo}, "controlled_root": work / "controlled",
             "protected": [protected], "archive": work / "archive"}
@@ -224,8 +235,20 @@ def cleanup_tests(ctx, root, inventory, clean, base):
 
     ctx.rejects("an unapproved plan is refused", clean.Refused,
                 lambda: clean.apply(plan_path, "0" * 64, host, apply=True))
-    dry = clean.apply(plan_path, approved, host, apply=False)
-    ctx.check("a dry run deletes nothing", (repo / "target/debug/app.o").exists() and dry["deleted_bytes"] == 0)
+    dry = clean.apply(plan_path, approved, host, apply=False, probe=quiet)
+    dry_results = {Path(a["path"]).name: a["result"] for a in dry["actions"]}
+    ctx.equal("a worktree held only for a receipt it extracts first passes the recheck",
+              dry_results.get("with-receipt"), "would apply")
+    busy = clean.apply(plan_path, approved, host, apply=False,
+                       probe=lambda paths: {"held": {p: ["pid 1"] for p in paths}, "complete": True})
+    ctx.check("a target another process holds is skipped",
+              all(a["result"] in ("untouched", "refused") or a.get("reason") == "in use" for a in busy["actions"]))
+    blind = clean.apply(plan_path, approved, host, apply=False, probe=lambda paths: {
+        "held": {}, "complete": False, "gaps": [{"pid": 7, "uid": 200, "executable": "/usr/bin/tee"}]})
+    ctx.check("a process the plan never accepted as uninspectable skips every action",
+              all(a["result"] in ("untouched", "refused") or a.get("reason") == "open-file probe incomplete"
+                  for a in blind["actions"]))
+    ctx.check("a dry run deletes nothing", (repo / "target/debug/app.o").exists() and dry["freed_bytes"] == 0)
 
     reviews = work / "reviews.json"
     reviews.write_text(json.dumps([
@@ -234,6 +257,30 @@ def cleanup_tests(ctx, root, inventory, clean, base):
         {"path": str(worktrees / "unmerged"), "decision": "archive-worktree-then-remove",
          "reason": "unmerged side work kept under refs/archive"},
     ], indent=2), encoding="utf-8")
+    exact = work / "exact"
+    exact.mkdir()
+    raw, literal = str(exact) + "/x" + os.fsdecode(b"\xff"), str(exact) + "/x\\xff"
+    twins = {"format": 2, "dry_run": True, "actions": [
+        {"path": raw.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace"),
+         "path_hex": os.fsencode(raw).hex(), "kind": "cache", "action": "review", "reasons": [], "preserve": []},
+        {"path": literal, "kind": "cache", "action": "review", "reasons": [], "preserve": []}]}
+    (work / "twins.json").write_text(json.dumps(twins), encoding="utf-8")
+    (work / "twins-review.json").write_text(json.dumps([{"path": literal, "decision": "delete",
+                                                         "reason": "only the literal name"}]), encoding="utf-8")
+    clean.decide(work / "twins.json", work / "twins-review.json", work / "twins-decided.json")
+    ctx.equal("one review releases exactly one path, even when two names look alike",
+              [a["action"] for a in json.loads((work / "twins-decided.json").read_text(encoding="utf-8"))["actions"]],
+              ["review", "delete"])
+    ctx.check("a checkout git cannot read is skipped, not a crash",
+              isinstance(clean.checkout_changed({"kind": "clone", "action": "delete", "preserve": [],
+                                                 "git": {"repo": str(work / "no-repo"), "head": "0" * 40,
+                                                         "integration_refs": []}}, work / "no-checkout"), str))
+    for kept, why in ((protected, "a protected root"), (repo / ".git", "git metadata")):
+        release = work / ("release-" + kept.name + ".json")
+        release.write_text(json.dumps([{"path": str(kept), "decision": "delete", "reason": "try to release it"}]),
+                           encoding="utf-8")
+        ctx.rejects("a review cannot release " + why, clean.Refused,
+                    lambda: clean.decide(plan_path, release, work / "never.json"))
     decided_path = work / "plan-decided.json"
     clean.decide(plan_path, reviews, decided_path)
     decided_sha = hashlib.sha256(decided_path.read_bytes()).hexdigest()
@@ -245,9 +292,19 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     (repo / ".cache/stale-build/new-after-plan.o").write_bytes(b"\6" * 512)
     (worktrees / "turns-dirty/src.txt").write_text("edited after the plan\n", encoding="utf-8")
     git(repo, "worktree", "lock", str(worktrees / "locks-later"))
-    report = clean.apply(decided_path, decided_sha, host, apply=True)
+    report = clean.apply(decided_path, decided_sha, host, apply=True, probe=quiet)
     outcome = {Path(a["path"]).name: a for a in report["actions"]}
     ctx.check("idle build output is deleted", not (repo / "target").exists())
+    loose_logs = outcome.get("*", {})
+    ctx.check("two names for one idle log pass the recheck and free the bytes the plan counted",
+              loose_logs.get("result") == "applied" and not (repo / ".cache/a.log").exists()
+              and loose_logs.get("freed_bytes") == next(a["bytes"] for a in json.loads(decided_path.read_text(
+                  encoding="utf-8"))["actions"] if Path(a["path"]).name == "*"))
+    ctx.check("a worktree's named receipt is archived with its digest before git removes it",
+              not (repo / ".ci-transfer/with-receipt").exists() and hashlib.sha256(
+                  (host["archive"] / "repo/.ci-transfer/with-receipt/artifacts/out.json").read_bytes()).hexdigest()
+              == hashlib.sha256(b'{"run": 1}\n').hexdigest()
+              if (host["archive"] / "repo/.ci-transfer/with-receipt/artifacts/out.json").is_file() else False)
     ctx.check("the receipt is extracted with its digest before the rest is deleted",
               not (repo / "artifacts/CORE-950").exists() and hashlib.sha256(
                   (host["archive"] / "repo/artifacts/CORE-950/run/receipt.json").read_bytes()).hexdigest() == sha)
@@ -282,14 +339,14 @@ def cleanup_tests(ctx, root, inventory, clean, base):
                               "fingerprint": {"files": 1, "logical_bytes": 9, "newest_mtime_ns": 0}})
     forged_path = work / "plan-forged.json"
     forged_path.write_bytes(json.dumps(forged).encode())
-    forged_report = clean.apply(forged_path, hashlib.sha256(forged_path.read_bytes()).hexdigest(), host, apply=True)
+    forged_report = clean.apply(forged_path, hashlib.sha256(forged_path.read_bytes()).hexdigest(), host, apply=True,
+                                probe=quiet)
     refused = {Path(a["path"]).name: a["result"] for a in forged_report["actions"]}
     ctx.check("even an approved plan cannot delete inside a protected root",
               refused.get("login.db") == "refused" and (protected / "login.db").is_file())
     ctx.check("even an approved plan cannot delete outside the host roots",
               refused.get("outside") == "refused" and (outside / "precious.txt").is_file())
-    return {"approved_plan_sha256": decided_sha, "actions": report["actions"],
-            "before_bytes": report["before_bytes"], "after_bytes": report["after_bytes"]}
+    return {"approved_plan_sha256": decided_sha, "actions": report["actions"], "freed_bytes": report["freed_bytes"]}
 
 
 def environment_tests(ctx, root):

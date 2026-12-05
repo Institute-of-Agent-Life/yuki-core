@@ -1,11 +1,14 @@
 """Apply an approved CORE-059 cleanup plan, one rechecked action at a time.
 
+python ci/v4/clean.py plan --out PLAN [--accept-gaps FILE]          # inventory this host, a dry run
 python ci/v4/clean.py decide PLAN --reviews REVIEWS --out DECIDED   # turn reviewed units into actions
 python ci/v4/clean.py apply DECIDED --approve SHA256 [--apply] [--report OUT]
 
 The plan's exact bytes must hash to --approve. Without --apply nothing changes. Each action is
 refused outside the host's repositories and controlled root, inside a protected root, or on a
-link; it is skipped when its fingerprint, worktree status or open files changed since planning.
+link; it is skipped when its fingerprint, worktree status or open files changed since planning, or
+when the open-file probe meets a process it cannot inspect that the plan did not accept.
+--accept-gaps names those processes ({"identities": [[uid, executable], ...], "reason": ...}).
 Receipts and files that are not known build output are copied to the archive and verified before
 any deletion. A checkout is rechecked (lock, HEAD, status, integration) right before it goes; a
 worktree is removed only through `git worktree remove`, never forced.
@@ -28,6 +31,9 @@ import inventory  # noqa: E402
 RECLAIM = {"delete", "extract-preserved-then-delete", "git worktree remove",
            "extract-preserved-then-git worktree remove", "extract-unrecognized-then-delete",
            "archive-worktree-then-remove", "extract-all-then-delete"}
+# A unit kept for one of these is never released by a review.
+FINAL_KEEP = {"inside_protected", "holds_protected", "in_use", "locked", "open_probe_incomplete"}
+FINAL_KINDS = {"protected", "toolchain", "git-metadata", "source"}
 DECISIONS = {"extract-unrecognized-then-delete", "archive-worktree-then-remove", "extract-all-then-delete",
              "delete", "keep"}
 
@@ -41,23 +47,37 @@ def sha256(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def path_bytes(entry):
+    """The exact name an action or review refers to, its parents resolved; two names that print
+    alike stay apart."""
+    return os.fsencode(inventory.norm(Path(exact(entry["path"], entry.get("path_hex")))))
+
+
 def decide(plan_path, reviews_path, out_path):
     """Write a new plan where each reviewed unit carries the operator's decision and reason."""
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
-    reviews = {str(inventory.norm(r["path"])): r for r in json.loads(Path(reviews_path).read_text(encoding="utf-8"))}
-    for review in reviews.values():
+    reviews = {}
+    for review in json.loads(Path(reviews_path).read_text(encoding="utf-8")):
         if review["decision"] not in DECISIONS or not review.get("reason"):
             raise Refused("a review needs a known decision and a reason: " + review["path"])
+        reviews[path_bytes(review)] = review
     seen = set()
     for action in plan["actions"]:
-        review = reviews.get(str(inventory.norm(action["path"])))
+        key = path_bytes(action)
+        review = reviews.get(key)
+        if review and review["decision"] != "keep" and (
+                action["kind"] in FINAL_KINDS or FINAL_KEEP & set(action["reasons"])):
+            raise Refused("a review cannot release a unit kept as " +
+                          ", ".join(sorted(FINAL_KEEP & set(action["reasons"])) or [action["kind"]]) + ": " +
+                          action["path"])
         if review:
-            seen.add(str(inventory.norm(action["path"])))
+            seen.add(key)
             action["review"] = {"decision": review["decision"], "reason": review["reason"], "was": action["action"]}
             action["action"] = review["decision"]
     unknown = set(reviews) - seen
     if unknown:
-        raise Refused("reviews name paths the plan does not: " + ", ".join(sorted(unknown)))
+        raise Refused("reviews name paths the plan does not: " +
+                      ", ".join(sorted(os.fsdecode(k).encode("utf-8", "backslashreplace").decode() for k in unknown)))
     plan["reviewed"] = True
     plan["blockers"] = [a for a in plan["actions"] if a["action"] == "review"]
     Path(out_path).write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -125,7 +145,9 @@ def extract(action, host, base, name, what):
             source = Path(record["source"])
             destination = Path(host["archive"]) / record["repo"] / record["path"]
             copy_into_archive(source, destination)
-            if record["state"] == "verified" and sha256(destination) != record["sha256"]:
+            expected = record["sha256"] if record["state"] == "verified" else \
+                sha256(source) if record["state"] == "present" else None
+            if expected and sha256(destination) != expected:
                 raise Refused("archived receipt does not match its digest: " + record["path"])
             kept.append(record["path"])
     elif what in ("unrecognized", "ignored"):
@@ -184,7 +206,8 @@ def archive_worktree(target, repo):
 
 def checkout_changed(action, target):
     """Why a checkout may no longer go as planned, or None. Locking it, moving HEAD, or a status
-    or integration change since planning stops a plain removal; an archive tolerates edits."""
+    or integration change since planning stops a plain removal; an archive tolerates edits.
+    Ignored files the plan preserves first do not hold a checkout back."""
     planned = action.get("git") or {}
     locked = False
     if action["kind"] == "worktree":
@@ -196,26 +219,31 @@ def checkout_changed(action, target):
             return "no longer a registered worktree"
         locked = "locked" in mine[0]
     now = inventory.git_checkout_unit(target, action["kind"], planned.get("integration_refs") or [], locked=locked)
-    if now["head"] != planned.get("head"):
-        return "HEAD moved since planning"
+    if now.get("head") is None or now["head"] != planned.get("head"):
+        return "HEAD moved since planning" if now.get("head") else "git cannot read the checkout"
     if locked:
         return "worktree locked since planning"
+    reasons = set(now["reasons"])
     if action["action"] == "archive-worktree-then-remove":
-        failed = {"git_status_failed", "git_query_failed"} & set(now["reasons"])
+        failed = {"git_status_failed", "git_query_failed"} & reasons
         return "git cannot read the worktree" if failed else None
-    if now["classification"] != "reclaimable":
-        return "no longer reclaimable: " + ", ".join(now["reasons"])
+    if "ignored_unrecognized_files" in reasons and inventory.uncovered_ignored(target, action["preserve"]) == []:
+        reasons.discard("ignored_unrecognized_files")
+    if reasons:
+        return "no longer reclaimable: " + ", ".join(sorted(reasons))
     return None
 
 
-def apply(plan_path, approve, host, apply=False):
+def apply(plan_path, approve, host, apply=False, probe=None):
+    """freed_bytes adds each applied action's planned bytes, the measure the plan was approved on."""
     data = Path(plan_path).read_bytes()
     if hashlib.sha256(data).hexdigest() != approve:
         raise Refused("the plan's digest is not the approved one")
     plan = json.loads(data)
     if plan.get("dry_run") is not True or plan.get("format") != 2:
         raise Refused("not a CORE-059 dry-run plan")
-    report = {"plan_sha256": approve, "applied": apply, "actions": [], "before_bytes": 0, "deleted_bytes": 0}
+    accepted = (plan.get("open_probe") or {}).get("accepted_gaps")
+    report = {"plan_sha256": approve, "applied": apply, "actions": [], "freed_bytes": 0}
     for action in plan["actions"]:
         entry = {"path": action["path"], "action": action["action"]}
         report["actions"].append(entry)
@@ -231,13 +259,16 @@ def apply(plan_path, approve, host, apply=False):
             entry.update(result="skipped", reason="gone since planning")
             continue
         now = fingerprint(targets)
-        report["before_bytes"] += now["logical_bytes"]
         if now != action["fingerprint"]:
             entry.update(result="skipped", reason="changed since planning", planned=action["fingerprint"], now=now)
             continue
-        held = budget_probe([str(t) for t in targets])
+        found = (probe or inventory.default_probe)([str(t) for t in targets])
+        held = [h for handles in found["held"].values() for h in handles]
         if held:
             entry.update(result="skipped", reason="in use", handles=held[:5])
+            continue
+        if inventory.unaccepted(found, accepted) or set(found.get("incomplete_paths") or ()):
+            entry.update(result="skipped", reason="open-file probe incomplete")
             continue
         target = targets[0]
         is_tree = action["kind"] == "worktree"
@@ -274,31 +305,32 @@ def apply(plan_path, approve, host, apply=False):
         except (OSError, Refused) as error:
             entry.update(result="failed", reason=str(error))
             continue
-        entry["result"] = "applied"
-        report["deleted_bytes"] += now["logical_bytes"]
-    report["after_bytes"] = report["before_bytes"] - report["deleted_bytes"]
+        entry.update(result="applied", freed_bytes=action["bytes"])
+        report["freed_bytes"] += action["bytes"]
     return report
 
 
-def budget_probe(paths):
-    result = inventory.default_probe(paths)
-    if not result["complete"] and not result.get("incomplete_paths"):
-        return ["open-file probe incomplete"]
-    held = [h for handles in result["held"].values() for h in handles]
-    return held + [p + " (probe incomplete)" for p in result.get("incomplete_paths", [])]
+
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["decide", "apply"])
-    parser.add_argument("plan", type=Path)
+    parser.add_argument("command", choices=["plan", "decide", "apply"])
+    parser.add_argument("plan", type=Path, nargs="?")
     parser.add_argument("--reviews", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--accept-gaps", type=Path)
     parser.add_argument("--approve")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--host")
     args = parser.parse_args()
+    if args.command == "plan":
+        accepted = json.loads(args.accept_gaps.read_text(encoding="utf-8")) if args.accept_gaps else None
+        units = inventory.scan(inventory.host_roots(inventory.host_name()), accepted_gaps=accepted)
+        args.out.write_text(json.dumps(inventory.plan(units), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(args.out, sha256(args.out))
+        return 0
     if args.command == "decide":
         decide(args.plan, args.reviews, args.out)
         print(args.out, sha256(args.out))
@@ -314,7 +346,7 @@ def main():
     counts = {}
     for entry in report["actions"]:
         counts[entry["result"]] = counts.get(entry["result"], 0) + 1
-    print(json.dumps({"applied": args.apply, "results": counts, "deleted_bytes": report["deleted_bytes"]}))
+    print(json.dumps({"applied": args.apply, "results": counts, "freed_bytes": report["freed_bytes"]}))
     return 0
 
 
