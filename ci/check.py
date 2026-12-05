@@ -1,6 +1,7 @@
 """python ci/check.py CORE-NNN --out a/new/attempt-directory"""
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -24,11 +25,34 @@ def clean_environment():
                # K16: every cache, temporary and output directory stays in the host's controlled root.
                "CARGO_TARGET_DIR", "UV_CACHE_DIR", "PIP_CACHE_DIR", "NPM_CONFIG_CACHE", "TMPDIR",
                "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "YUKI_E2E_OUTPUT",
-               "YUKI_V4_HOST", "YUKI_V4_POLICY_PATH", "YUKI_V4_ROOTS_PATH"}
+               "YUKI_V4_HOST", "YUKI_V4_POLICY_PATH", "YUKI_V4_ROOTS_PATH", "YUKI_V4_LEASE"}
     result = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     result.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", CARGO_NET_OFFLINE="true",
                   UV_OFFLINE="1", NO_PROXY="127.0.0.1,::1,localhost")
     return result
+
+
+@contextlib.contextmanager
+def build_slot(card):
+    """The host's build slot for a card that compiles: inherited from the process holding it, whose
+    lease token arrives in YUKI_V4_LEASE and is checked against the live lease, or taken here for
+    the card's whole run. Its children inherit the token."""
+    sys.path.insert(0, str(ROOT / "ci/v4"))
+    import budget
+
+    policy = budget.load_policy()
+    cfg = budget.host(budget.load_roots())
+    token = os.environ.get("YUKI_V4_LEASE")
+    if token:
+        budget.held_by(cfg["lock"], token, policy)
+        yield {"slot": "inherited", "host": cfg["name"]}
+        return
+    with budget.Lease(cfg["lock"], "check:" + card, policy, [cfg["controlled_root"] / "tmp"]) as lease:
+        os.environ["YUKI_V4_LEASE"] = lease.token
+        try:
+            yield {"slot": "taken", "host": cfg["name"], "recovery": lease.recovery}
+        finally:
+            os.environ.pop("YUKI_V4_LEASE", None)
 
 
 def main():
@@ -60,6 +84,7 @@ def run_card(args, prepared=None):
         "failure": None, "assertions": [], "artifacts": {},
     }
     started = time.monotonic()
+    slot = contextlib.ExitStack()
     try:
         lock_bytes = (ROOT / "ci/checks.json").read_bytes()
         lock = json.loads(lock_bytes)
@@ -83,6 +108,8 @@ def run_card(args, prepared=None):
             raise RuntimeError("locked Python " + lock["python"] + " required")
         spec = lock["cards"][args.card]
         manifest["capabilities"] = spec["capabilities"]
+        if spec.get("rust") and prepared is None:
+            manifest["build_slot"] = slot.enter_context(build_slot(args.card))
         if spec.get("consumer_matrix"):
             from compat_matrix import prepare
 
@@ -193,6 +220,7 @@ def run_card(args, prepared=None):
     except Exception as error:
         manifest.update(status="failed", exit_code=1, failure=str(error))
     finally:
+        slot.close()
         manifest["duration_seconds"] = round(time.monotonic() - started, 6)
         for path in sorted(out.rglob("*")):
             if path.is_file() and path != out / "manifest.json" and not any(part.startswith("._") for part in path.relative_to(out).parts):

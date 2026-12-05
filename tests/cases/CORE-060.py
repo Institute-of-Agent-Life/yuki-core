@@ -1049,12 +1049,96 @@ def suite_tests(ctx, root, budget, policy, base):
     return outcomes
 
 
+def build_slot_tests(ctx, root, budget, policy, base):
+    """B13: a controlled variable must be absolute, a card that builds runs in the host's build slot
+    (taken or inherited by a verified token), and cases find the binary where cargo put it."""
+    import re
+    import shutil
+    from unittest import mock
+    work = base / "build-slot"
+    host = fixture_host(work, "host")
+    controlled = host / "controlled"
+    env = budget.controlled_env(policy, controlled)
+    here = os.getcwd()
+    os.chdir(controlled)
+    try:
+        relative = budget.check_env(dict(env, TMPDIR="tmp"), policy, controlled)
+    finally:
+        os.chdir(here)
+    ctx.check("a relative TMPDIR is refused, even when checked from inside the controlled root",
+              any("TMPDIR" in p for p in relative))
+
+    quick = dict(policy, lease=dict(policy["lease"], wait_seconds=1))
+    (host / "policy.json").write_text(json.dumps(quick), encoding="utf-8")
+    git = shutil.which("git")
+    child = {k: v for k, v in os.environ.items()
+             if k.upper() in {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "HOME", "USERPROFILE", "LANG", "LC_ALL"}}
+    child.update(env, PATH=os.path.dirname(git) if git else "", YUKI_V4_HOST="fixture",
+                 YUKI_V4_ROOTS_PATH=str(host / "roots.json"), YUKI_V4_POLICY_PATH=str(host / "policy.json"))
+    child.pop("YUKI_V4_LEASE", None)
+
+    def card(name, extra):
+        out = work / name
+        subprocess.run([sys.executable, str(root / "ci/check.py"), "CORE-005", "--out", str(out)],
+                       env=dict(child, **extra), capture_output=True, timeout=120)
+        return json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    holder = budget.Lease(host / "lock", "another-build", quick)
+    holder.acquire(timeout=0)
+    try:
+        busy = card("busy", {})
+        inherited = card("inherited", {"YUKI_V4_LEASE": holder.token})
+        forged = card("forged", {"YUKI_V4_LEASE": "0" * 32})
+    finally:
+        holder.release()
+    taken = card("taken", {})
+    ctx.check("a card that builds waits for the host's build slot and fails when it stays busy",
+              busy["status"] == "failed" and "slot" in (busy["failure"] or ""))
+    ctx.check("a card that builds inherits a slot whose live lease carries its token",
+              (inherited.get("build_slot") or {}).get("slot") == "inherited"
+              and "slot" not in (inherited["failure"] or ""))
+    ctx.check("a token that is not the live lease's is refused",
+              forged["status"] == "failed" and "slot" in (forged["failure"] or ""))
+    log = [json.loads(line) for line in (host / "lock/lease-log.jsonl").read_text(encoding="utf-8").splitlines()]
+    ctx.check("a card that builds takes a free slot itself and releases it",
+              (taken.get("build_slot") or {}).get("slot") == "taken" and not (host / "lock/lease.json").exists()
+              and any(e["event"] == "released" and e["owner"] == "check:CORE-005" for e in log))
+
+    try:
+        from tests.harness.cargo_target import cargo_binary
+    except ImportError:
+        cargo_binary = None
+    exe = "yuki-core.exe" if os.name == "nt" else "yuki-core"
+    elsewhere = work / "elsewhere-target"
+    found = {}
+    if cargo_binary:
+        for label, value in (("absolute", str(elsewhere)), ("relative", "rel-target"), ("unset", None)):
+            changed = {"CARGO_TARGET_DIR": value} if value else {}
+            with mock.patch.dict(os.environ, changed):
+                if value is None:
+                    os.environ.pop("CARGO_TARGET_DIR", None)
+                found[label] = cargo_binary(root)
+        found["release"] = cargo_binary(root, profile="release")
+    ctx.check("cases find the binary under an absolute CARGO_TARGET_DIR",
+              found.get("absolute") == elsewhere / "debug" / exe)
+    ctx.check("a relative CARGO_TARGET_DIR is where cargo, run from the checkout, put it",
+              found.get("relative") == root / "rel-target" / "debug" / exe)
+    ctx.check("without CARGO_TARGET_DIR cases use the checkout's target",
+              found.get("unset") == root / "target" / "debug" / exe)
+    hardcoded = re.compile(r"""ctx\.root\s*/\s*['"]target""")
+    stale = sorted(p.name for folder in ("tests/cases", "tests/harness") for p in (root / folder).glob("*.py")
+                   if hardcoded.search(p.read_text(encoding="utf-8")))
+    ctx.equal("no case or harness reads the binary from the checkout's own target", stale, [])
+    return {"slot_outcomes": {"busy": busy["failure"], "inherited": inherited.get("build_slot"),
+                              "taken": taken.get("build_slot")}}
+
+
 def review_tests(ctx, root, budget, policy, base):
     """The first review's capacity-guard findings, one function per finding."""
     return {"slot": slot_tests(ctx, root, budget, policy, base),
             "records": record_tests(ctx, budget, policy),
             "ordering": ordering_tests(ctx, root, budget, policy, base),
-            "suite": suite_tests(ctx, root, budget, policy, base)}
+            "suite": suite_tests(ctx, root, budget, policy, base),
+            "build_slot": build_slot_tests(ctx, root, budget, policy, base)}
 
 
 def policy_tests(ctx, root, budget):

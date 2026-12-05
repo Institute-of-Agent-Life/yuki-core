@@ -91,13 +91,17 @@ def controlled_env(policy, root):
 
 
 def check_env(env, policy, root):
-    """Problems with env: a required variable missing, or a path that resolves outside root."""
+    """Problems with env: a required variable missing or relative, or a path that resolves outside
+    root. A relative path would resolve against each child's own working directory."""
     problems = []
     inside = Path(root).resolve()
     for name in policy["required_env"]:
         value = env.get(name)
         if not value:
             problems.append(f"{name} is not set")
+            continue
+        if not Path(value).is_absolute():
+            problems.append(f"{name} is a relative path: {value}")
             continue
         resolved = Path(value).resolve()
         if resolved != inside and inside not in resolved.parents:
