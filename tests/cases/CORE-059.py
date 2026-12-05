@@ -619,6 +619,7 @@ def pure_fixture(ctx, inventory, base):
     target.write_bytes(b"one")
     before = inventory.fingerprint(inventory.measure([target]))
     info = target.stat()
+    time.sleep(0.05)  # past one tick of Windows' ~15.6 ms file clock: a plan and its apply are minutes apart
     with open(target, "r+b") as handle:
         handle.write(b"two")
     os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))

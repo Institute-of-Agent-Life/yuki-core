@@ -2617,6 +2617,8 @@ def roots_source_tests(ctx, budget, inventory):
               and any(str(p).replace("\\", "/").lower().endswith("/yuki-desktop") for p in hjw["protected"]))
     ctx.equal("hjw names no repository it does not hold", hjw["repos"], {})
     for name, host in (("macos", "mac"), ("windows", "hjw")):
+        if name != budget.platform_name():
+            continue  # another host's registered repositories are absent here, so they read as unreadable
         cfg = budget.host(roots, host)
         scanned = inventory.host_roots(name)
         protected = {r["path"] for r in scanned if r["kind"] == "protected"
