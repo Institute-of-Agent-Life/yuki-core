@@ -155,6 +155,8 @@ def plan_format(plan):
             isinstance(accepted, dict) and isinstance(accepted.get("identities", []), list)
             and all(isinstance(i, list) and len(i) == 2 for i in accepted.get("identities", []))):
         return "open_probe"
+    if "totals" in plan and not (isinstance(plan["totals"], dict) and count(plan["totals"].get("all"))):
+        return "totals"
     if not isinstance(plan.get("actions"), list):
         return "actions"
     for index, action in enumerate(plan["actions"]):
@@ -237,8 +239,27 @@ def decide(plan_path, reviews_path, out_path):
                       ", ".join(sorted(os.fsdecode(k).encode("utf-8", "backslashreplace").decode() for k in unknown)))
     plan["reviewed"] = True
     plan["blockers"] = [a for a in plan["actions"] if a["action"] == "review"]
-    plan["projected_freed_bytes"] = sum(freed([a for a in plan["actions"] if a["action"] in RECLAIM]))
+    plan["projected_freed_bytes"], plan["projected_after_bytes"] = projection(plan)
     Path(out_path).write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+# The actions that archive what the plan does not size: at most their whole unit stays on the host.
+WHOLE = {"extract-all-then-delete", "extract-unrecognized-then-delete", "archive-worktree-then-remove"}
+
+
+def projection(plan):
+    """(bytes freed, host total after) once the plan's final actions run: a file with several names is
+    freed when its last name goes, and the total after still holds every copy they keep, each preserved
+    receipt once and, for an action that archives what the plan does not size, its whole unit."""
+    going = [a for a in plan["actions"] if a["action"] in RECLAIM]
+    released = sum(freed(going))
+    whole = sum(a["bytes"] for a in going if a["action"] in WHOLE)
+    records = {(r["repo"], r["path"]): r.get("bytes") or 0 for a in going
+               if a["action"] not in PLAIN | WHOLE for r in a["preserve"]}
+    receipts = sum(size for (repo, path), size in records.items()  # one inside a kept directory is in its bytes
+                   if not any(other_repo == repo and path.startswith(other + "/") for other_repo, other in records))
+    total = (plan.get("totals") or {}).get("all")  # a plan without totals projects no total
+    return released, None if total is None else total - released + whole + receipts
 
 
 def freed(actions):

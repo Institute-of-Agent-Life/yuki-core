@@ -862,12 +862,12 @@ def scan(roots, probe=None, accepted_gaps=None):
         try:
             if not path.exists():
                 units.append(unit(path, kind, "keep", ["absent"]))
-            elif kind == "protected":
-                parked = frozenset(str(path / t.relative_to(path.resolve())) for t in all_trees
-                                   if path.resolve() in t.parents)
-                units.append(unit(path, "protected", "keep", [root.get("reason", "protected")], exclude=parked))
-            elif kind == "toolchain":
-                units.append(unit(path, "toolchain", "keep"))
+            elif kind in ("protected", "toolchain"):
+                # every other registered root and parked worktree inside it is measured as its own unit
+                inner = frozenset(str(path / t.relative_to(path.resolve())) for t in all_trees | fences
+                                  if path.resolve() in t.parents)
+                reasons = [root.get("reason", "protected")] if kind == "protected" else []
+                units.append(unit(path, kind, "keep", reasons, exclude=inner))
             elif kind == "ci-zips":
                 units.extend(unit(child, "ci-transfer-zip", "reclaimable") for child in sorted(path.iterdir())
                              if child.is_file() and CI_ZIP.match(child.name))

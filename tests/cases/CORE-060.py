@@ -763,6 +763,7 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     linux_roots_tests(ctx, budget, inventory)
     real_path_tests(ctx, inventory, clean, base / "real-paths")
     evidence_plan_tests(ctx, inventory, clean, base / "evidence-plans")
+    projection_tests(ctx, inventory, clean, base / "projections")
     plan_format_tests(ctx, inventory, clean, base / "plan-format")
     exit_status_tests(ctx, budget, inventory, clean, base / "exit-status")
     bytecode_tests(ctx, root, base / "bytecode")
@@ -1138,6 +1139,46 @@ def evidence_plan_tests(ctx, inventory, clean, base):
         ctx.rejects(f"decide refuses {label}", clean.Refused, lambda: clean.decide(path, reviews, base / "never.json"))
         ctx.rejects(f"apply refuses {label}", clean.Refused,
                     lambda: clean.apply(path, sha, fixture_host(base, repo), probe=quiet))
+
+
+def projection_tests(ctx, inventory, clean, base):
+    """decide recomputes both projections from the final actions: the bytes their deletes free, and the
+    host's total after them, which keeps every preserved receipt and, for an action that archives what
+    the plan does not size, its whole unit."""
+    repo = small_repo(base / "repo")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    (repo / ".cache/build/out.o").write_bytes(b"\1" * 5000)
+    (repo / ".cache/notes").mkdir(parents=True)
+    (repo / ".cache/notes/plan.txt").write_bytes(b"\2" * 7000)
+    body = b'{"run": 1}\n'
+    (repo / "artifacts/CORE-981/run").mkdir(parents=True)
+    (repo / "artifacts/CORE-981/run/receipt.json").write_bytes(body)
+    (repo / "artifacts/CORE-981/run/bulk.bin").write_bytes(b"\3" * 9000)
+    text = f"回條 `artifacts/CORE-981/run/receipt.json` SHA-256 `{hashlib.sha256(body).hexdigest()}`。\n"
+    plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo",
+                                           "receipts": inventory.receipt_refs(text)}], probe=quiet))
+    plan_path = base / "plan.json"
+    approve(plan_path, plan)
+    unit = {Path(a["path"]).name: a for a in plan["actions"]}
+    receipt = unit["CORE-981"]["preserve"][0]["bytes"]
+    every = plan["totals"]["all"]
+    for label, decisions, freed, kept in (
+            ("a review keeps the build output", {"build": "keep"},
+             unit["CORE-981"]["bytes"], receipt),
+            ("a review deletes the notes", {"notes": "delete"},
+             unit["build"]["bytes"] + unit["notes"]["bytes"] + unit["CORE-981"]["bytes"], receipt),
+            ("a review archives all of the notes", {"notes": "extract-all-then-delete"},
+             unit["build"]["bytes"] + unit["notes"]["bytes"] + unit["CORE-981"]["bytes"],
+             receipt + unit["notes"]["bytes"])):
+        reviews = base / (label.replace(" ", "-") + ".reviews.json")
+        reviews.write_text(json.dumps([{"path": unit[name]["path"], "decision": decision, "reason": "fixture"}
+                                       for name, decision in decisions.items()]), encoding="utf-8")
+        out = base / (label.replace(" ", "-") + ".json")
+        clean.decide(plan_path, reviews, out)
+        decided = json.loads(out.read_text(encoding="utf-8"))
+        ctx.equal(f"after {label}, decide projects the bytes freed and the host's total after them",
+                  (decided["projected_freed_bytes"], decided["projected_after_bytes"]), (freed, every - freed + kept))
 
 
 def cli_host(base, repo):

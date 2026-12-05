@@ -981,6 +981,32 @@ def output_tests(ctx, inventory, base):
               found("tagged-archive")["classification"], "reclaimable")
 
 
+def nested_root_tests(ctx, inventory, base):
+    """Each registered root is measured without every other registered root inside it, whatever their
+    kinds, and without a worktree parked there, so no byte counts twice."""
+    top = base / "nested-roots"
+    (top / "kept/tool").mkdir(parents=True)
+    (top / "kept/own.bin").write_bytes(b"\1" * 1000)
+    (top / "kept/tool/t.bin").write_bytes(b"\2" * 528)
+    (top / "kept/cargo_target.py").write_bytes(b"\3" * 100)
+    (top / "chain/inner").mkdir(parents=True)
+    (top / "chain/c.bin").write_bytes(b"\4" * 300)
+    (top / "chain/inner/p.bin").write_bytes(b"\5" * 200)
+    repo = small_repo(top / "repo")
+    git(repo, "worktree", "add", "-q", "-b", "parked", str(top / "chain/parked"))
+    roots = [{"path": str(top / "kept"), "kind": "protected"}, {"path": str(top / "kept/tool"), "kind": "toolchain"},
+             {"path": str(top / "kept/cargo_target.py"), "kind": "toolchain"},
+             {"path": str(top / "chain"), "kind": "toolchain"}, {"path": str(top / "chain/inner"), "kind": "protected"},
+             {"path": str(repo), "kind": "git-repo"}]
+    units = by_path(inventory.scan(roots, probe=quiet))
+    ctx.equal("each registered root counts only its own bytes, none of another root inside it",
+              {name: units[norm(top / name)]["logical_bytes"]
+               for name in ("kept", "kept/tool", "kept/cargo_target.py", "chain", "chain/inner")},
+              {"kept": 1000, "kept/tool": 528, "kept/cargo_target.py": 100, "chain": 300, "chain/inner": 200})
+    ctx.check("a worktree parked in a toolchain root is its own unit",
+              units.get(norm(top / "chain/parked"), {}).get("kind") == "worktree")
+
+
 def cache_tag_tests(ctx, inventory, base):
     """CACHEDIR.TAG counts only as a regular file that starts with the specification's 43-byte signature,
     for the scan and for the walk a cleanup archives from alike."""
@@ -1140,6 +1166,7 @@ def run(ctx):
     probe_evidence_tests(ctx, inventory, ctx.working / "fixture")
     output_tests(ctx, inventory, ctx.working / "fixture")
     cache_tag_tests(ctx, inventory, ctx.working / "fixture")
+    nested_root_tests(ctx, inventory, ctx.working / "fixture")
     special_file_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
