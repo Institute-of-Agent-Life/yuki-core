@@ -299,13 +299,13 @@ def stage(source, staged, expected=None):
 def collect(action, sources, base, name, staging):
     """Copy everything the action keeps into staging, each file verified, reading each target from
     where it now is. sources: [(where it is now, target)], one per target, a group's every member. A
-    receipt is checked against the digest the plan recorded. Returns {path in the run's archive:
-    staged copy}."""
-    staged = {}
+    receipt is checked against the digest the plan recorded, also one inside a kept directory, on the
+    copy of it that directory carries. Returns {path in the run's archive: staged copy}, only the
+    outermost paths, so each is published once."""
+    wanted = {}  # path in the run's archive -> (where it is now, the digest the plan recorded)
 
     def keep(source, relative, expected=None):
-        stage(source, staging / relative, expected)
-        staged[relative] = staging / relative
+        wanted[relative] = (source, expected or wanted.get(relative, (None, None))[1])
     for record in action["preserve"] if action["action"] not in PLAIN else ():
         if record["state"] == "missing":
             continue
@@ -330,6 +330,14 @@ def collect(action, sources, base, name, staging):
             files = [place] if action["action"] == "extract-all-then-delete" else []
         for path in files:
             keep(path, Path(name) / target.relative_to(base) / path.relative_to(place))
+    staged = {}
+    for relative, (source, expected) in sorted(wanted.items()):
+        if not any(other in relative.parents for other in wanted):
+            stage(source, staging / relative, expected)
+            staged[relative] = staging / relative
+    for relative, (_, expected) in sorted(wanted.items()):
+        if expected and relative not in staged and inventory.read_receipt(staging / relative)[0] != expected:
+            raise Refused("archived copy does not match the plan's digest: " + relative.as_posix())
     if action["action"] == "extract-all-then-delete":
         approved = {Path(name) / target.relative_to(base) for _, target in sources}
         verified = {r for r in approved if r in staged or any(other in r.parents for other in staged)}

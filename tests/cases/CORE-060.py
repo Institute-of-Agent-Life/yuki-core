@@ -757,6 +757,7 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     temporary_index_tests(ctx, inventory, clean, base / "temporary-index")
     index_recheck_tests(ctx, inventory, clean, base / "index-recheck")
     tampered_index_tests(ctx, inventory, clean, base / "tampered-index")
+    nested_receipt_tests(ctx, inventory, clean, base / "nested-receipts")
 
 
 def one_action(inventory, repo, name, path):
@@ -1023,6 +1024,40 @@ def tampered_index_tests(ctx, inventory, clean, base):
               all(a["result"] in ("untouched", "refused") for a in report["actions"])
               and any(a["result"] == "refused" and "host-new.zip" in os.listdir(a["path"])
                       for a in report["actions"] if Path(a["path"]).is_dir()))
+
+
+def nested_receipt_tests(ctx, inventory, clean, base):
+    """A directory receipt and a receipt inside it are both kept: each declared digest is verified, and
+    the archive receives the outermost directory once."""
+    repo = small_repo(base / "repo")
+    host = fixture_host(base, repo)
+    body = b'{"inner": 1}\n'
+    text = (f"目錄回條 `artifacts/CORE-990/run/`。\n"
+            f"回條 `artifacts/CORE-990/run/receipt.json` SHA-256 `{hashlib.sha256(body).hexdigest()}`。\n")
+
+    def planned(label, recorded=None):
+        (repo / "artifacts/CORE-990/run").mkdir(parents=True, exist_ok=True)
+        (repo / "artifacts/CORE-990/run/receipt.json").write_bytes(body)
+        (repo / "artifacts/CORE-990/run/bulk.bin").write_bytes(b"\1" * 64)
+        plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo",
+                                               "receipts": inventory.receipt_refs(text)}], probe=quiet))
+        for action in plan["actions"]:
+            for record in action["preserve"]:
+                if recorded and record["path"].endswith("receipt.json"):
+                    record["sha256"] = recorded  # what the plan recorded is not what the file holds
+        path = base / (label + ".json")
+        sha = approve(path, plan)
+        return path, sha, host["archive"] / sha[:16] / "repo/artifacts/CORE-990/run"
+    plan_path, sha, kept = planned("forged", "0" * 64)
+    result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["CORE-990"]
+    ctx.check("a receipt inside a kept directory is still checked against the digest the plan recorded",
+              result["result"] == "failed" and (repo / "artifacts/CORE-990/run/receipt.json").is_file()
+              and not kept.exists())
+    plan_path, sha, kept = planned("both")
+    result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["CORE-990"]
+    ctx.check("a directory receipt and a receipt inside it are archived once, each verified, before the unit goes",
+              result["result"] == "applied" and not (repo / "artifacts/CORE-990").exists()
+              and (kept / "receipt.json").read_bytes() == body and (kept / "bulk.bin").read_bytes() == b"\1" * 64)
 
 
 def environment_tests(ctx, root):
