@@ -5,6 +5,8 @@ Desktop repositories read them through YUKI_V4_POLICY_PATH and YUKI_V4_ROOTS_PAT
 
 python ci/v4/budget.py observe [--host mac]   # one complete observation of this host
 python ci/v4/budget.py env [--host mac]       # the controlled environment, as JSON
+python ci/v4/budget.py precheck --planned-bytes N --out FILE [--host mac]
+                                              # refuse a stage whose known output would cross H
 """
 
 import argparse
@@ -36,6 +38,14 @@ import inventory  # noqa: E402
 
 class Busy(Exception):
     """Another build holds this host's slot."""
+
+
+class Refused(Exception):
+    """precheck() refused a stage before it began; record is the failing stage record."""
+
+    def __init__(self, record):
+        super().__init__("; ".join(record["problems"]))
+        self.record = record
 
 
 def policy_path():
@@ -1357,12 +1367,57 @@ def observe_host(cfg):
     return max(sum(t["logical"] for t in totals), sum(t["allocated"] for t in totals))
 
 
+def precheck(cfg, planned_bytes, policy, out=None, measure=None):
+    """Refuse a stage that knows the logical size it is about to create before it creates anything:
+    when the host's total now plus planned_bytes exceeds H, or the total cannot be measured, raise
+    Refused with a failing stage record. The record, passing or failing, is written to out, else
+    added to the host's lease log. DESK-005's packaging calls this, through `budget.py precheck`,
+    with the sparseimage's size before electron-builder makes the dmg; the stage itself still runs
+    in the slot under stage(), which this does not replace."""
+    planned = int(planned_bytes)
+    if planned < 0:
+        raise ValueError("planned_bytes must not be negative")
+    h = policy["hard_limit_bytes"]
+    record = {"stage": cfg["name"] + ":precheck", "h_bytes": h, "warning_bytes": policy["warning_bytes"],
+              "started": now(), "planned_bytes": planned, "pre_stage": None, "problems": []}
+    try:
+        record["pre_stage"] = int((measure or (lambda: observe_host(cfg)))())
+    except Exception as error:  # a failed measurement is recorded, never read as zero
+        record["problems"].append(f"missing pre_stage: {error}")
+    if record["pre_stage"] is not None and record["pre_stage"] + planned > h:
+        record["problems"].append(f"over H with the planned output: {record['pre_stage']} + {planned} > {h}; "
+                                  "the stage did not run")
+    record["problems"] = [portable(problem) for problem in record["problems"]]
+    record["status"] = "fail" if record["problems"] else "pass"
+    record["finished"] = now()
+    if out is not None:
+        write_json(Path(out), record)
+    else:
+        make_real_dir(cfg["lock"])
+        with open(Path(cfg["lock"]) / "lease-log.jsonl", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": now(), "event": "precheck", "platform": platform_name(), **record}) + "\n")
+    if record["problems"]:
+        raise Refused(record)
+    return record
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["observe", "env"])
+    parser.add_argument("command", choices=["observe", "env", "precheck"])
     parser.add_argument("--host")
+    parser.add_argument("--planned-bytes", type=int, help="precheck: the logical size the stage will create")
+    parser.add_argument("--out", type=Path, help="precheck: where to write the stage record")
     args = parser.parse_args()
+    if args.command == "precheck" and (args.planned_bytes is None or args.out is None):
+        parser.error("precheck needs --planned-bytes and --out")
     policy, cfg = load_policy(), host(load_roots(), args.host)
+    if args.command == "precheck":
+        try:
+            record = precheck(cfg, args.planned_bytes, policy, out=args.out)
+        except Refused as refused:
+            record = refused.record
+        print(json.dumps({key: record[key] for key in ("status", "pre_stage", "planned_bytes", "problems")}))
+        return 0 if record["status"] == "pass" else 1
     if args.command == "env":
         print(json.dumps(controlled_env(policy, cfg["controlled_root"], cfg["env_root"]), indent=2))
         return 0
