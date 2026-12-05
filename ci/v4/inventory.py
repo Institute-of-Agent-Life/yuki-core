@@ -763,9 +763,10 @@ def scan(roots, probe=None, accepted_gaps=None):
 
 def portable(item):
     """Text a path or git output gave as non-UTF-8 bytes is written with escapes; a path or member
-    name also carries its exact bytes in hex, so two names never collapse into one action."""
+    name also carries its exact bytes in hex, so two names never collapse into one action. The
+    bytes are the platform's own: POSIX names are bytes, Windows names may hold lone surrogates."""
     def text(value):
-        raw = value.encode("utf-8", errors="surrogateescape")
+        raw = os.fsencode(value)
         try:
             raw.decode("utf-8")
             return value, None

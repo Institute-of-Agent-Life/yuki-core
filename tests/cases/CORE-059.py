@@ -618,9 +618,13 @@ def pure_fixture(ctx, inventory, base):
             mock.patch.object(inventory.os, "listdir", side_effect=PermissionError(1, "denied", "/proc")):
         denied = inventory.posix_probe([str(target)]) if os.name != "nt" else {"complete": False}
     ctx.equal("a process listing the sandbox refuses leaves the probe incomplete", denied["complete"], False)
-    escaped = inventory.portable({"path": "a", "unrecognized_sample": [os.fsdecode(b"x\xff")], "reasons": []})
+    # A name that is not valid UTF-8: one raw byte 0xFF on POSIX, a lone surrogate on Windows.
+    escaped = inventory.portable({"path": "a", "unrecognized_sample": ["x\udcff"], "reasons": []})
     ctx.check("every name a unit shows is written as valid UTF-8",
               json.dumps(escaped, ensure_ascii=False).encode("utf-8") is not None)
+    odd = inventory.portable({"path": str(base / "x\udcff"), "reasons": []})
+    ctx.equal("a path that is not valid UTF-8 comes back exactly from its hex",
+              os.fsdecode(bytes.fromhex(odd.get("path_hex", ""))), str(base / "x\udcff"))
     if os.name != "nt":
         locked = base / "locked-repo"
         locked.mkdir()
