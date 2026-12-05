@@ -935,7 +935,7 @@ def record_tests(ctx, budget, policy):
     return {"short_stage": short}
 
 
-def fixture_host(base, name):
+def fixture_roots_host(base, name):
     """A host entry in its own roots file, with a stale lease of a dead holder and a temporary file."""
     host = base / name
     controlled = host / "controlled"
@@ -960,7 +960,7 @@ def ordering_tests(ctx, root, budget, policy, base):
     for label, arguments in (("a dry run with a wrong digest", ["--approve", "0" * 64]),
                              ("an applied plan with a wrong digest", ["--approve", "0" * 64, "--apply"]),
                              ("an approved dry run", ["--approve", approved])):
-        host = fixture_host(work, label.replace(" ", "-"))
+        host = fixture_roots_host(work, label.replace(" ", "-"))
         stale = dead_holder(budget)
         (host / "lock/lease.json").write_text(stale, encoding="utf-8")
         subprocess.run([sys.executable, str(root / "ci/v4/clean.py"), "apply", str(plan), *arguments,
@@ -970,7 +970,7 @@ def ordering_tests(ctx, root, budget, policy, base):
                   (host / "controlled/tmp/leftover.bin").is_file()
                   and (host / "lock/lease.json").read_text(encoding="utf-8") == stale)
 
-    host = fixture_host(work, "linked-tmp")
+    host = fixture_roots_host(work, "linked-tmp")
     outside = work / "outside-tmp"
     outside.mkdir()
     (outside / "precious.txt").write_text("not a temporary\n", encoding="utf-8")
@@ -1008,7 +1008,7 @@ def suite_tests(ctx, root, budget, policy, base):
     saved = dict(os.environ)
     try:
         for label, (values, suite_exit) in cases.items():
-            host = fixture_host(work, label.replace(" ", "-").replace(",", ""))
+            host = fixture_roots_host(work, label.replace(" ", "-").replace(",", ""))
             cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
             (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
             (cfg["controlled_root"] / "cargo-target/debug").mkdir(parents=True)
@@ -1021,7 +1021,7 @@ def suite_tests(ctx, root, budget, policy, base):
             record = json.loads((host / "out-k16-stage.json").read_text(encoding="utf-8"))
             outcomes[label] = {"exit": code, "k16": record["status"], "reclaimed": record["reclaimed"],
                                "target_left": (cfg["controlled_root"] / "cargo-target/debug/old.rlib").exists()}
-        host = fixture_host(work, "existing-out")
+        host = fixture_roots_host(work, "existing-out")
         cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
         (host / "lock/lease.json").write_text(dead_holder(budget), encoding="utf-8")
         (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
@@ -1056,7 +1056,7 @@ def build_slot_tests(ctx, root, budget, policy, base):
     import shutil
     from unittest import mock
     work = base / "build-slot"
-    host = fixture_host(work, "host")
+    host = fixture_roots_host(work, "host")
     controlled = host / "controlled"
     env = budget.controlled_env(policy, controlled)
     here = os.getcwd()
