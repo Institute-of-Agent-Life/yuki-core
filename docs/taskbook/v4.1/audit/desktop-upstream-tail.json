@@ -1,0 +1,149 @@
+{
+  "from": "930292c762b8746b8c80baa3be3af9691b406e25",
+  "to": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "basis": "original handoff compare list; metadata not full diffs",
+  "count": 10,
+  "commits": [
+    {
+      "ordinal": 150,
+      "sha": "2fc543a58ae847ed9c267220540789a729b25d78",
+      "date": "2026-12-02T21:36:27Z",
+      "title": "docs: Work 唤醒公共前缀重组任务书（封闭实验与生产轨迹成本模型） (#747)",
+      "group": "COMPACT",
+      "disposition": "Compact／Work前綴",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-066"
+      ],
+      "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 151,
+      "sha": "20e676d51ae996ee66b31c08059fecaf722ac016",
+      "date": "2026-12-03T05:02:44Z",
+      "title": "fix: 额度耗尽不再按限流重试，SELF 按人授权工具失败只作调用结果，turn_end 计入送达 (#748)",
+      "group": "MODEL",
+      "disposition": "模型協議／fallback／usage",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-065"
+      ],
+      "decision": "quota非ratelimit、SELF授權失敗成工具結果、turn_end交付三項分別對拍。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 152,
+      "sha": "1d8f4607f111f385e3e111538ba8aef8039cc129",
+      "date": "2026-12-03T05:29:44Z",
+      "title": "fix(compact): 轮中越线时先做一次公共压缩，不再每个工具轮重买执行压缩 (#746)",
+      "group": "COMPACT",
+      "disposition": "Compact／Work前綴",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-066"
+      ],
+      "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 153,
+      "sha": "03bcedbe11031add98019569e6bff14fd8473b33",
+      "date": "2026-12-03T05:57:51Z",
+      "title": "fix(runtime): 已配对的 Work 唤醒从当前公共组合开始（方案 D，依赖 #746） (#750)",
+      "group": "COMPACT",
+      "disposition": "Compact／Work前綴",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-066"
+      ],
+      "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 154,
+      "sha": "fa6a6adfc074e457522732d1f9df9de5814e412c",
+      "date": "2026-12-03T06:34:03Z",
+      "title": "fix(prompt): Yuki 自己发出的消息在上下文里统一投影为 user 侧聊天事件 (#749)",
+      "group": "PURE",
+      "disposition": "事件純呈現／投影修復",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-067"
+      ],
+      "decision": "已被#752撤回：不實作user側最終投影，只測0169歷史資料修復路徑。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 155,
+      "sha": "e422cac0ea74b1e8b95226adc90d4e312fbe37c5",
+      "date": "2026-12-03T06:52:39Z",
+      "title": "docs: 12-02 三份任务书补合并与上线状态（#746、#749、#750，fa6a6adf） (#751)",
+      "group": "PURE",
+      "disposition": "事件純呈現／投影修復",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-067"
+      ],
+      "decision": "此描述#749曾上線的歷史紀錄已過時；不覆蓋後續#752撤回。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 156,
+      "sha": "91dffdfb7de5b936e9ffe5337809a3a679b32bfa",
+      "date": "2026-12-03T09:47:25Z",
+      "title": "revert(prompt): Yuki 自己发出的消息恢复为 assistant，修复 Gemini 跨轮缓存（撤回 #749，迁移 0170） (#752)",
+      "group": "PURE",
+      "disposition": "事件純呈現／投影修復",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-067"
+      ],
+      "decision": "最終自有發言恢復assistant；0170歷史修復留來源，不雙次翻轉新事件。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 157,
+      "sha": "a0bd2a8448009c66ac761eb69a907e44e4e790a1",
+      "date": "2026-12-04T19:41:35Z",
+      "title": "fix(connector): 已离开的显示器不再让 computer 变成 action_unknown（0.10.1） (#753)",
+      "group": "COMP",
+      "disposition": "Computer／Browser與視窗",
+      "language": "Python＋系統API／CDP",
+      "cards": [
+        "EXT-014",
+        "EXT-076"
+      ],
+      "decision": "固定本人device/window，背景不支持不轉前臺；平台能力與實機證據分開。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 158,
+      "sha": "acab6377e5148e1a4e45bd59f96de241f7040cf6",
+      "date": "2026-12-05T05:11:08Z",
+      "title": "docs: 事件呈现纯函数化任务书（触发消息冻结冲突、引用与文件消息 ID） (#755)",
+      "group": "PURE",
+      "disposition": "事件純呈現／投影修復",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-067"
+      ],
+      "decision": "規劃文檔與#756同讀；本pin已有實作，不能照索引宣稱未合併。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    },
+    {
+      "ordinal": 159,
+      "sha": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+      "date": "2026-12-05T07:53:59Z",
+      "title": "fix(prompt): 事件呈现纯函数化，删除已选呈现（迁移 0171） (#756)",
+      "group": "PURE",
+      "disposition": "事件純呈現／投影修復",
+      "language": "Rust核心",
+      "cards": [
+        "CORE-067"
+      ],
+      "decision": "直接核讀0171：drop selected table/trigger、失效有效投影、新增未定位outbound索引；paid journals不動。",
+      "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+    }
+  ]
+}

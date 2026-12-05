@@ -1,0 +1,254 @@
+{
+  "scope": "document_structure_coverage_and_arithmetic_only; no_product_tests",
+  "status": "PASS",
+  "generated_at": "2026-12-05T10:59:57.245452+00:00",
+  "summary": {
+    "primary_documents": 5,
+    "commit_rows": 159,
+    "migration_rows": 15,
+    "old_cards": 126,
+    "new_cards": 30,
+    "execution_cards": 86,
+    "core_execution_cards": 25,
+    "extension_execution_cards": 61,
+    "dependency_waves": 21,
+    "dependency_edges": 271,
+    "retired_cards": [
+      "CORE-034",
+      "EXT-023",
+      "EXT-024",
+      "EXT-029",
+      "EXT-064"
+    ],
+    "old_status_counts": {
+      "DONE": 65,
+      "RETIRED": 5,
+      "UPDATED": 22,
+      "REASSIGNED-LANG": 34
+    },
+    "historical_completions": {
+      "core": 51,
+      "extensions_unique": 16
+    },
+    "required_fields_per_execution_card": 10,
+    "field_occurrences_checked": 860,
+    "budget_quota_sum_bytes": 3221225472,
+    "source_file_checks": [
+      {
+        "path": "00-PROMPT-FOR-GPTPRO.md",
+        "pass": true
+      },
+      {
+        "path": "diagnostics/disk-bloat-report-2026-12-05.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/Yuki-Rust重寫總任務書-v3.2.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/audit-README.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/全量文檔覆蓋與裁決表.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/跨倉庫依賴與驗收矩陣.md",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/README.md",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/compare-329ca7c-to-HEAD.json",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/connector-pyproject.toml",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/docs-architecture-README.md",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/pyproject.toml",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/structure-and-migrations.txt",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/tool-kernel.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/Cargo.toml",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/README.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/ci-check.py",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/ci-checks.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/deploy-core.Dockerfile",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/implementation-handoff-2026-11-08.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/implementation-progress.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/protocol-method-index.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/recent-50-commits.txt",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/releases.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/repo-tree-origin-main.txt",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/rust-toolchain.toml",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/README.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/catalog-verified.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/contracts.lock",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/implementation-progress.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/readiness-snapshots.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/releases.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/unit-manifests.txt",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/units-and-cases.txt",
+        "pass": true
+      }
+    ]
+  },
+  "errors": [],
+  "adversarial_self_tests": [
+    {
+      "name": "duplicate_commit",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 2,
+      "sample_error": "159 unique commit SHA values"
+    },
+    {
+      "name": "missing_commit",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 3,
+      "sample_error": "159 disposition rows"
+    },
+    {
+      "name": "altered_original_title",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 1,
+      "sample_error": "original metadata unchanged: ebc580f8c225c3f25ad7fe21f9736c0054653ea0"
+    },
+    {
+      "name": "missing_migration",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 2,
+      "sample_error": "15 migration rows"
+    },
+    {
+      "name": "missing_old_card",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 4,
+      "sample_error": "156 unique total registry rows"
+    },
+    {
+      "name": "duplicate_EXT028",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 4,
+      "sample_error": "156 unique total registry rows"
+    },
+    {
+      "name": "missing_K00_field",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 1,
+      "sample_error": "CORE-040: field 先設失敗驗收（K00） occurs exactly once"
+    },
+    {
+      "name": "retired_prerequisite",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 3,
+      "sample_error": "only pending prerequisites: CORE-059"
+    },
+    {
+      "name": "dependency_cycle",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 2,
+      "sample_error": "dependency cycle or missing prerequisite: CORE-040, CORE-041, CORE-042, CORE-043, CORE-046, CORE-047, CORE-054, CORE-059, CORE-060, CORE-061, CORE-062, CORE-063, CORE-064, CORE-065, CORE-066, CORE-067, CORE-068, CORE-069, CORE-070, CORE-071, CORE-072, CORE-073, CORE-074, CORE-075, CORE-076, EXT-004, EXT-011, EXT-012, EXT-013, EXT-014, EXT-015, EXT-016, EXT-017, EXT-018, EXT-020, EXT-021, EXT-022, EXT-027, EXT-030, EXT-031, EXT-032, EXT-033, EXT-034, EXT-035, EXT-037, EXT-038, EXT-039, EXT-040, EXT-041, EXT-042, EXT-044, EXT-045, EXT-046, EXT-047, EXT-048, EXT-049, EXT-050, EXT-051, EXT-052, EXT-053, EXT-054, EXT-055, EXT-056, EXT-057, EXT-058, EXT-059, EXT-060, EXT-061, EXT-062, EXT-066, EXT-067, EXT-068, EXT-069, EXT-070, EXT-071, EXT-072, EXT-073, EXT-074, EXT-075, EXT-076, EXT-077, EXT-078, EXT-079, EXT-080, EXT-081, EXT-082"
+    },
+    {
+      "name": "quota_plus_one_byte",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 1,
+      "sample_error": "seven quotas sum exactly to hard limit"
+    },
+    {
+      "name": "wrong_wave",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 1,
+      "sample_error": "declared topology waves match computed waves"
+    },
+    {
+      "name": "missing_full_card",
+      "invalid_fixture_rejected": true,
+      "detected_error_count": 11,
+      "sample_error": "EXT-081: field 卡號與標題 occurs exactly once"
+    }
+  ]
+}

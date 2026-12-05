@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Offline document coverage/consistency validator; not a Yuki product test."""
+from __future__ import annotations
+import argparse
+import collections
+import copy
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from datetime import datetime, timezone
+
+ROOT = Path(__file__).resolve().parent.parent
+AUDIT = ROOT / 'audit'
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+def model() -> dict:
+    mapping = read_json(AUDIT / 'document-map.json')
+    return {
+        'mapping': mapping,
+        'docs': {name: (ROOT / name).read_text(encoding='utf-8') for name in mapping['documents']},
+        'commits': read_json(AUDIT / 'commit-dispositions.json'),
+        'original_commits': read_json(AUDIT / 'source/upstream-yuki-delta/compare-329ca7c-to-HEAD.json')['commits'],
+        'migrations': read_json(AUDIT / 'migration-map.json'),
+        'original_structure': (AUDIT / 'source/upstream-yuki-delta/structure-and-migrations.txt').read_text(encoding='utf-8'),
+        'registry': read_json(AUDIT / 'card-registry.json'),
+        'cards': read_json(AUDIT / 'execution-cards.json'),
+        'dag': read_json(AUDIT / 'dependency-waves.json'),
+        'budget': read_json(AUDIT / 'budget-policy.json'),
+        'e2e': read_json(AUDIT / 'e2e-matrix.json'),
+        'source_manifest': read_json(AUDIT / 'source/MANIFEST.json')
+    }
+
+def check(m: dict, check_sources: bool = True) -> tuple[list[str], dict]:
+    errors: list[str] = []
+    def require(condition: bool, description: str) -> None:
+        if not condition:
+            errors.append(description)
+    require(len(m['mapping']['documents']) == 5, 'exactly five primary documents')
+    for name in m['mapping']['documents']:
+        text = m['docs'].get(name, '')
+        require(len(text) > 1000, f'complete nonempty document: {name}')
+        require('<!--' not in text, f'unexpanded template marker: {name}')
+        require('\u2014' not in text, f'em dash in generated document: {name}')
+        # Original source attachments contain their own historical external links.
+        # Check only links authored in the five new documents.
+        for target in re.findall(r'\]\(([^)]+)\)', text):
+            if target.startswith(('http:', 'https:', '#')):
+                continue
+            path = target.split('#')[0]
+            if path:
+                require((ROOT / path).is_file(), f'broken authored local link {name}: {path}')
+
+    commits = m['commits']
+    originals = m['original_commits']
+    require(len(commits) == 159, '159 disposition rows')
+    require(len({c['sha'] for c in commits}) == 159, '159 unique commit SHA values')
+    require({c['sha'] for c in commits} == {c['sha'] for c in originals}, 'commit set equals original compare')
+    original_by_sha = {c['sha']: c for c in originals}
+    core_doc = m['docs'][m['mapping']['documents'][1]]
+    for c in commits:
+        original = original_by_sha.get(c['sha'], {})
+        require(bool(re.fullmatch('[0-9a-f]{40}', c['sha'])), f'full SHA: {c["sha"]}')
+        require(c['title'] == original.get('title') and c['date'] == original.get('date'), f'original metadata unchanged: {c["sha"]}')
+        require(bool(c.get('decision')) and bool(c.get('cards')), f'disposition has owner: {c["sha"]}')
+        require(c['sha'] in core_doc, f'commit present in primary document: {c["sha"]}')
+
+    migrations = m['migrations']
+    require(len(migrations) == 15, '15 migration rows')
+    require({x['version'] for x in migrations} == {f'{x:04}' for x in range(157, 172)}, 'exact 0157–0171 migration set')
+    for x in migrations:
+        require(x['filename'] in m['original_structure'], f'migration filename exists in input: {x["filename"]}')
+        require(x['filename'] in core_doc, f'migration covered in primary document: {x["filename"]}')
+        require(bool(x['cards']) and bool(x['rollback']), f'migration owner and rollback: {x["filename"]}')
+
+    registry = m['registry']
+    old_rows = [r for r in registry if r['origin'] == 'v3.2']
+    new_rows = [r for r in registry if r['origin'] == 'v4.0']
+    expected_old = {f'CORE-{n:03}' for n in range(1, 59)} | {f'EXT-{n:03}' for n in list(range(1, 63)) + [64] + list(range(66, 71))}
+    require(len(registry) == 156 and len({r['id'] for r in registry}) == 156, '156 unique total registry rows')
+    require(len(old_rows) == 126 and {r['id'] for r in old_rows} == expected_old, 'all original 126 IDs, no invented 063/065')
+    require(len(new_rows) == 30, '30 new cards')
+    require(collections.Counter(r['status'] for r in old_rows) == {'DONE': 65, 'UPDATED': 22, 'RETIRED': 5, 'REASSIGNED-LANG': 34}, 'old-card status totals')
+    require(sum(r['historically_completed'] for r in old_rows if r['id'].startswith('CORE')) == 51, '51 historical core completions')
+    require(sum(r['historically_completed'] for r in old_rows if r['id'].startswith('EXT')) == 16, '16 distinct historical extension completions')
+    retired = {r['id'] for r in old_rows if r['status'] == 'RETIRED'}
+    require(retired == {'CORE-034','EXT-023','EXT-024','EXT-029','EXT-064'}, 'exact retired set')
+    cards = m['cards']
+    require(len(cards) == 86, '86 executable cards')
+    require(sum(k.startswith('CORE') for k in cards) == 25 and sum(k.startswith('EXT') for k in cards) == 61, '25 core / 61 extension execution cards')
+    require({r['id'] for r in registry if r['executable']} == set(cards), 'registry equals executable card set')
+    for c in commits:
+        require(all(k in cards for k in c['cards']), f'commit owner points to execution card: {c["sha"]}')
+    for x in migrations:
+        require(all(k in cards for k in x['cards']), f'migration owner points to execution card: {x["filename"]}')
+
+    rendered: dict[str, str] = {}
+    required_fields = m['mapping']['fields']
+    for name in m['mapping']['documents'][2:4]:
+        text = m['docs'][name]
+        headings = list(re.finditer(r'^## ((?:CORE|EXT)-\d{3})\s+[^\n]+$', text, re.M))
+        for i, heading in enumerate(headings):
+            cid = heading[1]
+            require(cid not in rendered, f'card body not duplicated: {cid}')
+            body = text[heading.end():headings[i+1].start() if i+1 < len(headings) else len(text)]
+            rendered[cid] = body
+            for f in required_fields:
+                require(len(re.findall(r'^\*\*'+re.escape(f)+r'\*\*$', body, re.M)) == 1, f'{cid}: field {f} occurs exactly once')
+            require(f'python ci/check.py {cid} --out artifacts/{cid}/' in body, f'{cid}: named reproduction entry')
+            require('manifest.json' in body and 'K16' in body, f'{cid}: manifest and K16')
+    require(set(rendered) == set(cards), 'all 86 execution cards have full rendered bodies')
+
+    dag = m['dag']['edges']
+    require(set(dag) == set(cards), 'DAG includes exactly executable cards')
+    for k, c in cards.items():
+        require(dag.get(k) == c['deps'], f'DAG/card prerequisites agree: {k}')
+        require(len(c['deps']) == len(set(c['deps'])), f'no duplicate prerequisite: {k}')
+        require(all(d in cards and d not in retired for d in c['deps']), f'only pending prerequisites: {k}')
+        require(k not in c['deps'], f'no self dependency: {k}')
+    remaining = set(dag)
+    done: set[str] = set()
+    waves: list[list[str]] = []
+    while remaining:
+        ready = sorted(k for k in remaining if set(dag[k]) <= done)
+        if not ready:
+            errors.append('dependency cycle or missing prerequisite: '+', '.join(sorted(remaining)))
+            break
+        waves.append(ready)
+        done.update(ready)
+        remaining.difference_update(ready)
+    require(waves == m['dag']['waves'], 'declared topology waves match computed waves')
+    for n, wave in enumerate(waves):
+        for k in wave:
+            require(cards[k]['wave'] == n, f'card wave correct: {k}')
+
+    budget = m['budget']
+    require(budget['hard_limit_bytes'] == 3221225472, 'hard limit is exactly 3.0 GiB')
+    require(budget['warning_bytes'] == 2684354560, 'warning is exactly 2.5 GiB')
+    require(sum(x['quota_bytes'] for x in budget['categories'].values()) == 3221225472, 'seven quotas sum exactly to hard limit')
+    require(len(budget['categories']) == 7, 'seven budget categories')
+    require({e['id'] for e in m['e2e']} == {f'E{n:02}' for n in range(1,22)}, 'E01–E21 complete')
+    for e in m['e2e']:
+        require(all(k in cards for k in e['cards'].split()), f'E2E owners exist: {e["id"]}')
+
+    source_checks = []
+    if check_sources:
+        manifest = m['source_manifest']
+        require(manifest['file_count'] == 35 and len(manifest['files']) == 35, '35 immutable input files')
+        for item in manifest['files']:
+            p = AUDIT / 'source' / item['path']
+            if not p.is_file():
+                errors.append('source missing: '+item['path'])
+                continue
+            raw = p.read_bytes()
+            ok = len(raw) == item['bytes'] and hashlib.sha256(raw).hexdigest() == item['sha256']
+            require(ok, 'source hash/size mismatch: '+item['path'])
+            source_checks.append({'path':item['path'],'pass':ok})
+        require(sum(x['bytes'] for x in manifest['files']) == manifest['total_uncompressed_bytes'], 'source manifest total bytes')
+    summary = {
+        'primary_documents':5,'commit_rows':len(commits),'migration_rows':len(migrations),
+        'old_cards':len(old_rows),'new_cards':len(new_rows),'execution_cards':len(cards),
+        'core_execution_cards':sum(k.startswith('CORE') for k in cards),
+        'extension_execution_cards':sum(k.startswith('EXT') for k in cards),
+        'dependency_waves':len(waves),'dependency_edges':sum(len(v) for v in dag.values()),
+        'retired_cards':sorted(retired),'old_status_counts':dict(collections.Counter(r['status'] for r in old_rows)),
+        'historical_completions':{'core':51,'extensions_unique':16},
+        'required_fields_per_execution_card':len(required_fields),
+        'field_occurrences_checked':len(rendered)*len(required_fields),
+        'budget_quota_sum_bytes':sum(x['quota_bytes'] for x in budget['categories'].values()),
+        'source_file_checks':source_checks
+    }
+    return errors, summary
+
+def self_tests(base: dict) -> list[dict]:
+    tests: list[tuple[str, object]] = []
+    def duplicate_commit(m): m['commits'][-1] = copy.deepcopy(m['commits'][0])
+    def missing_commit(m): m['commits'].pop()
+    def fake_commit_title(m): m['commits'][0]['title'] += ' ALTERED'
+    def missing_migration(m): m['migrations'].pop()
+    def missing_old_card(m): m['registry'] = [r for r in m['registry'] if r['id'] != 'EXT-004']
+    def repeat_ext028(m): m['registry'].append(copy.deepcopy(next(r for r in m['registry'] if r['id']=='EXT-028')))
+    def missing_card_field(m):
+        name=m['mapping']['documents'][2]
+        m['docs'][name]=m['docs'][name].replace('**先設失敗驗收（K00）**','**REMOVED**',1)
+    def retired_dependency(m):
+        m['cards']['CORE-059']['deps']=['CORE-034'];m['dag']['edges']['CORE-059']=['CORE-034']
+    def cycle(m):
+        m['cards']['CORE-059']['deps']=['CORE-060'];m['dag']['edges']['CORE-059']=['CORE-060']
+    def quota_over(m): next(iter(m['budget']['categories'].values()))['quota_bytes']+=1
+    def stale_wave(m): m['dag']['waves'][0]=['CORE-060']
+    def missing_execution_body(m):
+        name=m['mapping']['documents'][3]
+        m['docs'][name]=re.sub(r'^## EXT-082[^\n]+$', '## Removed body heading',m['docs'][name],flags=re.M)
+    for name, mutation in [('duplicate_commit',duplicate_commit),('missing_commit',missing_commit),('altered_original_title',fake_commit_title),('missing_migration',missing_migration),('missing_old_card',missing_old_card),('duplicate_EXT028',repeat_ext028),('missing_K00_field',missing_card_field),('retired_prerequisite',retired_dependency),('dependency_cycle',cycle),('quota_plus_one_byte',quota_over),('wrong_wave',stale_wave),('missing_full_card',missing_execution_body)]:
+        m=copy.deepcopy(base);mutation(m)
+        errors,_=check(m,check_sources=False)
+        tests.append({'name':name,'invalid_fixture_rejected':bool(errors),'detected_error_count':len(errors),'sample_error':errors[0] if errors else None})
+    return tests
+
+def main() -> int:
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--self-test',action='store_true')
+    parser.add_argument('--out',default=None)
+    args=parser.parse_args()
+    try:
+        m=model();errors,summary=check(m)
+        tests=self_tests(m) if args.self_test else []
+        if any(not t['invalid_fixture_rejected'] for t in tests):errors.append('validator adversarial self-test failed')
+        report={'scope':'document_structure_coverage_and_arithmetic_only; no_product_tests',
+                'status':'PASS' if not errors else 'FAIL','generated_at':datetime.now(timezone.utc).isoformat(),
+                'summary':summary,'errors':errors,'adversarial_self_tests':tests}
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        report={'scope':'document_validation_only','status':'FAIL','errors':[f'{type(exc).__name__}: {exc}']}
+    payload=json.dumps(report,ensure_ascii=False,indent=2)
+    if args.out:
+        dest=Path(args.out)
+        if not dest.is_absolute():dest=ROOT/dest
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_text(payload+'\n',encoding='utf-8')
+    print(payload)
+    return 0 if report['status']=='PASS' else 1
+
+if __name__ == '__main__':
+    sys.exit(main())

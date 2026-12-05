@@ -1,0 +1,103 @@
+{
+  "scope": "incremental taskbook revision and observed offline validation, not product implementation",
+  "input_zip": "Yuki-v4.0-taskbook-suite-2026-12-05.zip",
+  "input_zip_sha256": "3e808ea1f552f405dfa30f5acaab4a2f409f8d3b9918f1dcb928e00157dd283e",
+  "validation_status": "PASS",
+  "validation_report": "audit/validation-report.json",
+  "requirements": [
+    {
+      "number": 1,
+      "change": "H/W唯一總線；soft_guidance待冷建置；local stage gate；target互斥回收；OS quota選配；Desktop獨立帳",
+      "observed_checks": [
+        "budget policy",
+        "36負例中的容量／外逃／量測／worktree負例",
+        "10正例中的無quota／軟參考正例"
+      ],
+      "product_measurements": "pending CORE-061/EXT-072/EXT-073"
+    },
+    {
+      "number": 2,
+      "change": "11張後端卡Python3.12；服務端Rust1.96.0＋Python3.12；TS僅靜態頁與外部Desktop",
+      "observed_python_backend_cards": 11,
+      "node_runtime_negative_rejected": true
+    },
+    {
+      "number": 3,
+      "change": "CORE-041移除效能前置；CORE-040等功能；CORE-062僅059且W1；EXT-067併082",
+      "observed_execution_cards": 85,
+      "wave_count": 18
+    },
+    {
+      "number": 4,
+      "change": "傳遞歸約、34張雙行新路徑、共用條款移§2及各卡專屬budget/branch/command/evidence",
+      "original_redundant_edges": 111,
+      "after_semantic_edits_edges": 275,
+      "reduction_removed_edges": 97,
+      "final_direct_edges": 178,
+      "final_redundant_edges": 0,
+      "reachability_preserved": true,
+      "reassigned_cards": 34,
+      "fixed_fields": 850
+    },
+    {
+      "number": 5,
+      "change": "四處花括號展開核樹、CORE064筆誤、擴充檢查器",
+      "expanded_paths_found_in_snapshot": 16,
+      "negative_self_tests": 36,
+      "retained_original_negative_tests": 12,
+      "positive_self_tests": 10
+    },
+    {
+      "number": 6,
+      "change": "五正文、完整audit、驗證報告、manifest、SHA256SUMS與ZIP",
+      "primary_documents": 5,
+      "packaging_checks": "封裝後獨立重解壓執行validate、SHA256SUMS及ZIP CRC；不把此欄當已做產品測試"
+    }
+  ],
+  "document_size_comparison": [
+    {
+      "document": "Yuki-多語言重構總任務書-v4.1.md",
+      "v40_lines": 322,
+      "v41_lines": 342,
+      "line_reduction_percent": -6.21,
+      "v40_bytes": 32089,
+      "v41_bytes": 36436
+    },
+    {
+      "document": "上游差異與重構裁決表-v4.1.md",
+      "v40_lines": 455,
+      "v41_lines": 456,
+      "line_reduction_percent": -0.22,
+      "v40_bytes": 100658,
+      "v41_bytes": 100994
+    },
+    {
+      "document": "核心倉庫-提交級任務書-v4.1.md",
+      "v40_lines": 1518,
+      "v41_lines": 792,
+      "line_reduction_percent": 47.83,
+      "v40_bytes": 111842,
+      "v41_bytes": 65230
+    },
+    {
+      "document": "擴展倉庫-提交級任務書-v4.1.md",
+      "v40_lines": 3754,
+      "v41_lines": 1905,
+      "line_reduction_percent": 49.25,
+      "v40_bytes": 262665,
+      "v41_bytes": 137988
+    },
+    {
+      "document": "跨倉庫依賴、語言選型與3GB產物預算矩陣-v4.1.md",
+      "v40_lines": 322,
+      "v41_lines": 320,
+      "line_reduction_percent": 0.62,
+      "v40_bytes": 36724,
+      "v41_bytes": 36475
+    }
+  ],
+  "unchanged_v40_file_count": 42,
+  "runtime_implementation_or_cold_build_claimed": false,
+  "remote_repository_modified": false,
+  "created_product_branch_or_commit": false
+}

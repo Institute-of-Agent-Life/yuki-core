@@ -1,0 +1,3494 @@
+[
+  {
+    "card": "CORE-040",
+    "expression": "bench/compare.py",
+    "location": "bench/compare.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-040",
+    "expression": "bench/controls/",
+    "location": "bench/controls/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-040",
+    "expression": "docs/benchmarks/slice.md",
+    "location": "docs/benchmarks/slice.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-040",
+    "expression": "tests/cases/CORE-040.py",
+    "location": "tests/cases/CORE-040.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-041",
+    "expression": "src/import/identity.rs",
+    "location": "src/import/identity.rs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-041",
+    "expression": "src/import/content.rs",
+    "location": "src/import/content.rs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-041",
+    "expression": "docs/import-map.md",
+    "location": "docs/import-map.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-041",
+    "expression": "protocol/import/map.schema.json",
+    "location": "protocol/import/map.schema.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-041",
+    "expression": "tests/cases/CORE-041.py",
+    "location": "tests/cases/CORE-041.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-042",
+    "expression": "src/import/work.rs",
+    "location": "src/import/work.rs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-042",
+    "expression": "src/import/legacy_reader.rs",
+    "location": "src/import/legacy_reader.rs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-042",
+    "expression": "docs/work-handoff.md",
+    "location": "docs/work-handoff.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-042",
+    "expression": "tests/cases/CORE-042.py",
+    "location": "tests/cases/CORE-042.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-043",
+    "expression": "ops/handoff/",
+    "location": "ops/handoff/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-043",
+    "expression": "ci/rehearse_cutover.py",
+    "location": "ci/rehearse_cutover.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-043",
+    "expression": "docs/recovery.md",
+    "location": "docs/recovery.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-043",
+    "expression": "tests/cases/CORE-043.py",
+    "location": "tests/cases/CORE-043.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-046",
+    "expression": "bench/full/",
+    "location": "bench/full/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-046",
+    "expression": "docs/benchmarks/full.md",
+    "location": "docs/benchmarks/full.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-046",
+    "expression": "tests/cases/CORE-046.py",
+    "location": "tests/cases/CORE-046.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-047",
+    "expression": "release/bundles/",
+    "location": "release/bundles/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-047",
+    "expression": "docs/runbook.md",
+    "location": "docs/runbook.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-047",
+    "expression": "docs/upgrade.md",
+    "location": "docs/upgrade.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-047",
+    "expression": "README.md",
+    "location": "README.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-047",
+    "expression": "README.en.md",
+    "location": "README.en.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-047",
+    "expression": "tests/cases/CORE-047.py",
+    "location": "tests/cases/CORE-047.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-054",
+    "expression": "src/import/plugin_sessions.rs",
+    "location": "src/import/plugin_sessions.rs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-054",
+    "expression": "fixtures/import/plugin-sessions/",
+    "location": "fixtures/import/plugin-sessions/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-054",
+    "expression": "tests/cases/CORE-054.py",
+    "location": "tests/cases/CORE-054.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-059",
+    "expression": "ci/check.py",
+    "location": "ci/check.py",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-059",
+    "expression": "ci/checks.json",
+    "location": "ci/checks.json",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-059",
+    "expression": "ci/v4/inventory.py",
+    "location": "ci/v4/inventory.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-059",
+    "expression": "baseline/v4/source-lock.json",
+    "location": "baseline/v4/source-lock.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-060",
+    "expression": "ci/check.py",
+    "location": "ci/check.py",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-060",
+    "expression": "ci/v4/budget.py",
+    "location": "ci/v4/budget.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-060",
+    "expression": "ci/v4/budget-policy.json",
+    "location": "ci/v4/budget-policy.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-060",
+    "expression": "ci/v4/clean.py",
+    "location": "ci/v4/clean.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-061",
+    "expression": "ci/check.py",
+    "location": "ci/check.py",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-061",
+    "expression": "ci/checks.json",
+    "location": "ci/checks.json",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-061",
+    "expression": "deploy/core.Dockerfile",
+    "location": "deploy/core.Dockerfile",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-061",
+    "expression": "ci/v4/build-key.json",
+    "location": "ci/v4/build-key.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-062",
+    "expression": "baseline/v4/upstream-0171.lock.json",
+    "location": "baseline/v4/upstream-0171.lock.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-062",
+    "expression": "baseline/v4/delta-oracles/",
+    "location": "baseline/v4/delta-oracles/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-063",
+    "expression": "src/tools",
+    "location": "src/tools",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-063",
+    "expression": "src/work/v4-declarations.json",
+    "location": "src/work/v4-declarations.json",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-063",
+    "expression": "src/memory/v4-declarations.json",
+    "location": "src/memory/v4-declarations.json",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-063",
+    "expression": "src/runtime/main",
+    "location": "src/runtime/main",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-064",
+    "expression": "src/runtime/main",
+    "location": "src/runtime/main",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-064",
+    "expression": "src/work/control.rs",
+    "location": "src/work/control.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-064",
+    "expression": "src/work/mailbox.rs",
+    "location": "src/work/mailbox.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-064",
+    "expression": "src/work/wait.rs",
+    "location": "src/work/wait.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-065",
+    "expression": "src/model/profile_store",
+    "location": "src/model/profile_store",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-065",
+    "expression": "src/model/attempt.rs",
+    "location": "src/model/attempt.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-067",
+    "expression": "src/context",
+    "location": "src/context",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-068",
+    "expression": "src/memory",
+    "location": "src/memory",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-068",
+    "expression": "src/context",
+    "location": "src/context",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-069",
+    "expression": "src/memory/{facts,evidence,scope,search_tool}.rs",
+    "location": "src/memory/facts.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-069",
+    "expression": "src/memory/{facts,evidence,scope,search_tool}.rs",
+    "location": "src/memory/evidence.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-069",
+    "expression": "src/memory/{facts,evidence,scope,search_tool}.rs",
+    "location": "src/memory/scope.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-069",
+    "expression": "src/memory/{facts,evidence,scope,search_tool}.rs",
+    "location": "src/memory/search_tool.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-070",
+    "expression": "src/memory/{retrieve,rank,selectors,search_tool}.rs",
+    "location": "src/memory/retrieve.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-070",
+    "expression": "src/memory/{retrieve,rank,selectors,search_tool}.rs",
+    "location": "src/memory/rank.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-070",
+    "expression": "src/memory/{retrieve,rank,selectors,search_tool}.rs",
+    "location": "src/memory/selectors.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-070",
+    "expression": "src/memory/{retrieve,rank,selectors,search_tool}.rs",
+    "location": "src/memory/search_tool.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-072",
+    "expression": "src/gateway",
+    "location": "src/gateway",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-072",
+    "expression": "src/social/{send,split,native_content}.rs",
+    "location": "src/social/send.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-072",
+    "expression": "src/social/{send,split,native_content}.rs",
+    "location": "src/social/split.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-072",
+    "expression": "src/social/{send,split,native_content}.rs",
+    "location": "src/social/native_content.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-074",
+    "expression": "sdk/rust",
+    "location": "sdk/rust",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-074",
+    "expression": "sdk/python",
+    "location": "sdk/python",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-074",
+    "expression": "release/compat",
+    "location": "release/compat",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-075",
+    "expression": "src/memory/extract",
+    "location": "src/memory/extract",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "CORE-076",
+    "expression": "src/privacy",
+    "location": "src/privacy",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "AGENTS.md",
+    "location": "AGENTS.md",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "package.json",
+    "location": "package.json",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "build-tools/",
+    "location": "build-tools/",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "dist/",
+    "location": "dist/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "docs/驗證證據/",
+    "location": "docs/驗證證據/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": ".cache/connector-runtime",
+    "location": ".cache/connector-runtime",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "build-tools/check-v41.mjs",
+    "location": "build-tools/check-v41.mjs",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "ci/v4/roots.json",
+    "location": "ci/v4/roots.json",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "ci/v4/budget-policy.json",
+    "location": "ci/v4/budget-policy.json",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "build-tools/v41-cleanup-plan.json",
+    "location": "build-tools/v41-cleanup-plan.json",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "tools/check-v41.mjs",
+    "location": "tools/check-v41.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-001",
+    "expression": "tools/v41-cleanup-plan.json",
+    "location": "tools/v41-cleanup-plan.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "build-tools/check-backend-contract.mjs",
+    "location": "build-tools/check-backend-contract.mjs",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "build-tools/check-contract.mjs",
+    "location": "build-tools/check-contract.mjs",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "contracts/source.json",
+    "location": "contracts/source.json",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "src/shared/contract.gen.ts",
+    "location": "src/shared/contract.gen.ts",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "src/shared/admin-contract.gen.ts",
+    "location": "src/shared/admin-contract.gen.ts",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "contracts/contract-bundle.lock.json",
+    "location": "contracts/contract-bundle.lock.json",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "tests/release/contract-bundle.test.mjs",
+    "location": "tests/release/contract-bundle.test.mjs",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "build-tools/generate-contract.mjs",
+    "location": "build-tools/generate-contract.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "tools/check-backend-contract.mjs",
+    "location": "tools/check-backend-contract.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "tools/check-contract.mjs",
+    "location": "tools/check-contract.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-002",
+    "expression": "tools/generate-contract.mjs",
+    "location": "tools/generate-contract.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "build-tools/prepare-connector.mjs",
+    "location": "build-tools/prepare-connector.mjs",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "build-tools/connector-signing.mjs",
+    "location": "build-tools/connector-signing.mjs",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "build-tools/builder-config.mjs",
+    "location": "build-tools/builder-config.mjs",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "build-tools/product-resources.mjs",
+    "location": "build-tools/product-resources.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "tests/release/connector-signing.test.mjs",
+    "location": "tests/release/connector-signing.test.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "resources/connector-source.lock.json",
+    "location": "resources/connector-source.lock.json",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "tests/release/connector-source-tuple.test.mjs",
+    "location": "tests/release/connector-source-tuple.test.mjs",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "tools/prepare-connector.mjs",
+    "location": "tools/prepare-connector.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "tools/connector-signing.mjs",
+    "location": "tools/connector-signing.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "tools/builder-config.mjs",
+    "location": "tools/builder-config.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-003",
+    "expression": "tools/product-resources.mjs",
+    "location": "tools/product-resources.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-004",
+    "expression": "build-tools/prepare-local-bot.mjs",
+    "location": "build-tools/prepare-local-bot.mjs",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-004",
+    "expression": "resources/local-bot/server/",
+    "location": "resources/local-bot/server/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-004",
+    "expression": "src/main/",
+    "location": "src/main/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-004",
+    "expression": "resources/local-bot/deployment-bundle.lock.json",
+    "location": "resources/local-bot/deployment-bundle.lock.json",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-004",
+    "expression": "tests/e2e/v41-deployment.spec.ts",
+    "location": "tests/e2e/v41-deployment.spec.ts",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-004",
+    "expression": "tools/prepare-local-bot.mjs",
+    "location": "tools/prepare-local-bot.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-005",
+    "expression": "tests/e2e/backend.spec.ts",
+    "location": "tests/e2e/backend.spec.ts",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-005",
+    "expression": "tests/fixtures/backend.ts",
+    "location": "tests/fixtures/backend.ts",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-005",
+    "expression": "build-tools/builder-config.mjs",
+    "location": "build-tools/builder-config.mjs",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-005",
+    "expression": "package.json",
+    "location": "package.json",
+    "role": "responsibility_locator",
+    "status": "present_in_pinned_remote_snapshot",
+    "match_kind": "file",
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-005",
+    "expression": "tests/e2e/v41-trirepo.spec.ts",
+    "location": "tests/e2e/v41-trirepo.spec.ts",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-005",
+    "expression": "tests/fixtures/v41-backend.ts",
+    "location": "tests/fixtures/v41-backend.ts",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-005",
+    "expression": "tests/release/v41-bundle.test.mjs",
+    "location": "tests/release/v41-bundle.test.mjs",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "DESK-005",
+    "expression": "tools/builder-config.mjs",
+    "location": "tools/builder-config.mjs",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "desktop-remote-observations.json@8db78d3bac1f7454b5227dfe3840e82a058c7a1e"
+  },
+  {
+    "card": "EXT-004",
+    "expression": "plugins/telegram/src/social.rs",
+    "location": "plugins/telegram/src/social.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-004",
+    "expression": "plugins/telegram/src/media.rs",
+    "location": "plugins/telegram/src/media.rs",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-004",
+    "expression": "tests/cases/EXT-004.py",
+    "location": "tests/cases/EXT-004.py",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-011",
+    "expression": "plugins/local-agent/src/server.rs",
+    "location": "plugins/local-agent/src/server.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-011",
+    "expression": "plugins/local-agent/migrations/001_catalog.sql",
+    "location": "plugins/local-agent/migrations/001_catalog.sql",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-011",
+    "expression": "tests/cases/EXT-011.py",
+    "location": "tests/cases/EXT-011.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-011",
+    "expression": "plugins/local-agent/pyproject.toml",
+    "location": "plugins/local-agent/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-011",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/server.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/server.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-011",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/auth.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/auth.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-012",
+    "expression": "plugins/local-agent/src/operations.rs",
+    "location": "plugins/local-agent/src/operations.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-012",
+    "expression": "plugins/local-agent/migrations/002_operations.sql",
+    "location": "plugins/local-agent/migrations/002_operations.sql",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-012",
+    "expression": "tests/cases/EXT-012.py",
+    "location": "tests/cases/EXT-012.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-012",
+    "expression": "plugins/local-agent/pyproject.toml",
+    "location": "plugins/local-agent/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-012",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/operations.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/operations.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-012",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/scope.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/scope.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-013",
+    "expression": "plugins/local-agent/src/relay.rs",
+    "location": "plugins/local-agent/src/relay.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-013",
+    "expression": "plugins/local-agent/migrations/003_event_relay.sql",
+    "location": "plugins/local-agent/migrations/003_event_relay.sql",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-013",
+    "expression": "tests/cases/EXT-013.py",
+    "location": "tests/cases/EXT-013.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-013",
+    "expression": "plugins/local-agent/pyproject.toml",
+    "location": "plugins/local-agent/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-013",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/relay.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/relay.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-013",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/journal.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/journal.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-014",
+    "expression": "plugins/local-agent/src/computer.rs",
+    "location": "plugins/local-agent/src/computer.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-014",
+    "expression": "connector/tests/test_full_access.py",
+    "location": "connector/tests/test_full_access.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-014",
+    "expression": "tests/cases/EXT-014.py",
+    "location": "tests/cases/EXT-014.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-014",
+    "expression": "plugins/local-agent/pyproject.toml",
+    "location": "plugins/local-agent/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-014",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/computer.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/computer.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-015",
+    "expression": "plugins/client/src/auth.rs",
+    "location": "plugins/client/src/auth.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-015",
+    "expression": "plugins/client/src/http.rs",
+    "location": "plugins/client/src/http.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-015",
+    "expression": "tests/cases/EXT-015.py",
+    "location": "tests/cases/EXT-015.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-015",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-015",
+    "expression": "plugins/client/src/yuki_plugin_client/auth.py",
+    "location": "plugins/client/src/yuki_plugin_client/auth.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-015",
+    "expression": "plugins/client/src/yuki_plugin_client/http.py",
+    "location": "plugins/client/src/yuki_plugin_client/http.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-016",
+    "expression": "plugins/client/src/stream.rs",
+    "location": "plugins/client/src/stream.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-016",
+    "expression": "plugins/client/src/files.rs",
+    "location": "plugins/client/src/files.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-016",
+    "expression": "tests/cases/EXT-016.py",
+    "location": "tests/cases/EXT-016.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-016",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-016",
+    "expression": "plugins/client/src/yuki_plugin_client/stream.py",
+    "location": "plugins/client/src/yuki_plugin_client/stream.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-016",
+    "expression": "plugins/client/src/yuki_plugin_client/files.py",
+    "location": "plugins/client/src/yuki_plugin_client/files.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-017",
+    "expression": "plugins/client/src/works.rs",
+    "location": "plugins/client/src/works.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-017",
+    "expression": "plugins/client/src/requests.rs",
+    "location": "plugins/client/src/requests.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-017",
+    "expression": "tests/cases/EXT-017.py",
+    "location": "tests/cases/EXT-017.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-017",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-017",
+    "expression": "plugins/client/src/yuki_plugin_client/works.py",
+    "location": "plugins/client/src/yuki_plugin_client/works.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-017",
+    "expression": "plugins/client/src/yuki_plugin_client/requests.py",
+    "location": "plugins/client/src/yuki_plugin_client/requests.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-018",
+    "expression": "plugins/client/acp/",
+    "location": "plugins/client/acp/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-018",
+    "expression": "plugins/client/src/acp_sessions.rs",
+    "location": "plugins/client/src/acp_sessions.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-018",
+    "expression": "tests/cases/EXT-018.py",
+    "location": "tests/cases/EXT-018.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-018",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-018",
+    "expression": "plugins/client/src/yuki_plugin_client/acp/__main__.py",
+    "location": "plugins/client/src/yuki_plugin_client/acp/__main__.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-018",
+    "expression": "plugins/client/src/yuki_plugin_client/acp/sessions.py",
+    "location": "plugins/client/src/yuki_plugin_client/acp/sessions.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-020",
+    "expression": "plugins/env/src/manager.rs",
+    "location": "plugins/env/src/manager.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-020",
+    "expression": "plugins/env/backend/",
+    "location": "plugins/env/backend/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-020",
+    "expression": "deploy/env/",
+    "location": "deploy/env/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-020",
+    "expression": "tests/cases/EXT-020.py",
+    "location": "tests/cases/EXT-020.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-020",
+    "expression": "plugins/env/pyproject.toml",
+    "location": "plugins/env/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-020",
+    "expression": "plugins/env/src/yuki_plugin_env/manager.py",
+    "location": "plugins/env/src/yuki_plugin_env/manager.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-021",
+    "expression": "plugins/env/src/services.rs",
+    "location": "plugins/env/src/services.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-021",
+    "expression": "plugins/env/src/files.rs",
+    "location": "plugins/env/src/files.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-021",
+    "expression": "images/env/",
+    "location": "images/env/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-021",
+    "expression": "tests/cases/EXT-021.py",
+    "location": "tests/cases/EXT-021.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-021",
+    "expression": "plugins/env/pyproject.toml",
+    "location": "plugins/env/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-021",
+    "expression": "plugins/env/src/yuki_plugin_env/services.py",
+    "location": "plugins/env/src/yuki_plugin_env/services.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-021",
+    "expression": "plugins/env/src/yuki_plugin_env/files.py",
+    "location": "plugins/env/src/yuki_plugin_env/files.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-022",
+    "expression": "plugins/env/src/desktop.rs",
+    "location": "plugins/env/src/desktop.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-022",
+    "expression": "images/env-desktop/",
+    "location": "images/env-desktop/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-022",
+    "expression": "deploy/env-desktop/",
+    "location": "deploy/env-desktop/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-022",
+    "expression": "tests/cases/EXT-022.py",
+    "location": "tests/cases/EXT-022.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-022",
+    "expression": "plugins/env/pyproject.toml",
+    "location": "plugins/env/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-022",
+    "expression": "plugins/env/src/yuki_plugin_env/desktop.py",
+    "location": "plugins/env/src/yuki_plugin_env/desktop.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-027",
+    "expression": "plugins/subscription-monitor/pyproject.toml",
+    "location": "plugins/subscription-monitor/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-027",
+    "expression": "plugins/subscription-monitor/src/",
+    "location": "plugins/subscription-monitor/src/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-027",
+    "expression": "tests/cases/EXT-027.py",
+    "location": "tests/cases/EXT-027.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-027",
+    "expression": "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/feed.py",
+    "location": "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/feed.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-027",
+    "expression": "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/notifications.py",
+    "location": "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/notifications.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-030",
+    "expression": "plugins/media/src/asr.rs",
+    "location": "plugins/media/src/asr.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-030",
+    "expression": "plugins/media/packaging/",
+    "location": "plugins/media/packaging/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-030",
+    "expression": "tests/cases/EXT-030.py",
+    "location": "tests/cases/EXT-030.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-030",
+    "expression": "plugins/media/pyproject.toml",
+    "location": "plugins/media/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-030",
+    "expression": "plugins/media/src/yuki_plugin_media/asr.py",
+    "location": "plugins/media/src/yuki_plugin_media/asr.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-031",
+    "expression": "plugins/media/src/inspect.rs",
+    "location": "plugins/media/src/inspect.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-031",
+    "expression": "plugins/media/packaging/codecs.lock",
+    "location": "plugins/media/packaging/codecs.lock",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-031",
+    "expression": "tests/cases/EXT-031.py",
+    "location": "tests/cases/EXT-031.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-031",
+    "expression": "plugins/media/pyproject.toml",
+    "location": "plugins/media/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-031",
+    "expression": "plugins/media/src/yuki_plugin_media/inspect.py",
+    "location": "plugins/media/src/yuki_plugin_media/inspect.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-032",
+    "expression": "plugins/sticker/src/library.rs",
+    "location": "plugins/sticker/src/library.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-032",
+    "expression": "plugins/sticker/src/delivery.rs",
+    "location": "plugins/sticker/src/delivery.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-032",
+    "expression": "tests/cases/EXT-032.py",
+    "location": "tests/cases/EXT-032.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-032",
+    "expression": "plugins/sticker/pyproject.toml",
+    "location": "plugins/sticker/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-032",
+    "expression": "plugins/sticker/src/yuki_plugin_sticker/library.py",
+    "location": "plugins/sticker/src/yuki_plugin_sticker/library.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-032",
+    "expression": "plugins/sticker/src/yuki_plugin_sticker/delivery.py",
+    "location": "plugins/sticker/src/yuki_plugin_sticker/delivery.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-033",
+    "expression": "plugins/memory-maintenance/src/dream.rs",
+    "location": "plugins/memory-maintenance/src/dream.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-033",
+    "expression": "plugins/memory-maintenance/migrations/001_preview.sql",
+    "location": "plugins/memory-maintenance/migrations/001_preview.sql",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-033",
+    "expression": "tests/cases/EXT-033.py",
+    "location": "tests/cases/EXT-033.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-033",
+    "expression": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "location": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-033",
+    "expression": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/dream.py",
+    "location": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/dream.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-034",
+    "expression": "plugins/memory-maintenance/src/rebuild.rs",
+    "location": "plugins/memory-maintenance/src/rebuild.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-034",
+    "expression": "plugins/memory-maintenance/migrations/002_rebuild.sql",
+    "location": "plugins/memory-maintenance/migrations/002_rebuild.sql",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-034",
+    "expression": "tests/cases/EXT-034.py",
+    "location": "tests/cases/EXT-034.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-034",
+    "expression": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "location": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-034",
+    "expression": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/rebuild.py",
+    "location": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/rebuild.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-035",
+    "expression": "plugins/memory-maintenance/src/reflection.rs",
+    "location": "plugins/memory-maintenance/src/reflection.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-035",
+    "expression": "tests/cases/EXT-035.py",
+    "location": "tests/cases/EXT-035.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-035",
+    "expression": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "location": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-035",
+    "expression": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/reflection.py",
+    "location": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/reflection.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-037",
+    "expression": "plugins/trace/src/store.rs",
+    "location": "plugins/trace/src/store.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-037",
+    "expression": "plugins/trace/src/query.rs",
+    "location": "plugins/trace/src/query.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-037",
+    "expression": "tests/cases/EXT-037.py",
+    "location": "tests/cases/EXT-037.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-037",
+    "expression": "plugins/trace/pyproject.toml",
+    "location": "plugins/trace/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-037",
+    "expression": "plugins/trace/src/yuki_plugin_trace/store.py",
+    "location": "plugins/trace/src/yuki_plugin_trace/store.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-037",
+    "expression": "plugins/trace/src/yuki_plugin_trace/query.py",
+    "location": "plugins/trace/src/yuki_plugin_trace/query.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-038",
+    "expression": "plugins/character/src/profile.rs",
+    "location": "plugins/character/src/profile.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-038",
+    "expression": "plugins/character/src/avatar.rs",
+    "location": "plugins/character/src/avatar.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-038",
+    "expression": "tests/cases/EXT-038.py",
+    "location": "tests/cases/EXT-038.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-038",
+    "expression": "plugins/character/pyproject.toml",
+    "location": "plugins/character/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-038",
+    "expression": "plugins/character/src/yuki_plugin_character/profile.py",
+    "location": "plugins/character/src/yuki_plugin_character/profile.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-038",
+    "expression": "plugins/character/src/yuki_plugin_character/avatar.py",
+    "location": "plugins/character/src/yuki_plugin_character/avatar.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/src/login.rs",
+    "location": "plugins/admin-web/src/login.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/src/views.rs",
+    "location": "plugins/admin-web/src/views.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "tests/cases/EXT-039.py",
+    "location": "tests/cases/EXT-039.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/pyproject.toml",
+    "location": "plugins/admin-web/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/src/yuki_plugin_admin_web/login.py",
+    "location": "plugins/admin-web/src/yuki_plugin_admin_web/login.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/src/yuki_plugin_admin_web/api.py",
+    "location": "plugins/admin-web/src/yuki_plugin_admin_web/api.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/src/yuki_plugin_admin_web/static.py",
+    "location": "plugins/admin-web/src/yuki_plugin_admin_web/static.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/frontend/package.json",
+    "location": "plugins/admin-web/frontend/package.json",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/frontend/src/",
+    "location": "plugins/admin-web/frontend/src/",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-039",
+    "expression": "plugins/admin-web/frontend/dist/",
+    "location": "plugins/admin-web/frontend/dist/",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-040",
+    "expression": "tools/yuki-setup/",
+    "location": "tools/yuki-setup/",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-040",
+    "expression": "deploy/compose/",
+    "location": "deploy/compose/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-040",
+    "expression": "docs/install/",
+    "location": "docs/install/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-040",
+    "expression": "tests/cases/EXT-040.py",
+    "location": "tests/cases/EXT-040.py",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-041",
+    "expression": "compat/handoff/reconcile.py",
+    "location": "compat/handoff/reconcile.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-041",
+    "expression": "compat/handoff/fixtures/",
+    "location": "compat/handoff/fixtures/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-041",
+    "expression": "docs/data-ownership.md",
+    "location": "docs/data-ownership.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-041",
+    "expression": "tests/cases/EXT-041.py",
+    "location": "tests/cases/EXT-041.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-042",
+    "expression": "compat/candidate/",
+    "location": "compat/candidate/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-042",
+    "expression": "ci/real-consumers.py",
+    "location": "ci/real-consumers.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-042",
+    "expression": "tests/cases/EXT-042.py",
+    "location": "tests/cases/EXT-042.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-044",
+    "expression": "compat/desktop/run-packaged.py",
+    "location": "compat/desktop/run-packaged.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-044",
+    "expression": "compat/desktop/platforms.json",
+    "location": "compat/desktop/platforms.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-044",
+    "expression": "docs/desktop-upgrade.md",
+    "location": "docs/desktop-upgrade.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-044",
+    "expression": "tests/cases/EXT-044.py",
+    "location": "tests/cases/EXT-044.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-045",
+    "expression": "ci/install-matrix.py",
+    "location": "ci/install-matrix.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-045",
+    "expression": "deploy/locks/",
+    "location": "deploy/locks/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-045",
+    "expression": "docs/uninstall.md",
+    "location": "docs/uninstall.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-045",
+    "expression": "tests/cases/EXT-045.py",
+    "location": "tests/cases/EXT-045.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-046",
+    "expression": "deploy/routes/",
+    "location": "deploy/routes/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-046",
+    "expression": "compat/desktop/endpoint-inventory.json",
+    "location": "compat/desktop/endpoint-inventory.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-046",
+    "expression": "tests/cases/EXT-046.py",
+    "location": "tests/cases/EXT-046.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-046",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-046",
+    "expression": "plugins/client/src/yuki_plugin_client/routes.py",
+    "location": "plugins/client/src/yuki_plugin_client/routes.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-047",
+    "expression": "examples/scoped-session/",
+    "location": "examples/scoped-session/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-047",
+    "expression": "compat/external-plugins/",
+    "location": "compat/external-plugins/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-047",
+    "expression": "docs/sdk-migration.md",
+    "location": "docs/sdk-migration.md",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-047",
+    "expression": "tests/cases/EXT-047.py",
+    "location": "tests/cases/EXT-047.py",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-048",
+    "expression": "plugins/client/src/personal_records.rs",
+    "location": "plugins/client/src/personal_records.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-048",
+    "expression": "plugins/client/src/schedules.rs",
+    "location": "plugins/client/src/schedules.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-048",
+    "expression": "tests/cases/EXT-048.py",
+    "location": "tests/cases/EXT-048.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-048",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-048",
+    "expression": "plugins/client/src/yuki_plugin_client/personal_records.py",
+    "location": "plugins/client/src/yuki_plugin_client/personal_records.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-048",
+    "expression": "plugins/client/src/yuki_plugin_client/schedules.py",
+    "location": "plugins/client/src/yuki_plugin_client/schedules.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-049",
+    "expression": "plugins/client/src/admin_http.rs",
+    "location": "plugins/client/src/admin_http.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-049",
+    "expression": "compat/desktop/admin_cases/",
+    "location": "compat/desktop/admin_cases/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-049",
+    "expression": "tests/cases/EXT-049.py",
+    "location": "tests/cases/EXT-049.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-049",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-049",
+    "expression": "plugins/client/src/yuki_plugin_client/admin_http.py",
+    "location": "plugins/client/src/yuki_plugin_client/admin_http.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-050",
+    "expression": "plugins/local-agent/src/personal_routes.rs",
+    "location": "plugins/local-agent/src/personal_routes.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-050",
+    "expression": "plugins/env/src/client_computer.rs",
+    "location": "plugins/env/src/client_computer.rs",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-050",
+    "expression": "tests/cases/EXT-050.py",
+    "location": "tests/cases/EXT-050.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-050",
+    "expression": "plugins/local-agent/pyproject.toml",
+    "location": "plugins/local-agent/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-050",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/personal_routes.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/personal_routes.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-050",
+    "expression": "plugins/env/pyproject.toml",
+    "location": "plugins/env/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-050",
+    "expression": "plugins/env/src/yuki_plugin_env/client_computer.py",
+    "location": "plugins/env/src/yuki_plugin_env/client_computer.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-051",
+    "expression": "plugins/local-agent/import_v4/",
+    "location": "plugins/local-agent/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-051",
+    "expression": "plugins/local-agent/fixtures/import/",
+    "location": "plugins/local-agent/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-051",
+    "expression": "tests/cases/EXT-051.py",
+    "location": "tests/cases/EXT-051.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-051",
+    "expression": "plugins/local-agent/pyproject.toml",
+    "location": "plugins/local-agent/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-051",
+    "expression": "plugins/local-agent/src/yuki_plugin_local_agent/import_v4/operations.py",
+    "location": "plugins/local-agent/src/yuki_plugin_local_agent/import_v4/operations.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-052",
+    "expression": "plugins/client/import_v4/",
+    "location": "plugins/client/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-052",
+    "expression": "plugins/client/fixtures/import/",
+    "location": "plugins/client/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-052",
+    "expression": "tests/cases/EXT-052.py",
+    "location": "tests/cases/EXT-052.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-052",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-052",
+    "expression": "plugins/client/src/yuki_plugin_client/import_v4/client_state.py",
+    "location": "plugins/client/src/yuki_plugin_client/import_v4/client_state.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-053",
+    "expression": "plugins/env/import_v4/",
+    "location": "plugins/env/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-053",
+    "expression": "plugins/env/fixtures/import/",
+    "location": "plugins/env/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-053",
+    "expression": "tests/cases/EXT-053.py",
+    "location": "tests/cases/EXT-053.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-053",
+    "expression": "plugins/env/pyproject.toml",
+    "location": "plugins/env/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-053",
+    "expression": "plugins/env/src/yuki_plugin_env/import_v4/manager_jobs.py",
+    "location": "plugins/env/src/yuki_plugin_env/import_v4/manager_jobs.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-054",
+    "expression": "plugins/participation/import_v4/",
+    "location": "plugins/participation/import_v4/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-054",
+    "expression": "plugins/participation/fixtures/import/",
+    "location": "plugins/participation/fixtures/import/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-054",
+    "expression": "tests/cases/EXT-054.py",
+    "location": "tests/cases/EXT-054.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-055",
+    "expression": "plugins/memory-maintenance/dream/import_v4/",
+    "location": "plugins/memory-maintenance/dream/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-055",
+    "expression": "plugins/memory-maintenance/dream/fixtures/import/",
+    "location": "plugins/memory-maintenance/dream/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-055",
+    "expression": "tests/cases/EXT-055.py",
+    "location": "tests/cases/EXT-055.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-055",
+    "expression": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "location": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-055",
+    "expression": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/dream.py",
+    "location": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/dream.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-056",
+    "expression": "plugins/sticker/import_v4/",
+    "location": "plugins/sticker/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-056",
+    "expression": "plugins/sticker/fixtures/import/",
+    "location": "plugins/sticker/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-056",
+    "expression": "tests/cases/EXT-056.py",
+    "location": "tests/cases/EXT-056.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-056",
+    "expression": "plugins/sticker/pyproject.toml",
+    "location": "plugins/sticker/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-056",
+    "expression": "plugins/sticker/src/yuki_plugin_sticker/import_v4/stickers.py",
+    "location": "plugins/sticker/src/yuki_plugin_sticker/import_v4/stickers.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-057",
+    "expression": "plugins/trace/import_v4/",
+    "location": "plugins/trace/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-057",
+    "expression": "plugins/trace/fixtures/import/",
+    "location": "plugins/trace/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-057",
+    "expression": "tests/cases/EXT-057.py",
+    "location": "tests/cases/EXT-057.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-057",
+    "expression": "plugins/trace/pyproject.toml",
+    "location": "plugins/trace/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-057",
+    "expression": "plugins/trace/src/yuki_plugin_trace/import_v4/trace.py",
+    "location": "plugins/trace/src/yuki_plugin_trace/import_v4/trace.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-058",
+    "expression": "plugins/character/import_v4/",
+    "location": "plugins/character/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-058",
+    "expression": "plugins/character/fixtures/import/",
+    "location": "plugins/character/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-058",
+    "expression": "tests/cases/EXT-058.py",
+    "location": "tests/cases/EXT-058.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-058",
+    "expression": "plugins/character/pyproject.toml",
+    "location": "plugins/character/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-058",
+    "expression": "plugins/character/src/yuki_plugin_character/import_v4/character.py",
+    "location": "plugins/character/src/yuki_plugin_character/import_v4/character.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-059",
+    "expression": "plugins/subscription-monitor/import_v4/",
+    "location": "plugins/subscription-monitor/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-059",
+    "expression": "plugins/subscription-monitor/fixtures/import/",
+    "location": "plugins/subscription-monitor/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-059",
+    "expression": "tests/cases/EXT-059.py",
+    "location": "tests/cases/EXT-059.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-059",
+    "expression": "plugins/subscription-monitor/pyproject.toml",
+    "location": "plugins/subscription-monitor/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-059",
+    "expression": "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/import_v4/subscriptions.py",
+    "location": "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/import_v4/subscriptions.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-060",
+    "expression": "plugins/memory-maintenance/rebuild/import_v4/",
+    "location": "plugins/memory-maintenance/rebuild/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-060",
+    "expression": "plugins/memory-maintenance/rebuild/fixtures/import/",
+    "location": "plugins/memory-maintenance/rebuild/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-060",
+    "expression": "tests/cases/EXT-060.py",
+    "location": "tests/cases/EXT-060.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-060",
+    "expression": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "location": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-060",
+    "expression": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/rebuild.py",
+    "location": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/rebuild.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-061",
+    "expression": "plugins/memory-maintenance/reflection/import_v4/",
+    "location": "plugins/memory-maintenance/reflection/import_v4/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-061",
+    "expression": "plugins/memory-maintenance/reflection/fixtures/import/",
+    "location": "plugins/memory-maintenance/reflection/fixtures/import/",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-061",
+    "expression": "tests/cases/EXT-061.py",
+    "location": "tests/cases/EXT-061.py",
+    "role": "legacy_prototype_or_fixture",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-061",
+    "expression": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "location": "plugins/memory-maintenance-workflows/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-061",
+    "expression": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/reflection.py",
+    "location": "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/reflection.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-062",
+    "expression": "plugins/telegram/import_v4/",
+    "location": "plugins/telegram/import_v4/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-062",
+    "expression": "plugins/telegram/fixtures/import/",
+    "location": "plugins/telegram/fixtures/import/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-062",
+    "expression": "tests/cases/EXT-062.py",
+    "location": "tests/cases/EXT-062.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-066",
+    "expression": "compat/external-plugins/import_v4/",
+    "location": "compat/external-plugins/import_v4/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-066",
+    "expression": "compat/external-plugins/fixtures/import/",
+    "location": "compat/external-plugins/fixtures/import/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-066",
+    "expression": "tests/cases/EXT-066.py",
+    "location": "tests/cases/EXT-066.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-068",
+    "expression": "plugins/telegram/gateway/",
+    "location": "plugins/telegram/gateway/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-068",
+    "expression": "tests/cases/EXT-068.py",
+    "location": "tests/cases/EXT-068.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-069",
+    "expression": "plugins/feishu/gateway/",
+    "location": "plugins/feishu/gateway/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-069",
+    "expression": "tests/cases/EXT-069.py",
+    "location": "tests/cases/EXT-069.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-070",
+    "expression": "connector/tests/address/",
+    "location": "connector/tests/address/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-070",
+    "expression": "compat/wire4/address_cases/",
+    "location": "compat/wire4/address_cases/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-070",
+    "expression": "tests/cases/EXT-070.py",
+    "location": "tests/cases/EXT-070.py",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-071",
+    "expression": "ci/v4/cleanup-plan.json",
+    "location": "ci/v4/cleanup-plan.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-072",
+    "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+    "location": "plugins/telegram/Cargo.toml",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-072",
+    "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+    "location": "plugins/feishu/Cargo.toml",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-072",
+    "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+    "location": "plugins/web-fetch/Cargo.toml",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-072",
+    "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+    "location": "plugins/participation/Cargo.toml",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-072",
+    "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+    "location": "plugins/memory-maintenance/Cargo.toml",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-072",
+    "expression": "tools/yuki-setup/Cargo.toml",
+    "location": "tools/yuki-setup/Cargo.toml",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "ci/check.py",
+    "location": "ci/check.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "connector/pyproject.toml",
+    "location": "connector/pyproject.toml",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "ci/v4/language_runner.py",
+    "location": "ci/v4/language_runner.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "ci/v4/budget-policy.json",
+    "location": "ci/v4/budget-policy.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "templates/python-plugin/pyproject.toml",
+    "location": "templates/python-plugin/pyproject.toml",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "templates/python-plugin/src/yuki_plugin_template/__main__.py",
+    "location": "templates/python-plugin/src/yuki_plugin_template/__main__.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "plugins/admin-web/frontend/package.json",
+    "location": "plugins/admin-web/frontend/package.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "plugins/admin-web/frontend/dist/",
+    "location": "plugins/admin-web/frontend/dist/",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-073",
+    "expression": "src/yuki_plugin_template/__main__.py",
+    "location": "src/yuki_plugin_template/__main__.py",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-074",
+    "expression": "plugins/codemode",
+    "location": "plugins/codemode",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-075",
+    "expression": "connector/src/yuki_agent_connector",
+    "location": "connector/src/yuki_agent_connector",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-075",
+    "expression": "connector/pyproject.toml",
+    "location": "connector/pyproject.toml",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "file",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-078",
+    "expression": "plugins/client/pyproject.toml",
+    "location": "plugins/client/pyproject.toml",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-078",
+    "expression": "plugins/client/src/yuki_plugin_client/contracts/rev15.py",
+    "location": "plugins/client/src/yuki_plugin_client/contracts/rev15.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-078",
+    "expression": "plugins/client/src/yuki_plugin_client/contracts/generate.py",
+    "location": "plugins/client/src/yuki_plugin_client/contracts/generate.py",
+    "role": "planned_new_path",
+    "status": "planned_not_claimed_present",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-078",
+    "expression": "compat/desktop/contract-bundle.json",
+    "location": "compat/desktop/contract-bundle.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-078",
+    "expression": "client-api.openapi.json",
+    "location": "client-api.openapi.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-078",
+    "expression": "admin-api.openapi.json",
+    "location": "admin-api.openapi.json",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-078",
+    "expression": "compat/desktop",
+    "location": "compat/desktop",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-079",
+    "expression": "plugins/memory-maintenance",
+    "location": "plugins/memory-maintenance",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-080",
+    "expression": "plugins/participation",
+    "location": "plugins/participation",
+    "role": "responsibility_locator",
+    "status": "present_in_supplied_snapshot",
+    "match_kind": "directory_prefix",
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  },
+  {
+    "card": "EXT-082",
+    "expression": "catalog/compat/source.lock",
+    "location": "catalog/compat/source.lock",
+    "role": "responsibility_locator",
+    "status": "requires_checkout_verification",
+    "match_kind": null,
+    "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+  }
+]

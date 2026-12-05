@@ -1,0 +1,218 @@
+[
+  {
+    "id": "E01",
+    "scenario": "入站／原群恢復",
+    "failure_timing": "同文同秒兩條、雙Bot先後、commit前斷與ACK丟；TG offset/飛書碎片；停群enable窄事件",
+    "assertions": "真消息各一來源；observe不升Main；群off不放行普通命令",
+    "cards": "CORE-072 EXT-004 EXT-068 EXT-069 EXT-081",
+    "artifact": "native-ingress-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E02",
+    "scenario": "身份與來源",
+    "failure_timing": "A→B→C再反合併；停用actor；帳號轉移；跨設備撤權；遲到有/無可信時間",
+    "assertions": "歷史作者／operation不改；不借新owner讀舊私聊或做超管",
+    "cards": "CORE-072 CORE-073 EXT-015 EXT-052",
+    "artifact": "identity-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E03",
+    "scenario": "效果／根額度",
+    "failure_timing": "read/write/read；逐片發前/發後/存回條後kill；兩child搶最後額；逐圖單條",
+    "assertions": "外部實收與confirmed/unknown逐一對應；samekey不同payload衝突；root不雙花",
+    "cards": "CORE-064 CORE-072 EXT-004 EXT-081",
+    "artifact": "effects-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E04",
+    "scenario": "Compact原回歸",
+    "failure_timing": "輪中P→E、手動P、P成功E不該派；paid後兩次冷啟，加reset/forget",
+    "assertions": "下一正常Main真wire配對；已存不重買，公開零私尾；native不是一律阻P",
+    "cards": "CORE-066 CORE-067",
+    "artifact": "compact-next-main-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E05",
+    "scenario": "模型／搜尋",
+    "failure_timing": "四wire partial/空/簽名；原生搜尋無真引用；已發後斷線；cache命中/到期",
+    "assertions": "physical attempts、server tool及unknown usage分列；不暗切、不造引用",
+    "cards": "CORE-065 EXT-082",
+    "artifact": "model-search-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E06",
+    "scenario": "插件雙向協議",
+    "failure_timing": "偽admin/換handle/await撤權；雙向塞滿；重握錯schema；舊Rust＋新Python真包",
+    "assertions": "stdout純protocol；真義務不丟；無跨租戶；舊direct/code同義測改為retired入口不可達測",
+    "cards": "CORE-074 CORE-076 EXT-073 EXT-074 EXT-082",
+    "artifact": "plugin-boundary-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E07",
+    "scenario": "Work／排程，替換舊VM劇本",
+    "failure_timing": "wait前signal、無關輸入/10進度；DST/已領後編輯；委派permission未答時父wait",
+    "assertions": "私收/occurrence唯一；父可部分完成；run_waiting_for_you避免自鎖；VM執行部分退役移至E15唯讀",
+    "cards": "CORE-064 CORE-071 EXT-012 EXT-013",
+    "artifact": "work-schedule-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E08",
+    "scenario": "Memory原回歸",
+    "failure_timing": "同key兩facts、引述、500無權/1有權、同維換Profile、繁簡單字/ASR、刪頁尾",
+    "assertions": "授權結果ID/排序/coverage正確；fact evidence_hidden合法且不洩隱藏ID；更正單fact",
+    "cards": "CORE-069 CORE-070 CORE-075 EXT-030",
+    "artifact": "memory-original-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E09",
+    "scenario": "不可逆forget",
+    "failure_timing": "在途模型/媒體/embedding/摘要/Rebuild/trace；offline owner回線；profile/topic/quote canary",
+    "assertions": "邏輯拒讀與物理待清分列；去內容效果鍵保留；無關資料不刪、備份不可復活",
+    "cards": "CORE-076 EXT-041 EXT-045 EXT-079",
+    "artifact": "forget-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E10",
+    "scenario": "Desktop與本機",
+    "failure_timing": "QQ原Work由第二設備補；ACPload/cancel；native3先2；插件ACK後notify前kill；改址撤設備",
+    "assertions": "同Work/root；private問題不回群；三程序各自ACK；native不重跑；原journal不換",
+    "cards": "CORE-064 CORE-073 EXT-017 EXT-018 EXT-044 EXT-070 EXT-075 DESK-005",
+    "artifact": "cross-device-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E11",
+    "scenario": "環境／媒體",
+    "failure_timing": "大輸出/輪轉/read取消/環境重啟；交付時換symlink；截圖撤權；慢ASR與文字並行",
+    "assertions": "byte cursor、缺頁、exit與原file hash；HOME持久；不越宿主/私網；慢音頻不阻純文字",
+    "cards": "EXT-020 EXT-021 EXT-022 EXT-030 EXT-031 EXT-077",
+    "artifact": "environment-media-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E12",
+    "scenario": "匯入與版本切換",
+    "failure_timing": "一致副本漏owner；重導兩次；cutover後新寫/付費/forget再退；舊插件對新Host",
+    "assertions": "全類對賬；不重送不重買；新資料不減；不支持格不偽裝綠；ready不是交接完",
+    "cards": "CORE-041 CORE-042 CORE-043 CORE-054 EXT-041 EXT-045 EXT-082",
+    "artifact": "migration-release-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E13",
+    "scenario": "等價比較／總成本",
+    "failure_timing": "A1/B1/C1冷暖交錯；慢插件長Work；假快版跳最後一片；缺usage/未授權端點",
+    "assertions": "等價先決、全部失敗保留；成本含失敗；未知與假設分列；Code退役不算Rust收益",
+    "cards": "CORE-040 CORE-046 CORE-047 EXT-042",
+    "artifact": "tco-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E14",
+    "scenario": "3GiB本機stage門禁／零囤積",
+    "failure_timing": "合成總量H+1、同機三倉搶鎖、SIGKILL/ENOSPC、有效環境cache/temp外逃、dirty或殘留worktree、過期計畫；切target先清非活躍倉；軟分項超參考正控；Desktop/npm/Electron快取外逃、已知超H sparseimage、雙平台打包與未卸載映像",
+    "assertions": "pre_stage/post_stage/peak_observed/post_cleanup完整、總H門禁；軟分項不誤FAIL；無OS quota常規可PASS；不同主機不共lease；Desktop也在同機三倉總H；單槽切換回收inactive target；無殘留sparseimage；無Node後端",
+    "cards": "CORE-059 CORE-060 CORE-061 EXT-071 EXT-072 EXT-073 DESK-001 DESK-005",
+    "artifact": "k16-adversarial.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E15",
+    "scenario": "27工具與退役",
+    "failure_timing": "工具清單增回execute_code、舊工具alias、doubletarget；舊Code paid/unknown匯入",
+    "assertions": "恰27內置；typed caller不繞權；歷史可讀但零VM執行；stable破壞不可假minor",
+    "cards": "CORE-063 CORE-074 EXT-074 CORE-042",
+    "artifact": "tool-retirement-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E16",
+    "scenario": "P1／P2.1／P4／v8",
+    "failure_timing": "第16經歷離池、重寫同episode、lock後apply、群成員變動、私有topic查詢、任務命令抽取",
+    "assertions": "水位/來源版本原子；印象上限；ACL先於IDF；一段SELF一經歷；有審閱才清存量",
+    "cards": "CORE-068 CORE-069 CORE-070 CORE-075 EXT-079",
+    "artifact": "layered-memory-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E17",
+    "scenario": "顯式fallback",
+    "failure_timing": "連接前確定未受理、發出後失答、quota、非法schema；中途profile配置變更",
+    "assertions": "只允許既定未受理鏈；原Profile/revision凍結；physical attempts全入額度；quota不迴圈",
+    "cards": "CORE-065 EXT-049",
+    "artifact": "fallback-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E18",
+    "scenario": "純呈現與配對D",
+    "failure_timing": "trigger變history；quote壓縮/附件cache失效；改名/時區；0169資料；D時unknown paid",
+    "assertions": "immutable事件同bytes；tail材料不凍結；assistant最終；D不改原效果鍵；0171不改paid journal",
+    "cards": "CORE-066 CORE-067",
+    "artifact": "pure-d-prefix-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E19",
+    "scenario": "委派二期與native scope",
+    "failure_timing": "三驅動observe/delegate/takeover；&&/||/;越界；非ASCII空白、pipe/$；ask後detach/release；allow大於scope",
+    "assertions": "scope省略明示原native full-access；窄scope逐段核；越權零效果；permission時效逐驅動成立",
+    "cards": "CORE-064 EXT-012 EXT-013 EXT-075",
+    "artifact": "delegation-native-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E20",
+    "scenario": "三檔／快照／背景窗",
+    "failure_timing": "lite→desktop→headless原HOME；runsc缺；快照中斷；window消失/monitor移除；restore含已忘物",
+    "assertions": "聲明不變但實際能力如實；不轉前臺；不回退Core帳；失效資料不可掛；OCI另限額",
+    "cards": "EXT-076 EXT-077 EXT-040",
+    "artifact": "computer-tiers-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E21",
+    "scenario": "Client15／平台新合同",
+    "failure_timing": "逐圖send、一個file含nativeID、group file按file_id；revoke後delete設備；credential熱切換",
+    "assertions": "原事件與身份保留；已撤才刪；每圖/文件原效果鍵；舊secret不寫wire證據；DTO與真頁一致",
+    "cards": "CORE-072 CORE-073 EXT-078 EXT-081 EXT-044 DESK-005",
+    "artifact": "client15-platform-v4.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E22",
+    "scenario": "三倉雙OpenAPI不可變來源與生成型別",
+    "failure_timing": "兩API來自不同tuple、bytes被改、rev非15、舊gen.ts、舊Python exporter被當必需；刪一個required路由",
+    "assertions": "producer原輸出hash→bundle→Desktop雙gen.ts一致，admin版本獨立，真服務語義不只schema綠",
+    "cards": "EXT-078 DESK-002 EXT-044 DESK-005",
+    "artifact": "contract-trirepo-v41.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E23",
+    "scenario": "可攜connector 0.10.1來源與平台簽名",
+    "failure_timing": "舊.cache滯留、錯arch/wire、runtime來源與contract tuple混搭、簽後非簽名檔變更、原journal被重建",
+    "assertions": "版本/OS/arch/hash/簽名鏈完整；一機一Yuki與原原生操作不重送；平台未測不充PASS",
+    "cards": "EXT-075 DESK-003 DESK-005",
+    "artifact": "connector-trirepo-v41.json",
+    "status": "planned_not_run"
+  },
+  {
+    "id": "E24",
+    "scenario": "真Electron本機/SSH部署與逐頁交付",
+    "failure_timing": "舊單體image殘留、SSH斷線、人工設定被覆蓋、假reference server、required測試skip、打包後失去原生依賴",
+    "assertions": "安裝真Rust核心及所選Python插件；原資料不重置；聊天/Work/Agent/電腦/模型/裝置/部署同tuple；逐平台原包smoke與K16",
+    "cards": "EXT-040 EXT-044 DESK-004 DESK-005 CORE-047",
+    "artifact": "desktop-trirepo-v41.json",
+    "status": "planned_not_run"
+  }
+]

@@ -1,0 +1,22 @@
+{
+  "repository": "Institute-of-Agent-Life/Yuki-Desktop",
+  "commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+  "coverage": "only_observed_files_not_full_repository_tree",
+  "paths": [
+    "AGENTS.md",
+    "package.json",
+    "contracts/source.json",
+    "build-tools/check-backend-contract.mjs",
+    "build-tools/check-contract.mjs",
+    "build-tools/prepare-connector.mjs",
+    "build-tools/prepare-local-bot.mjs",
+    "build-tools/builder-config.mjs",
+    "build-tools/connector-signing.mjs",
+    "docs/architecture/development-contract.md",
+    "playwright.config.ts",
+    "tests/e2e/backend.spec.ts",
+    "tests/fixtures/backend.ts",
+    "contracts/client-api.openapi.json",
+    "contracts/admin-api.openapi.json"
+  ]
+}

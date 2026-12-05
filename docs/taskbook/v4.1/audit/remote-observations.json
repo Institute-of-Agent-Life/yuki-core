@@ -1,0 +1,66 @@
+[
+  {
+    "repo": "YuanYeYouTao/Yuki",
+    "ref": "main",
+    "observed_sha": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    "date": "2026-12-05",
+    "method": "GitHub.fetch branches/main",
+    "matches_bundle": true
+  },
+  {
+    "repo": "Institute-of-Agent-Life/yuki-core",
+    "ref": "main",
+    "observed_sha": "c440e69af09a09baa2409f5a6f0b261593891d3a",
+    "date": "2026-12-05",
+    "method": "GitHub.fetch git/ref/heads/main",
+    "matches_bundle": true
+  },
+  {
+    "repo": "Institute-of-Agent-Life/yuki-extensions",
+    "ref": "main",
+    "observed_sha": "9388cc1599ff4d96cdb09950fc861b73fe4a8e2c",
+    "date": "2026-12-05",
+    "method": "GitHub.fetch git/ref/heads/main",
+    "matches_bundle": true
+  },
+  {
+    "repo": "YuanYeYouTao/Yuki",
+    "ref": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    "path": "migrations/versions/0171_event_render_purity.py",
+    "blob_sha": "8faf8d0cd5f50b1421879a4283ad39264397ea14",
+    "scope": "full file read",
+    "date": "2026-12-05"
+  },
+  {
+    "repo": "YuanYeYouTao/Yuki",
+    "ref": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    "path": "docs/architecture/Yuki-沙箱三档与Compose一键安装任务书-2026-11-11.md",
+    "blob_sha": "6389e680f4a4cbc9f092b565cb68046f21f15e6c",
+    "scope": "lines 1–120 read; not claiming full source implementation audit",
+    "date": "2026-12-05"
+  },
+  {
+    "repo": "YuanYeYouTao/Yuki",
+    "ref": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    "path": "docs/architecture/Yuki-超管放弃跨会话代与群SELF的failed-Work任务书-2026-11-21.md",
+    "blob_sha": "97b2effb3aee27fbe8b8bac443114570c632bcf6",
+    "scope": "design/evidence table read; A1–A7 reread at 61–110; initial 1–180 response truncated, no claim of full file",
+    "date": "2026-12-05"
+  },
+  {
+    "repo": "Institute-of-Agent-Life/yuki-extensions",
+    "ref": "9388cc1599ff4d96cdb09950fc861b73fe4a8e2c",
+    "path": "artifacts/readiness/after-signed-web-fetch.json",
+    "blob_sha": "99a29b024f7565357bdaa247eb68b4b0d75618da",
+    "scope": "lines1–150; initial7 accepted IDs read",
+    "date": "2026-12-05"
+  },
+  {
+    "repo": "Institute-of-Agent-Life/yuki-core",
+    "ref": "3b68f6ee53ff9245bd37082dd0f8fbc07160aaac",
+    "path": "protocol/plugin/stable/1.0/profile.json",
+    "blob_sha": "74957f569f74571d5f790a6f20a7885fff30a75d",
+    "scope": "lines1–220 read; B0 gateway profile only, not claimed to be complete1.4surface",
+    "date": "2026-12-05"
+  }
+]

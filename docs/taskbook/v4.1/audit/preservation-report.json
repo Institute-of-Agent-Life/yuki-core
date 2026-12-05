@@ -1,0 +1,263 @@
+{
+  "scope": "hash-preservation audit; historical validation is v4.0, not v4.1 product testing",
+  "v40_zip_sha256": "3e808ea1f552f405dfa30f5acaab4a2f409f8d3b9918f1dcb928e00157dd283e",
+  "unchanged_files": [
+    {
+      "path": "audit/completion-count-source-excerpts.md",
+      "v40_sha256": "25c4c354c200619ceadd293c4d4fb749240e66ba78fa43fcd1c696dcfefb1471",
+      "v41_sha256": "25c4c354c200619ceadd293c4d4fb749240e66ba78fa43fcd1c696dcfefb1471",
+      "unchanged": true
+    },
+    {
+      "path": "audit/input-validation.json",
+      "v40_sha256": "2d78450cf8e6df8acf7f1338e1d812aa41c3cbc20ea462e0d661d1cc639f2814",
+      "v41_sha256": "2d78450cf8e6df8acf7f1338e1d812aa41c3cbc20ea462e0d661d1cc639f2814",
+      "unchanged": true
+    },
+    {
+      "path": "audit/migration-map.json",
+      "v40_sha256": "6f4dd831a191464389bb8823cbdbc3626389e91b2d8e02c0d93caf54c61a0c10",
+      "v41_sha256": "6f4dd831a191464389bb8823cbdbc3626389e91b2d8e02c0d93caf54c61a0c10",
+      "unchanged": true
+    },
+    {
+      "path": "audit/remote-observations.json",
+      "v40_sha256": "acb1d3dbce90ba568f28440494151eab30972d810718474735cf92e7ec123c19",
+      "v41_sha256": "acb1d3dbce90ba568f28440494151eab30972d810718474735cf92e7ec123c19",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source-index.json",
+      "v40_sha256": "490ea24f471219f40c0aa76c7a692f55df183c8d65fd2e3b0837832090caa03d",
+      "v41_sha256": "490ea24f471219f40c0aa76c7a692f55df183c8d65fd2e3b0837832090caa03d",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/00-PROMPT-FOR-GPTPRO.md",
+      "v40_sha256": "3d89fa2e189d4aa928e9d2c2c4059cc4f694ca0e1105a86da2384cc5fce617b1",
+      "v41_sha256": "3d89fa2e189d4aa928e9d2c2c4059cc4f694ca0e1105a86da2384cc5fce617b1",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/MANIFEST.json",
+      "v40_sha256": "80176a29c9a01cbb2fcc4891904fd8c1e48b4d28807e4ee16a30b9c28ca236b4",
+      "v41_sha256": "80176a29c9a01cbb2fcc4891904fd8c1e48b4d28807e4ee16a30b9c28ca236b4",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/SHA256SUMS.txt",
+      "v40_sha256": "45392868df4d19eb385a2a189205f63f727cf1e48a051dc8f61c8fd377b82227",
+      "v41_sha256": "45392868df4d19eb385a2a189205f63f727cf1e48a051dc8f61c8fd377b82227",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/diagnostics/disk-bloat-report-2026-12-05.md",
+      "v40_sha256": "f1b9de11ac25e2d638ceb6a52c29252ee1fe7b02c00889b2c66ed07f621699da",
+      "v41_sha256": "f1b9de11ac25e2d638ceb6a52c29252ee1fe7b02c00889b2c66ed07f621699da",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/Yuki-Rust重寫總任務書-v3.2.md",
+      "v40_sha256": "3599085dd5d9719273c06374fe211afb2122fa4a62a0fcee0dc924327de738d7",
+      "v41_sha256": "3599085dd5d9719273c06374fe211afb2122fa4a62a0fcee0dc924327de738d7",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/audit-README.md",
+      "v40_sha256": "541432522dc9c83eb71b24786e02547ad40c0a4b23fb780919c01266790d09fe",
+      "v41_sha256": "541432522dc9c83eb71b24786e02547ad40c0a4b23fb780919c01266790d09fe",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/全量文檔覆蓋與裁決表.md",
+      "v40_sha256": "e78b7880dab6d38eab2023e4b80f7b72c891826a17d332dac180f354ec04bfe8",
+      "v41_sha256": "e78b7880dab6d38eab2023e4b80f7b72c891826a17d332dac180f354ec04bfe8",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/擴展倉庫-提交級任務書.md",
+      "v40_sha256": "853458026422dd21edcf3bc4907cd23a2ac993d48d4dd8e91e6be26e86d4d6c5",
+      "v41_sha256": "853458026422dd21edcf3bc4907cd23a2ac993d48d4dd8e91e6be26e86d4d6c5",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/核心倉庫-提交級任務書.md",
+      "v40_sha256": "8a8d20b21cad5335e1ffe32fa551c9b90feaf011ae19ebbd067abf2abc0a2f50",
+      "v41_sha256": "8a8d20b21cad5335e1ffe32fa551c9b90feaf011ae19ebbd067abf2abc0a2f50",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/跨倉庫依賴與驗收矩陣.md",
+      "v40_sha256": "fadb19740c323356edb2365744675bc85ca322da7949393324321156d12553fc",
+      "v41_sha256": "fadb19740c323356edb2365744675bc85ca322da7949393324321156d12553fc",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/README.md",
+      "v40_sha256": "b93ea03977d3b51cc8f778508dccbcb29ea431223c6e41e5a635a0ef9476f1e9",
+      "v41_sha256": "b93ea03977d3b51cc8f778508dccbcb29ea431223c6e41e5a635a0ef9476f1e9",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/compare-329ca7c-to-HEAD.json",
+      "v40_sha256": "fb494c55370ccc0de6606490c5b5e8f9d707577b8c316356817d495d0ab6b602",
+      "v41_sha256": "fb494c55370ccc0de6606490c5b5e8f9d707577b8c316356817d495d0ab6b602",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/connector-pyproject.toml",
+      "v40_sha256": "8c13e3f5c0d964accaf154180d73fe07f688e3701f0c5aa04b21e44d626498b3",
+      "v41_sha256": "8c13e3f5c0d964accaf154180d73fe07f688e3701f0c5aa04b21e44d626498b3",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/docs-architecture-README.md",
+      "v40_sha256": "853099e025ec5b080d17325b922118a2815b8cb3fcf1105112e8822eabac1225",
+      "v41_sha256": "853099e025ec5b080d17325b922118a2815b8cb3fcf1105112e8822eabac1225",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/pyproject.toml",
+      "v40_sha256": "eca5b5d4d136a792c6016300ba4873c604ffa9f7aba7e07b34eb1c7d718d686c",
+      "v41_sha256": "eca5b5d4d136a792c6016300ba4873c604ffa9f7aba7e07b34eb1c7d718d686c",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/structure-and-migrations.txt",
+      "v40_sha256": "c09b47dcca068ec2e191d6cb32e763c3e6115c322a5733c8816d7c71ab5ee57a",
+      "v41_sha256": "c09b47dcca068ec2e191d6cb32e763c3e6115c322a5733c8816d7c71ab5ee57a",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/tool-kernel.md",
+      "v40_sha256": "fc10ed5211dff2c873a893c75d780fba6a3ffb4d264978b31c5c4fad22c016f0",
+      "v41_sha256": "fc10ed5211dff2c873a893c75d780fba6a3ffb4d264978b31c5c4fad22c016f0",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/Cargo.toml",
+      "v40_sha256": "bb3f0659e44ee89da4e06de2878c4d3081c4da668af2b97692b963568e342166",
+      "v41_sha256": "bb3f0659e44ee89da4e06de2878c4d3081c4da668af2b97692b963568e342166",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/README.md",
+      "v40_sha256": "07db647505929d9fe344be7fae66cd67e4cbd9519981fd36e03f2a2577cc5355",
+      "v41_sha256": "07db647505929d9fe344be7fae66cd67e4cbd9519981fd36e03f2a2577cc5355",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/ci-check.py",
+      "v40_sha256": "e45497ccd61dadb631cf99efbaff7ccaa7fa3327cfa8efdfea5801133615df9f",
+      "v41_sha256": "e45497ccd61dadb631cf99efbaff7ccaa7fa3327cfa8efdfea5801133615df9f",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/ci-checks.json",
+      "v40_sha256": "0c53993e8661b32a55d9111d20dcd34d69f7bb8fd9d63abe620f365d63b05ce8",
+      "v41_sha256": "0c53993e8661b32a55d9111d20dcd34d69f7bb8fd9d63abe620f365d63b05ce8",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/deploy-core.Dockerfile",
+      "v40_sha256": "f4a1a891d3650285ea26cc29ee07e04c7063de17d18cef2363e733a1c9f82142",
+      "v41_sha256": "f4a1a891d3650285ea26cc29ee07e04c7063de17d18cef2363e733a1c9f82142",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/implementation-handoff-2026-11-08.md",
+      "v40_sha256": "a85c63cf83e759a4d91c4c369c3bfd8a163bcdc6f0845651e25681153288a73e",
+      "v41_sha256": "a85c63cf83e759a4d91c4c369c3bfd8a163bcdc6f0845651e25681153288a73e",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/implementation-progress.md",
+      "v40_sha256": "16b307a099f240502b33f67fc619110defe274853b3f8f7519148a4b96965bef",
+      "v41_sha256": "16b307a099f240502b33f67fc619110defe274853b3f8f7519148a4b96965bef",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/protocol-method-index.json",
+      "v40_sha256": "1327e974788b4200c8e9b9aef9a784233a665776f057d50dd5705e2385de0c1a",
+      "v41_sha256": "1327e974788b4200c8e9b9aef9a784233a665776f057d50dd5705e2385de0c1a",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/recent-50-commits.txt",
+      "v40_sha256": "fc1c5568a92b04adab53467b4edc05614d903c943ac59d41c624f895e4327e50",
+      "v41_sha256": "fc1c5568a92b04adab53467b4edc05614d903c943ac59d41c624f895e4327e50",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/releases.json",
+      "v40_sha256": "574ba2c7b9c58e66c6c91a6d2343ca48e0be14ada4cf671e69dac1258385fe62",
+      "v41_sha256": "574ba2c7b9c58e66c6c91a6d2343ca48e0be14ada4cf671e69dac1258385fe62",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/repo-tree-origin-main.txt",
+      "v40_sha256": "58e91176e872a4ceb33c76d4b66a8f642a07ac93316ba19608e294d05981d051",
+      "v41_sha256": "58e91176e872a4ceb33c76d4b66a8f642a07ac93316ba19608e294d05981d051",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-core-current/rust-toolchain.toml",
+      "v40_sha256": "2c388180d0d5476ed0d69975b382feaf709bb072d51a342add3030cfb3d1bdb2",
+      "v41_sha256": "2c388180d0d5476ed0d69975b382feaf709bb072d51a342add3030cfb3d1bdb2",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/README.md",
+      "v40_sha256": "4882327489bfe43dcaeeb759953ab428d15beb83b44f206823f55dcae5a5f585",
+      "v41_sha256": "4882327489bfe43dcaeeb759953ab428d15beb83b44f206823f55dcae5a5f585",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/catalog-verified.json",
+      "v40_sha256": "820d5564074c3410739c1867fbc2065bf912a9edd2c711a5f489fc61ed5ba0f5",
+      "v41_sha256": "820d5564074c3410739c1867fbc2065bf912a9edd2c711a5f489fc61ed5ba0f5",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/contracts.lock",
+      "v40_sha256": "201aaf9791cb3f051fe9732748984f267c6a3a0baa20426f23c298391ae1241a",
+      "v41_sha256": "201aaf9791cb3f051fe9732748984f267c6a3a0baa20426f23c298391ae1241a",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/implementation-progress.md",
+      "v40_sha256": "b45af58dfbdbffb991afaad8972eaa9114ec9f2c8c2b608a6b27f2764c2efcaf",
+      "v41_sha256": "b45af58dfbdbffb991afaad8972eaa9114ec9f2c8c2b608a6b27f2764c2efcaf",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/readiness-snapshots.json",
+      "v40_sha256": "93471c5d860496c506c288aa96aab71376c8415e0de247b94e0434b0a5cbb301",
+      "v41_sha256": "93471c5d860496c506c288aa96aab71376c8415e0de247b94e0434b0a5cbb301",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/releases.json",
+      "v40_sha256": "b5da25c6196abb9c749debf759a3182e051789277759a079a1027be5efa22186",
+      "v41_sha256": "b5da25c6196abb9c749debf759a3182e051789277759a079a1027be5efa22186",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/unit-manifests.txt",
+      "v40_sha256": "0ee5cf8dc238a53356c7877e3f29ad5160540ecd42556f90cfaa8466cd910c70",
+      "v41_sha256": "0ee5cf8dc238a53356c7877e3f29ad5160540ecd42556f90cfaa8466cd910c70",
+      "unchanged": true
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/units-and-cases.txt",
+      "v40_sha256": "16e6a8c1f2c86c01d24d13a44550f983d531e577efc687537a44e765a7960b5d",
+      "v41_sha256": "16e6a8c1f2c86c01d24d13a44550f983d531e577efc687537a44e765a7960b5d",
+      "unchanged": true
+    }
+  ],
+  "unchanged_file_count": 42,
+  "original_12_negative_tests": "audit/v4.0-baseline-validation.json",
+  "original_validator_reference": "audit/validate-v4.0-reference.py.txt",
+  "test_migration_note": "保留12個原負例名與目的；quota_plus_one_byte由已撤銷的分類硬配額改測唯一總硬線H+1。新正例驗證分類軟參考可超舊數值，不再測sum(soft_guidance)==H。",
+  "source_scope_note": "保留0171／三檔／A1–A7的原遠端觀察紀錄，v4.1沒有重新網查或補採產品執行證據。"
+}

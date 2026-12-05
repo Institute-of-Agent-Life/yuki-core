@@ -1,0 +1,212 @@
+[
+  {
+    "tag_name": "plugin/web-fetch/v0.1.0",
+    "name": "Web Fetch 0.1.0",
+    "published_at": "2026-11-15T07:21:48Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "2d74781a9b45cace1123a72fd918670207582153",
+    "assets": [
+      {
+        "name": "release-receipt.json",
+        "size": 3545,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/web-fetch/v0.1.0/release-receipt.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 400,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/web-fetch/v0.1.0/SHA256SUMS"
+      },
+      {
+        "name": "yuki-web-fetch-0.1.0-darwin-arm64.zip",
+        "size": 651714,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/web-fetch/v0.1.0/yuki-web-fetch-0.1.0-darwin-arm64.zip"
+      },
+      {
+        "name": "yuki-web-fetch-0.1.0-linux-arm64.zip",
+        "size": 715962,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/web-fetch/v0.1.0/yuki-web-fetch-0.1.0-linux-arm64.zip"
+      },
+      {
+        "name": "yuki-web-fetch-0.1.0-windows-x86_64.zip",
+        "size": 583473,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/web-fetch/v0.1.0/yuki-web-fetch-0.1.0-windows-x86_64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin/participation/v0.2.0",
+    "name": "Participation 0.2.0",
+    "published_at": "2026-11-15T07:11:03Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "80183cf45a6a4b05cbb1f00876dce66a1c897f17",
+    "assets": [
+      {
+        "name": "release-receipt.json",
+        "size": 3954,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.2.0/release-receipt.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 412,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.2.0/SHA256SUMS"
+      },
+      {
+        "name": "yuki-participation-0.2.0-darwin-arm64.zip",
+        "size": 486150,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.2.0/yuki-participation-0.2.0-darwin-arm64.zip"
+      },
+      {
+        "name": "yuki-participation-0.2.0-linux-arm64.zip",
+        "size": 518565,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.2.0/yuki-participation-0.2.0-linux-arm64.zip"
+      },
+      {
+        "name": "yuki-participation-0.2.0-windows-x86_64.zip",
+        "size": 399974,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.2.0/yuki-participation-0.2.0-windows-x86_64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin/participation/v0.1.0",
+    "name": "Participation 0.1.0",
+    "published_at": "2026-11-15T03:05:28Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "e03b6e660f5a6689241e4e7e875c0945d4a5cfa6",
+    "assets": [
+      {
+        "name": "release-preparation.json",
+        "size": 6371,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.1.0/release-preparation.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 396,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.1.0/SHA256SUMS"
+      },
+      {
+        "name": "yuki-participation-0.1.0-linux.zip",
+        "size": 468352,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.1.0/yuki-participation-0.1.0-linux.zip"
+      },
+      {
+        "name": "yuki-participation-0.1.0-macos.zip",
+        "size": 440307,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.1.0/yuki-participation-0.1.0-macos.zip"
+      },
+      {
+        "name": "yuki-participation-0.1.0-windows.zip",
+        "size": 361175,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/participation/v0.1.0/yuki-participation-0.1.0-windows.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin/memory-maintenance/v0.1.0",
+    "name": "Yuki Memory Maintenance 0.1.0",
+    "published_at": "2026-11-14T09:24:02Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "b5010e9bd5f62848c7a4fedd810afd284ba7b551",
+    "assets": [
+      {
+        "name": "release-preparation.json",
+        "size": 3678,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/memory-maintenance/v0.1.0/release-preparation.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 411,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/memory-maintenance/v0.1.0/SHA256SUMS"
+      },
+      {
+        "name": "yuki-memory-maintenance-0.1.0-linux.zip",
+        "size": 960830,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/memory-maintenance/v0.1.0/yuki-memory-maintenance-0.1.0-linux.zip"
+      },
+      {
+        "name": "yuki-memory-maintenance-0.1.0-macos.zip",
+        "size": 861433,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/memory-maintenance/v0.1.0/yuki-memory-maintenance-0.1.0-macos.zip"
+      },
+      {
+        "name": "yuki-memory-maintenance-0.1.0-windows.zip",
+        "size": 785744,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/memory-maintenance/v0.1.0/yuki-memory-maintenance-0.1.0-windows.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin/feishu/v0.1.0",
+    "name": "Feishu plugin 0.1.0",
+    "published_at": "2026-11-13T12:25:17Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "66a593a47cb87b7fbaf00cf1cc6f0fc022f21572",
+    "assets": [
+      {
+        "name": "release-preparation.json",
+        "size": 1838,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/feishu/v0.1.0/release-preparation.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 375,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/feishu/v0.1.0/SHA256SUMS"
+      },
+      {
+        "name": "yuki-feishu-0.1.0-linux.zip",
+        "size": 921077,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/feishu/v0.1.0/yuki-feishu-0.1.0-linux.zip"
+      },
+      {
+        "name": "yuki-feishu-0.1.0-macos.zip",
+        "size": 858038,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/feishu/v0.1.0/yuki-feishu-0.1.0-macos.zip"
+      },
+      {
+        "name": "yuki-feishu-0.1.0-windows.zip",
+        "size": 1479837,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/feishu/v0.1.0/yuki-feishu-0.1.0-windows.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin/telegram/v0.1.0",
+    "name": "Telegram 0.1.0",
+    "published_at": "2026-11-07T04:28:38Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "e9e012d761da06548ecdd7ae2f39deeaf2b4b33d",
+    "assets": [
+      {
+        "name": "release-preparation.json",
+        "size": 1499,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/telegram/v0.1.0/release-preparation.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 386,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/telegram/v0.1.0/SHA256SUMS"
+      },
+      {
+        "name": "telegram-0.1.0-darwin-arm64.zip",
+        "size": 481778,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/telegram/v0.1.0/telegram-0.1.0-darwin-arm64.zip"
+      },
+      {
+        "name": "telegram-0.1.0-linux-arm64.zip",
+        "size": 516894,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/telegram/v0.1.0/telegram-0.1.0-linux-arm64.zip"
+      },
+      {
+        "name": "telegram-0.1.0-windows-x86_64.zip",
+        "size": 1099355,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-extensions/releases/download/plugin/telegram/v0.1.0/telegram-0.1.0-windows-x86_64.zip"
+      }
+    ]
+  }
+]

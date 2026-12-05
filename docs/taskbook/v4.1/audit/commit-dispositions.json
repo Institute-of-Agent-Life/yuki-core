@@ -1,0 +1,2500 @@
+[
+  {
+    "ordinal": 1,
+    "sha": "ebc580f8c225c3f25ad7fe21f9736c0054653ea0",
+    "date": "2026-11-06T19:41:47Z",
+    "title": "Let operators choose sandbox resources, browser mode, and installed programs",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 2,
+    "sha": "250ff0833590d8cc2f1242d61548653c66253700",
+    "date": "2026-11-06T19:53:05Z",
+    "title": "Proxy the optional SnowLuma login screen through authenticated desktop tickets",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 3,
+    "sha": "df1b90dac14a2ad8d5be89b48eb0c45e162da3cb",
+    "date": "2026-11-06T20:05:51Z",
+    "title": "Merge pull request #567 from YuanYeYouTao/feat/machine-sandbox-options",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 4,
+    "sha": "48331ffec739575f51455de7ad7a4e7def698c7a",
+    "date": "2026-11-06T20:17:18Z",
+    "title": "Merge pull request #568 from YuanYeYouTao/feat/snowluma-display",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 5,
+    "sha": "421e92cf633f64a6ae6967060096127666b6983a",
+    "date": "2026-11-06T20:41:47Z",
+    "title": "Skip the redundant SnowLuma web viewer in Desktop deployments",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 6,
+    "sha": "d6dd44b3e729e43b189e45e70047a69941160078",
+    "date": "2026-11-06T22:05:46Z",
+    "title": "Merge pull request #569 from YuanYeYouTao/fix/snowluma-native-viewer",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 7,
+    "sha": "75e33e927ec6e0ed33f438a23af1a99aa49a6edc",
+    "date": "2026-11-07T14:22:44Z",
+    "title": "Enable ARM64 Code Mode isolation and configurable sandbox storage (#570)",
+    "group": "RETIRE",
+    "disposition": "Code Mode退役",
+    "language": "刪Rust／VM專用入口",
+    "cards": [
+      "CORE-063",
+      "EXT-074"
+    ],
+    "decision": "混合裁決：ARM64 Code隔離已被#717取代，不移植；仍有效的sandbox儲存設定交EXT077。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 8,
+    "sha": "96def1cc0c62a3bf05106fbdca9a6624fee5c1d4",
+    "date": "2026-11-07T18:20:38Z",
+    "title": "fix(deploy): order Colima storage after data disk initialization (#571)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 9,
+    "sha": "5af28501b67fc654d5aefbdc0c0e71b1985e8f11",
+    "date": "2026-11-07T19:50:25Z",
+    "title": "fix(deploy): start Colima services when Docker starts (#572)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 10,
+    "sha": "69420ce822609174f3dc80f203ab7a6b044a3458",
+    "date": "2026-11-07T21:42:19Z",
+    "title": "docs: add 2026-11-07 task books for execution continuity, file transfer, tool surface and Code Mode (#574)",
+    "group": "DOC",
+    "disposition": "純文檔／發布描述",
+    "language": "文檔；無新runtime",
+    "cards": [
+      "CORE-062",
+      "CORE-047"
+    ],
+    "decision": "前期任務書可作問題線索；Code章節被#717取代，最終以0171合同裁決。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 11,
+    "sha": "3a52ff59935c5441554075788337055cfc34c364",
+    "date": "2026-11-08T01:58:23Z",
+    "title": "refactor(ledger): converge scoped append chain on one candidate row (#575)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 12,
+    "sha": "ce518d9966e561e506871dda90383888348e6e97",
+    "date": "2026-11-08T01:58:44Z",
+    "title": "文件复制后端（copy_file 服务层，工具名暂不变）与运行资料当前绝对时间（#566） (#576)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 13,
+    "sha": "fe3d8536e3ae31f50ed280d3554593854b871d05",
+    "date": "2026-11-08T02:40:49Z",
+    "title": "普通执行连续性与插话接续：私聊 Host 接纳 Work、删除段机制、自动化排队 (#577)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 14,
+    "sha": "6581eced1720a63b352a3f02f305eba757eb461d",
+    "date": "2026-11-08T02:44:05Z",
+    "title": "前台处理链删减（B2）：删除 _handle_foreground 转发层与死参数，合并写入失败守卫 (#578)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 15,
+    "sha": "f61092c461e052a61d4d11b1b9760a191a3d6063",
+    "date": "2026-11-08T02:56:29Z",
+    "title": "refactor(tools): separate sandbox RPC methods from model tool names and read recorded tool names through one map (#579)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 16,
+    "sha": "1979cdf8defd27bfc5ef0d63890ac132034c365d",
+    "date": "2026-11-08T07:42:59Z",
+    "title": "refactor(tools): internal reads use typed outcomes; Host stops calling model tool names (tool-surface prep 2) (#580)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 17,
+    "sha": "f1863bfecfd046f8e7d34db284b230c96dcd05e2",
+    "date": "2026-11-08T08:19:21Z",
+    "title": "依赖必填化删减（B4）：删除 processor、chat、命令服务中只为测试保留的 None 依赖与分支 (#581)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 18,
+    "sha": "b61c9a37316f7649a8422c069a65d6eaccb775bf",
+    "date": "2026-11-08T12:39:58Z",
+    "title": "膨胀删减（B1/B6）：提升局部 import、UTC 收敛到 stored_utc、删除装配根别名 (#582)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 19,
+    "sha": "84c323c033d134ed98a7db9f57b35c3cecbc5af1",
+    "date": "2026-11-08T17:13:40Z",
+    "title": "test: close the harness ordinary-input stand-in before its database (#584)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 20,
+    "sha": "79146391746afddab8fd9cdcdb63cc87b088143a",
+    "date": "2026-11-08T17:36:06Z",
+    "title": "工具面一次切换：27 个工具、单键 target、业务数据结果（任务书 §6） (#583)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 21,
+    "sha": "b6c2ec68bb0816e64283ee3f0b803ec61762a94c",
+    "date": "2026-11-08T18:25:27Z",
+    "title": "膨胀删减（B5）：Dream 下游重复校验、MemoryFact 校验器合并、work_control import 提升 (#585)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 22,
+    "sha": "267cafbc1587bef393433697d9e4163838c6c297",
+    "date": "2026-11-08T18:51:15Z",
+    "title": "read_chat 恢复读取一层 QQ 合并转发 (#586)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 23,
+    "sha": "de27ffa6ca958b7ad5afe38d441af123c3b3af8c",
+    "date": "2026-11-08T19:29:41Z",
+    "title": "生命周期控制调用走冻结 schema 校验，删除被 schema 覆盖的手写形状检查 (#587)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 24,
+    "sha": "2385157f00c12248a7c836585da04d5d5e465ccd",
+    "date": "2026-11-08T20:44:21Z",
+    "title": "search_memory 省略 query 时列出该范围记忆 (#589)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 25,
+    "sha": "1fad7185796f5ca42dd94cd151942ff47c8c56aa",
+    "date": "2026-11-09T14:45:38Z",
+    "title": "fix(connector): log connector lifecycle; 1011 for server-side failures so connectors reconnect (#590)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 26,
+    "sha": "bcba4c9aa2237f39c7cb457ae4ebc2589b3d9dc8",
+    "date": "2026-11-09T15:14:29Z",
+    "title": "docs: task book for unified computer use and browser use (#591)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "規劃記錄，實作以後續#595/#598/#602/#622/#753為準，不憑任務書稱已驗。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 27,
+    "sha": "405f049c7d038c72ca5194d0dbaa1aa73b2b6e78",
+    "date": "2026-11-09T15:46:38Z",
+    "title": "fix(tools): report ClientError facts to the model instead of a bare tool_failed (#592)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 28,
+    "sha": "c5950159bd0f26cddf123577b6174e9e23e2608c",
+    "date": "2026-11-09T15:50:06Z",
+    "title": "fix(connector): 0.4.4 connector stability (task book phase 0) (#593)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 29,
+    "sha": "421e380d9e9ced1d5ec7023b29587a6d26f04a69",
+    "date": "2026-11-10T03:03:28Z",
+    "title": "Sandbox computer/browser tools (computer-use task book phase 1) (#595)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 30,
+    "sha": "808b77232b45d415158195e42730f29afc1924c7",
+    "date": "2026-11-10T06:12:16Z",
+    "title": "fix(deploy): install-desktop writes through the container so gVisor sees the files (#596)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 31,
+    "sha": "2bcf515e59840e110d9ddffac6f97b56ee798fca",
+    "date": "2026-11-10T06:23:42Z",
+    "title": "fix(sandbox): one failing request answers driver_failed instead of ending the driver (#597)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 32,
+    "sha": "a55a4412aae178449e3d80b69aad9edb9a4d094e",
+    "date": "2026-11-10T15:27:33Z",
+    "title": "Owner's computer: computer/browser with device (computer-use task book phase 3a) (#598)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "固定本人device/window，背景不支持不轉前臺；平台能力與實機證據分開。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 33,
+    "sha": "10170aff277e5e173a05434aa2fd359a5473aa19",
+    "date": "2026-11-10T17:07:54Z",
+    "title": "fix(prompting): operate the owner's GUI only through computer, never shell scripts (#599)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "固定本人device/window，背景不支持不轉前臺；平台能力與實機證據分開。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 34,
+    "sha": "ed0c8772764780f016eee0a8b8f17a42927582ab",
+    "date": "2026-11-10T17:54:46Z",
+    "title": "feat(file-copy): artifact and owner's computer files into the Yuki environment (F08) (#600)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 35,
+    "sha": "4dbaa535cb4f4097fd49b2fe729e64c7b64735b0",
+    "date": "2026-11-10T18:00:43Z",
+    "title": "docs(computer): phase 3b background-window spike (macOS measured, Windows script) (#601)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "macOS已測與Windows腳本是不同證據；不升級成兩端皆實測。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 36,
+    "sha": "8e20da119c8da73fae1690ce375745139179dbd2",
+    "date": "2026-11-10T20:28:40Z",
+    "title": "Owner's computer: one window in the background (computer-use task book phase 3b) (#602)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "固定本人device/window，背景不支持不轉前臺；平台能力與實機證據分開。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 37,
+    "sha": "fb9845439d52e31e48ffddcdeb8227cbe7b4a66e",
+    "date": "2026-11-10T21:25:00Z",
+    "title": "fix(computer): a window outside the owner's current Space takes no background input (#603)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "固定本人device/window，背景不支持不轉前臺；平台能力與實機證據分開。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 38,
+    "sha": "f21b77258bfb3be605372cec2c8c450667ee7521",
+    "date": "2026-11-11T06:49:05Z",
+    "title": "fix(computer): background keys go to the addressed window, not the app's key window (#604)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "固定本人device/window，背景不支持不轉前臺；平台能力與實機證據分開。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 39,
+    "sha": "c304e6b729735f6bf9aa1acbd3ec74dee306eae5",
+    "date": "2026-11-11T07:06:29Z",
+    "title": "docs(computer): record the 0.6.1/0.6.2 real-machine checks (Chrome AXPress, W24 recheck, Notes list) (#605)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "保其0.6.x歷史實機範圍，不推定0.10.1仍全部通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 40,
+    "sha": "f6744b7fc9f2881b3751b2742b1f191180a633f4",
+    "date": "2026-11-11T11:25:15Z",
+    "title": "docs(sandbox): 沙箱三档与 Compose 一键安装任务书 (#606)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "三檔規劃與#607實作配套；採lite/headless/desktop，不創造第四檔。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 41,
+    "sha": "37c7a76fb7e3ed9c1475e8e1cd3cbc47ef316367",
+    "date": "2026-11-11T13:02:29Z",
+    "title": "feat(sandbox): 沙箱三档与 Compose 一键安装 (#607)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 42,
+    "sha": "657947882e770b30b44207f0c8906e871d6b497a",
+    "date": "2026-11-11T13:55:25Z",
+    "title": "fix(sandbox): Manager 随宿主重启恢复；迁移保留环境原解析器 (#609)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 43,
+    "sha": "228504f0d1305564adbf077868f35ccbd3a56b39",
+    "date": "2026-11-11T15:52:52Z",
+    "title": "feat(install): 安装完成即给出桌面端配对码 (#610)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 44,
+    "sha": "108793ad02f60dad0a0fbcef48a326c4e743aa84",
+    "date": "2026-11-11T15:53:15Z",
+    "title": "docs: 4.0.0 正式版的 README、发布说明与升级指南 (#608)",
+    "group": "DOC",
+    "disposition": "純文檔／發布描述",
+    "language": "文檔；無新runtime",
+    "cards": [
+      "CORE-062",
+      "CORE-047"
+    ],
+    "decision": "上游4.0.0文件不等本多語言v4.0發行；發布敘述不得當功能測試。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 45,
+    "sha": "d513507e6f319f1f7af07269640d93d79402267b",
+    "date": "2026-11-11T15:54:42Z",
+    "title": "docs(release): 4.0.0 through #610 — the install's pairing code, localhost-only Bot and reboot recovery (#611)",
+    "group": "DOC",
+    "disposition": "純文檔／發布描述",
+    "language": "文檔；無新runtime",
+    "cards": [
+      "CORE-062",
+      "CORE-047"
+    ],
+    "decision": "保配對碼、localhost Bot與reboot條件；不沿用上游版本號作新包身份。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 46,
+    "sha": "d05f30b2b2285cbb5e8da0aeb4eab27baf8cd640",
+    "date": "2026-11-11T16:35:27Z",
+    "title": "release: 4.0.1 — the release self-check creates the persona file of a fresh deployment (#612)",
+    "group": "DOC",
+    "disposition": "純文檔／發布描述",
+    "language": "文檔；無新runtime",
+    "cards": [
+      "CORE-062",
+      "CORE-047"
+    ],
+    "decision": "新裝persona檔缺失負例納setup；不另建一張版本號卡。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 47,
+    "sha": "b2d56a9db0efbc31721242cef184c3b963be4b26",
+    "date": "2026-11-11T17:25:32Z",
+    "title": "release: 4.0.2 — verify amd64 and arm64 each on its own hardware (#613)",
+    "group": "DOC",
+    "disposition": "純文檔／發布描述",
+    "language": "文檔；無新runtime",
+    "cards": [
+      "CORE-062",
+      "CORE-047"
+    ],
+    "decision": "amd64/arm64各用真硬體之要求保留；本輪未執行兩端產品驗收。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 48,
+    "sha": "d0a19046ca9a57634d4f76dc7329cda6b144bc3b",
+    "date": "2026-11-11T18:40:06Z",
+    "title": "ci: documentation-only changes skip the heavy jobs; apt installs retry (#614)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "doc-only省heavy job需先證明只改文檔；新schema/lock變動仍跑相應case。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 49,
+    "sha": "42241301f6c62134a886693f66c450c91103e34a",
+    "date": "2026-11-11T19:41:07Z",
+    "title": "fix(workspace): create the shared index without O_NOFOLLOW, which Windows lacks (#615)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 50,
+    "sha": "d433cba6b245418fb4d05602409a5f737c108372",
+    "date": "2026-11-12T14:36:37Z",
+    "title": "feat(work): 記錄私聊請求由程式自行接納的 Work，客戶端可據此不在聊天主畫面顯示 (#616)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 51,
+    "sha": "3a8375885542fe95e46eb6710255ed4712ddd673",
+    "date": "2026-11-12T19:59:18Z",
+    "title": "桌面端可从所有平台收藏的图片表情中选图，事件附件标明表情 (#617)",
+    "group": "PLATFORM",
+    "disposition": "平台／Client rev15",
+    "language": "Rust核心＋Python薄API",
+    "cards": [
+      "CORE-072",
+      "CORE-073",
+      "EXT-078",
+      "EXT-081"
+    ],
+    "decision": "原身份／憑據單源、native定位、撤銷設備與逐圖分條；不假定所有UI已完成。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 52,
+    "sha": "de00cb0c27173a7b15f9c805f52c30f5a8ee37ae",
+    "date": "2026-11-13T16:39:08Z",
+    "title": "docs(readme): 换上桌面端现在液态玻璃界面的展示截图、GIF 与演示视频 (#618)",
+    "group": "DOC",
+    "disposition": "純文檔／發布描述",
+    "language": "文檔；無新runtime",
+    "cards": [
+      "CORE-062",
+      "CORE-047"
+    ],
+    "decision": "更新版本／證據說明，不把上游4.0.x發行號當本工程v4.0已發布。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 53,
+    "sha": "2a67bd7f9bbceba162f02831de86f76b56a4c4b6",
+    "date": "2026-11-14T00:09:52Z",
+    "title": "桌面端易用性：平台凭据单一来源与热切换、QQ 官方 Bot、部署与配对降门槛 (#619)",
+    "group": "PLATFORM",
+    "disposition": "平台／Client rev15",
+    "language": "Rust核心＋Python薄API",
+    "cards": [
+      "CORE-072",
+      "CORE-073",
+      "EXT-078",
+      "EXT-081"
+    ],
+    "decision": "原身份／憑據單源、native定位、撤銷設備與逐圖分條；不假定所有UI已完成。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 54,
+    "sha": "e61e957582937d2d65750e652ec3cc2d7cddd77e",
+    "date": "2026-11-14T10:38:57Z",
+    "title": "fix(sandbox): 關掉 Chromium 只重開瀏覽器與驅動，桌面和其他視窗保留 (#620)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 55,
+    "sha": "1ea353345d66506efbfb5f1aca7a471f669d156a",
+    "date": "2026-11-14T18:44:59Z",
+    "title": "Yuki 自己的电脑：整机快照与回滚、自启动、闲置休眠（任务书与后端实现） (#621)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 56,
+    "sha": "df133fbcb638c508041554a083c42c9aaee390b1",
+    "date": "2026-11-15T10:40:29Z",
+    "title": "Computer Use 任务书与实现 (#622)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "固定本人device/window，背景不支持不轉前臺；平台能力與實機證據分開。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 57,
+    "sha": "31bb10dde6bde8a2772285a169abf091a7a6ebf3",
+    "date": "2026-11-15T11:56:12Z",
+    "title": "旧环境缺新增的环境文件挂载时，Manager 自动快照并重建一次；有头档补装 dbus (#623)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 58,
+    "sha": "08164f6732c14fca0396eb3411f8a82d6762aa8c",
+    "date": "2026-11-15T19:04:30Z",
+    "title": "Chrome 按需启动并解除桌面保活耦合，修正 computer scale 声明 (#624)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 59,
+    "sha": "db24ac5ad84903e3768631995cf28b531439c608",
+    "date": "2026-11-16T11:57:10Z",
+    "title": "fix(models): preserve stable Responses cache boundaries (#627)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 60,
+    "sha": "129ef9eec0d78042484089e2f2c1cefdcedbeb6d",
+    "date": "2026-11-16T12:07:40Z",
+    "title": "fix(responses): encode cached assistant history as output text (#628)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 61,
+    "sha": "3d3bd6b6214d3c416a7bf57f37d595825fa8c47f",
+    "date": "2026-11-16T12:15:05Z",
+    "title": "fix(responses): cache public history at supported input boundary (#629)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 62,
+    "sha": "7343dba378898cf57ec124fd3e70dc9ad935d101",
+    "date": "2026-11-16T13:15:20Z",
+    "title": "fix(responses): preserve optional function tool arguments (#630)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 63,
+    "sha": "8ac9c984535a4cbe2fe546788cb5a2607636cff4",
+    "date": "2026-11-16T14:06:58Z",
+    "title": "fix(models): accept completed empty responses at the runtime boundary (#631)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 64,
+    "sha": "8e6594cf10c7cb97688ce0e9bac9e80e8733539a",
+    "date": "2026-11-16T19:44:48Z",
+    "title": "fix(routing): keep transient ambiguity from persisting proactive pauses (#632)",
+    "group": "SELF",
+    "disposition": "SELF／角色／參與",
+    "language": "Rust核心及participation",
+    "cards": [
+      "CORE-071",
+      "EXT-080"
+    ],
+    "decision": "瞬時歧義不永久寫proactive pause；不以此開放無限主動行為。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 65,
+    "sha": "77e3b5083a14734ff64a3bc488455a94ebde8554",
+    "date": "2026-11-17T16:32:46Z",
+    "title": "fix(setup): enable cache breakpoints for supported OpenAI Responses (#633)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 66,
+    "sha": "81088aa6dd84d6c671a1fc1a7e2b55e9c3204e94",
+    "date": "2026-11-18T05:15:33Z",
+    "title": "fix(sandbox): 软件包补装放到环境服务启动之后，重建或还原后不再因 DNS 未就绪失败 (#635)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 67,
+    "sha": "0aa5f390106f1188d8b229655bb642f54de6fada",
+    "date": "2026-11-18T06:23:00Z",
+    "title": "fix(work): 生命周期控制结果走统一结果预算，get_tasks 步骤不再内嵌只读控制结果 (#636)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 68,
+    "sha": "67101c10374f31da05664042e742687dc0c2ece2",
+    "date": "2026-11-18T06:23:06Z",
+    "title": "fix(http): release failed proxy tunnels back to the connection pool (#634)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "釋放失敗proxy tunnel屬HTTP資源生命週期；只對有相同問題的Rust/Pythoncaller移植測試。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 69,
+    "sha": "cf4dc2019464cf66c1f2e6a12ac2bbbc7f2f2c12",
+    "date": "2026-11-18T08:02:16Z",
+    "title": "fix(external-agents): coding-agent dispatch never holds the Work (anti-stall phase 1) (#637)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 70,
+    "sha": "ad59a686f31efba804643dfe922d1dc28016f7d5",
+    "date": "2026-11-18T08:58:02Z",
+    "title": "fix(storage): 去掉 compact 回执和执行诊断的重复副本，终态 Work 释放协议对象 (#638)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "去compact/diagnostic重複副本且closed Work釋refs，不刪唯一回條；K16沿相同原則。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 71,
+    "sha": "bcab90a34df0600350e3f8fb374a9abc9582e001",
+    "date": "2026-11-19T03:25:24Z",
+    "title": "feat(external-agents): 外部 Agent 委派与协作第二阶段 (#639)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 72,
+    "sha": "b499d5ce9e83f5076e9541dd602c05bf7f9cbbbb",
+    "date": "2026-11-19T03:46:58Z",
+    "title": "fix(prompt): Yuki 自己的提及与发言按当前角色名渲染 (#640)",
+    "group": "SELF",
+    "disposition": "SELF／角色／參與",
+    "language": "Rust核心及participation",
+    "cards": [
+      "CORE-071",
+      "EXT-080"
+    ],
+    "decision": "無群SELF、角色呼叫與群停用，定時預設關；不借真人超管權。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 73,
+    "sha": "6cf15321575391f217d1c9129e6f56e0010b09b9",
+    "date": "2026-11-19T04:09:06Z",
+    "title": "fix(memory): 记忆提取按当前角色名认出 Yuki 自己 (#641)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 74,
+    "sha": "f50b0c341824ab91ac3460537d764fe954492878",
+    "date": "2026-11-19T08:55:23Z",
+    "title": "fix(connector): 委派范围 commands 的 * 表示所有命令（连接器 0.9.1） (#643)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 75,
+    "sha": "3159b3563b9be154ad0005057a539a3a278eba9b",
+    "date": "2026-11-19T10:13:26Z",
+    "title": "test: 补齐前缀字节验收 P5、P6 与 OpenAI Responses (#642)",
+    "group": "COMPACT",
+    "disposition": "Compact／Work前綴",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-066"
+    ],
+    "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 76,
+    "sha": "a98194f62c6ba972416f3555c587676c38f1e7ff",
+    "date": "2026-11-20T05:22:38Z",
+    "title": "fix(external-agents): 给出 Agent 时 session 也接受原生会话 ID (#644)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 77,
+    "sha": "867323c797ce8e3c52a1b6db1c2dfc787e9e4d87",
+    "date": "2026-11-20T13:48:49Z",
+    "title": "fix(runtime): let protocol GC reach unowned objects behind owned ones (#656)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 78,
+    "sha": "2b9ad40ed9f4a004d0439b0674689e54beac8eff",
+    "date": "2026-11-20T13:48:54Z",
+    "title": "fix(delegation): tell Yuki to delegate with full access by default (#657)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "採已批准「省略scope為native full-access」，明示給使用者；不是普通本人電腦開關。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 79,
+    "sha": "bb71e4ebc004427e543c8ed68fb710fbdc7ef36e",
+    "date": "2026-11-20T15:31:53Z",
+    "title": "fix(external-agents): settle a released session's unowned waits with the release's deny (#645) (#658)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 80,
+    "sha": "8ca84d33bfafba9cde7bc3df8d6e5971243643a2",
+    "date": "2026-11-20T15:58:48Z",
+    "title": "fix(delegation): refuse waiting on a delegation that waits on its parent (#659)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 81,
+    "sha": "d4c1d355a95b0f7bd3a26df2294d963ae5d9611e",
+    "date": "2026-11-20T16:27:17Z",
+    "title": "feat(connector): run full-scope delegations in native full-access modes (connector 0.9.2) (#660)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "原生full-access依驅動能力，不把ACP硬扮Codex模式。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 82,
+    "sha": "04407fb73f1b66686d68932b6df6aaae590a5b28",
+    "date": "2026-11-20T17:56:24Z",
+    "title": "feat(sandbox): keep one whole-machine snapshot by default (#661)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 83,
+    "sha": "5065d4b0298536c6a4e9bdab0df17d047bba25d4",
+    "date": "2026-11-20T19:00:02Z",
+    "title": "fix(external-agents): expand ~ in delegation cwd and fail never-started agents definitely (connector 0.9.3) (#662)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 84,
+    "sha": "6e8af869d23edd9e01d881fc7a55b9c66aa69d73",
+    "date": "2026-11-20T19:00:14Z",
+    "title": "test: 本机测试与宿主安装、AF_UNIX 路径隔离，修正 ruff format 漂移 (#654) (#663)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 85,
+    "sha": "ed7bc6861e9e68681e3dab9b1b38a26509a51c3f",
+    "date": "2026-11-20T20:49:28Z",
+    "title": "feat(watchdog): tell superusers about stuck facts through a report-only proactive private turn (#664)",
+    "group": "WATCH",
+    "disposition": "看門狗／failed放棄",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-071"
+    ],
+    "decision": "早期report-only已由#667放寬工具使用；只保報告不自動cancel的安全語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 86,
+    "sha": "5a7cdb19dd0bb65fcd1e0baa7b03532f49143a7e",
+    "date": "2026-11-20T21:13:32Z",
+    "title": "feat(models): record request kind and request chain on model_invocations (#649) (#665)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 87,
+    "sha": "9d5242ea7fd4cb9956c331ada2bd50c0753e1fd0",
+    "date": "2026-11-20T21:51:49Z",
+    "title": "fix(watchdog): let tools run in a proactive private turn (#667)",
+    "group": "WATCH",
+    "disposition": "看門狗／failed放棄",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-071"
+    ],
+    "decision": "修正#664：主動輪可用獲准工具，但SELF仍不能冒充真人當前超管同意。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 88,
+    "sha": "ccc1197f8ca119db8ee7dff337272c7d3a01abda",
+    "date": "2026-11-21T05:11:26Z",
+    "title": "fix(external-agents): 控制回执与发起 Work 的 control 输入同一事务提交 (#668) (#670)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 89,
+    "sha": "a9126e4b45acbcc39192729c3a27a0f0dfd455dc",
+    "date": "2026-11-21T05:11:48Z",
+    "title": "fix(runtime): settle a parallel tool batch's post-call failure as a serial batch does (#669) (#672)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "吸收可測行為與治理原則；Python特有import/裝配刪減不逐行移植到Rust，也不另造功能。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 90,
+    "sha": "db7b5c26834d69fd4557adb970e1fe3845548456",
+    "date": "2026-11-21T06:05:28Z",
+    "title": "feat(runtime): failed Work 可放弃恢复，看门狗报告协议存储持有者 (#666) (#671)",
+    "group": "WATCH",
+    "disposition": "看門狗／failed放棄",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-071"
+    ],
+    "decision": "報告與可管理工具分離；七項本人私聊授權、failed-only及revision在原writer核驗。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 91,
+    "sha": "c528f322e3f0f04d2ba4832fd3171f541b26e577",
+    "date": "2026-11-21T12:06:24Z",
+    "title": "feat(runtime): 当前超管可在本人私聊放弃范围外的 failed Work (#673) (#674)",
+    "group": "WATCH",
+    "disposition": "看門狗／failed放棄",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-071"
+    ],
+    "decision": "A1–A7窄放棄路徑，不放開resume或運行中跨範圍cancel。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 92,
+    "sha": "2aeeac8493b9cbaa7377a91727d952aba46435c5",
+    "date": "2026-11-21T15:39:48Z",
+    "title": "feat(watchdog): 报告因运行时异常停住的根 Work (#675) (#676)",
+    "group": "WATCH",
+    "disposition": "看門狗／failed放棄",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-071"
+    ],
+    "decision": "報告與可管理工具分離；七項本人私聊授權、failed-only及revision在原writer核驗。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 93,
+    "sha": "12e8b4087b0eb9194150eecdabc11b208f8e472a",
+    "date": "2026-11-21T17:53:07Z",
+    "title": "docs: 说明 fake-ip 环境插件 HTTP 配置 (#680)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 94,
+    "sha": "c7cb6c291cb27ee55033eb4f47d79b0912aeee4b",
+    "date": "2026-11-21T21:40:57Z",
+    "title": "docs: 记忆分层架构书第三版与 P1 实施任务书 (#684)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 95,
+    "sha": "619bde0e6a9954740a6d19c070d0a80b53e43698",
+    "date": "2026-11-21T23:58:21Z",
+    "title": "feat(memory): 常驻记忆分层 P1：核心集表、Dream 批次后挑选、渲染与可见范围 (#681) (#685)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 96,
+    "sha": "a226de53538f3a13fe7b15b1e5601ec8628aa624",
+    "date": "2026-11-22T04:49:55Z",
+    "title": "docs: 架构书附录 A 只保留来源编号，不放生产记忆原文 (#686)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "不複製生產記憶原文到fixtures/artifacts，來源索引足夠。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 97,
+    "sha": "1cb167c3e7c9bbe125039dc82925cbc8fa5d0a8c",
+    "date": "2026-11-22T05:51:10Z",
+    "title": "feat(memory): 常驻记忆段移到 system 消息末尾，进入会话稳定前缀 (#681) (#687)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 98,
+    "sha": "f0d7fed9f40a307ffaa4fcaea89a8c60cd2dd418",
+    "date": "2026-11-22T06:11:04Z",
+    "title": "docs: 记忆分层 P2 经历目录与 P3 提取收紧任务书 (#688)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 99,
+    "sha": "1215ed17e40726b58c4e3946df10826c2ba63b2a",
+    "date": "2026-11-22T07:53:39Z",
+    "title": "feat(memory): 记忆分层 P2 经历目录：经历标题列、system 末尾目录与今日新经历 (#681) (#689)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 100,
+    "sha": "3a0c3cf95592b543a0015517e275fbb04f6cd61c",
+    "date": "2026-11-22T09:09:07Z",
+    "title": "feat(memory): 记忆分层 P3 提取收紧，并删除记忆分层开关，直接生效 (#690)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "v8與刪P1–P3開關是現行合同；存量清理仍需review，不是升級即全刪。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 101,
+    "sha": "1d79befb8bc4adf7092bf0c221e3e47fa3bfe0a9",
+    "date": "2026-11-22T10:45:18Z",
+    "title": "docs: 记忆分层 P4 人物画像任务书 (#691)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 102,
+    "sha": "969b09adcd737d4e07340f560576103200e4a527",
+    "date": "2026-11-22T11:44:01Z",
+    "title": "feat(memory): P4 按事实编号回查本会话可见的证据原文 (#692)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "fact_id只回本會話可見excerpt與合同規定hidden計數，不開原完整evidence視圖。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 103,
+    "sha": "bd4373db532ab23079bd3ed67bd31e8e6fb138b8",
+    "date": "2026-11-22T12:18:25Z",
+    "title": "fix(prompt): 正文不写 emoji 字符，表情改用 send 的 sticker (#693)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 104,
+    "sha": "2084a2822ed8109043c0b6795be1a0ba8e10263b",
+    "date": "2026-11-22T13:01:25Z",
+    "title": "feat(memory): 记忆分层 P4 人物画像：公共/私人画像替代人物核心集、群活跃成员画像、版本历史与管理 CLI (#694)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 105,
+    "sha": "88ffd8e3cd413b21dfa55733eb28f9a91f1d9727",
+    "date": "2026-11-22T14:38:25Z",
+    "title": "docs: 模型 fallback 链调研与任务书 (#695)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "前期研究只為#713已實作顯式fallback作依據，不新加隱式模型路由。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 106,
+    "sha": "5310dcdd849275875a69ca5061f950f0eae5a796",
+    "date": "2026-11-22T15:24:33Z",
+    "title": "docs: 记忆分层 P2.1 经历目录精简与长期印象任务书 (#696)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "P2.1規劃由#698/#699落地；採最終最近15＋印象＋月計數。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 107,
+    "sha": "cf38534a5fc0d238df408ea9c68b93005f278574",
+    "date": "2026-11-22T16:27:41Z",
+    "title": "fix(models): 模型请求连接阶段超时与 Responses 断连分类 (#697)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 108,
+    "sha": "8fb84d5afc045a1bc3c4ced93a7b45cc6f63276a",
+    "date": "2026-11-22T16:28:57Z",
+    "title": "feat(memory): 自省同一段活动只写一条经历，附每周度量与离线重放脚本（P2.1 §8） (#698)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "一段SELF活動一經歷；保原paid checkpoint，不用回溯重購來合併歷史。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 109,
+    "sha": "28d63b9e8a479eb9aaf1b2771ee39d0307d3e8f5",
+    "date": "2026-11-22T17:35:28Z",
+    "title": "fix(compact): 执行压缩只在能降到触发值以下时进行 (#700)",
+    "group": "COMPACT",
+    "disposition": "Compact／Work前綴",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-066"
+    ],
+    "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 110,
+    "sha": "db51c1473f4a36bc2687cbbfd34913e10aff59e3",
+    "date": "2026-11-22T18:42:19Z",
+    "title": "feat(memory): 记忆分层 P2.1 经历目录：最近 15 条、长期印象与月份计数（#681） (#699)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 111,
+    "sha": "d1440c0a5c6318858ee9d87b0a9b7a6da629b8d5",
+    "date": "2026-11-22T19:33:37Z",
+    "title": "docs: Work 续跑现行说明与代码对齐（#646） (#701)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 112,
+    "sha": "b5aca5488e2fa2c4ca8b08fc07dfbf5729fc70ab",
+    "date": "2026-11-22T21:04:24Z",
+    "title": "fix(capacity): 非 ASCII 字符按 1 token 估值，压缩触发更贴近真实 token (#702)",
+    "group": "COMPACT",
+    "disposition": "Compact／Work前綴",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-066"
+    ],
+    "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 113,
+    "sha": "13f72ed57561d70da0abe467deb17920e106d5b0",
+    "date": "2026-11-22T22:03:58Z",
+    "title": "feat(connector): ACP steering, agent-decided rejections and resume cwd (connector 0.9.4) (#704)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 114,
+    "sha": "f13dc14147dae95233be0d0cddee8adc2e73cb24",
+    "date": "2026-11-22T22:08:06Z",
+    "title": "fix(memory): retry schema-invalid profile outputs once like other Dream calls (#705)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "schema-invalid有界一次重試；不要推成所有HTTP錯誤都可重新付費。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 115,
+    "sha": "f6bc5d5e4deb76d1e44170d57b431200d0b75044",
+    "date": "2026-11-22T22:38:33Z",
+    "title": "feat(memory): 画像下的可查话题与 search_memory 中文词法排序 (#703)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 116,
+    "sha": "e485bc4596ef867f1ff608dba12654beb3ce4f68",
+    "date": "2026-11-23T05:47:04Z",
+    "title": "fix(connector): Codex 非通配范围只按前缀批准命令审批（D5，连接器 0.9.5）与 start_subtask 范围说明（#648） (#706)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 117,
+    "sha": "c54b0a95cc129b21078c0dd67e65b19563fa28b6",
+    "date": "2026-11-23T06:10:52Z",
+    "title": "chore(memory): 删除生产专用离线评估脚本与短查询回退开关 (#707)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "刪生產專用評估與short-query fallback；保離線測試與可重現ranking oracle。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 118,
+    "sha": "89f82e4f43ecf885096cdfefe38a140bc2ccb0d1",
+    "date": "2026-11-23T07:54:51Z",
+    "title": "fix(connector): Codex 移动目的地、权限授予只限本回合与 ACP 回调绝对路径（连接器 0.9.6） (#708)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 119,
+    "sha": "77ad69d4132c82b1ce0f27408d4936d58920a2f9",
+    "date": "2026-11-23T12:45:47Z",
+    "title": "fix(connector): ACP 范围随会话保留，detach 不再放开回调（连接器 0.9.7） (#711)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 120,
+    "sha": "da472bdd65ceebefdfd3ad3e35af848a812a578f",
+    "date": "2026-11-23T12:48:55Z",
+    "title": "test(external-agents): 写屏障前先结算 watch 回执，消除事件 worker 偶发超时 (#710)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 121,
+    "sha": "c0d130a65140e9163c5d845f8b430a22ccd370aa",
+    "date": "2026-11-23T13:30:57Z",
+    "title": "feat(models): 用途级显式模型 fallback 链（仅确定未受理时切换） (#713)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "確定未受理才fallback；鏈內每次physical attempt都記預算及usage。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 122,
+    "sha": "d4b8c69464d22c6d990b09433f5548498bf1e353",
+    "date": "2026-11-23T13:38:46Z",
+    "title": "fix(runtime): 续接委派的结果归续接方，自有运行结束即重新结算推迟的完成 (#712)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 123,
+    "sha": "f19e1f9b4fe144a7c4e78a638da722e525f0a455",
+    "date": "2026-11-23T14:17:51Z",
+    "title": "fix(connector): 用户 allow 规则不再越过委派范围：Claude 询问 MCP 工具、ACP 会话带 ask 覆盖（连接器 0.9.8） (#714)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 124,
+    "sha": "5a234aeb9529bb001e57244216b93e0a29898fd4",
+    "date": "2026-11-23T14:21:08Z",
+    "title": "fix(participation): 停用日常语义参与后不再准备无人消费的提示、绑定与后台维护 (#565) (#716)",
+    "group": "SELF",
+    "disposition": "SELF／角色／參與",
+    "language": "Rust核心及participation",
+    "cards": [
+      "CORE-071",
+      "EXT-080"
+    ],
+    "decision": "無群SELF、角色呼叫與群停用，定時預設關；不借真人超管權。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 125,
+    "sha": "a3b59c8eb1b6919b5aa017849eafb43c606952e2",
+    "date": "2026-11-23T14:45:46Z",
+    "title": "fix(social): 按名字 @ 时不选发送账号自己（#626） (#715)",
+    "group": "TOOL",
+    "disposition": "工具面／Social／結果",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-063",
+      "CORE-072"
+    ],
+    "decision": "對齊合同41、typed結果、單target與copy_file；已退出工具只留歷史reader。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 126,
+    "sha": "b2ce56538a46eb61e01b96a42b9c8bab8b5b0eb1",
+    "date": "2026-11-23T15:15:38Z",
+    "title": "docs(architecture): 长期在意与跨会话感知调研（#541、#289） (#721)",
+    "group": "DEFER",
+    "disposition": "新增方向調研，明示延後",
+    "language": "不增加生產模組",
+    "cards": [
+      "CORE-062"
+    ],
+    "decision": "長期在意完整框架延後；已落地的來源轉達#729與無群SELF#736仍納本輪。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 127,
+    "sha": "8d6b59bc2df233aef53268536f6a66fa2cc848f6",
+    "date": "2026-11-23T15:16:16Z",
+    "title": "docs(models): 订阅 OAuth 登录（Sign in with ChatGPT）调研与任务书（#493） (#722)",
+    "group": "DEFER",
+    "disposition": "新增方向調研，明示延後",
+    "language": "不增加生產模組",
+    "cards": [
+      "CORE-062"
+    ],
+    "decision": "訂閱OAuth登入只有調研／任務書，本輪不替代明選API Profile或接管訂閱登入。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 128,
+    "sha": "aac187ec81a4fbc7f8c3a0ae860e00d5c8171865",
+    "date": "2026-11-23T15:44:59Z",
+    "title": "refactor(codemode): 删除 Code Mode（#573） (#717)",
+    "group": "RETIRE",
+    "disposition": "Code Mode退役",
+    "language": "刪Rust／VM專用入口",
+    "cards": [
+      "CORE-063",
+      "EXT-074"
+    ],
+    "decision": "最終Code退役提交，替代早期#570支持；清能力、索引、依賴及跨倉先決。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 129,
+    "sha": "11d155f914eb516d974bf8f7cb3544ed0431d994",
+    "date": "2026-11-23T15:56:45Z",
+    "title": "test(connector): 在真实 Codex、Claude 与 claude-agent-acp 0.110.0 上核验委派范围（#650） (#720)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "上游真Codex／Claude／ACP結果是其釘版驗證，不等新Python移植或本機已通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 130,
+    "sha": "520ca451e58e00514c58e43c38588160e51356f4",
+    "date": "2026-11-23T16:10:30Z",
+    "title": "docs(runtime): Work 续跑剩余问题任务书（#646） (#724)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "後續Work剩餘問題計畫不自動全做；已實作#725/#750/#756優先。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 131,
+    "sha": "5289ec9bf9ce7d86773d1d3f9071e77ab511bf2f",
+    "date": "2026-11-23T16:49:39Z",
+    "title": "feat(sandbox): 沙箱代理端点放行、生效状态与沙箱内检测（#509） (#719)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "對齊當期原Manager/execd與三檔；歷史安裝補丁只保仍成立語義，不複製舊宿主安裝鏈。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 132,
+    "sha": "21cc6ad3afe116dbb222db940236400f048e233d",
+    "date": "2026-11-23T16:50:02Z",
+    "title": "docs(sandbox): 沙箱代理与环境配置任务书（#509、#524 现状核对） (#718)",
+    "group": "ENV",
+    "disposition": "環境／Compose／安裝",
+    "language": "Python env＋保留Rust setup",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-040",
+      "EXT-077"
+    ],
+    "decision": "文檔當時標draft，當期#719提交已納比較；核實實作，不照抄待批准狀態。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 133,
+    "sha": "99129a679ab8e14508682f5dbe6aec4c929dfe6f",
+    "date": "2026-11-23T17:25:36Z",
+    "title": "fix(runtime): 没有原生 continuation 的 Work 唤醒也沿原链追加（#646） (#725)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 134,
+    "sha": "1454ee1e7bb5be7c8a207604970c48aa71645073",
+    "date": "2026-11-23T17:26:04Z",
+    "title": "docs(runtime): 长等待缓存寿命补测稳定前缀，推荐维持现状（#646） (#732)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "長等待cache研究建議維持現狀，不加keepalive模型請求。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 135,
+    "sha": "3823fdbc73bf2ae4738f256058208713d4b361b1",
+    "date": "2026-11-23T17:31:30Z",
+    "title": "feat(social): 跨会话转达在目标会话历史里带来源（#289 P1） (#729)",
+    "group": "SELF",
+    "disposition": "SELF／角色／參與",
+    "language": "Rust核心及participation",
+    "cards": [
+      "CORE-071",
+      "EXT-080"
+    ],
+    "decision": "無群SELF、角色呼叫與群停用，定時預設關；不借真人超管權。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 136,
+    "sha": "e0440c239fb2a425815328d1577da5ecd9cbf2f8",
+    "date": "2026-11-23T19:12:37Z",
+    "title": "feat(participation): 群里叫角色名字算明确呼叫，与 @ 同链处理 (#653) (#726)",
+    "group": "SELF",
+    "disposition": "SELF／角色／參與",
+    "language": "Rust核心及participation",
+    "cards": [
+      "CORE-071",
+      "EXT-080"
+    ],
+    "decision": "無群SELF、角色呼叫與群停用，定時預設關；不借真人超管權。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 137,
+    "sha": "15b349bcb675c12ac3593ddad8ab4bd85fe32817",
+    "date": "2026-11-23T19:55:26Z",
+    "title": "fix(groups): /ai off 关闭群时同时停止插件命令与插件发送 (#734)",
+    "group": "SELF",
+    "disposition": "SELF／角色／參與",
+    "language": "Rust核心及participation",
+    "cards": [
+      "CORE-071",
+      "EXT-080"
+    ],
+    "decision": "無群SELF、角色呼叫與群停用，定時預設關；不借真人超管權。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 138,
+    "sha": "7ffe05e1c7e41401687ead97076b220d1ba460d6",
+    "date": "2026-11-23T19:55:47Z",
+    "title": "ci(quality): 同一分支的新推送取代旧 run，main 只排队最新提交 (#733)",
+    "group": "LEAN",
+    "disposition": "精簡／測試／CI運維",
+    "language": "各owner原語言",
+    "cards": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "decision": "取消舊CI run仍須finally回收槽位與容量lease，不能留下僵屍target。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 139,
+    "sha": "c51f32a559d558d1910270bfd642644afb5a1178",
+    "date": "2026-11-23T20:28:48Z",
+    "title": "feat(connector): 委派范围按 &&、||、; 逐段判断组合命令（#647 D1，连接器 0.9.9） (#727)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "沿原native驅動與登入／journal增量移植，不用版本號推定真端點通過。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 140,
+    "sha": "052fecd025395396a75dab14e40319b947bac9f1",
+    "date": "2026-11-23T20:46:03Z",
+    "title": "feat(self): 统一自主唤醒、SELF 不必在群里、默认关闭的定时唤醒（#541 P3） (#736)",
+    "group": "SELF",
+    "disposition": "SELF／角色／參與",
+    "language": "Rust核心及participation",
+    "cards": [
+      "CORE-071",
+      "EXT-080"
+    ],
+    "decision": "無群SELF、角色呼叫與群停用，定時預設關；不借真人超管權。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 141,
+    "sha": "c456eaace87508e0ee5e7cdda88a28d088e13844",
+    "date": "2026-11-23T21:34:13Z",
+    "title": "feat(client): 删除已撤销的聊天设备，原事件与回执保持原事实 (#735)",
+    "group": "PLATFORM",
+    "disposition": "平台／Client rev15",
+    "language": "Rust核心＋Python薄API",
+    "cards": [
+      "CORE-072",
+      "CORE-073",
+      "EXT-078",
+      "EXT-081"
+    ],
+    "decision": "原身份／憑據單源、native定位、撤銷設備與逐圖分條；不假定所有UI已完成。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 142,
+    "sha": "c8b6c3113556d6f55de16d415630f55e1de014c3",
+    "date": "2026-11-24T04:30:06Z",
+    "title": "feat(social): 图片在所有平台单独成一条消息，文字照常分条 (#738)",
+    "group": "PLATFORM",
+    "disposition": "平台／Client rev15",
+    "language": "Rust核心＋Python薄API",
+    "cards": [
+      "CORE-072",
+      "CORE-073",
+      "EXT-078",
+      "EXT-081"
+    ],
+    "decision": "原身份／憑據單源、native定位、撤銷設備與逐圖分條；不假定所有UI已完成。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 143,
+    "sha": "18117323bd5db173d364c0eecdceecb5cf52598f",
+    "date": "2026-11-24T18:16:40Z",
+    "title": "fix(memory): normalize resident core-set pending time to UTC (#739)",
+    "group": "MEM",
+    "disposition": "Memory P1–P4／P2.1",
+    "language": "Rust資料層＋Python工作流",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "decision": "保來源／ACL／paid checkpoint，按當期最終profile/index/retrieval對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 144,
+    "sha": "9df06c0c83843dd60c143a58f59137451eeade88",
+    "date": "2026-11-27T20:40:45Z",
+    "title": "fix(runtime): 自动化续跑触发正文去掉不存在的“本轮运行资料”指向 (#730) (#741)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 145,
+    "sha": "dc3174efb28bd249b34898356289cee04b987ee9",
+    "date": "2026-11-27T20:40:50Z",
+    "title": "fix(runtime): do not attach protocol_refs to closed works (#728) (#740)",
+    "group": "WORK",
+    "disposition": "Work連續性／控制／委派",
+    "language": "Rust核心＋Python connector",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013"
+    ],
+    "decision": "保原Work/回條／事務及非阻塞控制；採後續修正後的最終語義。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 146,
+    "sha": "9b6de989d0ab8f091a19a64b98f6e3156314227d",
+    "date": "2026-12-01T20:20:16Z",
+    "title": "feat(connector): 查找本机 ACP Agent 并自动填好启动参数，ACP 只握手诊断（连接器 0.10.0） (#742)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "ACP自動掃描與只握手診斷，agy真委派未驗；ACP v2明示延後。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 147,
+    "sha": "14e8e7e87ea67735f00b0bb3ee9accc48c262c63",
+    "date": "2026-12-01T22:56:41Z",
+    "title": "docs: ACP 本机 Agent 扫描任务书补交付记录（#742、Yuki-Desktop #101） (#743)",
+    "group": "CONN",
+    "disposition": "Connector二期／版本升級",
+    "language": "Python3.12",
+    "cards": [
+      "EXT-075",
+      "EXT-012",
+      "EXT-070"
+    ],
+    "decision": "Desktop #101只作線索，實際包/HEAD仍須另釘，不能冒充本輪讀過整倉。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 148,
+    "sha": "ae87bc81456737237b6b292506a295c3f79d7428",
+    "date": "2026-12-02T17:03:28Z",
+    "title": "fix(llm): Gemini 无 parts 的 STOP 视为空回答 (#744)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "保存wire、request_kind與physical attempts；只確定未受理才fallback，費用未知不補零。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 149,
+    "sha": "930292c762b8746b8c80baa3be3af9691b406e25",
+    "date": "2026-12-02T17:03:33Z",
+    "title": "refactor(model-runtime): 删除无调用方的 utility_structured 路由 (#745)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "只刪無caller utility_structured route，其他structured輸出正常保留。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 150,
+    "sha": "2fc543a58ae847ed9c267220540789a729b25d78",
+    "date": "2026-12-02T21:36:27Z",
+    "title": "docs: Work 唤醒公共前缀重组任务书（封闭实验与生产轨迹成本模型） (#747)",
+    "group": "COMPACT",
+    "disposition": "Compact／Work前綴",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-066"
+    ],
+    "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 151,
+    "sha": "20e676d51ae996ee66b31c08059fecaf722ac016",
+    "date": "2026-12-03T05:02:44Z",
+    "title": "fix: 额度耗尽不再按限流重试，SELF 按人授权工具失败只作调用结果，turn_end 计入送达 (#748)",
+    "group": "MODEL",
+    "disposition": "模型協議／fallback／usage",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-065"
+    ],
+    "decision": "quota非ratelimit、SELF授權失敗成工具結果、turn_end交付三項分別對拍。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 152,
+    "sha": "1d8f4607f111f385e3e111538ba8aef8039cc129",
+    "date": "2026-12-03T05:29:44Z",
+    "title": "fix(compact): 轮中越线时先做一次公共压缩，不再每个工具轮重买执行压缩 (#746)",
+    "group": "COMPACT",
+    "disposition": "Compact／Work前綴",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-066"
+    ],
+    "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 153,
+    "sha": "03bcedbe11031add98019569e6bff14fd8473b33",
+    "date": "2026-12-03T05:57:51Z",
+    "title": "fix(runtime): 已配对的 Work 唤醒从当前公共组合开始（方案 D，依赖 #746） (#750)",
+    "group": "COMPACT",
+    "disposition": "Compact／Work前綴",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-066"
+    ],
+    "decision": "輪中先P，E須有效，配對Work用D；不改已付／未知的原恢復位置。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 154,
+    "sha": "fa6a6adfc074e457522732d1f9df9de5814e412c",
+    "date": "2026-12-03T06:34:03Z",
+    "title": "fix(prompt): Yuki 自己发出的消息在上下文里统一投影为 user 侧聊天事件 (#749)",
+    "group": "PURE",
+    "disposition": "事件純呈現／投影修復",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-067"
+    ],
+    "decision": "已被#752撤回：不實作user側最終投影，只測0169歷史資料修復路徑。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 155,
+    "sha": "e422cac0ea74b1e8b95226adc90d4e312fbe37c5",
+    "date": "2026-12-03T06:52:39Z",
+    "title": "docs: 12-02 三份任务书补合并与上线状态（#746、#749、#750，fa6a6adf） (#751)",
+    "group": "PURE",
+    "disposition": "事件純呈現／投影修復",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-067"
+    ],
+    "decision": "此描述#749曾上線的歷史紀錄已過時；不覆蓋後續#752撤回。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 156,
+    "sha": "91dffdfb7de5b936e9ffe5337809a3a679b32bfa",
+    "date": "2026-12-03T09:47:25Z",
+    "title": "revert(prompt): Yuki 自己发出的消息恢复为 assistant，修复 Gemini 跨轮缓存（撤回 #749，迁移 0170） (#752)",
+    "group": "PURE",
+    "disposition": "事件純呈現／投影修復",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-067"
+    ],
+    "decision": "最終自有發言恢復assistant；0170歷史修復留來源，不雙次翻轉新事件。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 157,
+    "sha": "a0bd2a8448009c66ac761eb69a907e44e4e790a1",
+    "date": "2026-12-04T19:41:35Z",
+    "title": "fix(connector): 已离开的显示器不再让 computer 变成 action_unknown（0.10.1） (#753)",
+    "group": "COMP",
+    "disposition": "Computer／Browser與視窗",
+    "language": "Python＋系統API／CDP",
+    "cards": [
+      "EXT-014",
+      "EXT-076"
+    ],
+    "decision": "固定本人device/window，背景不支持不轉前臺；平台能力與實機證據分開。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 158,
+    "sha": "acab6377e5148e1a4e45bd59f96de241f7040cf6",
+    "date": "2026-12-05T05:11:08Z",
+    "title": "docs: 事件呈现纯函数化任务书（触发消息冻结冲突、引用与文件消息 ID） (#755)",
+    "group": "PURE",
+    "disposition": "事件純呈現／投影修復",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-067"
+    ],
+    "decision": "規劃文檔與#756同讀；本pin已有實作，不能照索引宣稱未合併。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  },
+  {
+    "ordinal": 159,
+    "sha": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    "date": "2026-12-05T07:53:59Z",
+    "title": "fix(prompt): 事件呈现纯函数化，删除已选呈现（迁移 0171） (#756)",
+    "group": "PURE",
+    "disposition": "事件純呈現／投影修復",
+    "language": "Rust核心",
+    "cards": [
+      "CORE-067"
+    ],
+    "decision": "直接核讀0171：drop selected table/trigger、失效有效投影、新增未定位outbound索引；paid journals不動。",
+    "evidence": "包內完整提交元資料；合同／索引分組佐證。未逐一核讀diff。"
+  }
+]

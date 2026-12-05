@@ -1,0 +1,125 @@
+{
+  "after-public-base-upgrade.json": {
+    "previous": "after-feishu-rich-messages.json",
+    "counts": {
+      "formally_accepted": 8,
+      "signed_candidate_acceptance_pass": 2,
+      "partial_or_diagnostic_evidence": 20,
+      "no_named_card_artifact": 38
+    },
+    "card": "EXT-043",
+    "branch": "codex/ext-043-stable-telegram",
+    "native_manifest": "artifacts/EXT-043/01/manifest.json",
+    "handoff": "artifacts/EXT-043/01/extension-release-lock.json",
+    "source_pin": "compat/stable-1.0/source.lock.json",
+    "published_core": "plugin-base-v1.0.0",
+    "extension_release_created": false,
+    "native_archives": {
+      "r1": "1fe248dcf29fc698cb683cb662e26b3c9d32a3815bbc0ccec57d91341d9c6e35",
+      "r2": "4e1e6bf62a2f7325fdff4b36f66934f0bac995aa03287f449e07db2cf146fd17"
+    },
+    "next": {
+      "EXT-044": [
+        "EXT-017",
+        "EXT-039",
+        "EXT-046",
+        "completed address-change scenario in EXT-070; full Desktop integration outstanding"
+      ],
+      "EXT-029": "Public per-attempt accounting binding and installation recipe requested on core #101.",
+      "CORE-045": "Can consume the release lock and named rollback evidence."
+    }
+  },
+  "after-public-telegram-admission.json": {
+    "previous": "after-public-native-setup.json",
+    "counts": {
+      "formally_accepted": 9,
+      "signed_candidate_acceptance_pass": 2,
+      "partial_or_diagnostic_evidence": 19,
+      "no_named_card_artifact": 38
+    },
+    "EXT-003": {
+      "state": "formally_accepted",
+      "evidence": "artifacts/EXT-003/01/telegram-offset.json",
+      "wire": "artifacts/EXT-003/01/wire.jsonl",
+      "reader_evidence": [
+        "artifacts/EXT-003/cursor-compat-04/windows.zip",
+        "artifacts/EXT-043/01/extension-release-lock.json"
+      ],
+      "core_release": "plugin-base-v1.0.0",
+      "core_source": "c6bd0c75e38717abc71373201d31a77982428d5b",
+      "extension_published": false
+    },
+    "next": "EXT-005 published Host admission. EXT-004 still needs native quote, recall, typing and positive attachment delivery."
+  },
+  "after-public-feishu-admission.json": {
+    "previous": "after-public-telegram-admission.json",
+    "counts": {
+      "formally_accepted": 10,
+      "signed_candidate_acceptance_pass": 2,
+      "partial_or_diagnostic_evidence": 18,
+      "no_named_card_artifact": 38
+    },
+    "EXT-005": {
+      "state": "formally_accepted",
+      "evidence": "artifacts/EXT-005/01/lark-frames.json",
+      "reader_evidence": "artifacts/EXT-005/reader-replay-02",
+      "core_tag": "plugin-base-v1.0.0",
+      "core_source": "c6bd0c75e38717abc71373201d31a77982428d5b",
+      "plugin_artifact_id": 13539727686,
+      "extension_published": false
+    },
+    "EXT-003": {
+      "implementation": "4c0af7fee853b0d951c1855fb937cb53ea6a3f3b",
+      "merge": "8ca5f7077f11eedce2c7161ced75735e428e024c",
+      "ci_run": 42312450175,
+      "archives_verified": 9
+    },
+    "next": "EXT-004/006 need granted native operations. EXT-068/069 also need native TG/Lark origin group proofs from CORE-056."
+  },
+  "after-public-fetch-network.json": {
+    "previous": "after-public-feishu-admission.json",
+    "counts": {
+      "formally_accepted": 11,
+      "signed_candidate_acceptance_pass": 1,
+      "partial_or_diagnostic_evidence": 18,
+      "no_named_card_artifact": 38
+    },
+    "EXT-028": {
+      "state": "formally_accepted",
+      "signed_full_matrix": "artifacts/EXT-028/01",
+      "public_positive_and_negative": "artifacts/EXT-028/public-network-01",
+      "core_source": "c6bd0c75e38717abc71373201d31a77982428d5b",
+      "public_release": "plugin-base-v1.0.0",
+      "original_plugin_sha256": "90912616d2e50ffce88c82422ebe58740e8c28235b83365ac43e07ef413659b2",
+      "extension_published": false
+    },
+    "EXT-005": {
+      "implementation": "67103b301cbc75eb96c911db4145e085be1351ac",
+      "merge": "a56cffde23ce44ec2fe5fec03b172c44227200d8",
+      "ci_run": 42312919798,
+      "archives_verified": 9
+    },
+    "consumer_return": "https://github.com/Institute-of-Agent-Life/yuki-core/pull/103#issuecomment-6698733854",
+    "next": "EXT-029 requires per-attempt budget/grant from CORE-024/032. EXT-067 retains the signed pre-release witness named by the freeze."
+  },
+  "after-model-native-search.json": {
+    "previous": "after-public-fetch-network.json",
+    "counts": {
+      "formally_accepted": 12,
+      "signed_candidate_acceptance_pass": 1,
+      "partial_or_diagnostic_evidence": 18,
+      "no_named_card_artifact": 37
+    },
+    "scope_change": "11 original-scope cards plus EXT-029 accepted against the maintainer-selected model-native replacement. The original Tavily plugin is out of scope.",
+    "EXT-029": {
+      "core": "plugin-base-v1.0.0",
+      "source": "c6bd0c75e38717abc71373201d31a77982428d5b",
+      "evidence": "artifacts/EXT-029/01",
+      "new_core104_external_contract": "inspected, not used",
+      "windows": "PASS",
+      "billing": "loopback fixtures only"
+    },
+    "EXT-004/006": "Core #104 adds external search only; all six gateway method schemas match #98. No new original-installation outbound media success handoff found in #73/#98.",
+    "next": "Positive native media-send routes and permission sequences; original Work/PTY and Social/entry; CORE-045 functional minor. Preserve prior evidence."
+  }
+}

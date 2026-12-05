@@ -1,0 +1,29 @@
+[
+  {
+    "id": "EXT-067",
+    "status": "SUPERSEDED",
+    "merged_into": "EXT-082",
+    "reason": "已發B0不重開；原signed candidate與缺口清冊併入增量發布見證。",
+    "historically_completed": false,
+    "original_v40_execution_card": {
+      "id": "EXT-067",
+      "title": "補齊原包 B0 消費者見證，不重發已存在的1.0底座",
+      "language": "Rust 1.96.0",
+      "deps": [
+        "EXT-004",
+        "EXT-072",
+        "EXT-082"
+      ],
+      "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`compat/base/`、`ci/base-witness.py`、`tests/cases/EXT-067.py`。 本卡須以最新快照真路徑落實；語言改派之新pyproject/package入口明列新增。",
+      "fail": "真實 Telegram 插件＋本地 Bot API、真實 web-fetch＋隔離 HTTP 站，走宿主主請求→工具→分段投遞；刪除必需 RPC 或交換 handle 要紅。拿走全部其他插件、Desktop 和舊庫，仍可重現。\n\nv4增量反例：移除下述任一新合同保護，對應fixture必須由綠轉紅，且原已付／已送重放計數不增加。",
+      "impl": "1. 固定兩個插件包、相同 host 與 SDK digest。實際走 ingress/ACK、工具回應/原件續讀、plan/part 回執和拒絕；claim 成功後斷線不重送。\n2. 輸出 method＋direction＋schema hash＋grant、每個正/負例及實收證據；依矩陣 B0 的資料持有分支：逐真包驗持久／暫態及撤權。持久來源必驗 forget/ACK/重連；無此來源則不把該 RPC 晉級。可丟觀察不作回執。\n3. 沿原B0案例清單補齊本卡未關閉部分，但本次使用已發布Host／SDK及Telegram／web-fetch原包的同一適用tuple；另以新候選作增量相容對照。缺必需見證只使本卡未關閉，不撤回已發B0，也不讓已完成CORE-044重新等待本卡；將結果交CORE-074與EXT-082。\n\n**本卡 v4.0 明確增量：** 原signed candidate見證保留；正式1.0早已存在，不再讓CORE044等本卡，也不重建B0。補同tuple原發布Telegram/web-fetch真包及缺失跨平台範圍，作本卡正式關閉證據；只有預覽通過保持未完成。",
+      "evidence": "base-consumer-witness.json；v4-delta-assertions.json；owner-disposition.json（有持久資料者）",
+      "rollback": "不改既有業務格式。釘候選 schema、SDK、host 與 golden 的 SHA/digest；未協商的能力預設拒。回退選仍能讀原結果的已驗組合。\n\nv4：先凍結原owner再接管，同時只一位寫入者；語言替換保留原published tuple與唯讀reader，新寫後只相容reader回切或前向修復。",
+      "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L878起之同卡全文；當期進度台帳。",
+      "budget": "",
+      "status": "UPDATED",
+      "kind": "updated",
+      "wave": 10
+    }
+  }
+]

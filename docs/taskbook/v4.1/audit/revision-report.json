@@ -1,0 +1,323 @@
+{
+  "edition": "v4.1-three-repository-2026-12-05",
+  "scope": "incremental taskbook revision with read-only Desktop source inspection and offline tests; not product implementation",
+  "immediate_input": {
+    "zip": "Yuki-v4.1-taskbook-suite-2026-12-05.zip (preceding two-repository edition)",
+    "sha256": "7062c6853bef0b7464270e2c507c78b403055f3819965b11d0632ac350b192b3"
+  },
+  "original_v40": {
+    "zip": "Yuki-v4.0-taskbook-suite-2026-12-05.zip",
+    "sha256": "3e808ea1f552f405dfa30f5acaab4a2f409f8d3b9918f1dcb928e00157dd283e"
+  },
+  "request": {
+    "file": "audit/desktop-user-request.txt",
+    "sha256": "195bc69241a675a20e7721842b08443ccb2f6ba62402598db9c176086a3e558d"
+  },
+  "requirements": [
+    {
+      "number": 1,
+      "change": "Desktop正式第一級範圍，實讀main完整SHA；五張DESK卡與四耦合、Phase0",
+      "observed": {
+        "desktop_commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+        "remote_file_records": 15,
+        "cards": 5
+      },
+      "limits": "read-only source/metadata; not checkout build, local cleanup, full OpenAPI rehash or binary signature verification"
+    },
+    {
+      "number": 2,
+      "change": "Desktop納本機三倉H；互斥槽、前後精確觀測、快取白名單、單OS/arch、sparseimage前置防爆；OSquota選配",
+      "hard_limit_bytes": 3221225472,
+      "warning_bytes": 2684354560,
+      "soft_categories": 8,
+      "product_measurements": "pending CORE-061/EXT-072/EXT-073/DESK-001; packaging/E2E pending DESK-005"
+    },
+    {
+      "number": 3,
+      "change": "11服務端卡Python3.12；核心Rust1.96；Electron/TS客戶端與靜態前端保留，無Node後端",
+      "python_backend_cards": 11,
+      "observed_checks": [
+        "backend runtime allowlist",
+        "Node backend injection rejected",
+        "Electron client accepted"
+      ]
+    },
+    {
+      "number": 4,
+      "change": "041不等040、040等功能；062僅059/W1；DESK001 W2不等EXT071；067併082",
+      "execution_cards": 90,
+      "core": 25,
+      "extensions": 60,
+      "desktop": 5,
+      "waves": 18
+    },
+    {
+      "number": 5,
+      "change": "DAG歸約、改派路徑、集中共用規約、十欄完整",
+      "original_v40_redundant_edges": 111,
+      "previous_two_repo_v41_edges": 178,
+      "trirepo_before_reduction_edges": 193,
+      "trirepo_removed_edges": 5,
+      "final_edges": 188,
+      "redundant_edges": 0,
+      "reachability_preserved": true,
+      "reassigned_cards": 34,
+      "fixed_fields": 900
+    },
+    {
+      "number": 6,
+      "change": "保花括號16路徑及遷移筆誤修正；加入三倉source/contract/deploy/connector/E2E/容量負例",
+      "negative_tests": 68,
+      "retained_v40_negatives": 12,
+      "positive_tests": 14,
+      "scope": "offline policy and document fixtures only; no filesystem capacity stress test"
+    },
+    {
+      "number": 7,
+      "change": "六正文、完整audit、manifest、checksum與ZIP",
+      "primary_documents": 6,
+      "validation": "audit/validation-report.json",
+      "packaging_verification": "post-extraction verification emitted separately to avoid archive self-hash cycle"
+    }
+  ],
+  "document_size_comparison": [
+    {
+      "document": "Yuki-多語言重構總任務書-v4.1.md",
+      "v40_lines": 322,
+      "previous_v41_lines": 342,
+      "trirepo_v41_lines": 349,
+      "trirepo_v41_bytes": 37896
+    },
+    {
+      "document": "上游差異與重構裁決表-v4.1.md",
+      "v40_lines": 455,
+      "previous_v41_lines": 456,
+      "trirepo_v41_lines": 474,
+      "trirepo_v41_bytes": 103654
+    },
+    {
+      "document": "核心倉庫-提交級任務書-v4.1.md",
+      "v40_lines": 1518,
+      "previous_v41_lines": 792,
+      "trirepo_v41_lines": 794,
+      "trirepo_v41_bytes": 67110
+    },
+    {
+      "document": "擴展倉庫-提交級任務書-v4.1.md",
+      "v40_lines": 3754,
+      "previous_v41_lines": 1905,
+      "trirepo_v41_lines": 1904,
+      "trirepo_v41_bytes": 141180
+    },
+    {
+      "document": "桌面端倉庫-提交級任務書-v4.1.md",
+      "v40_lines": null,
+      "previous_v41_lines": null,
+      "trirepo_v41_lines": 227,
+      "trirepo_v41_bytes": 26805
+    },
+    {
+      "document": "跨倉庫依賴、語言選型與3GB產物預算矩陣-v4.1.md",
+      "v40_lines": 322,
+      "previous_v41_lines": 320,
+      "trirepo_v41_lines": 337,
+      "trirepo_v41_bytes": 39439
+    }
+  ],
+  "incremental_card_changes": [
+    {
+      "id": "CORE-046",
+      "changed_fields": [
+        "deps",
+        "impl"
+      ]
+    },
+    {
+      "id": "CORE-047",
+      "changed_fields": [
+        "connector_target_version",
+        "contract_client_revision",
+        "desktop_source_pin",
+        "impl",
+        "integration_lock_ref",
+        "integration_pin_id"
+      ]
+    },
+    {
+      "id": "CORE-059",
+      "changed_fields": [
+        "impl",
+        "title"
+      ]
+    },
+    {
+      "id": "CORE-060",
+      "changed_fields": [
+        "evidence",
+        "fail",
+        "impl",
+        "title"
+      ]
+    },
+    {
+      "id": "CORE-061",
+      "changed_fields": [
+        "deps",
+        "impl"
+      ]
+    },
+    {
+      "id": "EXT-017",
+      "changed_fields": [
+        "budget"
+      ]
+    },
+    {
+      "id": "EXT-022",
+      "changed_fields": [
+        "impl"
+      ]
+    },
+    {
+      "id": "EXT-040",
+      "changed_fields": [
+        "connector_target_version",
+        "contract_client_revision",
+        "desktop_source_pin",
+        "evidence",
+        "impl",
+        "integration_lock_ref",
+        "integration_pin_id"
+      ]
+    },
+    {
+      "id": "EXT-041",
+      "changed_fields": [
+        "language"
+      ]
+    },
+    {
+      "id": "EXT-042",
+      "changed_fields": [
+        "language"
+      ]
+    },
+    {
+      "id": "EXT-044",
+      "changed_fields": [
+        "budget",
+        "connector_target_version",
+        "contract_client_revision",
+        "deps",
+        "desktop_source_pin",
+        "evidence",
+        "impl",
+        "integration_lock_ref",
+        "integration_pin_id",
+        "language",
+        "title"
+      ]
+    },
+    {
+      "id": "EXT-045",
+      "changed_fields": [
+        "language"
+      ]
+    },
+    {
+      "id": "EXT-047",
+      "changed_fields": [
+        "language"
+      ]
+    },
+    {
+      "id": "EXT-066",
+      "changed_fields": [
+        "language"
+      ]
+    },
+    {
+      "id": "EXT-071",
+      "changed_fields": [
+        "impl"
+      ]
+    },
+    {
+      "id": "EXT-073",
+      "changed_fields": [
+        "fail",
+        "impl"
+      ]
+    },
+    {
+      "id": "EXT-075",
+      "changed_fields": [
+        "connector_target_version",
+        "contract_client_revision",
+        "desktop_source_pin",
+        "evidence",
+        "impl",
+        "integration_lock_ref",
+        "integration_pin_id"
+      ]
+    },
+    {
+      "id": "EXT-078",
+      "changed_fields": [
+        "budget",
+        "connector_target_version",
+        "contract_client_revision",
+        "desktop_source_pin",
+        "evidence",
+        "impl",
+        "integration_lock_ref",
+        "integration_pin_id",
+        "language",
+        "rollback",
+        "surface",
+        "typescript_scope"
+      ]
+    },
+    {
+      "id": "DESK-001",
+      "action": "added_desktop_card"
+    },
+    {
+      "id": "DESK-002",
+      "action": "added_desktop_card"
+    },
+    {
+      "id": "DESK-003",
+      "action": "added_desktop_card"
+    },
+    {
+      "id": "DESK-004",
+      "action": "added_desktop_card"
+    },
+    {
+      "id": "DESK-005",
+      "action": "added_desktop_card"
+    }
+  ],
+  "unchanged_original_files": 42,
+  "branch_created": null,
+  "commit_created": null,
+  "remote_repository_modified": false,
+  "source_user_local_state_reverified": false,
+  "cold_build_or_Electron_E2E_run": false,
+  "previous_test_contract_superseded": {
+    "negative": "desktop_in_backend_budget -> desktop_excluded_from_aggregate",
+    "positive": "external_desktop_separately_metered -> desktop_in_same_per_host_budget",
+    "reason": "New explicit user scope includes Desktop in the common per-host cap; all original 12 v4.0 negatives retained."
+  },
+  "local_errata_patch": {
+    "applied_at": "2026-12-05",
+    "fixes": [
+      "Added missing EXT-046 -> EXT-016 direct dependency so EXT-046, EXT-044 and DESK-005 transitively require /client/v1 history/SSE/file routes (193 -> 188 edges, 0 redundant, 18 waves unchanged).",
+      "Clarified DESK-001 two internal sub-stages (A: W2 parallel cleanup with EXT-071; B: post-cleanup cold build + early single-OS packaging footprint probe).",
+      "Specified DESK-005 three serial micro-stages and permitted evicting re-downloadable backend caches (CARGO_HOME/uv/pip) under H=3.0 GiB.",
+      "Fixed 4 stale v4.0 prose remnants & typo: EXT-046 ('薄TS router'), EXT-045 ('TS thin API'), EXT-052 ('TS client新裝'), upstream table L414 (126+30+5=161; 90=25+60+5), EXT-081 ('图片'->'圖片').",
+      "Designated yuki-core/ci/v4/budget-policy.json and roots.json as canonical single source of truth across three repos and archived 4 obsolete previous-two-repo-v41 files under audit/archive/previous-two-repo-v41/."
+    ]
+  }
+}

@@ -1,0 +1,262 @@
+[
+  {
+    "tag_name": "plugin-base-v1.4.0",
+    "name": "Plugin Base 1.4.0",
+    "published_at": "2026-11-15T06:58:31Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "3b68f6ee53ff9245bd37082dd0f8fbc07160aaac",
+    "assets": [
+      {
+        "name": "manifest.json",
+        "size": 76326,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/manifest.json"
+      },
+      {
+        "name": "release-receipt.json",
+        "size": 3610,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/release-receipt.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 438,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/SHA256SUMS"
+      },
+      {
+        "name": "SHA256SUMS.sig",
+        "size": 322,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/SHA256SUMS.sig"
+      },
+      {
+        "name": "signer.pub",
+        "size": 100,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/signer.pub"
+      },
+      {
+        "name": "yuki-plugin-base-1.4.0-support.zip",
+        "size": 1415929,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/yuki-plugin-base-1.4.0-support.zip"
+      },
+      {
+        "name": "yuki-plugin-base-1.4.0.zip",
+        "size": 128359057,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/yuki-plugin-base-1.4.0.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin-base-v1.3.0",
+    "name": "Yuki Plugin Base 1.3.0",
+    "published_at": "2026-11-15T02:42:15Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "c7f7c92b0562000da4e482228e7676993ecf20d3",
+    "assets": [
+      {
+        "name": "manifest.json",
+        "size": 71511,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.3.0/manifest.json"
+      },
+      {
+        "name": "release-receipt.json",
+        "size": 3152,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.3.0/release-receipt.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 438,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.3.0/SHA256SUMS"
+      },
+      {
+        "name": "SHA256SUMS.sig",
+        "size": 322,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.3.0/SHA256SUMS.sig"
+      },
+      {
+        "name": "signer.pub",
+        "size": 100,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.3.0/signer.pub"
+      },
+      {
+        "name": "yuki-plugin-base-1.3.0-support.zip",
+        "size": 77493,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.3.0/yuki-plugin-base-1.3.0-support.zip"
+      },
+      {
+        "name": "yuki-plugin-base-1.3.0.zip",
+        "size": 129177648,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.3.0/yuki-plugin-base-1.3.0.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin-base-v1.2.0",
+    "name": "Yuki Plugin Base 1.2.0",
+    "published_at": "2026-11-14T08:43:13Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "4ca980df2748591994df14cad40a17c551bfab30",
+    "assets": [
+      {
+        "name": "manifest.json",
+        "size": 46576,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.2.0/manifest.json"
+      },
+      {
+        "name": "release-receipt.json",
+        "size": 3160,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.2.0/release-receipt.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 438,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.2.0/SHA256SUMS"
+      },
+      {
+        "name": "SHA256SUMS.sig",
+        "size": 322,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.2.0/SHA256SUMS.sig"
+      },
+      {
+        "name": "signer.pub",
+        "size": 104,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.2.0/signer.pub"
+      },
+      {
+        "name": "yuki-plugin-base-1.2.0-support.zip",
+        "size": 82451,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.2.0/yuki-plugin-base-1.2.0-support.zip"
+      },
+      {
+        "name": "yuki-plugin-base-1.2.0.zip",
+        "size": 131254554,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.2.0/yuki-plugin-base-1.2.0.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin-base-v1.1.0",
+    "name": "Yuki plugin protocol base 1.1.0",
+    "published_at": "2026-11-13T10:05:28Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "09bdd7382de41343767960c0aa0e279db2b618dc",
+    "assets": [
+      {
+        "name": "manifest.json",
+        "size": 33059,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.1.0/manifest.json"
+      },
+      {
+        "name": "release-receipt.json",
+        "size": 3287,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.1.0/release-receipt.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 438,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.1.0/SHA256SUMS"
+      },
+      {
+        "name": "SHA256SUMS.sig",
+        "size": 322,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.1.0/SHA256SUMS.sig"
+      },
+      {
+        "name": "signer.pub",
+        "size": 104,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.1.0/signer.pub"
+      },
+      {
+        "name": "yuki-plugin-base-1.1.0-support.zip",
+        "size": 77841,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.1.0/yuki-plugin-base-1.1.0-support.zip"
+      },
+      {
+        "name": "yuki-plugin-base-1.1.0.zip",
+        "size": 128773471,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.1.0/yuki-plugin-base-1.1.0.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "plugin-base-v1.0.0",
+    "name": "Yuki plugin protocol base 1.0.0",
+    "published_at": "2026-11-06T21:30:07Z",
+    "prerelease": false,
+    "draft": false,
+    "target_commitish": "c6bd0c75e38717abc71373201d31a77982428d5b",
+    "assets": [
+      {
+        "name": "base-1.0.0-consumer-replay.zip",
+        "size": 4862075,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/base-1.0.0-consumer-replay.zip"
+      },
+      {
+        "name": "base-release.json",
+        "size": 2466,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/base-release.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 678,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/SHA256SUMS"
+      },
+      {
+        "name": "SHA256SUMS.sig",
+        "size": 322,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/SHA256SUMS.sig"
+      },
+      {
+        "name": "signer.pub",
+        "size": 104,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/signer.pub"
+      },
+      {
+        "name": "yuki-plugin-base-1.0.0-darwin-arm64.zip",
+        "size": 13780295,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/yuki-plugin-base-1.0.0-darwin-arm64.zip"
+      },
+      {
+        "name": "yuki-plugin-base-1.0.0-linux-arm64.zip",
+        "size": 14550465,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/yuki-plugin-base-1.0.0-linux-arm64.zip"
+      },
+      {
+        "name": "yuki-plugin-base-1.0.0-support.zip",
+        "size": 76423,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/yuki-plugin-base-1.0.0-support.zip"
+      },
+      {
+        "name": "yuki-plugin-base-1.0.0-windows-x86_64.zip",
+        "size": 17597555,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.0.0/yuki-plugin-base-1.0.0-windows-x86_64.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "handshake-preview-dd694a0db605",
+    "name": "CORE-031 handshake preview · dd694a0db605",
+    "published_at": "2026-11-04T13:52:33Z",
+    "prerelease": true,
+    "draft": false,
+    "target_commitish": "dd694a0db605bfe13b0d72663bef01599560230b",
+    "assets": [
+      {
+        "name": "release-receipt.json",
+        "size": 2290,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/handshake-preview-dd694a0db605/release-receipt.json"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 180,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/handshake-preview-dd694a0db605/SHA256SUMS"
+      },
+      {
+        "name": "yuki-handshake-preview.zip",
+        "size": 139462,
+        "download_url": "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/handshake-preview-dd694a0db605/yuki-handshake-preview.zip"
+      }
+    ]
+  }
+]

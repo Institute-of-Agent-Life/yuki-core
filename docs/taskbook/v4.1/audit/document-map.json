@@ -1,0 +1,32 @@
+{
+  "documents": [
+    "Yuki-多語言重構總任務書-v4.1.md",
+    "上游差異與重構裁決表-v4.1.md",
+    "核心倉庫-提交級任務書-v4.1.md",
+    "擴展倉庫-提交級任務書-v4.1.md",
+    "桌面端倉庫-提交級任務書-v4.1.md",
+    "跨倉庫依賴、語言選型與3GB產物預算矩陣-v4.1.md"
+  ],
+  "fields": [
+    "卡號與標題",
+    "所屬倉庫與語言",
+    "前置依賴（僅列未完成先決）",
+    "變更面",
+    "先設失敗驗收（K00）",
+    "實作與提交邊界",
+    "編譯產物預算與清理檢查（K16）",
+    "重現命令",
+    "具名輕量產物",
+    "遷移／相容／回退"
+  ],
+  "expected_execution_cards": 90,
+  "expected_core_execution_cards": 25,
+  "expected_ext_execution_cards": 60,
+  "expected_desktop_execution_cards": 5,
+  "card_books": {
+    "CORE": "核心倉庫-提交級任務書-v4.1.md",
+    "EXT": "擴展倉庫-提交級任務書-v4.1.md",
+    "DESK": "桌面端倉庫-提交級任務書-v4.1.md"
+  },
+  "matrix_document": "跨倉庫依賴、語言選型與3GB產物預算矩陣-v4.1.md"
+}

@@ -1,0 +1,2339 @@
+[
+  {
+    "id": "CORE-001",
+    "origin": "v3.2",
+    "title": "建立可單獨審查的離線重放入口",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 20,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-002",
+    "origin": "v3.2",
+    "title": "固定舊行為與負載，不以新規格生成舊真值",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 47,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-003",
+    "origin": "v3.2",
+    "title": "先驗移植資料來自哪一個 owner",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 110,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-004",
+    "origin": "v3.2",
+    "title": "選擇雙 Bot 入賬策略而不猜訊息指紋",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 141,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-005",
+    "origin": "v3.2",
+    "title": "新裝能接網關；第二服務與在線 CLI 不會繞過 owner",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 77,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-006",
+    "origin": "v3.2",
+    "title": "合併同一人不改作者或歷史資格",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 169,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-007",
+    "origin": "v3.2",
+    "title": "轉移只改未來；保留暫停、結束及入口原身份",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 228,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-008",
+    "origin": "v3.2",
+    "title": "恢復可分清「僅觀察」與「已接納」",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 256,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-009",
+    "origin": "v3.2",
+    "title": "可實際接收 OneBot 文字、提及、媒體及引用",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 288,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-010",
+    "origin": "v3.2",
+    "title": "單次操作有可合法重讀的原結果",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 319,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-011",
+    "origin": "v3.2",
+    "title": "共享根額度與已付結果有單一歸屬",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 350,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-012",
+    "origin": "v3.2",
+    "title": "Chat Completions 主路可靜默、回工具、接真人補充",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 475,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-013",
+    "origin": "v3.2",
+    "title": "聊天從 QQ 收到原出站，有逐段與撤回證據",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 528,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-014",
+    "origin": "v3.2",
+    "title": "授權歷史可定點翻頁，不把人物目錄當會話",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 666,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-015",
+    "origin": "v3.2",
+    "title": "固定工具清單、按效果邊界並行與結果續讀",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 694,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-016",
+    "origin": "v3.2",
+    "title": "普通聊天可接納、查詢、補充及結束原 Work",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 775,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-017",
+    "origin": "v3.2",
+    "title": "在途等待不因每條進度購買一輪模型",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1039,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-018",
+    "origin": "v3.2",
+    "title": "含時區的真人及 SELF 排程可編輯、暫停和查回原次",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1190,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-019",
+    "origin": "v3.2",
+    "title": "OpenAI/DeepSeek Responses 保原 items 與物理 attempt",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 563,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-020",
+    "origin": "v3.2",
+    "title": "Anthropic Messages 思考與工具配對可續跑",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 598,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-021",
+    "origin": "v3.2",
+    "title": "Gemini 的函式輪可按原 parts 接續",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 632,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-022",
+    "origin": "v3.2",
+    "title": "原 P 公共整理可取代前綴，手動不洩私料",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 814,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-023",
+    "origin": "v3.2",
+    "title": "E 與 P 交接後正常 Main 仍能看見原效果",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1228,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-024",
+    "origin": "v3.2",
+    "title": "一次搜索的成本、來源與主聊天分開",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 846,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-025",
+    "origin": "v3.2",
+    "title": "附件按需讀、發送後可查原文件版本",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 879,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-026",
+    "origin": "v3.2",
+    "title": "人物事實可查、更正；私聊原證據分開授權",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 739,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-027",
+    "origin": "v3.2",
+    "title": "線上提取只新增有原文支持的事實",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 910,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-028",
+    "origin": "v3.2",
+    "title": "向量不堵塞事實提交，也不覆蓋新模型向量",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 940,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-029",
+    "origin": "v3.2",
+    "title": "先授權再召回且排序可信",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1073,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-030",
+    "origin": "v3.2",
+    "title": "忘記 A 也清掉別人的工作引用的 A 私料",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1457,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-031",
+    "origin": "v3.2",
+    "title": "兩倉可以靠不可變套件而非同一工作樹對接",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 388,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-032",
+    "origin": "v3.2",
+    "title": "第一個平台插件可雙向運行，不靠自報 actor",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 972,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-033",
+    "origin": "v3.2",
+    "title": "client/local-agent 可用真實憑據補原 Work 並交原生事件",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1263,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-034",
+    "origin": "v3.2",
+    "title": "Code 子呼叫可跨程序查回而非重跑腳本",
+    "status": "RETIRED",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1300,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-035",
+    "origin": "v3.2",
+    "title": "背景維護只能讀及改核准的來源與範圍",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1335,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-036",
+    "origin": "v3.2",
+    "title": "同一群輸入可續原真人工作而非另開插件人格",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1367,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-037",
+    "origin": "v3.2",
+    "title": "管理、角色與診斷操作不靠插件自報 superuser",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1516,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-038",
+    "origin": "v3.2",
+    "title": "只交接受權的媒體與有版本的文件",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1102,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-039",
+    "origin": "v3.2",
+    "title": "擴展可在沒有核心 checkout 下取得指定能力集的候選宿主",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1131,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-040",
+    "origin": "v3.2",
+    "title": "用當期等價切片裁決剩餘優化，保留既有Rust投資",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-067",
+      "CORE-070",
+      "CORE-071",
+      "CORE-075"
+    ],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1008起之同卡全文；當期進度台帳。",
+    "line": 1008,
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "CORE-041",
+    "origin": "v3.2",
+    "title": "新庫可對賬原身份、所有會話及可證 Memory",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-076"
+    ],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1550起之同卡全文；當期進度台帳。",
+    "line": 1550,
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "CORE-042",
+    "origin": "v3.2",
+    "title": "既有付費和 unknown 在換庫後仍可查，不會被重新派發",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-041"
+    ],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1640起之同卡全文；當期進度台帳。",
+    "line": 1640,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "CORE-043",
+    "origin": "v3.2",
+    "title": "切換及回退都不能覆蓋新資料",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "EXT-041"
+    ],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1788起之同卡全文；當期進度台帳。",
+    "line": 1788,
+    "wave": 14,
+    "executable": true
+  },
+  {
+    "id": "CORE-044",
+    "origin": "v3.2",
+    "title": "只凍結有真實消費證據的 v1.0 公共基底",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1582,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-045",
+    "origin": "v3.2",
+    "title": "單倉更新時可查支持組合和拒絕理由",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1701,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-046",
+    "origin": "v3.2",
+    "title": "按同能力與正確交付計算速度、資源及總成本",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-040",
+      "DESK-005",
+      "EXT-045"
+    ],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1822起之同卡全文；當期進度台帳。",
+    "line": 1822,
+    "wave": 16,
+    "executable": true
+  },
+  {
+    "id": "CORE-047",
+    "origin": "v3.2",
+    "title": "運維拿到明確可執行或不可切換的版本組",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-046"
+    ],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1856起之同卡全文；當期進度台帳。",
+    "line": 1856,
+    "wave": 17,
+    "executable": true
+  },
+  {
+    "id": "CORE-048",
+    "origin": "v3.2",
+    "title": "Desktop/CLI 可線上管理已支持的模型設定而不改原已付鏈",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1487,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-049",
+    "origin": "v3.2",
+    "title": "可重現檢查每個 Profile，但預設一律不付費",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 197,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-050",
+    "origin": "v3.2",
+    "title": "輔助模型只走獲准路由與原付費身份",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1161,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-051",
+    "origin": "v3.2",
+    "title": "隔離插件會話只接續自己的歷史",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1399,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-052",
+    "origin": "v3.2",
+    "title": "讓休眠 owner 也能收到可查的隱私清除義務",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 417,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-053",
+    "origin": "v3.2",
+    "title": "按已驗能力逐次發相容 minor，不凍結未驗方法",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1761,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-054",
+    "origin": "v3.2",
+    "title": "隔離會話舊資料只導回原插件命名空間",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-042"
+    ],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1732起之同卡全文；當期進度台帳。",
+    "line": 1732,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "CORE-055",
+    "origin": "v3.2",
+    "title": "管理用量逐欄報覆蓋，不把未知帳單當零",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1674,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-056",
+    "origin": "v3.2",
+    "title": "群被停用時仍可在原群恢復，不把管理命令送入 Main",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 446,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-057",
+    "origin": "v3.2",
+    "title": "離線移轉模型設定能識別已寫檔但舊行未清",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1611,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-058",
+    "origin": "v3.2",
+    "title": "以插件自己的身份發布可對賬的通知",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [],
+    "source": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+    "line": 1426,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "CORE-059",
+    "origin": "v4.0",
+    "title": "Phase 0：鎖定三個實作倉與上游參照、歷史回條及清理白名單",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 核心倉；Python 3.12 盤點",
+    "deps": [],
+    "source": "MANIFEST.json；diagnostics/disk-bloat-report-2026-12-05.md；兩倉 implementation-progress.md。",
+    "wave": 0,
+    "executable": true
+  },
+  {
+    "id": "CORE-060",
+    "origin": "v4.0",
+    "title": "Phase 0：三倉本機容量守衛與核心零囤積清理",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12 守衛；Rust 主程式不改",
+    "deps": [
+      "CORE-059"
+    ],
+    "source": "診斷報告；既有 CI 清潔環境及 artifacts 語義。",
+    "wave": 1,
+    "executable": true
+  },
+  {
+    "id": "CORE-061",
+    "origin": "v4.0",
+    "title": "Phase 0：固定 Rust profile、同批次複用與瘦身實測",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 CI",
+    "deps": [
+      "DESK-001",
+      "EXT-071"
+    ],
+    "source": "yuki-core-current/Cargo.toml；ci-check.py: run_card(prepared)、clean_environment；ci-checks.json。",
+    "wave": 3,
+    "executable": true
+  },
+  {
+    "id": "CORE-062",
+    "origin": "v4.0",
+    "title": "固定 0171 行為 oracle、遷移對照與當期能力清單",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 核心倉；Python 3.12 比對",
+    "deps": [
+      "CORE-059"
+    ],
+    "source": "上游 compare159列、架構索引、tool-kernel、structure-and-migrations；#756 已合併事實優先於索引舊描述。",
+    "wave": 1,
+    "executable": true
+  },
+  {
+    "id": "CORE-063",
+    "origin": "v4.0",
+    "title": "Tool Kernel 41：27工具、單 target，退出 Code composition",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "source": "上游 tool-kernel.md；#576/#579/#580/#583/#600/#717及0167。",
+    "wave": 4,
+    "executable": true
+  },
+  {
+    "id": "CORE-064",
+    "origin": "v4.0",
+    "title": "普通 Work 連續性與外部委派的核心事務邊界",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-063",
+      "CORE-074"
+    ],
+    "source": "#577/#616/#637/#639/#656/#658/#659/#670/#672/#712/#725/#740；tool-kernel。",
+    "wave": 5,
+    "executable": true
+  },
+  {
+    "id": "CORE-065",
+    "origin": "v4.0",
+    "title": "用途級顯式 fallback、request_kind 與真實額度分類",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-074"
+    ],
+    "source": "0161；#627–#633/#665/#697/#713/#744/#745/#748。",
+    "wave": 5,
+    "executable": true
+  },
+  {
+    "id": "CORE-066",
+    "origin": "v4.0",
+    "title": "輪中先公共壓縮 P，已配對 Work 採方案 D",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-064",
+      "CORE-065"
+    ],
+    "source": "#642/#700/#702/#725/#732/#746/#750；K06增量。",
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "CORE-067",
+    "origin": "v4.0",
+    "title": "事件純呈現與0171投影重建，恢復 assistant 語義",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-066",
+      "CORE-072"
+    ],
+    "source": "#749/#752/#756；已直接核讀 migrations/versions/0171_event_render_purity.py。",
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "CORE-068",
+    "origin": "v4.0",
+    "title": "P1／P2.1 常駐前綴與經歷目錄的核心資料合同",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-074"
+    ],
+    "source": "0162/0163/0165；#685/#687/#689/#699/#739；架構索引第23行。",
+    "wave": 5,
+    "executable": true
+  },
+  {
+    "id": "CORE-069",
+    "origin": "v4.0",
+    "title": "P4 公私人物畫像、版本話題與 fact_id 證據回查",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-068"
+    ],
+    "source": "#692/#694/#703；0164/0166；tool-kernel。",
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "CORE-070",
+    "origin": "v4.0",
+    "title": "CJK 字組與候選池 IDF：保 ACL 的混合召回",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-069"
+    ],
+    "source": "#589/#703/#707；原CORE029混合檢索。",
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "CORE-071",
+    "origin": "v4.0",
+    "title": "SELF、看門狗與 failed Work 的窄範圍管理授權",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-064"
+    ],
+    "source": "#664/#667/#671/#674/#676/#716/#726/#736/#748；0160/0168。；已讀超管任務書§3.1–3.2 A1–A7，blob 97b2effb3aee27fbe8b8bac443114570c632bcf6。",
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "CORE-072",
+    "origin": "v4.0",
+    "title": "QQ 官方／OneBot 路由、憑據熱切換與逐圖出站",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-063",
+      "CORE-074"
+    ],
+    "source": "#619/#715/#734/#738/#756；0157。",
+    "wave": 5,
+    "executable": true
+  },
+  {
+    "id": "CORE-073",
+    "origin": "v4.0",
+    "title": "Client API rev15 的身份／事件／設備合同",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-071",
+      "CORE-072"
+    ],
+    "source": "#616/#617/#619/#735；現行Client rev15；原CORE033/037/056/057/058。",
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "CORE-074",
+    "origin": "v4.0",
+    "title": "核定已發1.4底座與增量 Host／SDK 不可變交接",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust／Python SDK；Rust Host",
+    "deps": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "source": "core protocol-method-index.json；ext contracts.lock/catalog-verified；兩倉releases及進度。",
+    "wave": 4,
+    "executable": true
+  },
+  {
+    "id": "CORE-075",
+    "origin": "v4.0",
+    "title": "v8 抽取收緊與可審閱的存量品質計畫",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0；Python 3.12 離線驗證",
+    "deps": [
+      "CORE-065",
+      "CORE-069"
+    ],
+    "source": "#641/#690/#705；原CORE027/035/050。",
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "CORE-076",
+    "origin": "v4.0",
+    "title": "把新畫像、目錄、引用與插件狀態納入 forget 閉包",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-067",
+      "CORE-070",
+      "CORE-075"
+    ],
+    "source": "K10；0171帳外quote；P1–P4來源與歷史證據。",
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-001",
+    "origin": "v3.2",
+    "title": "插件可獨立測與發，不必建置整個合集",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 20,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-002",
+    "origin": "v3.2",
+    "title": "從兩種發行物驗接入，而非拷貝 Host DTO",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 192,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-003",
+    "origin": "v3.2",
+    "title": "TG 私聊/群/topic 可入站並保留事件定位",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 220,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-004",
+    "origin": "v3.2",
+    "title": "TG 發送/撤回/附件及 typing 沿原 Bot",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-072",
+      "EXT-072"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L365起之同卡全文；當期進度台帳。",
+    "line": 365,
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "EXT-005",
+    "origin": "v3.2",
+    "title": "飛書/Lark 長連線可接納且不同企業身份不碰撞",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 247,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-006",
+    "origin": "v3.2",
+    "title": "飛書與 Lark REST 依原應用發送/取媒體",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 394,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-007",
+    "origin": "v3.2",
+    "title": "本機連接器可獨立安裝、升級、發版",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Python 3.12（原 connector）",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 48,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-008",
+    "origin": "v3.2",
+    "title": "Codex 驅動與原生 daemon 的真實分工可檢查",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Python 3.12（原 connector）",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 109,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-009",
+    "origin": "v3.2",
+    "title": "Claude 仍沿本機 CLI/SDK 及使用者原會話",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Python 3.12（原 connector）",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 136,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-010",
+    "origin": "v3.2",
+    "title": "第三方 ACP driver 僅用對方有的能力",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Python 3.12（原 connector）",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 164,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-011",
+    "origin": "v3.2",
+    "title": "伺服器插件可識別原設備及實例、不偽造聊天入口",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-075"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L576起之同卡全文；當期進度台帳。",
+    "line": 576,
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "EXT-012",
+    "origin": "v3.2",
+    "title": "本機委託、補充、答覆、取消、監督有原操作",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-011"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L959起之同卡全文；當期進度台帳。",
+    "line": 959,
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-013",
+    "origin": "v3.2",
+    "title": "插件 ACK 後中斷仍可通知原 Work",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-012"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1190起之同卡全文；當期進度台帳。",
+    "line": 1190,
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "EXT-014",
+    "origin": "v3.2",
+    "title": "無 Agent 實例也能在本人授權下使用本機電腦",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-011"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L991起之同卡全文；當期進度台帳。",
+    "line": 991,
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-015",
+    "origin": "v3.2",
+    "title": "同一 App 入口可由多台裝置共享",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-078"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L604起之同卡全文；當期進度台帳。",
+    "line": 604,
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "EXT-016",
+    "origin": "v3.2",
+    "title": "離線可再讀本人歷史及原件，而非依賴最後一個推送",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-015"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1025起之同卡全文；當期進度台帳。",
+    "line": 1025,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-017",
+    "origin": "v3.2",
+    "title": "在桌面補充 QQ 工作，不另開 App 輪",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-015"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1062起之同卡全文；當期進度台帳。",
+    "line": 1062,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-018",
+    "origin": "v3.2",
+    "title": "ACP A 將 Yuki 提供給編輯器",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-016",
+      "EXT-017"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1221起之同卡全文；當期進度台帳。",
+    "line": 1221,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-019",
+    "origin": "v3.2",
+    "title": "Desktop 升級可先知道哪些畫面/DTO 會變",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 77,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-020",
+    "origin": "v3.2",
+    "title": "以原 Manager/execd 執行，保留 PTY 與持久 HOME",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-063",
+      "EXT-073"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L274起之同卡全文；當期進度台帳。",
+    "line": 274,
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "EXT-021",
+    "origin": "v3.2",
+    "title": "服務按真實 restart 政策重啟，原工作文件能交付",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-020"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L424起之同卡全文；當期進度台帳。",
+    "line": 424,
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "EXT-022",
+    "origin": "v3.2",
+    "title": "人能查看遠程桌面、取得/歸還控制、不與 Agent 搶輸入",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-021"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1252起之同卡全文；當期進度台帳。",
+    "line": 1252,
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-023",
+    "origin": "v3.2",
+    "title": "Code 選裝時才有 VM、launcher 與對應快照 codec",
+    "status": "RETIRED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 637,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-024",
+    "origin": "v3.2",
+    "title": "真 VM 跑兩次相同參數的不同合法呼叫並可恢復",
+    "status": "RETIRED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 1098,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-025",
+    "origin": "v3.2",
+    "title": "群內原關係續聊不變成 SELF，也不堵住明確 @",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 667,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-026",
+    "origin": "v3.2",
+    "title": "沒有新真人消息時仍可按原機會模型行動",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 1133,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-027",
+    "origin": "v3.2",
+    "title": "移植訂閱插件而不放開全站歷史",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-071",
+      "EXT-073"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L696起之同卡全文；當期進度台帳。",
+    "line": 696,
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "EXT-028",
+    "origin": "v3.2",
+    "title": "正文擷取不是另一輪搜索或模型回答",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 301,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-029",
+    "origin": "v3.2",
+    "title": "需額外搜索服務時由部署明選",
+    "status": "RETIRED",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 334,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-030",
+    "origin": "v3.2",
+    "title": "選裝語音轉寫可供首輪及歷史，不阻塞純文字",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-065",
+      "EXT-073"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L451起之同卡全文；當期進度台帳。",
+    "line": 451,
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "EXT-031",
+    "origin": "v3.2",
+    "title": "依使用者或模型選讀影片、PDF，不把文件自動貼進前綴",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-063",
+      "EXT-073"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L480起之同卡全文；當期進度台帳。",
+    "line": 480,
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "EXT-032",
+    "origin": "v3.2",
+    "title": "原件收藏、挑選與異步配圖均有來源",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-072",
+      "EXT-073"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L512起之同卡全文；當期進度台帳。",
+    "line": 512,
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "EXT-033",
+    "origin": "v3.2",
+    "title": "Dream 可保留及套用原已付整理結果",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-079"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L725起之同卡全文；當期進度台帳。",
+    "line": 725,
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "EXT-034",
+    "origin": "v3.2",
+    "title": "歷史重建按來源審閱、續處理並可只接受一部分",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-079"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L752起之同卡全文；當期進度台帳。",
+    "line": 752,
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "EXT-035",
+    "origin": "v3.2",
+    "title": "自省由本批真實事件/工具回執生成 SELF",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-079"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L781起之同卡全文；當期進度台帳。",
+    "line": 781,
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "EXT-036",
+    "origin": "v3.2",
+    "title": "Quality、hygiene、Reembed 可由管理者明確執行",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 811,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-037",
+    "origin": "v3.2",
+    "title": "可查執行、模型和工具時間線，不是效果真源",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-065",
+      "CORE-071",
+      "EXT-073"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1281起之同卡全文；當期進度台帳。",
+    "line": 1281,
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "EXT-038",
+    "origin": "v3.2",
+    "title": "同一角色 SOUL、公開名稱、頭像及各平台狀態可管理",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-067",
+      "EXT-073"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1313起之同卡全文；當期進度台帳。",
+    "line": 1313,
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-039",
+    "origin": "v3.2",
+    "title": "管理者可安全管理群、資料、Work、排程、用量",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端；TypeScript 僅瀏覽器靜態前端",
+    "deps": [
+      "EXT-034",
+      "EXT-078"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1343起之同卡全文；當期進度台帳。",
+    "line": 1343,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-040",
+    "origin": "v3.2",
+    "title": "獨立安裝工具能生成並保留部署者既有設定",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "EXT-077",
+      "EXT-078",
+      "EXT-082"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L544起之同卡全文；當期進度台帳。",
+    "line": 544,
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "EXT-041",
+    "origin": "v3.2",
+    "title": "只對賬並演練，不再實作任何插件的導入器",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "EXT-031",
+      "EXT-039",
+      "EXT-051",
+      "EXT-052",
+      "EXT-053",
+      "EXT-054",
+      "EXT-055",
+      "EXT-056",
+      "EXT-057",
+      "EXT-058",
+      "EXT-059",
+      "EXT-060",
+      "EXT-061",
+      "EXT-062",
+      "EXT-066",
+      "EXT-074"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1911起之同卡全文；當期進度台帳。",
+    "line": 1911,
+    "wave": 13,
+    "executable": true
+  },
+  {
+    "id": "EXT-042",
+    "origin": "v3.2",
+    "title": "驗證當期完整能力組，而非固定16插件或已退役Code",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "EXT-018",
+      "EXT-027",
+      "EXT-030",
+      "EXT-031",
+      "EXT-032",
+      "EXT-033",
+      "EXT-035",
+      "EXT-037",
+      "EXT-039",
+      "EXT-040",
+      "EXT-046",
+      "EXT-047",
+      "EXT-068",
+      "EXT-069",
+      "EXT-074",
+      "EXT-080",
+      "EXT-081"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1941起之同卡全文；當期進度台帳。",
+    "line": 1941,
+    "wave": 12,
+    "executable": true
+  },
+  {
+    "id": "EXT-043",
+    "origin": "v3.2",
+    "title": "每個插件可獨立升級且舊版仍可用",
+    "status": "DONE",
+    "historically_completed": true,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 1379,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-044",
+    "origin": "v3.2",
+    "title": "Desktop 後端驗收接線與真套件就緒，完整UI見證交DESK-005",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Python 3.12 契約／後端驗證；TypeScript 僅 Desktop 測試接線",
+    "deps": [
+      "DESK-002",
+      "DESK-003",
+      "EXT-017",
+      "EXT-039",
+      "EXT-046",
+      "EXT-070"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1971起之同卡全文；當期進度台帳。",
+    "line": 1971,
+    "wave": 12,
+    "executable": true
+  },
+  {
+    "id": "EXT-045",
+    "origin": "v3.2",
+    "title": "插件按需安裝、卸載後仍能查原效果及清私料",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "CORE-043",
+      "EXT-042"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L2003起之同卡全文；當期進度台帳。",
+    "line": 2003,
+    "wave": 15,
+    "executable": true
+  },
+  {
+    "id": "EXT-046",
+    "origin": "v3.2",
+    "title": "同一個 Desktop 位址分派到原領域擁有者",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-016",
+      "EXT-048",
+      "EXT-049",
+      "EXT-050"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1855起之同卡全文；當期進度台帳。",
+    "line": 1855,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-047",
+    "origin": "v3.2",
+    "title": "獨立插件有可驗證的升級路徑，不冒充已替第三方發布",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "EXT-082"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L845起之同卡全文；當期進度台帳。",
+    "line": 845,
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "EXT-048",
+    "origin": "v3.2",
+    "title": "本人可從桌面修改事實與維護自己的安排",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "CORE-069",
+      "EXT-015",
+      "EXT-038"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1436起之同卡全文；當期進度台帳。",
+    "line": 1436,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-049",
+    "origin": "v3.2",
+    "title": "Desktop `/admin/v1` 依原憑據管理模型、用量和操作",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "CORE-065",
+      "EXT-015"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1468起之同卡全文；當期進度台帳。",
+    "line": 1468,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-050",
+    "origin": "v3.2",
+    "title": "Desktop 可分別查本人電腦和 Yuki 的伺服器電腦",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-013",
+      "EXT-015",
+      "EXT-022",
+      "EXT-076",
+      "EXT-077"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1499起之同卡全文；當期進度台帳。",
+    "line": 1499,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-051",
+    "origin": "v3.2",
+    "title": "只搬伺服器側原生操作與未交事件",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-013"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1529起之同卡全文；當期進度台帳。",
+    "line": 1529,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-052",
+    "origin": "v3.2",
+    "title": "移交 App/ACP 接入側狀態而不重發憑據",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "CORE-042",
+      "EXT-018"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1556起之同卡全文；當期進度台帳。",
+    "line": 1556,
+    "wave": 12,
+    "executable": true
+  },
+  {
+    "id": "EXT-053",
+    "origin": "v3.2",
+    "title": "移交 Manager jobs、持久卷與交付版本",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-077"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1585起之同卡全文；當期進度台帳。",
+    "line": 1585,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-054",
+    "origin": "v3.2",
+    "title": "按原群與代次接回參與快照",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-042",
+      "EXT-080"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1612起之同卡全文；當期進度台帳。",
+    "line": 1612,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-055",
+    "origin": "v3.2",
+    "title": "只導 Dream 已購買的預覽與原結算",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-033"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1639起之同卡全文；當期進度台帳。",
+    "line": 1639,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-056",
+    "origin": "v3.2",
+    "title": "只導收藏原件與已發表情效果",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-032"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1666起之同卡全文；當期進度台帳。",
+    "line": 1666,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-057",
+    "origin": "v3.2",
+    "title": "只移交仍獲准保留的診斷",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-041",
+      "EXT-037"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1693起之同卡全文；當期進度台帳。",
+    "line": 1693,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-058",
+    "origin": "v3.2",
+    "title": "移交頭像版本，不重設平台資料",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-041",
+      "EXT-038"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1720起之同卡全文；當期進度台帳。",
+    "line": 1720,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-059",
+    "origin": "v3.2",
+    "title": "移交訂閱游標及已發通知鍵",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-027"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1747起之同卡全文；當期進度台帳。",
+    "line": 1747,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-060",
+    "origin": "v3.2",
+    "title": "保留已審閱的候選及未完成重建",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-034"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1774起之同卡全文；當期進度台帳。",
+    "line": 1774,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-061",
+    "origin": "v3.2",
+    "title": "恢復自省的原批次、預算與維護位置",
+    "status": "REASSIGNED-LANG",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-035"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1801起之同卡全文；當期進度台帳。",
+    "line": 1801,
+    "wave": 11,
+    "executable": true
+  },
+  {
+    "id": "EXT-062",
+    "origin": "v3.2",
+    "title": "按原 Bot 接回已確認的 Telegram 游標",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-041",
+      "EXT-004"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1409起之同卡全文；當期進度台帳。",
+    "line": 1409,
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "EXT-064",
+    "origin": "v3.2",
+    "title": "核 VM ABI 與已凍結子效果，不執行導入的腳本",
+    "status": "RETIRED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 1828,
+    "wave": null,
+    "executable": false
+  },
+  {
+    "id": "EXT-066",
+    "origin": "v3.2",
+    "title": "原插件自己對接私有設定與會話引用",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "CORE-054",
+      "EXT-047"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1884起之同卡全文；當期進度台帳。",
+    "line": 1884,
+    "wave": 12,
+    "executable": true
+  },
+  {
+    "id": "EXT-067",
+    "origin": "v3.2",
+    "title": "補齊原包 B0 消費者見證，不重發已存在的1.0底座",
+    "status": "SUPERSEDED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+    "line": 878,
+    "wave": null,
+    "executable": false,
+    "merged_into": "EXT-082",
+    "disposition": "MERGED INTO EXT-082；原signed candidate見證保留，不重複排程。"
+  },
+  {
+    "id": "EXT-068",
+    "origin": "v3.2",
+    "title": "Telegram 原群可啟用停用的接入",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "EXT-004"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L905起之同卡全文；當期進度台帳。",
+    "line": 905,
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "EXT-069",
+    "origin": "v3.2",
+    "title": "飛書/Lark 原群可啟用停用的接入",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-072",
+      "EXT-072"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L932起之同卡全文；當期進度台帳。",
+    "line": 932,
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "EXT-070",
+    "origin": "v3.2",
+    "title": "同一電腦換伺服器網址不換 journal 或重新提交",
+    "status": "UPDATED",
+    "historically_completed": false,
+    "language": "Python 3.12（原 connector）",
+    "deps": [
+      "EXT-011"
+    ],
+    "source": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1161起之同卡全文；當期進度台帳。",
+    "line": 1161,
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-071",
+    "origin": "v4.0",
+    "title": "Phase 0：清理 .ci-transfer 與更正唯一卡號台帳",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12 治理",
+    "deps": [
+      "CORE-060"
+    ],
+    "source": "ext進度、readiness-snapshots、after-signed-web-fetch原始7卡；磁碟診斷。",
+    "wave": 2,
+    "executable": true
+  },
+  {
+    "id": "EXT-072",
+    "origin": "v4.0",
+    "title": "Phase 0：保留 Rust 資產收斂成單一 Workspace",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-061"
+    ],
+    "source": "unit-manifests：13plugins+setup；catalog-verified、releases、source locks。",
+    "wave": 4,
+    "executable": true
+  },
+  {
+    "id": "EXT-073",
+    "origin": "v4.0",
+    "title": "Phase 0：Python／Web 共用驗證與封裝，所有快取進預算",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12；TypeScript 僅靜態前端建置",
+    "deps": [
+      "EXT-072"
+    ],
+    "source": "connector現況0.4.4.dev1、已發雙SDK、原EXT001/002驗證。",
+    "wave": 5,
+    "executable": true
+  },
+  {
+    "id": "EXT-074",
+    "origin": "v4.0",
+    "title": "正式退出 Code／Tavily，封存可查效果而非刪歷史",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12 治理；刪 Rust codemode 生產入口",
+    "deps": [
+      "CORE-063",
+      "EXT-073"
+    ],
+    "source": "#717/0167；readiness after-model-native-search；CORE034歷史。",
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "EXT-075",
+    "origin": "v4.0",
+    "title": "Connector 0.10.1：沿原 Python driver 升級與來源對拍",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-064",
+      "EXT-073"
+    ],
+    "source": "#590/#593/#643–#662/#704–#727/#742/#753；connector pyprojects。",
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "EXT-076",
+    "origin": "v4.0",
+    "title": "同一 Computer／Browser 接口操作本人視窗與既有環境",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12；原生系統介面／CDP 適配",
+    "deps": [
+      "EXT-014"
+    ],
+    "source": "#595/#598/#599/#602–#605/#622/#624/#753；Computer合同。",
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "EXT-077",
+    "origin": "v4.0",
+    "title": "三檔環境、代理生效證據、整機快照與休眠",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12 env；原 Manager／execd／gVisor／Chromium",
+    "deps": [
+      "EXT-021"
+    ],
+    "source": "#567/#607/#609/#620–#624/#635/#661/#719；直接核讀三檔任務書。",
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-078",
+    "origin": "v4.0",
+    "title": "Client rev15 清單、生成 DTO 與 Desktop 消費者對照",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12 服務端；Yuki-Desktop TypeScript DTO 對拍",
+    "deps": [
+      "CORE-073",
+      "EXT-073"
+    ],
+    "source": "Client rev15、原EXT019；#616/#617/#619/#735/#742。",
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-079",
+    "origin": "v4.0",
+    "title": "記憶維護分工：保 Rust 衛生，新增 Python P1–P4 工作流",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12 workflow；保留已發Rust hygiene",
+    "deps": [
+      "CORE-075",
+      "EXT-073"
+    ],
+    "source": "EXT036完成證據、alpha10原型；P1–P4/P2.1文檔；CORE035/050既有面。",
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-080",
+    "origin": "v4.0",
+    "title": "Rust participation 跟進無群 SELF、角色呼叫與群停用",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-071",
+      "CORE-072",
+      "EXT-072"
+    ],
+    "source": "EXT025/026完成與正式0.2.0；#716/#726/#734/#736/#748。",
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "EXT-081",
+    "origin": "v4.0",
+    "title": "已發平台插件對齊逐圖分條與原生引用合同",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Rust 1.96.0 Telegram／Feishu",
+    "deps": [
+      "CORE-067",
+      "EXT-004"
+    ],
+    "source": "#738/#756；已發telegram/feishu與EXT004尚缺證據。",
+    "wave": 8,
+    "executable": true
+  },
+  {
+    "id": "EXT-082",
+    "origin": "v4.0",
+    "title": "多語言不可變候選與真消費者見證的增量發布",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Python 3.12 發布驗證；Rust/Python 後端與靜態Web工件",
+    "deps": [
+      "CORE-074",
+      "EXT-073"
+    ],
+    "source": "原EXT043/CORE044/045/053完成合同、雙倉releases。",
+    "wave": 6,
+    "executable": true
+  },
+  {
+    "id": "DESK-001",
+    "origin": "v4.1-desktop",
+    "title": "Phase 0：對齊正式main、安全清存量與三倉建置槽治理",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "CORE-060"
+    ],
+    "source": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "wave": 2,
+    "executable": true
+  },
+  {
+    "id": "DESK-002",
+    "origin": "v4.1-desktop",
+    "title": "以雙API不可變契約包取代舊Python單體匯入",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "EXT-078"
+    ],
+    "source": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "wave": 9,
+    "executable": true
+  },
+  {
+    "id": "DESK-003",
+    "origin": "v4.1-desktop",
+    "title": "隨附connector改接擴展0.10.1，保可攜runtime與平台簽名",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "EXT-075"
+    ],
+    "source": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "wave": 7,
+    "executable": true
+  },
+  {
+    "id": "DESK-004",
+    "origin": "v4.1-desktop",
+    "title": "本機及SSH部署改消費Rust核心＋選裝插件部署包",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "EXT-040"
+    ],
+    "source": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "wave": 10,
+    "executable": true
+  },
+  {
+    "id": "DESK-005",
+    "origin": "v4.1-desktop",
+    "title": "三倉真Electron逐頁E2E、單平台打包與最終交付見證",
+    "status": "NEW",
+    "historically_completed": false,
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "DESK-004",
+      "EXT-044"
+    ],
+    "source": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "wave": 13,
+    "executable": true
+  }
+]
