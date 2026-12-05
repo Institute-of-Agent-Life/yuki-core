@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -136,11 +137,14 @@ def write_json(path, value):
 
 
 class Lease:
-    """The host's single build slot: a lease file created exclusively in the lock directory.
+    """The host's single build slot, shared by Windows and WSL processes through plain files only.
 
-    A holder whose process is gone on this machine, or whose heartbeat is older than the
-    policy allows, is stale; the next owner closes its open stages and clears its
-    temporary files before taking the slot."""
+    lease.json names the holder and its token. It is written whole to a temporary file and
+    published with an exclusive hard link, so it is never empty, and it is never rewritten.
+    Only its holder writes beat-<token>.json (heartbeat and open stages). Every removal of
+    lease.json happens under the guard file after a byte-for-byte recheck, so a waiter acting
+    on what it read earlier never removes a newer holder. A stale lease is moved aside; the
+    next holder closes its stages and clears the temporary files before using the slot."""
 
     def __init__(self, directory, owner, policy, temporary=None):
         self.directory = Path(directory)
@@ -148,10 +152,17 @@ class Lease:
         self.policy = policy["lease"]
         self.temporary = [Path(t) for t in (temporary or [self.directory / "tmp"])]
         self.path = self.directory / "lease.json"
+        self.guard = self.directory / "guard"
         self.log = self.directory / "lease-log.jsonl"
+        self.token = uuid.uuid4().hex
+        self.beat = self.directory / f"beat-{self.token}.json"
         self.held = False
+        self.recovery = None
+        self._stages = []
+        self._reasons = {}
         self._stop = threading.Event()
-        self._beat = None
+        self._writing = threading.Lock()
+        self._beat_thread = None
 
     def record(self, event, **extra):
         with open(self.log, "a", encoding="utf-8") as handle:
@@ -159,14 +170,45 @@ class Lease:
                                      "platform": platform_name(), **extra}) + "\n")
 
     def state(self):
-        return {"owner": self.owner, "platform": platform_name(), "machine": socket.gethostname(),
-                "pid": os.getpid(), "started": now(), "heartbeat": time.time(), "open_stages": []}
+        return {"token": self.token, "owner": self.owner, "platform": platform_name(),
+                "machine": socket.gethostname(), "pid": os.getpid(), "started": now(), "heartbeat": time.time()}
 
-    def stale(self, holder):
+    def _publish(self, target, content):
+        """Create target with content, or return False when it exists. Never leaves it empty."""
+        temporary = self.directory / f"{target.name}.{self.token}.tmp"
+        temporary.write_bytes(content)
+        try:
+            os.link(temporary, target)
+            return True
+        except FileExistsError:
+            return False
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def stale(self, seen, path=None):
+        """Why the lease (or guard) whose bytes are seen is stale, or None while its holder may live."""
+        path = path or self.path
+        holder = parse(seen)
+        if holder is None:
+            try:
+                age = time.time() - path.stat().st_mtime
+            except FileNotFoundError:
+                return None
+            return "unreadable lease" if age > self.policy["stale_seconds"] else None
         same_machine = holder.get("machine") == socket.gethostname() and holder.get("platform") == platform_name()
-        if same_machine and not alive(holder.get("pid", -1)):
+        pid = holder.get("pid")
+        if same_machine and isinstance(pid, int) and pid > 0 and not alive(pid):
             return "process gone"
-        if time.time() - holder.get("heartbeat", 0) > self.policy["stale_seconds"]:
+        beat = holder.get("heartbeat", 0)
+        if holder.get("token"):
+            try:
+                beat = max(beat, json.loads(self.directory.joinpath(f"beat-{holder['token']}.json")
+                                            .read_bytes())["heartbeat"])
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError):
+                return None  # a heartbeat being replaced; judge it on the next pass
+        if time.time() - beat > self.policy["stale_seconds"]:
             return "heartbeat expired"
         return None
 
@@ -174,75 +216,145 @@ class Lease:
         """Take the slot, waiting up to timeout seconds. Returns the recovery record, or None."""
         self.directory.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + timeout
-        recovery = None
-        while True:
-            try:
-                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                try:
-                    holder = json.loads(self.path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    holder = {}
-                reason = self.stale(holder) if holder else None
-                if reason:
-                    recovery = self.recover(holder, reason) or recovery
-                    continue
-                if time.monotonic() >= deadline:
-                    self.record("busy", holder=holder.get("owner"))
-                    raise Busy(f"slot held by {holder.get('owner')} on {holder.get('platform')}")
-                time.sleep(0.2)
+        while not self._publish(self.path, json.dumps(self.state()).encode()):
+            seen = read(self.path)
+            if seen is None:
                 continue
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(self.state(), handle)
-            self.held = True
-            self.record("acquired", recovered=bool(recovery))
-            self._beat = threading.Thread(target=self._heartbeat, daemon=True)
-            self._beat.start()
-            return recovery
+            reason = self.stale(seen)
+            if reason:
+                if not self._move_aside(seen, reason):
+                    time.sleep(0.05)  # another process holds the guard
+                continue
+            if time.monotonic() >= deadline:
+                holder = parse(seen) or {}
+                self.record("busy", holder=holder.get("owner"))
+                raise Busy(f"slot held by {holder.get('owner')} on {holder.get('platform')}")
+            time.sleep(0.2)
+        self.held = True
+        self._write_beat()
+        self.recovery = self._recover()
+        self.record("acquired", recovered=bool(self.recovery))
+        self._beat_thread = threading.Thread(target=self._heartbeat, daemon=True)
+        self._beat_thread.start()
+        return self.recovery
 
-    def recover(self, holder, reason):
-        """Move the stale lease aside (only one recoverer wins), close its stages, clear temporaries."""
-        aside = self.directory / f"lease.stale-{int(time.time() * 1000)}-{os.getpid()}.json"
+    @contextlib.contextmanager
+    def _guarded(self):
+        """Yield True while this process alone holds the guard, False when another one does."""
+        mine = json.dumps(self.state()).encode()
+        if not self._publish(self.guard, mine):
+            seen = read(self.guard)
+            if seen is not None and self.stale(seen, self.guard):
+                aside = self._take(self.guard, seen, "guard")
+                if aside:
+                    aside.unlink()
+                    self.record("guard recovered", holder=(parse(seen) or {}).get("owner"))
+            yield False
+            return
         try:
-            os.replace(self.path, aside)
+            yield True
+        finally:
+            if read(self.guard) == mine:
+                self.guard.unlink()
+
+    def _take(self, path, seen, kind):
+        """Move path aside if it still holds exactly the bytes seen; put back anything else."""
+        aside = self.directory / f"stale-{uuid.uuid4().hex}.{kind}"
+        try:
+            os.rename(path, aside)
         except FileNotFoundError:
             return None
-        cleared = 0
-        for directory in self.temporary:
-            if directory.is_dir():
-                for child in directory.iterdir():
-                    inventory_remove(child)
-                    cleared += 1
-        result = {"stale_owner": holder.get("owner"), "reason": reason,
-                  "aborted_stages": holder.get("open_stages", []), "cleared_temporary_entries": cleared}
-        self.record("recovered", **result)
+        if aside.read_bytes() == seen:
+            return aside
+        with contextlib.suppress(FileExistsError):
+            os.link(aside, path)
         aside.unlink()
+        self.record("moved back", kind=kind)
+        return None
+
+    def _move_aside(self, seen, reason):
+        """Under the guard, move the lease aside when it is still exactly the stale one seen.
+        False when the guard is busy."""
+        with self._guarded() as alone:
+            if not alone:
+                return False
+            if read(self.path) == seen and self.stale(seen):
+                aside = self._take(self.path, seen, "json")
+                if aside:
+                    self.record("moved aside", stale_owner=(parse(seen) or {}).get("owner"), reason=reason)
+                    self._reasons[aside.name] = reason
+            return True
+
+    def _recover(self):
+        """Close the stages and clear the temporaries of every lease moved aside. Runs as the holder."""
+        result = None
+        for aside in sorted(self.directory.glob("stale-*.json")):
+            holder = parse(read(aside) or b"") or {}
+            stages = list(holder.get("open_stages", []))
+            if holder.get("token"):
+                beat = self.directory / f"beat-{holder['token']}.json"
+                with contextlib.suppress(OSError, ValueError):
+                    stages += json.loads(beat.read_bytes()).get("open_stages", [])
+                beat.unlink(missing_ok=True)
+            result = {"stale_owner": holder.get("owner"), "reason": self._reasons.pop(aside.name, "moved aside"),
+                      "aborted_stages": stages}
+            try:
+                result["cleared_temporary_entries"] = sum(clear_temporary(d) for d in self.temporary)
+            except OSError as error:
+                result["temporary_refused"] = str(error)
+            self.record("recovered", **result)
+            aside.unlink()
         return result
+
+    def _write_beat(self):
+        with self._writing:
+            if self.held:
+                for attempt in range(5):
+                    try:
+                        write_json(self.beat, {"heartbeat": time.time(), "open_stages": list(self._stages)})
+                        return
+                    except PermissionError:  # Windows: a waiter is reading the old heartbeat
+                        time.sleep(0.05)
 
     def _heartbeat(self):
         while not self._stop.wait(self.policy["heartbeat_seconds"]):
-            self._update(lambda s: s.update(heartbeat=time.time()))
-
-    def _update(self, change):
-        try:
-            current = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return
-        change(current)
-        write_json(self.path, current)
+            try:
+                if (parse(read(self.path) or b"") or {}).get("token") != self.token:
+                    self.record("lost", reason="the lease is no longer this holder's")
+                    return
+                self._write_beat()
+            except OSError:
+                continue
 
     def open_stage(self, name):
-        self._update(lambda s: s["open_stages"].append(name))
+        self._stages.append(name)
+        self._write_beat()
 
     def close_stage(self, name):
-        self._update(lambda s: s["open_stages"].remove(name) if name in s["open_stages"] else None)
+        if name in self._stages:
+            self._stages.remove(name)
+        self._write_beat()
 
     def release(self):
-        if self.held:
-            self._stop.set()
-            self.path.unlink(missing_ok=True)
+        """Stop the heartbeat, then remove the lease only while it is still this holder's."""
+        if not self.held:
+            return
+        self._stop.set()
+        if self._beat_thread:
+            self._beat_thread.join()
+        with self._writing:
             self.held = False
-            self.record("released")
+        mine = False
+        while True:
+            with self._guarded() as alone:
+                if alone:
+                    mine = (parse(read(self.path) or b"") or {}).get("token") == self.token
+                    if mine:
+                        self.path.unlink()
+                    break
+            time.sleep(0.05)
+        self.beat.unlink(missing_ok=True)
+        self.record("released" if mine else "lost", reason=None if mine else "replaced before release")
 
     def __enter__(self):
         self.acquire(timeout=self.policy.get("wait_seconds", 3600))
@@ -250,6 +362,54 @@ class Lease:
 
     def __exit__(self, *exc):
         self.release()
+
+
+def read(path):
+    """path's bytes, or None when it does not exist. Windows refuses a read while another process
+    renames the file; that passes within moments."""
+    for attempt in range(40):
+        try:
+            return Path(path).read_bytes()
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
+
+
+def parse(data):
+    """A lease or guard as a dict, or None when it is empty or not one."""
+    try:
+        value = json.loads(data)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def held_by(directory, token, policy):
+    """The holder of directory's slot when token is its live lease; raises Busy otherwise."""
+    probe = Lease(directory, "inherited", policy)
+    seen = read(probe.path)
+    holder = parse(seen or b"") or {}
+    if not token or holder.get("token") != token or probe.stale(seen):
+        raise Busy("the inherited build slot is not held by its token")
+    return holder
+
+
+def clear_temporary(directory):
+    """Empty a temporary root and return how many entries went. Refused, removing nothing, when
+    the root is a link or junction or does not resolve to itself inside its parent."""
+    directory = Path(directory)
+    if not os.path.lexists(directory):
+        return 0
+    if inventory.is_link(directory) or directory.resolve() != directory.parent.resolve() / directory.name:
+        raise OSError(f"temporary root {directory} is a link or leaves its parent; nothing removed")
+    removed = 0
+    for child in directory.iterdir():
+        inventory_remove(child)
+        removed += 1
+    return removed
 
 
 def inventory_remove(path):

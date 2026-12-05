@@ -753,6 +753,155 @@ def environment_tests(ctx, root):
     ctx.check("card environment still drops unrelated secrets", "AWS_SECRET_ACCESS_KEY" not in env)
 
 
+KILLED_WRITER = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import budget
+def die(*args, **kwargs):
+    os._exit(9)
+json.dump = json.dumps = die
+budget.Lease(sys.argv[2], "killed-while-writing", budget.load_policy()).acquire(timeout=0)
+"""
+
+CONTENDER = """
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import budget
+marker = os.path.join(sys.argv[2], "holding")
+for _ in range(3):
+    lease = budget.Lease(sys.argv[2], "contender-" + sys.argv[3], budget.load_policy())
+    lease.acquire(timeout=60)
+    try:
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        print("two holders", flush=True)
+        os._exit(3)
+    time.sleep(0.02)
+    os.unlink(marker)
+    lease.release()
+print("done", flush=True)
+"""
+
+
+def dead_holder(budget):
+    """The lease of a process on this machine that has exited."""
+    import socket
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+    return json.dumps({"owner": "dead", "platform": budget.platform_name(), "machine": socket.gethostname(),
+                       "pid": int(gone.stdout), "heartbeat": time.time(), "started": "", "open_stages": []})
+
+
+def slot_tests(ctx, root, budget, policy, base):
+    """B1: a stale slot passes to exactly one waiter, and a holder never writes another holder's lease."""
+    from unittest import mock
+    work = base / "slot"
+
+    # Two waiters read the same stale lease. A takes over first; B then acts on what it read earlier.
+    race = work / "race"
+    race.mkdir(parents=True)
+    stale = dead_holder(budget)
+    (race / "lease.json").write_text(stale, encoding="utf-8")
+    first, second = budget.Lease(race, "A", policy), budget.Lease(race, "B", policy)
+    first.acquire(timeout=0)
+    holder = (race / "lease.json").read_bytes()
+    served = []
+    real_text, real_bytes = Path.read_text, Path.read_bytes
+
+    def earlier(read):
+        def replay(self, *args, **kwargs):
+            if self == race / "lease.json" and not served:
+                served.append(True)
+                return stale if read is real_text else stale.encode()
+            return read(self, *args, **kwargs)
+        return replay
+    with mock.patch.object(Path, "read_text", earlier(real_text)), \
+            mock.patch.object(Path, "read_bytes", earlier(real_bytes)):
+        try:
+            second.acquire(timeout=0.5)
+        except budget.Busy:
+            pass
+    ctx.check("a waiter acting on a stale lease it read earlier leaves the new holder alone",
+              first.held and not second.held and (race / "lease.json").read_bytes() == holder)
+    second.release()
+    first.release()
+
+    # The old holder is judged stale and replaced; its late writes must not reach the new lease.
+    late = work / "late"
+    old = budget.Lease(late, "old", policy)
+    old.acquire(timeout=0)
+    expired = time.time() + policy["lease"]["stale_seconds"] + 5
+    with mock.patch.object(budget.time, "time", return_value=expired):
+        new = budget.Lease(late, "new", policy)
+        new.acquire(timeout=0)
+    replaced = (late / "lease.json").read_bytes()
+    old.open_stage("late-stage")
+    old.close_stage("late-stage")
+    old.release()
+    ctx.check("an old holder's stage updates and release leave the new holder's lease as it was",
+              new.held and (late / "lease.json").is_file() and (late / "lease.json").read_bytes() == replaced)
+    new.release()
+    ctx.check("the new holder's release frees the slot", not (late / "lease.json").exists())
+
+    # A lease without content counts as stale once it is older than the threshold, never before.
+    empty = work / "empty"
+    empty.mkdir()
+    (empty / "lease.json").write_bytes(b"")
+    ctx.rejects("a fresh empty lease is waited for, not taken", budget.Busy,
+                lambda: budget.Lease(empty, "eager", policy).acquire(timeout=0))
+    old_enough = time.time() - policy["lease"]["stale_seconds"] - 10
+    os.utime(empty / "lease.json", (old_enough, old_enough))
+    patient = budget.Lease(empty, "patient", policy)
+    try:
+        patient.acquire(timeout=0)
+    except budget.Busy:
+        pass
+    ctx.check("an empty lease older than the stale threshold is recovered", patient.held)
+    patient.release()
+
+    # A process killed while it writes its lease leaves the slot free, not held by nobody.
+    killed = work / "killed"
+    script = base / "killed-writer.py"
+    script.write_text(KILLED_WRITER, encoding="utf-8")
+    subprocess.run([sys.executable, str(script), str(root / "ci/v4"), str(killed)], capture_output=True)
+    after = budget.Lease(killed, "after-kill", policy)
+    try:
+        after.acquire(timeout=0)
+    except budget.Busy:
+        pass
+    ctx.check("a holder killed while writing its lease leaves the slot free", after.held)
+    after.release()
+
+    # release() waits for a heartbeat in flight, so no part of the lease is left behind.
+    beating = work / "beating"
+    fast = dict(policy, lease=dict(policy["lease"], heartbeat_seconds=0.001))
+    quick = budget.Lease(beating, "quick", fast)
+    quick.acquire(timeout=0)
+    time.sleep(0.2)
+    quick.release()
+    time.sleep(0.1)
+    ctx.check("a released slot leaves no lease behind, even with a heartbeat in flight",
+              not (beating / "lease.json").exists())
+
+    # Four processes contend for a slot whose holder died; no two of them ever hold it at once.
+    crowd = work / "crowd"
+    crowd.mkdir()
+    (crowd / "lease.json").write_text(dead_holder(budget), encoding="utf-8")
+    script = base / "contender.py"
+    script.write_text(CONTENDER, encoding="utf-8")
+    contenders = [subprocess.Popen([sys.executable, str(script), str(root / "ci/v4"), str(crowd), str(n)],
+                                   stdout=subprocess.PIPE, text=True) for n in range(4)]
+    outputs = [p.communicate(timeout=300)[0].strip() for p in contenders]
+    ctx.equal("contenders for a dead holder's slot never overlap", outputs, ["done"] * 4)
+    log = [json.loads(line) for line in (crowd / "lease-log.jsonl").read_text(encoding="utf-8").splitlines()]
+    ctx.equal("the dead holder is recovered exactly once", sum(e["event"] == "recovered" for e in log), 1)
+    return {"slot_events": sorted({entry["event"] for entry in log})}
+
+
+def review_tests(ctx, root, budget, policy, base):
+    """The first review's capacity-guard findings, one function per finding."""
+    return {"slot": slot_tests(ctx, root, budget, policy, base)}
+
+
 def policy_tests(ctx, root, budget):
     policy = budget.load_policy()
     audit = json.loads((root / "docs/taskbook/v4.1/audit/budget-policy.json").read_text(encoding="utf-8"))
@@ -784,6 +933,7 @@ def run(ctx):
     base = ctx.working / "fixture"
     base.mkdir(parents=True)
     guards = guard_tests(ctx, budget, policy, base)
+    guards.update(review_tests(ctx, ctx.root, budget, policy, base))
     transitions = lease_tests(ctx, ctx.root, budget, policy, base)
     cleanup = cleanup_tests(ctx, ctx.root, inventory, clean, base)
     decision_tests(ctx, inventory, clean, base / "decisions")
