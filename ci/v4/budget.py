@@ -902,7 +902,9 @@ def inventory_remove(path):
 def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None):
     """Run one stage between exact observations: before it, while it works, after it and after
     cleanup. The in-flight sampler starts only once the work has, and the stage needs a sample whose
-    span overlaps the work's; one too short for that records the sample as missing. Any observation
+    span overlaps the work's; one too short for that records the sample as missing. Spans are
+    seconds on the stage's own high-resolution monotonic clock: the wall clock of Python 3.12 on
+    Windows ticks every 15.6 ms, too coarse to order a sample against short work. Any observation
     over H fails the stage for good, and so does a missing measurement, a failed reclaim, run or
     cleanup, and a slot lost to a newer generation; each still yields a complete record."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
@@ -911,13 +913,14 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
               "reclaimed": False, "problems": []}
 
     def observe(label):
-        start = time.time()
+        start = time.perf_counter()
         try:
             value = int(measure())
         except Exception as error:  # a failed measurement is recorded, never read as zero
             record["problems"].append(f"missing {label}: {error}")
             return None
-        record["observations"].append({"at": label, "bytes": value, "time": now(), "start": start, "end": time.time()})
+        record["observations"].append({"at": label, "bytes": value, "time": now(), "start": start,
+                                       "end": time.perf_counter()})
         return value
 
     def attempt(label, action):
@@ -952,12 +955,12 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
                 observe("during")
         sampler = threading.Thread(target=sample, daemon=True)
         sampler.start()
-        work = record["work"] = {"start": time.time()}
+        work = record["work"] = {"start": time.perf_counter()}
         started.set()
         try:
             attempt("stage", run)
         finally:
-            work["end"] = time.time()
+            work["end"] = time.perf_counter()
             stop.set()
             sampler.join()
         if not overlapping(record["observations"], work):
@@ -978,9 +981,9 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
 
 
 def overlapping(observations, work):
-    """Whether an in-flight observation's span overlaps the work's."""
+    """Whether an in-flight observation's span overlaps the work's; spans that only touch do not."""
     try:
-        return any(o.get("at") == "during" and o["start"] <= work["end"] and o["end"] >= work["start"]
+        return any(o.get("at") == "during" and o["start"] < work["end"] and o["end"] > work["start"]
                    for o in observations)
     except (KeyError, TypeError):
         return False
