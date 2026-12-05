@@ -1,5 +1,6 @@
 """Run every registered card on one native checkout. Only case processes overlap."""
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import json
 import os
@@ -108,6 +109,8 @@ def guarded(out, host_name):
 
     def save(record):  # also when Ctrl-C ends the stage
         record['exit_code'] = result.get('exit_code')
+        summary = out / 'suite.json'  # binds the record to this run for the merge gate
+        record['suite_sha256'] = hashlib.sha256(summary.read_bytes()).hexdigest() if summary.is_file() else None
         record['validation'] = budget.validate(record, policy)
         out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
         (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n',

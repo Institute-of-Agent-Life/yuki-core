@@ -130,6 +130,8 @@ def drive(S, roots, policy, measure=None):
                         bundle.write(file, file.relative_to(out))
 
         def cleanup():
+            if (out / "suite.json").is_file():  # the run directory goes; the record still names it
+                result["suite_sha256"] = digest((out / "suite.json").read_bytes())
             pack()
             if run.exists():
                 budget.inventory_remove(run)
@@ -139,7 +141,9 @@ def drive(S, roots, policy, measure=None):
         def save(record):  # also when Ctrl-C ends the stage
             if not evidence["out"].exists():
                 pack()  # the stage ran no cleanup: its slot was lost, so it deletes nothing
+            summary = out / "suite.json"  # binds the record to this run for the merge gate
             record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
+                          suite_sha256=digest(summary.read_bytes()) if summary.is_file() else result.get("suite_sha256"),
                           validation=budget.validate(record, policy))
             evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
 

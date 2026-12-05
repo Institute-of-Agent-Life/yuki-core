@@ -14,6 +14,7 @@ import budget  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'Institute-of-Agent-Life/yuki-core'
 PLATFORMS = {'macos': 'macOS-', 'linux': 'Linux-', 'windows': 'Windows-'}
+STAGES = {'macos': 'mac:suite', 'linux': 'linux:suite', 'windows': 'windows:suite'}  # each runner's stage name
 
 
 def require(condition, message):
@@ -21,24 +22,28 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify_k16(directory, platform):
+def verify_k16(directory, platform, policy):
     """The suite's K16 stage record: hjw's runner keeps it in the suite's folder, the Mac's beside it.
-    The suite passes only if its stage passed, stayed within H at every observation and validates."""
+    It must be this platform's suite stage, name the digest of this run's suite.json and the H of
+    policy, the checkout's own; and its stage must have passed, within H at every observation."""
     found = [p for p in (directory / 'k16-stage.json', directory.parent / (directory.name + '-k16-stage.json'))
              if p.is_file()]
     require(len(found) == 1, f'{platform}: no single K16 stage record for the suite')
     raw = found[0].read_bytes()
-    record, policy = json.loads(raw), budget.load_policy()
-    require(str(record.get('stage', '')).endswith(':suite') and record.get('status') == 'pass'
-            and record.get('exit_code') == 0 and not record.get('over_h')
-            and isinstance(record.get('peak_observed'), int) and record['peak_observed'] <= policy['hard_limit_bytes']
+    record = json.loads(raw)
+    require(record.get('stage') == STAGES[platform] and record.get('h_bytes') == policy['hard_limit_bytes']
+            and record.get('suite_sha256') == digest((directory / 'suite.json').read_bytes()),
+            f'{platform}: the K16 stage record is not this run\'s')
+    require(record.get('status') == 'pass' and record.get('exit_code') == 0 and record.get('over_h') is False
+            and type(record.get('peak_observed')) is int
+            and 0 <= record['peak_observed'] <= policy['hard_limit_bytes']
             and not budget.validate(record, policy), f'{platform}: the K16 stage did not pass')
     return {'k16_sha256': digest(raw), 'peak_observed': record['peak_observed'],
             'post_cleanup': record['post_cleanup']}
 
 
-def verify_suite(directory, platform, source, registry):
-    k16 = verify_k16(directory, platform)
+def verify_suite(directory, platform, source, registry, policy):
+    k16 = verify_k16(directory, platform, policy)
     suite = json.loads((directory / 'suite.json').read_bytes())
     cards = json.loads(registry)['cards']
     require(suite['verified'] is True and suite['registered'] == len(cards)
@@ -125,7 +130,8 @@ def main():
 
     current()
     registry = (checkout / 'ci/checks.json').read_bytes()
-    results = [verify_suite(getattr(args, platform), platform, source, registry) for platform in PLATFORMS]
+    policy = json.loads((checkout / 'ci/v4/budget-policy.json').read_bytes())  # the H under review
+    results = [verify_suite(getattr(args, platform), platform, source, registry, policy) for platform in PLATFORMS]
     if args.windows_actions_url:
         results[-1]['github_actions'] = verify_hosted_windows(
             args.windows, source, args.windows_actions_url)
