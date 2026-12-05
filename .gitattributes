@@ -23,3 +23,7 @@ fixtures/compat/ext-067/** -text -diff
 
 # Upstream migration bytes pinned by baseline/v4/upstream-0171.lock.json.
 baseline/v4/delta-oracles/migrations/** -text
+# Upstream source bytes the 0171 oracle reads its capability facts from.
+baseline/v4/delta-oracles/sources/** -text
+docs/taskbook/v4.1/audit/source/upstream-yuki-delta/tool-kernel.md -text
+docs/taskbook/v4.1/audit/source/upstream-yuki-delta/connector-pyproject.toml -text
