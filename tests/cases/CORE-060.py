@@ -259,11 +259,13 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     ], indent=2), encoding="utf-8")
     exact = work / "exact"
     exact.mkdir()
-    raw, literal = str(exact) + "/x" + os.fsdecode(b"\xff"), str(exact) + "/x\\xff"
+    # A name that is not valid UTF-8 (a raw 0xFF byte on POSIX, a lone surrogate on Windows), and a
+    # valid name spelled exactly like its escaped form.
+    odd = inventory.portable({"path": str(exact / "x\udcff"), "kind": "cache", "action": "review",
+                              "reasons": [], "preserve": []})
+    literal = odd["path"]
     twins = {"format": 2, "dry_run": True, "actions": [
-        {"path": raw.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace"),
-         "path_hex": os.fsencode(raw).hex(), "kind": "cache", "action": "review", "reasons": [], "preserve": []},
-        {"path": literal, "kind": "cache", "action": "review", "reasons": [], "preserve": []}]}
+        odd, {"path": literal, "kind": "cache", "action": "review", "reasons": [], "preserve": []}]}
     (work / "twins.json").write_text(json.dumps(twins), encoding="utf-8")
     (work / "twins-review.json").write_text(json.dumps([{"path": literal, "decision": "delete",
                                                          "reason": "only the literal name"}]), encoding="utf-8")
