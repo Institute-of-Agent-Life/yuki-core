@@ -737,6 +737,7 @@ def worktree_archive_tests(ctx, inventory, clean, base):
 def second_review_tests(ctx, root, budget, inventory, clean, base):
     """The second review's cleanup findings, one function per finding."""
     swapped_file_tests(ctx, inventory, clean, base / "swapped")
+    group_archive_tests(ctx, inventory, clean, base / "group-archive")
 
 
 def one_action(inventory, repo, name, path):
@@ -785,6 +786,47 @@ def swapped_file_tests(ctx, inventory, clean, base):
     result, survived = attempt("member-file", "*", repo / ".cache/a.log", False)
     ctx.check("a group member replaced by another file after the last check is skipped, the new file kept",
               result["result"] == "skipped" and survived)
+
+
+def group_archive_tests(ctx, inventory, clean, base):
+    """extract-all-then-delete on a group archives and verifies every member before any of them goes."""
+    repo = small_repo(base / "repo")
+    host = fixture_host(base, repo)
+    logs = {name: name.encode() * 8 for name in ("a.log", "b.log")}
+
+    def decided(label):
+        (repo / ".cache").mkdir(exist_ok=True)
+        for name, body in logs.items():
+            (repo / ".cache" / name).write_bytes(body)
+        plan_path, _ = one_action(inventory, repo, "*", base / (label + ".json"))
+        reviews = base / (label + "-reviews.json")
+        reviews.write_text(json.dumps([{"path": str(repo / ".cache/*"), "decision": "extract-all-then-delete",
+                                        "reason": "keep every log"}]), encoding="utf-8")
+        out = base / (label + "-decided.json")
+        clean.decide(plan_path, reviews, out)
+        sha = hashlib.sha256(out.read_bytes()).hexdigest()
+        return out, sha, host["archive"] / sha[:16]
+
+    def archived(directory):
+        return {p.name: p.read_bytes() for p in directory.rglob("*.log")}
+    plan_path, sha, directory = decided("whole")
+    result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["*"]
+    ctx.check("extract-all on a group archives every member, each verified, before deleting them",
+              result["result"] == "applied" and archived(directory) == logs
+              and not any((repo / ".cache" / name).exists() for name in logs))
+    copy = shutil.copy2
+
+    def corrupt(source, destination, *args, **kwargs):
+        result = copy(source, destination, *args, **kwargs)
+        if Path(source).name == "b.log":
+            Path(result).write_bytes(b"x" * 16)  # same size, other bytes
+        return result
+    plan_path, sha, directory = decided("bad-copy")
+    with mock.patch.object(shutil, "copy2", corrupt):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["*"]
+    ctx.check("a group whose member fails its archive check deletes and publishes no member",
+              result["result"] == "failed" and archived(directory) == {}
+              and all((repo / ".cache" / name).read_bytes() == body for name, body in logs.items()))
 
 
 def environment_tests(ctx, root):

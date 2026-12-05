@@ -285,10 +285,11 @@ def stage(source, staged, expected=None):
         raise Refused("a FIFO, socket or device cannot be archived: " + str(source))
 
 
-def collect(action, place, target, base, name, staging):
-    """Copy everything the action keeps into staging, each file verified, reading it from place, where
-    target now is. A receipt is checked against the digest the plan recorded. Returns
-    {path in the run's archive: staged copy}."""
+def collect(action, sources, base, name, staging):
+    """Copy everything the action keeps into staging, each file verified, reading each target from
+    where it now is. sources: [(where it is now, target)], one per target, a group's every member. A
+    receipt is checked against the digest the plan recorded. Returns {path in the run's archive:
+    staged copy}."""
     staged = {}
 
     def keep(source, relative, expected=None):
@@ -300,20 +301,30 @@ def collect(action, place, target, base, name, staging):
         if record.get("sha256") is None and record["state"] not in ("dir", "dir_unverified"):
             raise Refused("the plan could not read this receipt: " + record["path"])
         source = inventory.norm(Path(record["source"]))
-        if source != target and target not in source.parents:
+        holder = next(((place, target) for place, target in sources
+                       if source == target or target in source.parents), None)
+        if holder is None:
             raise Refused("a preserved receipt lies outside its unit: " + record["path"])
-        keep(place / source.relative_to(target), Path(record["repo"]) / record["path"], record.get("sha256"))
-    if action["action"] == "extract-unrecognized-then-delete":
-        files = list(inventory.unrecognized_files(place))
-    elif action["action"] == "archive-worktree-then-remove":  # git keeps the rest of a worktree
-        entries = inventory.status_entries(place, "--ignored=traditional")
-        if entries is None:
-            raise Refused("git cannot list the worktree's ignored files")
-        files = [f for code, rel in entries if code == "!!" for f in inventory.unrecognized_files(place / rel.rstrip("/"))]
-    else:
-        files = [place] if action["action"] == "extract-all-then-delete" else []
-    for path in files:
-        keep(path, Path(name) / target.relative_to(base) / path.relative_to(place))
+        keep(holder[0] / source.relative_to(holder[1]), Path(record["repo"]) / record["path"], record.get("sha256"))
+    for place, target in sources:
+        if action["action"] == "extract-unrecognized-then-delete":
+            files = list(inventory.unrecognized_files(place))
+        elif action["action"] == "archive-worktree-then-remove":  # git keeps the rest of a worktree
+            entries = inventory.status_entries(place, "--ignored=traditional")
+            if entries is None:
+                raise Refused("git cannot list the worktree's ignored files")
+            files = [f for code, rel in entries if code == "!!"
+                     for f in inventory.unrecognized_files(place / rel.rstrip("/"))]
+        else:
+            files = [place] if action["action"] == "extract-all-then-delete" else []
+        for path in files:
+            keep(path, Path(name) / target.relative_to(base) / path.relative_to(place))
+    if action["action"] == "extract-all-then-delete":
+        approved = {Path(name) / target.relative_to(base) for _, target in sources}
+        verified = {r for r in approved if r in staged or any(other in r.parents for other in staged)}
+        if verified != approved:
+            raise Refused("not every approved member was archived: " +
+                          ", ".join(sorted(r.as_posix() for r in approved - verified)))
     return staged
 
 
@@ -488,13 +499,13 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             if staging.exists():  # unpublished copies from an attempt that stopped
                 budget.inventory_remove(staging)
             if is_tree:  # git reads a worktree where it registered it, before the tree moves
-                staged = collect(action, target, target, base, name, staging)
+                staged = collect(action, [(target, target)], base, name, staging)
                 if action["action"] == "archive-worktree-then-remove":
                     entry["archive_ref"] = archive_worktree(target, repo, f"refs/archive/v41/{approve[:16]}/{index}")
             if len(targets) == 1 and not inventory.is_link(target) and target.is_dir():
                 place = moved = quarantine(target, host, f"{approve[:16]}-{index}")
-            if not is_tree:
-                staged = collect(action, place, target, base, name, staging)
+            if not is_tree:  # every member of a group, each from where it is
+                staged = collect(action, [(place, target)] if moved else [(t, t) for t in targets], base, name, staging)
             # the copies are of what the plan approved, and nothing reached the tree while they were made
             if fingerprint([place] if moved else targets) != action["fingerprint"]:
                 raise Skipped("changed while archiving")
