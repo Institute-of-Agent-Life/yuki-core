@@ -323,7 +323,7 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     ctx.check("a clean merged worktree is removed through git", not (worktrees / "clean").exists())
     ctx.check("a worktree locked after planning is skipped",
               (worktrees / "locks-later").exists() and outcome["locks-later"]["result"] == "skipped")
-    archived = subprocess.run(["git", "-C", str(repo), "show", "refs/archive/v41/unmerged:notes.md"],
+    archived = subprocess.run(["git", "-C", str(repo), "show", outcome["unmerged"].get("archive_ref", "-") + ":notes.md"],
                               capture_output=True, text=True)
     ctx.check("an unmerged worktree is archived under a ref before removal",
               not (worktrees / "unmerged").exists() and archived.stdout == "untracked note\n")
@@ -645,6 +645,93 @@ def quarantine_tests(ctx, inventory, clean, base):
                       result["result"] == "skipped" and (repo / ".cache/scratch/inside.txt").is_file()
                       and (repo / ".cache/scratch/tool.py").is_file() and not held)
 
+def worktree_archive_tests(ctx, inventory, clean, base):
+    """A worktree is archived through git's plumbing: its staged and its working content, without a
+    hook, its HEAD, index and files untouched until it goes; a rerun of the same action reuses its ref."""
+    repo = small_repo(base / "repo")
+    host = fixture_host(base, repo)
+    trees = repo / ".cache/worktrees"
+
+    def side_tree(name):
+        git(repo, "worktree", "add", "-q", "-b", name, str(trees / name), "main")
+        return trees / name
+
+    def decided(name, paths):
+        plan_path = base / (name + ".json")
+        approve(plan_path, inventory.plan(inventory.scan(inventory.repo_root(repo), probe=quiet)))
+        reviews = base / (name + "-reviews.json")
+        reviews.write_text(json.dumps([{"path": str(p), "decision": "archive-worktree-then-remove",
+                                        "reason": "fixture"} for p in paths]), encoding="utf-8")
+        out = base / (name + "-decided.json")
+        clean.decide(plan_path, reviews, out)
+        return out, hashlib.sha256(out.read_bytes()).hexdigest()
+
+    def state(tree):
+        head = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+        branch = subprocess.run(["git", "-C", str(tree), "symbolic-ref", "-q", "HEAD"], capture_output=True,
+                                text=True).stdout
+        index = (repo / ".git/worktrees" / tree.name / "index").read_bytes()
+        return head, branch, index, sorted((p.relative_to(tree).as_posix(), p.read_bytes())
+                                           for p in tree.rglob("*") if p.is_file() and ".git" not in p.parts)
+
+    def show(ref):
+        return subprocess.run(["git", "-C", str(repo), "show", ref], capture_output=True, text=True).stdout
+
+    side = side_tree("staged")
+    (side / "notes.md").write_text("only-staged-v1\n", encoding="utf-8")
+    git(side, "add", "notes.md")
+    (side / "notes.md").write_text("on-disk-v2\n", encoding="utf-8")
+    sub = small_repo(base / "sub")
+    held = side_tree("holds-module")
+    git(held, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "mod")
+    git(held, "commit", "-q", "-m", "add a submodule")
+    (held / "mod/local.txt").write_text("only in the submodule\n", encoding="utf-8")
+    plan_path, sha = decided("first", [side, held])
+    before = {tree.name: state(tree) for tree in (side, held)}
+    marker = base / "hook-ran"
+    for hook in ("post-checkout", "pre-commit", "post-commit", "reference-transaction", "post-index-change"):
+        (repo / ".git/hooks" / hook).write_text(f"#!/bin/sh\necho {hook} >> '{marker.as_posix()}'\n",
+                                                 encoding="utf-8")
+        (repo / ".git/hooks" / hook).chmod(0o755)
+    real, stopped = clean.git, []
+
+    def interrupted(cwd, *args, **kwargs):  # the run stops right before git drops the worktree
+        if args[:2] == ("worktree", "remove") and not stopped:
+            stopped.append(cwd)
+            return subprocess.CompletedProcess(args, 1, "", "simulated interruption")
+        return real(cwd, *args, **kwargs)
+    with mock.patch.object(clean, "git", interrupted):
+        first = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))
+    ctx.check("an interrupted archive leaves the worktree's HEAD, branch, index and files as they were",
+              first["staged"]["result"] == "skipped" and state(side) == before["staged"])
+    ref = first["staged"].get("archive_ref", "missing")
+    second = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))
+    refs = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", "refs/archive"],
+                          capture_output=True, text=True).stdout.split()
+    ctx.check("a rerun of the interrupted action completes under the same archive ref",
+              second["staged"]["result"] == "applied" and second["staged"].get("archive_ref") == ref
+              and refs == [ref] and not side.exists())
+    ctx.check("the archive keeps the staged version and the working one",
+              show(ref + "^:notes.md") == "only-staged-v1\n" and show(ref + ":notes.md") == "on-disk-v2\n")
+    ctx.check("no git hook runs while a worktree is archived and removed", not marker.exists())
+    ctx.check("a worktree holding a submodule is left whole, its HEAD, index and files untouched",
+              second["holds-module"]["result"] == "skipped" and state(held) == before["holds-module"]
+              and any(Path(w["worktree"]).name == "holds-module" for w in inventory.worktrees(repo)))
+
+    blind = side_tree("blind")
+    (blind / ".cache").mkdir()
+    (blind / ".cache/plan.txt").write_text("ignored only copy\n", encoding="utf-8")
+    plan_path, sha = decided("blind", [blind])
+    listing = clean.inventory.status_entries
+
+    def refused(cwd, *extra):  # git cannot list ignored files when the archive asks for them
+        return None if "--ignored=traditional" in extra and sys._getframe(1).f_code.co_name in (
+            "collect", "extract", "<genexpr>") else listing(cwd, *extra)
+    with mock.patch.object(clean.inventory, "status_entries", refused):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["blind"]
+    ctx.check("a worktree whose ignored files git cannot list is kept whole, never read as having none",
+              result["result"] == "failed" and (blind / ".cache/plan.txt").is_file())
+
 def environment_tests(ctx, root):
     sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
@@ -704,6 +791,7 @@ def run(ctx):
     archive_tests(ctx, inventory, clean, base / "archives")
     standing_tests(ctx, inventory, clean, base / "standing")
     quarantine_tests(ctx, inventory, clean, base / "quarantine")
+    worktree_archive_tests(ctx, inventory, clean, base / "worktree-archives")
     ctx.write("budget-policy.json", policy)
     ctx.write("protected-paths.json", protected)
     ctx.write("three-repo-slot-transitions.json", transitions)

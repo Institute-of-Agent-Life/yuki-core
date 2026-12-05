@@ -74,16 +74,17 @@ def norm(path):
 IDENTITY_MOD = 2 ** 256
 
 
-def identity(name, info, path):
+def identity(name, info, path, times=True):
     """One entry's identity: its name below the measured top, type, size, times and inode, plus the
     time of its last change of any kind. That time moves on every write, even one that restores
     mtime, so an equal-length rewrite still changes it. POSIX reports it as st_ctime; Windows reports
-    creation time there, so the change time is read from the file itself. None when it cannot be."""
-    changed = info.st_ctime_ns if os.name != "nt" else windows_change_time(path)
+    creation time there, so the change time is read from the file itself. None when it cannot be.
+    Without times, an entry counts by name, type, size and inode only."""
+    changed = 0 if not times else info.st_ctime_ns if os.name != "nt" else windows_change_time(path)
     if changed is None:
         return None
-    text = f"{os.fsencode(name).hex()}\0{stat.S_IFMT(info.st_mode)}\0{info.st_size}\0{info.st_mtime_ns}\0" \
-           f"{changed}\0{info.st_ino}"
+    text = f"{os.fsencode(name).hex()}\0{stat.S_IFMT(info.st_mode)}\0{info.st_size}\0" \
+           f"{info.st_mtime_ns if times else 0}\0{changed}\0{info.st_ino}"
     return int.from_bytes(hashlib.sha256(text.encode()).digest(), "big")
 
 
@@ -208,10 +209,10 @@ def unrecognized_files(root, refused=None):
             yield current
 
 
-def measure(paths, exclude=frozenset(), moved=None):
+def measure(paths, exclude=frozenset()):
     """Sizes over paths without following links or entering exclude; a file with several names counts once.
-    moved maps a top path to the (identity, mtime) it had before a rename moved it there, to count it
-    as it was.
+    A directory at the top counts without its own times: they move when it is renamed, as a cleanup
+    does before deleting it, and when an entry in it changes, which that entry's own identity shows.
 
     multi holds those files, (dev, inode) -> [size, allocated, names here, link count], so a later pass
     can count each inode once across units and a cleanup can tell when its last name goes. Every name is
@@ -235,8 +236,8 @@ def measure(paths, exclude=frozenset(), moved=None):
         except OSError:
             m["unreadable"] = True
             continue
-        entry, mtime = moved[str(current)] if moved and "/" not in name and str(current) in moved else \
-            (identity(name, info, current), info.st_mtime_ns)
+        top_dir = "/" not in name and stat.S_ISDIR(info.st_mode)
+        entry = identity(name, info, current, times=not top_dir)
         if entry is None:
             m["identity_known"] = False
         else:
@@ -250,7 +251,8 @@ def measure(paths, exclude=frozenset(), moved=None):
                 elif not any(t == target or t in target.parents for t in tops):
                     m["external_links"] += 1
             continue
-        m["newest_mtime_ns"] = max(m["newest_mtime_ns"], mtime)
+        if not top_dir:
+            m["newest_mtime_ns"] = max(m["newest_mtime_ns"], info.st_mtime_ns)
         if current.name == ".git" and name.count("/") >= 2:
             m["nested_git"] += 1  # a repository below the top, third-party trees included; the top's own .git is not nested
         if stat.S_ISDIR(info.st_mode):

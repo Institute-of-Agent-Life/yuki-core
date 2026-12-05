@@ -4,17 +4,26 @@ python ci/v4/clean.py plan --out PLAN [--accept-gaps FILE]          # inventory 
 python ci/v4/clean.py decide PLAN --reviews REVIEWS --out DECIDED   # turn reviewed units into actions
 python ci/v4/clean.py apply DECIDED --approve SHA256 [--apply] [--report OUT]
 
-The plan's exact bytes must hash to --approve. Without --apply nothing changes. Each action is
-refused outside the host's repositories and controlled root, inside a protected root, or on a
-link; it is skipped when its fingerprint, worktree status or open files changed since planning, or
-when the open-file probe meets a process it cannot inspect that the plan did not accept.
+The plan's exact bytes must hash to --approve. Without --apply nothing changes. Each run first
+reads again what no action may touch: protected and toolchain roots, the archive, the quarantine,
+and each repository's current latest candidate packages; a repository whose latest candidate cannot
+be read stands whole. An action is refused outside the host's repositories and controlled root, in
+or around one of those, on a link, or when its decision does not fit its unit. It is skipped when
+its identity cannot be read, when its fingerprint, worktree status or open files changed since
+planning, or when the open-file probe meets a process it cannot inspect that the plan did not accept.
 --accept-gaps names those processes ({"identities": [[uid, executable], ...], "reason": ...}); a
 process whose executable cannot be read is never accepted. An accepted process is trusted by
 identity alone: a file it holds open is deleted anyway, and whatever it writes there afterwards is
 lost when it closes the file. The operator accepts that risk.
-Receipts and files that are not known build output are copied to the archive and verified before
-any deletion. A checkout is rechecked (lock, HEAD, status, integration) right before it goes; a
-worktree is removed only through `git worktree remove`, never forced.
+Receipts and files that are not known build output are copied into the archive's directory for
+this plan, archive/<plan digest prefix>/, each file verified (a receipt against the digest the plan
+recorded), and published only once the unit still matches its plan; nothing there is overwritten.
+A directory moves into its own slot of <controlled root>/quarantine before it is deleted and moves
+back when it changed; one that cannot move back stays there and is reported. A checkout is
+rechecked (lock, HEAD, status, integration) right before it goes. A worktree is archived through
+git's plumbing under refs/archive/v41/<plan digest prefix>/<action index>, its staged and its working
+content both, with no hook run and its HEAD, index and files untouched; git then drops its record
+through `git worktree remove`, never forced.
 """
 
 import argparse
@@ -25,6 +34,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -171,7 +181,7 @@ def refusal(action, host, targets, standing):
 def quarantine(target, host, slot):
     """Move a directory about to be deleted into its own slot of the controlled root's quarantine, on
     the same volume, so a writer that names it afterwards makes a new tree instead of adding to the one
-    going. Returns its new place and its top entry's identity and mtime from before the move."""
+    going. Its fingerprint does not count the moved directory's own times. Returns its new place."""
     root = Path(host["controlled_root"]) / "quarantine"
     root.mkdir(parents=True, exist_ok=True)
     if inventory.is_link(Path(host["controlled_root"])) or inventory.is_link(root):
@@ -182,21 +192,13 @@ def quarantine(target, host, slot):
     slot.mkdir(exist_ok=True)
     if os.listdir(slot):
         raise Refused("an earlier attempt left this unit in quarantine; review it first: " + str(slot))
-    info = os.lstat(target)
-    before = (inventory.identity(target.name, info, target), info.st_mtime_ns)
     place = slot / target.name
     try:
         os.rename(target, place)
     except OSError:
         slot.rmdir()
         raise
-    return place, before
-
-
-def settled(place, before):
-    """A quarantined tree's fingerprint, its top entry counted as it was before the move: the move
-    changes only that entry's own times, and a change inside shows in the entries below it."""
-    return inventory.fingerprint(inventory.measure([place], moved={str(place): before}))
+    return place
 
 
 def restore(place, target):
@@ -306,9 +308,12 @@ def publish(staged, archive):
     return [relative.as_posix() for relative in sorted(staged)]
 
 
-def git(cwd, *args):
-    return subprocess.run(["git", "-c", "user.name=yuki-v41-cleanup", "-c", "user.email=cleanup@localhost",
-                           "-c", "commit.gpgsign=false", "-C", str(cwd), *args], capture_output=True, text=True)
+def git(cwd, *args, env=None):
+    """git with no hook and no fsmonitor: a cleanup runs no program a repository names."""
+    return subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+                           "-c", "user.name=yuki-v41-cleanup", "-c", "user.email=cleanup@localhost",
+                           "-c", "commit.gpgsign=false", "-C", str(cwd), *args], capture_output=True, text=True,
+                          errors="replace", env=env)
 
 
 def worktree_repo(action, target):
@@ -319,22 +324,39 @@ def worktree_repo(action, target):
     return Path(common.stdout.strip()).parent if common.returncode == 0 else None
 
 
-def archive_worktree(target, repo):
-    """Commit everything the worktree holds onto a detached HEAD and keep it under refs/archive."""
-    for step in (["checkout", "-q", "--detach"], ["add", "-A"]):
-        if git(target, *step).returncode:
-            raise Refused("could not stage the worktree for archiving")
-    if git(target, "diff", "--cached", "--quiet").returncode:
-        if git(target, "commit", "-q", "--no-verify", "-m", "archive: v4.1 Phase 0 cleanup").returncode:
-            raise Refused("could not commit the worktree for archiving")
-    head = git(target, "rev-parse", "HEAD").stdout.strip()
-    ref = "refs/archive/v41/" + target.name
-    suffix = 1
-    while git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 0:
-        suffix += 1
-        ref = f"refs/archive/v41/{target.name}-{suffix}"
-    if git(repo, "update-ref", ref, head).returncode:
-        raise Refused("could not record the archive ref")
+def archive_worktree(tree, repo, ref):
+    """Record a worktree under ref through git's plumbing, leaving its HEAD, index and files as they are:
+    a commit of its staged content on HEAD, and on that one a commit of every file git does not ignore
+    as it is on disk, both written from a copy of its index. A ref an earlier attempt at the same action
+    left is reused when it holds the same content, and never moved. A worktree holding a submodule or
+    another repository is skipped, as its archive would keep only that repository's commit id."""
+    def run(*args, env=None):
+        done = git(tree, *args, env=env)
+        if done.returncode:
+            raise Skipped("git could not archive the worktree: " + done.stderr.strip()[:200])
+        return done.stdout.strip()
+    head = run("rev-parse", "--verify", "HEAD^{commit}")
+    index = Path(run("rev-parse", "--path-format=absolute", "--git-path", "index"))
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        if index.exists():
+            shutil.copyfile(index, env["GIT_INDEX_FILE"])
+        staged = run("write-tree", env=env)
+        run("-c", "core.splitIndex=false", "add", "-A", env=env)
+        working = run("write-tree", env=env)
+    for tree_id in (staged, working):
+        if any(line.startswith("160000 ") for line in run("ls-tree", "-r", tree_id).splitlines()):
+            raise Skipped("the worktree holds a submodule or another repository, which its archive cannot keep")
+    if git(repo, "rev-parse", "--verify", "--quiet", ref).returncode == 0:
+        held = [git(repo, "rev-parse", "--verify", "--quiet", ref + suffix).stdout.strip()
+                for suffix in ("^{tree}", "^1^{tree}", "^1^1")]
+        if held != [working, staged, head]:
+            raise Refused("the archive ref already holds other content: " + ref)
+        return ref
+    first = run("commit-tree", staged, "-p", head, "-m", "v4.1 cleanup archive: staged content")
+    last = run("commit-tree", working, "-p", first, "-m", "v4.1 cleanup archive: working content")
+    if git(repo, "update-ref", ref, last, "").returncode:
+        raise Refused("could not record the archive ref " + ref)
     return ref
 
 
@@ -394,7 +416,9 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             entry.update(result="refused", reason=reason)
             continue
         if not any(t.exists() for t in targets):
-            entry.update(result="skipped", reason="gone since planning")
+            slot = Path(host["controlled_root"]) / "quarantine" / f"{approve[:16]}-{index}"
+            entry.update(result="skipped", reason="gone since planning" + (
+                f"; an earlier attempt left it in quarantine at {slot}" if slot.is_dir() and os.listdir(slot) else ""))
             continue
         now = fingerprint(targets)
         if action["fingerprint"].get("identity") is None or now["identity"] is None:
@@ -424,18 +448,20 @@ def apply(plan_path, approve, host, apply=False, probe=None):
         base, name = owner(target, host)
         staging = archive / ".staging" / str(index)
         repo = worktree_repo(action, target) if is_tree else None
-        place, before, moved = target, None, None
+        place, moved = target, None
         try:
             if staging.exists():  # unpublished copies from an attempt that stopped
                 budget.inventory_remove(staging)
+            if is_tree:  # git reads a worktree where it registered it, before the tree moves
+                staged = collect(action, target, target, base, name, staging)
+                if action["action"] == "archive-worktree-then-remove":
+                    entry["archive_ref"] = archive_worktree(target, repo, f"refs/archive/v41/{approve[:16]}/{index}")
             if len(targets) == 1 and not inventory.is_link(target) and target.is_dir():
-                place, before = quarantine(target, host, f"{approve[:16]}-{index}")
-                moved = place
-            staged = collect(action, place, target, base, name, staging)
-            if action["action"] == "archive-worktree-then-remove":
-                entry["archive_ref"] = archive_worktree(place, repo)
+                place = moved = quarantine(target, host, f"{approve[:16]}-{index}")
+            if not is_tree:
+                staged = collect(action, place, target, base, name, staging)
             # the copies are of what the plan approved, and nothing reached the tree while they were made
-            if (settled(place, before) if moved else fingerprint(targets)) != action["fingerprint"]:
+            if fingerprint([place] if moved else targets) != action["fingerprint"]:
                 raise Skipped("changed while archiving")
             entry["archived"] = publish(staged, archive)
             if is_tree:  # git drops its record of the worktree; its files are already in quarantine
@@ -443,7 +469,7 @@ def apply(plan_path, approve, host, apply=False, probe=None):
                 if removed.returncode:
                     raise Skipped("git refused: " + removed.stderr.strip()[:200])
             moved = None  # from here what a failure leaves stays where it is, reported
-            if before:
+            if place != target:
                 try:
                     budget.inventory_remove(place)
                     place.parent.rmdir()
