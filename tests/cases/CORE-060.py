@@ -745,6 +745,7 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     group_archive_tests(ctx, inventory, clean, base / "group-archive")
     worktree_stop_tests(ctx, inventory, clean, base / "worktree-stops")
     temporary_index_tests(ctx, inventory, clean, base / "temporary-index")
+    index_recheck_tests(ctx, inventory, clean, base / "index-recheck")
 
 
 def one_action(inventory, repo, name, path):
@@ -930,6 +931,61 @@ def temporary_index_tests(ctx, inventory, clean, base):
     tmp = norm(host["env_root"]) / "tmp"
     ctx.check("the worktree archive's temporary index lives in the host's env_root/tmp",
               result["result"] == "applied" and seen != [] and all(tmp in norm(p).parents for p in seen))
+
+
+def index_recheck_tests(ctx, inventory, clean, base):
+    """A worktree's index and HEAD stay what its archive recorded until git drops the worktree. Staging
+    other content, or moving a detached HEAD, after the index was copied and with every file on disk
+    unchanged, moves the tree back from quarantine and skips it."""
+    repo = small_repo(base / "repo")
+    host = fixture_host(base, repo)
+
+    def run(*args, data=None):
+        return subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", *args],
+                              input=data, capture_output=True, check=True).stdout.decode().strip()
+    late_blob = run("-C", str(repo), "hash-object", "-w", "--stdin", data=b"staged after the copy\n")
+
+    def restage(tree):  # the index changes, the file on disk does not
+        git(tree, "update-index", "--cacheinfo", f"100644,{late_blob},notes.md")
+        return late_blob
+
+    def commit(tree):  # a commit only this detached HEAD reaches; no file changes
+        moved = run("-C", str(tree), "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "only on this HEAD")
+        git(tree, "update-ref", "--no-deref", "HEAD", moved)
+        return moved
+    real = clean.quarantine
+    for label, change, read in (("restaged", restage, ("ls-files", "-s", "notes.md")),
+                                ("moved-head", commit, ("rev-parse", "HEAD"))):
+        tree = repo / ".cache/worktrees" / label
+        git(repo, "worktree", "add", "-q", "--detach", str(tree), "main")
+        (tree / "notes.md").write_text("on disk\n", encoding="utf-8")
+        git(tree, "add", "notes.md")
+        plan_path, sha = archive_worktree_plan(inventory, clean, repo, base, label, [tree])
+        changed = []
+
+        def late(target, host, slot):  # after the archive copied the index, right before the tree moves
+            changed.append(change(target))
+            return real(target, host, slot)
+        with mock.patch.object(clean, "quarantine", late):
+            result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))[label]
+        listed = {Path(w["worktree"]).name for w in inventory.worktrees(repo)}
+        now = subprocess.run(["git", "-C", str(tree), *read], capture_output=True, text=True).stdout
+        ctx.check(f"a worktree whose index or HEAD moved after its archive was made is moved back and skipped "
+                  f"({label})", result["result"] == "skipped" and label in listed and changed != []
+                  and changed[0] in now and (tree / "notes.md").read_text(encoding="utf-8") == "on disk\n")
+
+    plain = repo / ".cache/worktrees/plain"  # clean and merged: the plan removes it through git alone
+    git(repo, "worktree", "add", "-q", "--detach", str(plain), "main")
+    plan_path, sha = one_action(inventory, repo, "plain", base / "plain.json")
+
+    def staged_late(target, host, slot):
+        git(target, "update-index", "--add", "--cacheinfo", f"100644,{late_blob},late.txt")
+        return real(target, host, slot)
+    with mock.patch.object(clean, "quarantine", staged_late):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet))["plain"]
+    ctx.check("a clean worktree that gains a staged file before git drops it is moved back and skipped",
+              result["result"] == "skipped" and late_blob in subprocess.run(
+                  ["git", "-C", str(plain), "ls-files", "-s", "late.txt"], capture_output=True, text=True).stdout)
 
 
 def environment_tests(ctx, root):

@@ -22,8 +22,12 @@ A directory moves into its own slot of <controlled root>/quarantine before it is
 back when it changed; one that cannot move back stays there and is reported. A checkout is
 rechecked (lock, HEAD, status, integration) right before it goes. A worktree is archived through
 git's plumbing under refs/archive/v41/<plan digest prefix>/<action index>, its staged and its working
-content both, with no hook run and its HEAD, index and files untouched; git then drops its record
-through `git worktree remove`, never forced.
+content both, with no hook run and its HEAD, index and files untouched; a worktree holding another
+repository or a subtree nobody can read is never archived. Git then drops its record through
+`git worktree remove`, never forced. Right before that, with the tree already in quarantine, its HEAD,
+index file and the tree that index holds must still be what was recorded when the index was copied,
+else the tree moves back. Git has no lock that holds across its removal: a change between that check
+and git's own removal of the worktree's record is the window that remains.
 """
 
 import argparse
@@ -377,28 +381,79 @@ def worktree_repo(action, target):
     return Path(common.stdout.strip()).parent if common.returncode == 0 else None
 
 
+def index_state(place, scratch):
+    """What a worktree's git state holds now: HEAD, the digest of its index file and the tree that index
+    holds. place gives the worktree's own git directory and index file; both are read through that
+    directory, so the work tree may have moved, and the index from a copy in scratch, as write-tree may
+    rewrite the index it reads. Returns the state and the copy."""
+    copy = scratch / "index"
+    copy.unlink(missing_ok=True)
+    try:
+        data = Path(place["index"]).read_bytes()
+        copy.write_bytes(data)
+    except FileNotFoundError:
+        data = None
+    env = {**os.environ, "GIT_DIR": place["git_dir"], "GIT_INDEX_FILE": str(copy)}
+    found = [git(place["git_dir"], *args, env=env) for args in (("rev-parse", "--verify", "HEAD^{commit}"),
+                                                                ("rev-parse", "--verify", "HEAD^{tree}"),
+                                                                ("write-tree",))]
+    if any(done.returncode for done in found):
+        raise Skipped("git cannot read the worktree's HEAD or index: " +
+                      " ".join(done.stderr.strip() for done in found)[:200])
+    head, head_tree, staged = (done.stdout.strip() for done in found)
+    return {"head": head, "head_tree": head_tree, "staged_tree": staged,
+            "index_sha256": hashlib.sha256(data).hexdigest() if data is not None else None}, copy
+
+
+def worktree_place(tree):
+    """A worktree's own git directory and index file, read while it is where git registered it."""
+    found = [git(tree, "rev-parse", "--path-format=absolute", *args) for args in (("--git-dir",),
+                                                                                  ("--git-path", "index"))]
+    if any(done.returncode for done in found):
+        raise Skipped("git cannot find the worktree's git directory")
+    return {"git_dir": found[0].stdout.strip(), "index": found[1].stdout.strip()}
+
+
+def record_index(tree, temporary):
+    """What index_moved() later compares, for a worktree that goes without an archive."""
+    place = worktree_place(tree)
+    temporary.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=temporary) as scratch:
+        recorded, _ = index_state(place, Path(scratch))
+    return {**recorded, **place}
+
+
+def index_moved(recorded, temporary):
+    """Which of HEAD, the index file and the tree it holds differ from what recorded saw. Git offers no
+    lock that holds across `git worktree remove`: a change after this check and before git's own
+    removal of the worktree's record is the window that remains."""
+    with tempfile.TemporaryDirectory(dir=temporary) as scratch:
+        now, _ = index_state(recorded, Path(scratch))
+    return [name for name in ("head", "index_sha256", "staged_tree") if now[name] != recorded[name]]
+
+
 def archive_worktree(tree, repo, ref, temporary):
     """Record a worktree under ref through git's plumbing, leaving its HEAD, index and files as they are:
     a commit of its staged content on HEAD, and on that one a commit of every file git does not ignore
     as it is on disk, both written from a copy of its index made in temporary, the host's measured
     env_root/tmp. A ref an earlier attempt at the same action left is reused when it holds the same
     content, and never moved. A worktree holding a submodule or another repository is skipped, as its
-    archive would keep only that repository's commit id."""
+    archive would keep only that repository's commit id. Returns the ref and what the archive recorded:
+    the worktree's git directory and index file, its HEAD, the index's digest and the tree it holds."""
     def run(*args, env=None):
         done = git(tree, *args, env=env)
         if done.returncode:
             raise Skipped("git could not archive the worktree: " + done.stderr.strip()[:200])
         return done.stdout.strip()
-    head = run("rev-parse", "--verify", "HEAD^{commit}")
-    index = Path(run("rev-parse", "--path-format=absolute", "--git-path", "index"))
+    place = worktree_place(tree)
     temporary.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=temporary) as scratch:
-        env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
-        if index.exists():
-            shutil.copyfile(index, env["GIT_INDEX_FILE"])
-        staged = run("write-tree", env=env)
+        recorded, copy = index_state(place, Path(scratch))
+        env = {**os.environ, "GIT_INDEX_FILE": str(copy)}
         run("-c", "core.splitIndex=false", "add", "-A", env=env)
         working = run("write-tree", env=env)
+    head, staged = recorded["head"], recorded["staged_tree"]
+    recorded.update(place)
     for tree_id in (staged, working):
         if any(line.startswith("160000 ") for line in run("ls-tree", "-r", tree_id).splitlines()):
             raise Skipped("the worktree holds a submodule or another repository, which its archive cannot keep")
@@ -407,12 +462,12 @@ def archive_worktree(tree, repo, ref, temporary):
                 for suffix in ("^{tree}", "^1^{tree}", "^1^1")]
         if held != [working, staged, head]:
             raise Refused("the archive ref already holds other content: " + ref)
-        return ref
+        return ref, recorded
     first = run("commit-tree", staged, "-p", head, "-m", "v4.1 cleanup archive: staged content")
     last = run("commit-tree", working, "-p", first, "-m", "v4.1 cleanup archive: working content")
     if git(repo, "update-ref", ref, last, "").returncode:
         raise Refused("could not record the archive ref " + ref)
-    return ref
+    return ref, recorded
 
 
 def checkout_changed(action, target):
@@ -506,6 +561,7 @@ def apply(plan_path, approve, host, apply=False, probe=None):
         base, name = owner(target, host)
         staging = archive / ".staging" / str(index)
         repo = worktree_repo(action, target) if is_tree else None
+        temporary = Path(host["env_root"]) / "tmp" if is_tree else None
         place, moved = target, None
         try:
             if staging.exists():  # unpublished copies from an attempt that stopped
@@ -513,10 +569,16 @@ def apply(plan_path, approve, host, apply=False, probe=None):
             if is_tree:  # git reads a worktree where it registered it, before the tree moves
                 staged = collect(action, [(target, target)], base, name, staging)
                 if action["action"] == "archive-worktree-then-remove":
-                    entry["archive_ref"] = archive_worktree(target, repo, f"refs/archive/v41/{approve[:16]}/{index}",
-                                                            Path(host["env_root"]) / "tmp")
+                    entry["archive_ref"], recorded = archive_worktree(
+                        target, repo, f"refs/archive/v41/{approve[:16]}/{index}", temporary)
+                else:  # nothing is archived, so nothing may be staged
+                    recorded = record_index(target, temporary)
+                    if recorded["staged_tree"] != recorded["head_tree"]:
+                        raise Skipped("the worktree's index holds changes HEAD does not")
             if len(targets) == 1 and not inventory.is_link(target) and target.is_dir():
                 place = moved = quarantine(target, host, f"{approve[:16]}-{index}")
+            elif action["kind"] in ("worktree", "clone"):
+                raise Skipped("no longer a directory")
             if not is_tree:  # every member of a group, each from where it is
                 staged = collect(action, [(place, target)] if moved else [(t, t) for t in targets], base, name, staging)
             # the copies are of what the plan approved, and nothing reached the tree while they were made
@@ -524,6 +586,9 @@ def apply(plan_path, approve, host, apply=False, probe=None):
                 raise Skipped("changed while archiving")
             entry["archived"] = publish(staged, archive)
             if is_tree:  # git drops its record of the worktree; its files are already in quarantine
+                changed = index_moved(recorded, temporary)
+                if changed:
+                    raise Skipped("the worktree's " + ", ".join(changed) + " changed after its record was taken")
                 removed = git(repo, "worktree", "remove", str(target))
                 if removed.returncode:
                     raise Skipped("git refused: " + removed.stderr.strip()[:200])
