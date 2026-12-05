@@ -1241,6 +1241,13 @@ def published(value, places):
         return {text(key): raw(item) if key == "path_hex" else published(item, places) for key, item in value.items()}
     return value
 
+
+def evidence_plan(plan, places):
+    """The plan as CORE-059 publishes it: host paths through placeholders, and evidence_only set, so
+    clean.py refuses to decide or apply it. The plan to apply is the native one `clean.py plan` writes."""
+    return {"evidence_only": True, **published(plan, places)}
+
+
 SOURCE_FILES = 35  # the original source bundle the taskbook was audited against
 
 

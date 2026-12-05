@@ -761,6 +761,7 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     linux_root_tests(ctx, inventory, clean, base / "linux-root")
     linux_roots_tests(ctx, budget, inventory)
     real_path_tests(ctx, inventory, clean, base / "real-paths")
+    evidence_plan_tests(ctx, inventory, clean, base / "evidence-plans")
 
 
 def one_action(inventory, repo, name, path):
@@ -1110,6 +1111,29 @@ def real_path_tests(ctx, inventory, clean, base):
     result = outcomes(clean.apply(plan_path, sha, host, probe=quiet))["bocchi-data"]
     ctx.check("a child reached through a protected root's real path is refused",
               result["result"] == "refused" and "protected" in result.get("reason", ""))
+
+
+def evidence_plan_tests(ctx, inventory, clean, base):
+    """The plan CORE-059 publishes is evidence: decide and apply refuse it, and any plan that names a path
+    through {workspace} or {home}, even only in a path's hex."""
+    repo = small_repo(base / "repo")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet))
+    places = [("{workspace}", base)]
+    hexed = json.loads(json.dumps(plan))
+    for action in hexed["actions"]:
+        action["path_hex"] = inventory.published({"path_hex": os.fsencode(action["path"]).hex()}, places)["path_hex"]
+    reviews = base / "reviews.json"
+    reviews.write_text("[]", encoding="utf-8")
+    for label, shown in (("the published evidence", inventory.evidence_plan(plan, places)),
+                         ("a plan naming paths by placeholder", inventory.published(plan, places)),
+                         ("a plan naming a path by placeholder only in its hex", hexed)):
+        path = base / (label.replace(" ", "-") + ".json")
+        sha = approve(path, shown)
+        ctx.rejects(f"decide refuses {label}", clean.Refused, lambda: clean.decide(path, reviews, base / "never.json"))
+        ctx.rejects(f"apply refuses {label}", clean.Refused,
+                    lambda: clean.apply(path, sha, fixture_host(base, repo), probe=quiet))
 
 
 def environment_tests(ctx, root):

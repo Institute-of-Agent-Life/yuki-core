@@ -96,9 +96,36 @@ def unfit(action):
     return None
 
 
+PLACEHOLDERS = ("{workspace}", "{home}")
+
+
+def native(plan):
+    """Refused unless plan names this host's paths as they are: the plan CORE-059 publishes is evidence,
+    marked evidence_only, and names paths through placeholders, in a path's hex as well."""
+    if "evidence_only" in plan:  # the mark refuses whatever its value
+        raise Refused("this plan is CORE-059's published evidence, not a plan to apply; "
+                      "decide and apply the native plan `clean.py plan` writes")
+
+    def held(value, key=""):
+        if isinstance(value, dict):
+            return any(held(k) or held(v, k) for k, v in value.items())
+        if isinstance(value, list):
+            return any(held(item, key) for item in value)
+        if isinstance(value, str) and key == "path_hex":
+            try:
+                value = bytes.fromhex(value).decode("utf-8", "surrogateescape")
+            except ValueError:
+                return False  # the format check names a malformed hex
+        return isinstance(value, str) and any(p in value for p in PLACEHOLDERS)
+    if held(plan):
+        raise Refused("the plan names paths through " + " or ".join(PLACEHOLDERS) + ", as published evidence "
+                      "does; decide and apply the native plan `clean.py plan` writes")
+
+
 def decide(plan_path, reviews_path, out_path):
     """Write a new plan where each reviewed unit carries the operator's decision and reason."""
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+    native(plan)
     reviews = {}
     for review in json.loads(Path(reviews_path).read_text(encoding="utf-8")):
         if review["decision"] not in DECISIONS or not review.get("reason"):
@@ -525,6 +552,7 @@ def apply(plan_path, approve, host, apply=False, probe=None):
     plan = json.loads(data)
     if plan.get("dry_run") is not True or plan.get("format") != 2:
         raise Refused("not a CORE-059 dry-run plan")
+    native(plan)
     if apply and probe is None and sys.platform.startswith("linux") and os.geteuid() != 0:
         raise Refused("on Linux only root sees every process that may hold a file open; apply as root")
     accepted = (plan.get("open_probe") or {}).get("accepted_gaps")

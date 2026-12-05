@@ -752,6 +752,19 @@ def latest_index_tests(ctx, inventory, base):
               inventory.repo_root(repo)[0].get("receipts_failed") is True)
 
 
+def evidence_plan_tests(ctx, inventory, base):
+    """The plan CORE-059 publishes names host paths through {workspace} and {home}: it is evidence, marked
+    as such in its own field, and never a plan to apply."""
+    repo = small_repo(base / "evidence-plan")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet))
+    shown = inventory.evidence_plan(plan, [("{workspace}", base)])
+    ctx.check("the published plan is marked as evidence in its own field and names paths by placeholder",
+              shown.get("evidence_only") is True and all(a["path"].startswith("{workspace}") for a in shown["actions"])
+              and "evidence_only" not in plan)
+
+
 def quiet(paths):
     """An open-file probe that sees every process and finds nothing open."""
     return {"held": {}, "complete": True, "method": "stub", "scope": "fixture"}
@@ -1120,6 +1133,7 @@ def run(ctx):
     pure_fixture(ctx, inventory, ctx.working / "fixture")
     latest_tests(ctx, inventory, ctx.working / "fixture")
     latest_index_tests(ctx, inventory, ctx.working / "fixture")
+    evidence_plan_tests(ctx, inventory, ctx.working / "fixture")
     digest_tests(ctx, inventory, ctx.working / "fixture")
     receipt_parser_tests(ctx, inventory, ctx.working / "fixture")
     probe_tests(ctx, inventory, ctx.working / "fixture")
@@ -1155,7 +1169,7 @@ def run(ctx):
     places = [("{workspace}", inventory.workspace()), ("{home}", Path.home())]
     evidence = {"fixture-results.json": fixture_result, "manifest-check.json": manifest,
                 "historical-card-ledger.json": history, "source-lock.json": lock,
-                "cleanup-plan.json": inventory.published(plan, places), "inventory-summary.json": public,
+                "cleanup-plan.json": inventory.evidence_plan(plan, places), "inventory-summary.json": public,
                 "inventory-before.json": inventory.published(
                     {"host": host, "scan_seconds": round(time.monotonic() - started, 3),
                      "totals": inventory.totals(units), "units": units}, places)}
