@@ -11,7 +11,8 @@ def digest(data):
 
 
 def git(root, *args):
-    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    # --no-optional-locks: reading the identity must not refresh and rewrite .git/index.
+    result = subprocess.run(["git", "--no-optional-locks", "-C", str(root), *args], capture_output=True)
     return result.stdout.decode("utf-8").strip() if result.returncode == 0 else None
 
 
@@ -31,7 +32,7 @@ def source_identity(root):
             raise ValueError("source tree digest mismatch")
         return source
     result = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        ["git", "--no-optional-locks", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         capture_output=True, check=True,
     )
     names = sorted(set(result.stdout.decode("utf-8").split("\0")) - {""})

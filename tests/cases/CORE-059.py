@@ -5,14 +5,16 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
-def load(root):
-    spec = importlib.util.spec_from_file_location("inventory", root / "ci/v4/inventory.py")
+def load(root, relative="ci/v4/inventory.py", name="inventory"):
+    spec = importlib.util.spec_from_file_location(name, root / relative)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -37,21 +39,24 @@ def snapshot(root):
     return entries
 
 
-def broken_link(path):
+def dir_link(path, target):
     try:
-        os.symlink(path.parent / "missing-target", path, target_is_directory=True)
+        os.symlink(target, path, target_is_directory=True)
     except OSError:
-        # Windows without symlink privilege: a junction to a missing directory is
-        # the same hazard (a link whose target is gone).
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(path.parent / "missing-target")],
-                       check=True, capture_output=True)
+        # Windows without symlink privilege: a junction is the same hazard.
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)], check=True, capture_output=True)
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def build_fixture(base):
     repo = base / "repo"
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
-    (repo / ".gitignore").write_text(".cache/\ntarget/\nartifacts/\ndocs/evidence/\n*.tmp\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".cache/\n.ci-transfer/\ntarget/\nartifacts/\ndocs/evidence/\n*.tmp\n",
+                                     encoding="utf-8")
     (repo / "src.txt").write_text("source\n", encoding="utf-8")
     (repo / "docs/evidence").mkdir(parents=True)
     (repo / "docs/readme.md").write_text("tracked doc\n", encoding="utf-8")
@@ -61,9 +66,19 @@ def build_fixture(base):
     tracked_receipt = repo / "artifacts/CORE-900/run/tracked.json"
     tracked_receipt.write_text('{"tracked": true}\n', encoding="utf-8")
     (repo / "artifacts/CORE-900/run/bulk.tmp").write_bytes(b"\7" * 8192)
-    git(repo, "add", ".gitignore", "src.txt", "docs/readme.md")
-    git(repo, "add", "-f", tracked_receipt.relative_to(repo).as_posix())
+    (repo / "artifacts/CORE-908").mkdir(parents=True)
+    (repo / "artifacts/CORE-908/gone.json").write_text('{"tracked": "then lost"}\n', encoding="utf-8")
+    # A tracked file named like a status code: once renamed in the worktree, a parser that
+    # skips rename sources only for an index-side R reads this name as an ignored entry.
+    (repo / "!! renamed-away.txt").write_text("rename me\n", encoding="utf-8")
+    git(repo, "add", ".gitignore", "src.txt", "docs/readme.md", "!! renamed-away.txt")
+    git(repo, "add", "-f", "artifacts/CORE-900/run/tracked.json", "artifacts/CORE-908/gone.json")
     git(repo, "commit", "-q", "-m", "base")
+    # Only origin/main counts as integrated; origin/feature is pushed but not merged.
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    (repo / "artifacts/CORE-908/gone.json").unlink()
+    (repo / "!! renamed-away.txt").rename(repo / "renamed.txt")
+    git(repo, "add", "-N", "renamed.txt")
 
     worktrees = repo / ".cache/worktrees"
     worktrees.mkdir(parents=True)
@@ -75,6 +90,65 @@ def build_fixture(base):
     git(repo, "worktree", "add", "-q", "-b", "topic", str(worktrees / "unmerged"), "main")
     (worktrees / "unmerged/src.txt").write_text("topic\n", encoding="utf-8")
     git(worktrees / "unmerged", "commit", "-q", "-am", "unmerged work")
+    git(repo, "worktree", "add", "-q", "-b", "feature", str(worktrees / "pushed-feature"), "main")
+    (worktrees / "pushed-feature/src.txt").write_text("feature\n", encoding="utf-8")
+    git(worktrees / "pushed-feature", "commit", "-q", "-am", "pushed, not merged")
+    git(repo, "update-ref", "refs/remotes/origin/feature", "feature")
+    git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "locked"), "main")
+    git(repo, "worktree", "lock", "--reason", "fixture", str(worktrees / "locked"))
+    git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "vanished"), "main")
+    shutil.rmtree(worktrees / "vanished")
+    # A clean worktree whose ignored .cache/ holds a dirty worktree: removing the outer one
+    # would delete the inner one's only copy of its edit.
+    git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "outer"), "main")
+    git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "outer/.cache/inner"), "main")
+    (worktrees / "outer/.cache/inner/src.txt").write_text("inner edit\n", encoding="utf-8")
+    # A link to a worktree is not a second worktree.
+    dir_link(repo / ".cache/alias-to-clean", worktrees / "clean-merged")
+    # A clean worktree holding an ignored receipt that a progress document names.
+    transfer = repo / ".ci-transfer"
+    transfer.mkdir()
+    git(repo, "worktree", "add", "-q", "--detach", str(transfer / "wt-receipt"), "main")
+    (transfer / "wt-receipt/artifacts").mkdir(exist_ok=True)
+    (transfer / "wt-receipt/artifacts/out.json").write_text('{"wt": 1}\n', encoding="utf-8")
+    (transfer / "run-1").mkdir()
+    (transfer / "run-1/receipt.json").write_text('{"transfer": 1}\n', encoding="utf-8")
+    (transfer / "run-1/input.zip").write_bytes(b"\x09" * 8192)
+    # An untracked (not ignored) directory parked around a worktree: its other children
+    # are untracked originals, whatever their names.
+    git(repo, "worktree", "add", "-q", "--detach", str(repo / "parking/tree"), "main")
+    (repo / "parking/dist").mkdir()
+    (repo / "parking/dist/bundle.js").write_text("hand edited\n", encoding="utf-8")
+
+    other = base / "other-repo"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "file.txt").write_text("other\n", encoding="utf-8")
+    git(other, "add", "file.txt")
+    git(other, "commit", "-q", "-m", "other")
+    git(other, "update-ref", "refs/remotes/origin/main", "main")
+    # Another repository's worktree parked inside this repository's ignored cache.
+    (repo / ".cache/parked").mkdir(parents=True)
+    git(other, "worktree", "add", "-q", "--detach", str(repo / ".cache/parked/foreign"), "main")
+    (repo / ".cache/parked/foreign/file.txt").write_text("foreign edit\n", encoding="utf-8")
+    loose = base / "loose-root"
+    (loose / "mystery").mkdir(parents=True)
+    (loose / "mystery/blob").write_bytes(b"\4" * 1024)
+    # An independent clone at origin/main whose other local branch was never pushed.
+    git(loose, "clone", "-q", str(other), "clone")
+    git(loose / "clone", "checkout", "-q", "-b", "side")
+    (loose / "clone/file.txt").write_text("side\n", encoding="utf-8")
+    git(loose / "clone", "commit", "-q", "-am", "unpushed")
+    git(loose / "clone", "checkout", "-q", "main")
+    # A merge conflict leaves three index stages for one path.
+    git(other, "checkout", "-q", "-b", "left")
+    (other / "file.txt").write_text("left\n", encoding="utf-8")
+    git(other, "commit", "-q", "-am", "left")
+    git(other, "checkout", "-q", "main")
+    (other / "file.txt").write_text("right\n", encoding="utf-8")
+    git(other, "commit", "-q", "-am", "right")
+    subprocess.run(["git", "-c", "user.name=f", "-c", "user.email=f@example.invalid", "merge", "-q", "left"],
+                   cwd=other, capture_output=True)
 
     (repo / "target/debug").mkdir(parents=True)
     held = repo / "target/debug/held.rlib"
@@ -82,7 +156,18 @@ def build_fixture(base):
     (repo / ".cache/old-build/debug").mkdir(parents=True)
     (repo / ".cache/old-build/debug/stale.o").write_bytes(b"\1" * 4096)
     (repo / ".cache/old-build/.rustc_info.json").write_text("{}", encoding="utf-8")
-    broken_link(repo / ".cache/dangling")
+    # One file under two names is one set of bytes.
+    os.link(repo / ".cache/old-build/debug/stale.o", repo / "target/debug/hard.o")
+    dir_link(repo / ".cache/dangling", repo / ".cache/missing-target")
+    # Loose cache files: two idle logs and one held open beside them.
+    (repo / ".cache/a.log").write_bytes(b"a" * 100)
+    (repo / ".cache/b.log").write_bytes(b"b" * 100)
+    held_log = repo / ".cache/held.log"
+    held_log.write_bytes(b"h" * 100)
+    # A hand-written script in scratch space has no rebuild source.
+    (repo / ".cache/agent-scratch").mkdir()
+    (repo / ".cache/agent-scratch/tool.py").write_text("print('only copy')\n", encoding="utf-8")
+    (repo / ".cache/agent-scratch/run.log").write_text("log\n", encoding="utf-8")
 
     receipt = repo / "artifacts/CORE-901/run/receipt.json"
     receipt.parent.mkdir(parents=True)
@@ -92,56 +177,90 @@ def build_fixture(base):
     (repo / "artifacts/CORE-902/note.txt").write_text("receipt was lost\n", encoding="utf-8")
     (repo / "artifacts/CORE-903").mkdir()
     (repo / "artifacts/CORE-903/bulk.bin").write_bytes(b"\3" * 16384)
+    (repo / "artifacts/CORE-905/run").mkdir(parents=True)
+    (repo / "artifacts/CORE-905/run/data.bin").write_bytes(b"\x0a" * 512)
+    (repo / "artifacts/CORE-906").mkdir()
+    (repo / "artifacts/CORE-906/r.json").write_text('{"conflict": 1}\n', encoding="utf-8")
+    (repo / "artifacts/CORE-907").mkdir()
+    (repo / "artifacts/CORE-907/r.json").write_text('{"unstated": 1}\n', encoding="utf-8")
     (repo / "notes-only-here.txt").write_text("untracked original\n", encoding="utf-8")
     # git lists an ignored file inside an untracked directory a second time.
     (repo / "drafts").mkdir()
     (repo / "drafts/plan.md").write_text("draft\n", encoding="utf-8")
     (repo / "drafts/scratch.tmp").write_bytes(b"\x08" * 4096)
 
-    sha = hashlib.sha256(receipt.read_bytes()).hexdigest()
     progress = (
-        f"回條 `artifacts/CORE-901/run/receipt.json` SHA-256 `{sha}`。\n"
+        f"回條 `artifacts/CORE-901/run/receipt.json` SHA-256 `{sha(receipt)}`。\n"
         f"回條 [lost](../artifacts/CORE-902/run/gone.json) SHA-256 `{'0' * 64}`。\n"
         f"整批已刪：`artifacts/CORE-904/gone/receipt.json`，SHA-256 `{'1' * 64}`。\n"
         # A hash in the next sentence belongs to something else, not to this path.
         f"實測在 `artifacts/CORE-903/bulk.bin`。原 wire SHA-256 為 `{'f' * 64}`。\n"
+        f"目錄回條 `artifacts/CORE-905/run/` SHA-256 `{'2' * 64}`。\n"
+        f"第一次 `artifacts/CORE-906/r.json` SHA-256 `{sha(repo / 'artifacts/CORE-906/r.json')}`。\n"
+        f"第二次 `artifacts/CORE-906/r.json` SHA-256 `{'3' * 64}`。\n"
+        "未附摘要 `artifacts/CORE-907/r.json`。\n"
+        f"追蹤回條 `artifacts/CORE-908/gone.json` SHA-256 `{'4' * 64}`。\n"
+        f"轉運回條 `.ci-transfer/run-1/receipt.json` SHA-256 `{sha(transfer / 'run-1/receipt.json')}`。\n"
+        f"worktree 回條 `.ci-transfer/wt-receipt/artifacts/out.json` SHA-256 "
+        f"`{sha(transfer / 'wt-receipt/artifacts/out.json')}`。\n"
     )
-    other = base / "loose-root"
-    (other / "mystery").mkdir(parents=True)
-    (other / "mystery/blob").write_bytes(b"\4" * 1024)
     protected = base / "bocchi-data"
     protected.mkdir()
     (protected / "qq-login.db").write_bytes(b"\5" * 2048)
-    roots = [{"path": str(repo), "kind": "git-repo", "integration_refs": ["refs/heads/main"],
-              "receipts": None},
-             {"path": str(other), "kind": "plain"},
-             {"path": str(protected), "kind": "protected"}]
-    return repo, held, tracked_receipt, progress, roots
+    # A repository worktree registered inside a protected root.
+    git(repo, "worktree", "add", "-q", "--detach", str(protected / "parked-wt"), "main")
+    broken = base / "broken-repo"
+    broken.mkdir()
+    (broken / ".git").write_text("gitdir: " + str(base / "no-such-gitdir") + "\n", encoding="utf-8")
+    (broken / "work.txt").write_text("unknown state\n", encoding="utf-8")
+    roots = [{"path": str(repo), "kind": "git-repo", "receipts": None},
+             {"path": str(other), "kind": "git-repo"},
+             {"path": str(loose), "kind": "plain"},
+             {"path": str(protected), "kind": "protected"},
+             {"path": str(broken), "kind": "git-repo"}]
+    return repo, [held, held_log], tracked_receipt, progress, roots
 
 
-
-def logical_size(root):
-    total = 0
+def logical_size(root, skip=()):
+    """Bytes under root, one count per inode, not entering skip."""
+    total, seen = 0, set()
     for directory, names, files in os.walk(root):
+        names[:] = [n for n in names if (Path(directory) / n).resolve() not in skip]
         for name in files:
             path = Path(directory) / name
-            if not path.is_symlink():
-                total += path.lstat().st_size
+            info = path.lstat()
+            if not path.is_symlink() and (info.st_dev, info.st_ino) not in seen:
+                seen.add((info.st_dev, info.st_ino))
+                total += info.st_size
     return total
 
 
+def targets(action):
+    """Paths an action would touch: its exact members when it names them."""
+    members = action.get("members")
+    if members:
+        return [norm(Path(action["path"]).parent / m) for m in members]
+    return [norm(action["path"])]
+
+
+def norm(path):
+    """Parents resolved, last component kept: a link is its own path, not its target's."""
+    path = Path(path)
+    return path.parent.resolve() / path.name
+
+
 def by_path(units):
-    return {Path(unit["path"]).resolve(): unit for unit in units}
+    return {norm(unit["path"]): unit for unit in units}
 
 
 def fixture(ctx, inventory, base):
     repo, held, tracked_receipt, progress, roots = build_fixture(base)
     roots[0]["receipts"] = inventory.receipt_refs(progress)
     holder = subprocess.Popen([sys.executable, "-c",
-                               "import sys,time\nf=open(sys.argv[1],'rb')\nprint('open',flush=True)\ntime.sleep(120)",
-                               str(held)], stdout=subprocess.PIPE, text=True)
+                               "import sys,time\nfs=[open(a,'rb') for a in sys.argv[1:]]\nprint('open',flush=True)\n"
+                               "time.sleep(300)", *map(str, held)], stdout=subprocess.PIPE, text=True)
     try:
-        ctx.equal("fixture holder opened the target file", holder.stdout.readline().strip(), "open")
+        ctx.equal("fixture holder opened the files", holder.stdout.readline().strip(), "open")
         before = snapshot(base)
         units = inventory.scan(roots)
         plan = inventory.plan(units)
@@ -153,22 +272,62 @@ def fixture(ctx, inventory, base):
     wt = repo / ".cache/worktrees"
 
     def unit(path):
-        resolved = Path(path).resolve()
+        resolved = norm(path)
         ctx.check("inventory has a unit for " + Path(path).name, resolved in found)
-        return found[resolved]
+        return found.get(resolved, {"classification": None, "reasons": [], "kind": None, "preserve": [],
+                                    "open_handles": [], "logical_bytes": None})
+
+    def reasons(path):
+        return unit(path)["reasons"]
+
+    actions = {}
+    for action in plan["actions"]:
+        for target in targets(action):
+            actions.setdefault(target, []).append(action["action"])
 
     ctx.equal("clean merged worktree is reclaimable", unit(wt / "clean-merged")["classification"], "reclaimable")
     ctx.equal("dirty worktree is kept", unit(wt / "dirty")["classification"], "keep")
-    ctx.check("dirty worktree names the edit", "dirty" in unit(wt / "dirty")["reasons"])
+    ctx.check("dirty worktree names the edit", "dirty" in reasons(wt / "dirty"))
     ctx.equal("worktree with untracked file is kept", unit(wt / "untracked")["classification"], "keep")
     ctx.equal("unmerged worktree is kept", unit(wt / "unmerged")["classification"], "keep")
-    ctx.check("unmerged worktree names the branch state", "unmerged" in unit(wt / "unmerged")["reasons"])
+    ctx.check("unmerged worktree names the branch state", "unmerged" in reasons(wt / "unmerged"))
+    ctx.equal("worktree on a pushed but unmerged branch is kept",
+              unit(wt / "pushed-feature")["classification"], "keep")
+    ctx.check("locked worktree is kept as locked", "locked" in reasons(wt / "locked")
+              and unit(wt / "locked")["classification"] == "keep")
+    ctx.equal("worktree whose directory vanished needs review",
+              unit(wt / "vanished")["classification"], "needs_review")
+    ctx.equal("worktree holding another worktree is kept", unit(wt / "outer")["classification"], "keep")
+    ctx.equal("nested dirty worktree is kept", unit(wt / "outer/.cache/inner")["classification"], "keep")
+    foreign = unit(repo / ".cache/parked/foreign")
+    ctx.equal("another repository's parked worktree is kept",
+              (foreign["kind"], foreign["classification"]), ("worktree", "keep"))
+    ctx.equal("worktree inside a protected root is kept",
+              unit(base / "bocchi-data/parked-wt")["classification"], "keep")
+    ctx.equal("link to a worktree is a link, not a worktree",
+              (unit(repo / ".cache/alias-to-clean")["kind"], unit(repo / ".cache/alias-to-clean")["classification"]),
+              ("link", "needs_review"))
+    ctx.check("no path receives two actions", all(len(v) == 1 for v in actions.values()))
+    ctx.equal("clone with an unpushed local branch is kept",
+              unit(base / "loose-root/clone")["classification"], "keep")
+    ctx.check("clone names the unpushed branch", "unpushed" in reasons(base / "loose-root/clone"))
+
     ctx.equal("target with an open file is kept", unit(repo / "target")["classification"], "keep")
-    ctx.check("open file is reported", any(str(held.resolve()) in h or held.name in h
-                                           for h in unit(repo / "target")["open_handles"]))
+    ctx.check("open file is reported", any(held[0].name in h for h in unit(repo / "target")["open_handles"]))
+    held_log = norm(held[1])
+    ctx.check("open loose cache file is in no reclaim action",
+              not any(a not in ("keep", "review") for a in actions.get(held_log, [])))
+    ctx.check("idle loose cache files are reclaimed by name",
+              actions.get(norm(repo / ".cache/a.log")) == ["delete"]
+              and actions.get(norm(repo / ".cache/b.log")) == ["delete"])
     ctx.equal("idle build cache is reclaimable", unit(repo / ".cache/old-build")["classification"], "reclaimable")
+    ctx.equal("hand-written script in scratch space needs review",
+              unit(repo / ".cache/agent-scratch")["classification"], "needs_review")
+    ctx.equal("untracked sibling of a parked worktree is kept whatever its name",
+              unit(repo / "parking/dist")["classification"], "keep")
     ctx.equal("dangling link needs review", unit(repo / ".cache/dangling")["classification"], "needs_review")
-    ctx.check("dangling link is named broken", "broken_link" in unit(repo / ".cache/dangling")["reasons"])
+    ctx.check("dangling link is named broken", "broken_link" in reasons(repo / ".cache/dangling"))
+
     receipted = unit(repo / "artifacts/CORE-901")
     ctx.equal("receipt-bearing artifacts reclaim around the receipt", receipted["classification"], "reclaimable")
     ctx.check("verified receipt is preserved",
@@ -181,6 +340,27 @@ def fixture(ctx, inventory, base):
               unit(repo / "artifacts/CORE-903")["classification"], "reclaimable")
     ctx.check("receipt with a missing directory is a plan blocker",
               any(b["path"].endswith(os.path.join("CORE-904", "gone", "receipt.json")) for b in plan["blockers"]))
+    ctx.equal("directory receipt with an unverifiable digest needs review",
+              unit(repo / "artifacts/CORE-905")["classification"], "needs_review")
+    ctx.check("receipt stated with two digests is a conflict",
+              "receipt_conflict" in reasons(repo / "artifacts/CORE-906"))
+    ctx.check("receipt without a stated digest is not called verified",
+              [r["state"] for r in unit(repo / "artifacts/CORE-907")["preserve"]] == ["present"])
+    ctx.check("missing tracked receipt is reported with its blob",
+              any(r["path"] == "artifacts/CORE-908/gone.json" and r["state"] == "tracked_missing" and r.get("blob")
+                  for r in inventory.summary(units, plan)["receipt_problems"]))
+    transfer = unit(repo / ".ci-transfer/run-1")
+    ctx.check("transfer-directory receipt is preserved",
+              any(r["path"] == ".ci-transfer/run-1/receipt.json" and r["state"] == "verified"
+                  for r in transfer["preserve"]))
+    ctx.equal("worktree holding a receipt is extracted before removal",
+              actions.get(norm(repo / ".ci-transfer/wt-receipt")),
+              ["extract-preserved-then-git worktree remove"])
+    broken = unit(base / "broken-repo")
+    ctx.equal("repository git cannot read needs review", broken["classification"], "needs_review")
+    ctx.check("unreadable repository is a plan blocker",
+              any(norm(b["path"]) == norm(base / "broken-repo") for b in plan["blockers"]))
+
     evidence = unit(repo / "docs/evidence")
     ctx.equal("ignored evidence under a tracked directory needs review", evidence["classification"], "needs_review")
     ctx.equal("ignored evidence is measured", evidence["logical_bytes"], 32768)
@@ -189,35 +369,102 @@ def fixture(ctx, inventory, base):
     ctx.equal("unknown path needs review", unit(base / "loose-root/mystery")["classification"], "needs_review")
     ctx.equal("protected volume is kept", unit(base / "bocchi-data")["classification"], "keep")
     ctx.equal("tracked source is kept", (unit(repo)["kind"], unit(repo)["classification"]), ("source", "keep"))
-    inside = [u for u in units if Path(u["path"]).resolve() == repo.resolve()
-              or repo.resolve() in Path(u["path"]).resolve().parents]
+    ctx.check("every unit names a path that exists, except missing receipts and vanished worktrees",
+              all(Path(u["path"]).exists() or os.path.islink(u["path"]) or u["kind"] == "receipt"
+                  or "missing_path" in u["reasons"] or u.get("members") for u in units))
+
+    def inside(root):
+        root = root.resolve()
+        return [u for u in units if not u.get("members")
+                and (Path(u["path"]).resolve() == root or root in Path(u["path"]).resolve().parents)] + \
+               [u for u in units if u.get("members") and root in Path(u["path"]).resolve().parents]
+
     ctx.equal("every byte in the repository is counted exactly once",
-              sum(u["logical_bytes"] for u in inside), logical_size(repo))
+              sum(u["logical_bytes"] for u in inside(repo)), logical_size(repo))
+    ctx.equal("a conflicted index counts each path once",
+              sum(u["logical_bytes"] for u in inside(base / "other-repo")), logical_size(base / "other-repo"))
+    ctx.equal("a worktree inside a protected root is not counted twice",
+              sum(u["logical_bytes"] for u in inside(base / "bocchi-data")), logical_size(base / "bocchi-data"))
     ctx.check("dry run deleted nothing", before == after)
     ctx.equal("plan is a dry run", plan["dry_run"], True)
     ctx.equal("plan deleted zero bytes", plan["deleted_bytes"], 0)
-    reclaim = {Path(a["path"]).resolve() for a in plan["actions"] if a["action"] not in ("keep", "review")}
-    ctx.check("plan never reclaims a kept or unreviewed path",
-              not reclaim & {Path(u["path"]).resolve() for u in units if u["classification"] != "reclaimable"})
+    held_paths = {norm(u["path"]) for u in units if u["classification"] != "reclaimable"}
+    covering = held_paths | {parent for path in held_paths for parent in path.parents}
+    reclaim = {t for a in plan["actions"] if a["action"] not in ("keep", "review") for t in targets(a)}
+    ctx.check("no reclaim action covers a kept or unreviewed path", not reclaim & covering)
     receipt = tracked_receipt.resolve()
     ctx.check("no deletion covers the tracked receipt",
               not any(path == receipt or path in receipt.parents for path in reclaim))
+    preserved = sum(r.get("bytes", 0) for a in plan["actions"] if a["action"].startswith("extract")
+                    for r in a["preserve"])
+    ctx.check("projection keeps preserved receipts", preserved > 0 and plan["projected_after_bytes"]
+              >= plan["totals"]["keep"] + plan["totals"]["needs_review"] + preserved)
+
+    blind = inventory.scan(roots, probe=lambda paths: {"held": {}, "complete": False, "gaps": 1, "method": "stub"})
+    blind_plan = inventory.plan(blind)
+    ctx.equal("an incomplete open-file probe is recorded", blind_plan["open_probe"]["complete"], False)
+    ctx.check("an incomplete open-file probe blocks the plan",
+              any("open_probe_incomplete" in b["reasons"] for b in blind_plan["blockers"]))
     return {"units": len(units), "classifications": {Path(u["path"]).name: u["classification"] for u in units},
             "dry_run_unchanged_entries": len(after)}
+
+
+def source_identity_readonly(ctx, root, base):
+    """The card runner hashes the real checkout before and after the case; it must not rewrite .git/index."""
+    source = load(root, "ci/source.py", "source")
+    repo = base / "index-probe"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-q", "-m", "a")
+    stamp = time.time() + 5
+    os.utime(repo / "a.txt", (stamp, stamp))
+    index = (repo / ".git/index").read_bytes()
+    source.source_identity(repo)
+    ctx.check("source identity leaves the index untouched", (repo / ".git/index").read_bytes() == index)
 
 
 def historical_fixture(ctx, inventory):
     registry = [{"id": f"EXT-{n:03d}", "historically_completed": True} for n in
                 (1, 2, 3, 5, 6, 7, 8, 9, 10, 19, 25, 26, 28, 29, 36, 43)]
-    registry += [{"id": "EXT-004", "historically_completed": False}]
+    registry += [{"id": "EXT-004", "historically_completed": False},
+                 {"id": "EXT-028", "historically_completed": True}]
+    # Newest first, as the progress documents are written. EXT-028 raises the running
+    # count twice under two different headings.
     progress = ("**EXT-028 整卡驗收通過。** 擴展整卡 17／68。\n"
                 "**EXT-026 整卡驗收通過。** 擴展整卡 16／68。\n"
-                "**EXT-028 整卡驗收通過。** 擴展整卡 15／68。\n")
+                "**EXT-006 原話題定位三端通過。** 正式 15/68。\n"
+                "**EXT-028 公開基底網路驗收通過。** 正式 15/68。\n"
+                "**EXT-005 公開基底入站驗收通過。** 正式 14/68。\n")
     result = inventory.historical(registry, {"EXT": progress})["EXT"]
-    ctx.equal("duplicate increment does not raise the unique count", result["unique_count"], 16)
+    ctx.equal("duplicate registry rows do not raise the unique count", result["unique_count"], 16)
     ctx.equal("summary claim is kept separately", result["summary_claim"], 17)
     ctx.equal("duplicate increment is named", result["duplicate_increments"], ["EXT-028"])
     ctx.check("no card is invented to fill the gap", "EXT-004" not in result["unique_cards"])
+
+
+def ledger_fixture(ctx, root, base):
+    path = base / "ledger.json"
+
+    def ledger(*args):
+        return subprocess.run([sys.executable, str(root / "ci/v4/ledger.py"), "--file", str(path), *args],
+                              capture_output=True, text=True, timeout=120)
+
+    ctx.equal("ledger initialises", ledger("init").returncode, 0)
+    ctx.check("ledger refuses a credential-named key", ledger("set", "environment", "api_key=DEMO").returncode != 0)
+    ctx.check("ledger refuses a bare digest in free text", ledger("set", "CORE-059", "notes=" + "a" * 64).returncode != 0)
+    ctx.check("ledger refuses an unknown card field", ledger("set", "CORE-059", "colour=blue").returncode != 0)
+    ctx.equal("ledger accepts an ordinary long name",
+              ledger("set", "CORE-059", "notes=implementation-progress-candidate-receipt-manifest").returncode, 0)
+    ctx.equal("ledger accepts a commit digest",
+              ledger("set", "CORE-059", "commit=" + "b" * 40).returncode, 0)
+    cards = ["CORE-060", "CORE-061", "CORE-062", "EXT-071", "DESK-001", "CORE-063"]
+    with ThreadPoolExecutor(len(cards)) as pool:
+        codes = list(pool.map(lambda card: ledger("set", card, "notes=concurrent").returncode, cards))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    ctx.check("concurrent ledger writers all land",
+              codes == [0] * len(cards) and all("concurrent" in data["cards"][c]["notes"] for c in cards))
 
 
 def real_sources(ctx, inventory, root):
@@ -236,13 +483,22 @@ def real_sources(ctx, inventory, root):
     pins = json.loads((audit / "desktop-integration-lock.json").read_text(encoding="utf-8"))
     problems = inventory.check_lock(lock, pins)
     ctx.equal("source lock agrees with the taskbook pins", problems, [])
+    ctx.equal("real extension history names its duplicate increment", history["EXT"]["duplicate_increments"],
+              ["EXT-028"])
+    ctx.equal("real core history has no duplicate increment", history["CORE"]["duplicate_increments"], [])
+    for key, wrong in (("repository", "other/project"), ("intervening_commits", 999)):
+        tampered = json.loads(json.dumps(lock))
+        tampered["oracle"][key] = wrong
+        ctx.check("source lock rejects a wrong oracle " + key, inventory.check_lock(tampered, pins) != [])
     return manifest, history, lock
 
 
 def run(ctx):
     inventory = load(ctx.root)
     fixture_result = fixture(ctx, inventory, ctx.working / "fixture")
+    source_identity_readonly(ctx, ctx.root, ctx.working / "fixture")
     historical_fixture(ctx, inventory)
+    ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()
     started = time.monotonic()
@@ -253,6 +509,11 @@ def run(ctx):
     ctx.check("protected roots are never reclaimable",
               not any(u["kind"] == "protected" and u["classification"] == "reclaimable" for u in units))
     ctx.equal("host plan is a dry run", (plan["dry_run"], plan["deleted_bytes"]), (True, 0))
+    held = {norm(u["path"]) for u in units if u["classification"] != "reclaimable"}
+    covering = held | {parent for path in held for parent in path.parents}
+    reclaim = {t for a in plan["actions"] if a["action"] not in ("keep", "review") for t in targets(a)}
+    ctx.check("host plan reclaims no kept or unreviewed path, nor a directory holding one",
+              not reclaim & covering)
     ctx.write("fixture-results.json", fixture_result)
     ctx.write("manifest-check.json", manifest)
     ctx.write("historical-card-ledger.json", history)
