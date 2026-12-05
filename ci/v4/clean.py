@@ -693,48 +693,47 @@ def apply(plan, approve, host, apply=False, probe=None):
     archive = Path(host["archive"]) / approve[:16]  # each approved plan archives into its own directory
     report = {"plan_sha256": approve, "applied": apply, "archive": str(archive), "actions": [], "freed_bytes": 0}
     standing = standing_roots(host)
-    went = []
-    for index, action in enumerate(plan["actions"]):
-        entry = {"path": action["path"], "action": action["action"]}
-        report["actions"].append(entry)
+
+    def act(index, action, entry):
+        """Recheck and run one action, recording its result in entry; True when it applied."""
         if action["action"] not in RECLAIM:
             entry["result"] = "untouched"
-            continue
+            return False
         targets = targets_of(action)
         reason = unfit(action) or refusal(action, host, targets, standing)
         if reason:
             entry.update(result="refused", reason=reason)
-            continue
+            return False
         if not any(t.exists() for t in targets):
             slot = Path(host["controlled_root"]) / "quarantine" / f"{approve[:16]}-{index}"
             entry.update(result="skipped", reason="gone since planning" + (
                 f"; an earlier attempt left it in quarantine at {slot}" if slot.is_dir() and os.listdir(slot) else ""))
-            continue
+            return False
         now = fingerprint(targets)
         if action["fingerprint"].get("identity") is None or now["identity"] is None:
             entry.update(result="skipped", reason="identity unverifiable")
-            continue
+            return False
         if now != action["fingerprint"]:
             entry.update(result="skipped", reason="changed since planning", planned=action["fingerprint"], now=now)
-            continue
+            return False
         found = (probe or inventory.default_probe)([str(t) for t in targets])
         held = [h for handles in found["held"].values() for h in handles]
         if held:
             entry.update(result="skipped", reason="in use", handles=held[:5])
-            continue
+            return False
         if inventory.unaccepted(found, accepted) or set(found.get("incomplete_paths") or ()):
             entry.update(result="skipped", reason="open-file probe incomplete")
-            continue
+            return False
         target = targets[0]
         is_tree = action["kind"] == "worktree"
         if action["kind"] in ("worktree", "clone"):
             changed = checkout_changed(action, target)
             if changed:
                 entry.update(result="skipped", reason=changed)
-                continue
+                return False
         if not apply:
             entry["result"] = "would apply"
-            continue
+            return False
         base, name = owner(target, host)
         staging = archive / ".staging" / str(index)
         repo = worktree_repo(action, target) if is_tree else None
@@ -778,7 +777,7 @@ def apply(plan, approve, host, apply=False, probe=None):
                     raise Refused(f"the delete stopped in quarantine, where the rest stays at {place}: {error}")
             else:  # only a quarantined tree whose fingerprint matched is ever deleted recursively
                 remove_files(targets, action["fingerprint"])
-        except (Skipped, OSError, Refused) as error:
+        except Exception as error:
             result, reason = ("skipped" if isinstance(error, Skipped) else "failed"), str(error)
             if moved:
                 try:
@@ -787,12 +786,25 @@ def apply(plan, approve, host, apply=False, probe=None):
                 except (OSError, Refused) as stuck:
                     result, reason = "failed", f"{reason}; it stays in quarantine at {moved}: {stuck}"
             entry.update(result=result, reason=reason)
-            continue
-        finally:
-            if staging.exists():
-                budget.inventory_remove(staging)
+            return False
+        finally:  # a failure here leaves the action's own result as it is
+            try:
+                if staging.exists():
+                    budget.inventory_remove(staging)
+            except OSError as error:
+                entry["staging"] = f"its staged copies stay at {staging}: {error}"
         entry["result"] = "applied"
-        went.append((entry, action))
+        return True
+
+    went = []
+    for index, action in enumerate(plan["actions"]):
+        entry = {"path": action["path"], "action": action["action"]}
+        report["actions"].append(entry)
+        try:
+            if act(index, action, entry):
+                went.append((entry, action))
+        except Exception as error:  # unforeseen: this action fails, and the run and its report go on
+            entry.update(result="failed", reason=f"{type(error).__name__}: {error}")
     for (entry, _), amount in zip(went, freed([action for _, action in went])):
         entry["freed_bytes"] = amount
         report["freed_bytes"] += amount
@@ -804,10 +816,13 @@ def held_in_quarantine(host):
     """Every quarantine slot that still holds a tree, from this run or an earlier one: each waits for
     review, and a later run of its plan skips its unit."""
     root = Path(host["controlled_root"]) / "quarantine"
-    if inventory.is_link(root) or not root.is_dir():
-        return []
-    return sorted(str(slot) for slot in root.iterdir()
-                  if not inventory.is_link(slot) and slot.is_dir() and any(slot.iterdir()))
+    try:
+        if inventory.is_link(root) or not root.is_dir():
+            return []
+        return sorted(str(slot) for slot in root.iterdir()
+                      if not inventory.is_link(slot) and slot.is_dir() and any(slot.iterdir()))
+    except OSError as error:  # the report still goes out, naming what could not be read
+        return [f"{root} cannot be listed: {error}"]
 
 
 def main():
@@ -851,7 +866,7 @@ def main():
         counts[entry["result"]] = counts.get(entry["result"], 0) + 1
     print(json.dumps({"applied": args.apply, "results": counts, "freed_bytes": report["freed_bytes"],
                       "in_quarantine": report["in_quarantine"]}, ensure_ascii=False))
-    return 1 if counts.get("failed") else 0
+    return 1 if counts.get("failed") or any("staging" in entry for entry in report["actions"]) else 0
 
 
 if __name__ == "__main__":
