@@ -6,6 +6,7 @@ The checkout is asserted entry by entry, as its statuses allow. The counterexamp
 copies of a frozen oracle known to be complete, so they run whatever the checkout holds."""
 
 import base64
+import builtins
 import copy
 import hashlib
 import importlib.util
@@ -14,7 +15,9 @@ import json
 import pathlib
 import re
 import shutil
+import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 TASKBOOK = "docs/taskbook/v4.1"
@@ -29,6 +32,8 @@ BASELINE = "baseline/v4/delta-oracles/feature-parity-baseline.json"
 SEMANTIC_MAP = "baseline/v4/delta-oracles/migration-semantic-map.json"
 RECORDINGS = "baseline/v4/delta-oracles/provider-recordings/"
 WIRE = ("connector_wire_revision", "bot_connector_protocol")
+# Index entry kinds that stand for upstream objects the oracle signs.
+UPSTREAM = ("commit", "tree", "migration", "capability")
 SERIAL = itertools.count()
 
 
@@ -100,6 +105,124 @@ def snapshot(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in (root / "baseline/v4").rglob("*") if p.is_file()}
 
 
+def signed(result):
+    """Ids of the upstream objects a check() result signs."""
+    return sorted(e["id"] for e in result["index"]["entries"] if e["kind"] in UPSTREAM and e["status"] == "verified")
+
+
+def resign(root, relative):
+    """Rewrite one taskbook file's line in SHA256SUMS to its current bytes, as a forger would."""
+    sums = root / TASKBOOK / "SHA256SUMS.txt"
+    name = re.escape(relative[len(TASKBOOK) + 1:].encode())
+    digest = hashlib.sha256((root / relative).read_bytes()).hexdigest().encode()
+    sums.write_bytes(re.sub(rb"^[0-9a-f]{64}(?=  " + name + rb"\r?$)", digest, sums.read_bytes(), flags=re.M))
+
+
+class Schema:
+    """sqlalchemy as a pinned migration builds its schema: each construct is (its kind, its arguments)."""
+
+    def __getattr__(self, kind):
+        return lambda *args, **_: (kind, args)
+
+
+class SQLite:
+    """alembic's op on an SQLite database: tables keep their columns and CHECKs; indexes are left out."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def execute(self, sql):
+        self.db.execute(sql)
+
+    def create_table(self, name, *items):
+        parts = [args[0] for kind, args in items if kind == "Column"]
+        parts += [f"CHECK ({args[0]})" for kind, args in items if kind == "CheckConstraint"]
+        self.db.execute(f"CREATE TABLE {name} ({', '.join(parts)})")
+
+    def drop_table(self, name):
+        self.db.execute(f"DROP TABLE {name}")
+
+    def rename_table(self, old, new):
+        self.db.execute(f"ALTER TABLE {old} RENAME TO {new}")
+
+    def add_column(self, table, column):
+        self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column[1][0]}")
+
+    def drop_column(self, table, name):
+        self.db.execute(f"ALTER TABLE {table} DROP COLUMN {name}")
+
+    def create_index(self, *_, **__):
+        pass
+
+    def drop_index(self, *_, **__):
+        pass
+
+
+def migrate(db, data, function):
+    """Run one function of a pinned migration's bytes against db."""
+    modules = {"alembic": SimpleNamespace(op=SQLite(db)), "sqlalchemy": Schema()}
+    namespace = {"__builtins__": {**vars(builtins), "__import__": lambda name, *_: modules[name]},
+                 "__name__": "upstream_migration"}
+    exec(compile(data, "upstream migration", "exec"), namespace)
+    namespace[function]()
+
+
+# Owner-written rows each memory migration is run against on SQLite: a step is a migration function to run,
+# a stub table to create, or a row to write with the name its loss goes by in the map (None: it must survive).
+OWNER_ROWS = {
+    "0162": [("0162", "upgrade"),
+             ("memory_resident_sets", {"owner_kind": "self", "source": "owner", "created_at": 0, "updated_at": 0},
+              "memory_resident_sets"),
+             ("0162", "downgrade")],
+    "0164": [("0162", "upgrade"),
+             ("memory_resident_sets", {"owner_kind": "person", "owner_person_id": "p", "source": "owner",
+                                       "created_at": 0, "updated_at": 0}, "memory_resident_sets"),
+             ("memory_resident_sets", {"owner_kind": "self", "source": "owner", "created_at": 0, "updated_at": 0},
+              None),
+             ("0164", "upgrade"),
+             ("memory_profiles", {"id": 1, "person_id": "p", "audience": "private", "locked": 1,
+                                  "created_at": 0, "updated_at": 0}, "memory_profiles"),
+             ("memory_profile_versions", {"profile_id": 1, "version": 1, "entries_json": "[]", "source": "owner",
+                                          "reason": "written by the owner", "created_at": 0},
+              "memory_profile_versions"),
+             ("memory_space_members", {"space_id": "s", "position": 1, "person_id": "p", "source": "owner",
+                                       "updated_at": 0}, "memory_space_members"),
+             ("0164", "downgrade")],
+    "0165": ["CREATE TABLE memory_facts (id INTEGER PRIMARY KEY, supersedes_id, last_injected_at)",
+             ("memory_facts", {"id": 1, "last_injected_at": "2026-01-01"}, "memory_facts.last_injected_at"),
+             ("0165", "upgrade"),
+             ("memory_episode_indexes", {"owner_kind": "private", "owner_person_id": "p", "locked": 1,
+                                         "created_at": 0, "updated_at": 0}, "memory_episode_indexes"),
+             ("0165", "downgrade")],
+}
+
+
+def owner_rows_lost(root, lock, version):
+    """Names of the rows OWNER_ROWS writes that are gone once the pinned bytes of the version ran on SQLite."""
+    files = {m["version"]: root / MIGRATIONS / Path(m["path"]).name for m in lock["migrations"]}
+    db, written = sqlite3.connect(":memory:"), []
+    for step in OWNER_ROWS[version]:
+        if isinstance(step, str):
+            db.execute(step)
+        elif len(step) == 2:
+            migrate(db, files[step[0]].read_bytes(), step[1])
+        else:
+            table, values, name = step
+            db.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                       list(values.values()))
+            written.append(step)
+    vanished = set()
+    for table, values, name in written:
+        try:
+            kept = db.execute(f"SELECT 1 FROM {table} WHERE " + " AND ".join(f"{c} IS ?" for c in values),
+                              list(values.values())).fetchone()
+        except sqlite3.OperationalError:
+            kept = None
+        if kept is None:
+            vanished.add(name)
+    return vanished
+
+
 def probe(ctx, nested=False):
     """A checkout holding the taskbook and the frozen complete oracle; nested, it can run the whole case."""
     root = ctx.working / f"probe-{next(SERIAL)}"
@@ -160,11 +283,20 @@ class GitHub:
         raise LookupError("HTTP 502: " + path)
 
 
-def per_entry(ctx, label, result):
+def per_entry(ctx, label, result, oracle):
     """What holds for any legitimate oracle state, whichever entries are pending."""
     lock, index, semantic = result["lock"], result["index"], result["semantic_map"]
     ctx.equal(label + ": the oracle verifies offline", result["problems"], [])
     ctx.check(label + ": no entry is rejected", all(e["status"] in ("verified", "pending") for e in index["entries"]))
+    header = {"format": 4, "repository": oracle.REPOSITORY, "a0": oracle.A0, "a1": oracle.A1}
+    ctx.equal(label + ": the index and the coverage record carry their format and the A0...A1 they judge",
+              [{key: document.get(key) for key in header} for document in (index, result["coverage"])], [header] * 2)
+    status = {e["id"]: e for e in index["entries"]}
+    reads = result["coverage"]["upstream_reads"]
+    ctx.check(label + ": every coverage read names its entry and carries its status, and its reason when pending",
+              all(r.get("id") in status and r.get("status") == status[r["id"]]["status"]
+                  and (r["status"] != "pending" or r.get("reason") == status[r["id"]].get("reason"))
+                  for r in reads))
     migrations = {m["version"]: m for m in lock["migrations"]}
     entries = {e["id"][len("migration:"):]: e for e in index["entries"] if e["kind"] == "migration"}
     rows = {m["version"]: m for m in semantic["migrations"]}
@@ -259,6 +391,13 @@ def card_facts(ctx, label, oracle, root, result):
         ctx.equal(label + ": one provider recording entry per model protocol", sorted(e["id"] for e in recordings),
                   sorted("provider_recording:" + p for p in entry(index, "model_protocols")["value"]))
 
+    for version in OWNER_ROWS:
+        needed = {step[0] for step in OWNER_ROWS[version] if isinstance(step, tuple) and len(step) == 2}
+        if all(status["migration:" + v] == "verified" for v in needed):
+            vanished = owner_rows_lost(root, lock, version)
+            ctx.check(f"{label}: {version} on SQLite keeps the rows it must, and lost names every owner row it discards",
+                      None not in vanished and vanished <= set(row(semantic, version)["lost"]))
+
     commits = entry(index, "coverage:compare-commits")
     files = entry(index, "coverage:compare-files")
     ctx.equal(label + ": all 159 compare commits are listed", (commits["status"], commits["source"]["listed"]),
@@ -273,7 +412,7 @@ def complete(ctx, oracle):
     root = probe(ctx)
     status, result = verdicts(oracle, root)
     ctx.check("fixture: check() judges the frozen oracle", result is not None)
-    per_entry(ctx, "fixture", result)
+    per_entry(ctx, "fixture", result, oracle)
     ctx.check("fixture: A1, every tree and every migration are verified",
               all(s == "verified" for i, s in status.items() if i == "a1" or i.startswith(("tree:", "migration:"))))
     ctx.equal("fixture: every capability is verified but the wire facts A1 reads as 5",
@@ -342,7 +481,9 @@ def counterexamples(ctx, oracle):
             lambda root: edit(root, BASELINE, lambda b: b.update(facts=[f for f in b["facts"] if f["id"] not in WIRE])))
     planted("r1 B2 a duplicate tool in place of send is rejected", {("builtin_tools", "fact")},
             lambda root: edit(root, BASELINE, duplicate_tool))
-    planted("r1 B2 a capability listed twice is rejected", {("client_api_revision", "duplicate")},
+    planted("r1 B2 a capability listed twice is rejected at both rows and at the fact",
+            {("feature-parity-baseline[2]", "duplicate"), ("feature-parity-baseline[9]", "duplicate"),
+             ("client_api_revision", "missing")},
             lambda root: edit(root, BASELINE, lambda b: b["facts"].append(fact(b, "client_api_revision"))))
 
     # Card fail conditions: retired behavior in the current oracle is red.
@@ -485,9 +626,7 @@ def counterexamples(ctx, oracle):
                    lambda root: edit(root, oracle.LOCK, null_root))
     status, result = verdicts(oracle, root)
     ctx.equal("r2 B2 below the unproven root nothing is verified and no upstream file is read",
-              (sorted(i for i, s in status.items()
-                      if s == "verified" and not i.startswith(("input:", "coverage:compare"))),
-               result and [r["scope"] for r in result["coverage"]["upstream_reads"]]),
+              (result and signed(result), result and [r["scope"] for r in result["coverage"]["upstream_reads"]]),
               (["a1"], ["commit object"]))
     planted("r2 B2 a blob listed as a tree is rejected", {("tree:migrations/versions", "listing")},
             lambda root: edit(root, oracle.LOCK, retype))
@@ -497,10 +636,7 @@ def counterexamples(ctx, oracle):
     # Round 2, B3: check() and fetch() share one input reader rooted in the CORE-059 pin and the taskbook sums.
     def other_a0(root):
         edit(root, oracle.COMPARE, lambda c: c.update(base_commit="0" * 40))
-        sums = root / oracle.TASKBOOK_SUMS
-        name = re.escape(oracle.COMPARE[len(TASKBOOK) + 1:].encode())
-        digest = hashlib.sha256((root / oracle.COMPARE).read_bytes()).hexdigest().encode()
-        sums.write_bytes(re.sub(rb"^[0-9a-f]{64}(?=  " + name + rb"\r?$)", digest, sums.read_bytes(), flags=re.M))
+        resign(root, oracle.COMPARE)
 
     planted("r2 B3 a changed CORE-059 pin is rejected by check itself", {("input:core-059", "pin")},
             lambda root: edit(root, CORE_059, lambda lock: lock["oracle"].update(current_reference_commit="0" * 40)))
@@ -553,7 +689,7 @@ def counterexamples(ctx, oracle):
                                                      and m["status"] == "verified"]),
               ([], [], ["verified"] * 15, ["pending"], []))
     if result:
-        per_entry(ctx, "r2 B7 no hand-written map", result)
+        per_entry(ctx, "r2 B7 no hand-written map", result, oracle)
 
     # Round 2, B8: fetch writes LF whatever the platform's newline, so a Windows rerun reproduces the bytes.
     real_write_text = pathlib.Path.write_text
@@ -580,11 +716,226 @@ def counterexamples(ctx, oracle):
     ctx.equal("r2 B9 fetch keeps unmanaged files and retires only the 0165 it could not refetch",
               (refused, [note.is_file() for note in notes], corrupted.is_file(), status.get("migration:0165"),
                result and result["problems"]), ([], [True, True], False, "pending", []))
+    found.update(round_three(ctx, oracle, held, planted, recording, gemini, chat))
     return found
 
 
+def round_three(ctx, oracle, held, planted, recording, gemini, chat):
+    found = {}
+
+    # B1: a pending migration's file is the one name A1's tree gives it. A file that only shares its version prefix
+    # is neither judged as that migration nor deleted, and a lock path that is not A1's name is rejected.
+    root = probe(ctx)
+    (root / MIGRATIONS / Path(held["0165"]["path"]).name).unlink()
+    first = fetched(oracle, root, fail={held["0165"]["blob_sha"]})
+    notes = (root / MIGRATIONS / "0165_review_notes.txt", root / MIGRATIONS / "0999_local_notes.py")
+    for note in notes:
+        note.write_bytes(b"notes")
+    again = fetched(oracle, root, fail={held["0165"]["blob_sha"]})
+    found["r3 B1 prefix notes"] = sorted(outcome(oracle, root))
+    ctx.equal("r3 B1 a pending 0165 beside files that share its prefix stays legitimate, and fetch keeps them",
+              (first, again, found["r3 B1 prefix notes"], [note.is_file() for note in notes]),
+              ([], [], [], [True, True]))
+    edit(root, oracle.LOCK, lambda lock: next(m for m in lock["migrations"] if m["version"] == "0165").update(
+        path=oracle.MIGRATIONS_DIR + "/" + notes[1].name))
+    found["r3 B1 lock path"] = sorted(outcome(oracle, root))
+    again = fetched(oracle, root, fail={held["0165"]["blob_sha"]})
+    ctx.equal("r3 B1 a lock path that is not A1's name is rejected, and fetch never deletes the file it names",
+              (found["r3 B1 lock path"], again, notes[1].is_file(), sorted(outcome(oracle, root))),
+              ([("migration:0165", "path")], [], True, []))
+
+    # B2: upstream says 0164 does not restore the person selections its upgrade deletes; they are lost.
+    def resident_sets_rebuildable(semantic):
+        profiles = row(semantic, "0164")
+        profiles["lost"] = [n for n in profiles["lost"] if n != "memory_resident_sets"]
+        profiles["rebuildable"] = profiles["rebuildable"] + ["memory_resident_sets"]
+
+    planted("r3 B2 the person selections 0164 deletes, listed as rebuildable, are rejected",
+            {("migration:0164", "rebuildable"), ("migration:0164", "loss")},
+            lambda root: edit(root, SEMANTIC_MAP, resident_sets_rebuildable))
+
+    # B3: a document whose header or format is not the oracle's signs none of its rows.
+    root = planted("r3 B3 a semantic map under another commit is rejected", {("semantic-map", "header")},
+                   lambda root: edit(root, SEMANTIC_MAP, lambda m: m.update(a1=oracle.A0)))
+    status, result = verdicts(oracle, root)
+    ctx.equal("r3 B3 no row of the rejected map is signed",
+              result and sorted({m["status"] for m in result["semantic_map"]["migrations"]}
+                                | {s for i, s in status.items() if i.startswith("migration:")}), ["rejected"])
+    root = planted("r3 B3 a baseline in another format is rejected", {("feature-parity-baseline", "header")},
+                   lambda root: edit(root, BASELINE, lambda b: b.update(format=99)))
+    status, result = verdicts(oracle, root)
+    ctx.equal("r3 B3 no capability of the rejected baseline is signed, nor a provider row resting on one",
+              result and sorted({f["status"] for f in result["baseline"]["facts"]}
+                                | {e["status"] for e in result["index"]["entries"]
+                                   if e["kind"] in ("capability", "provider_recording")}), ["rejected"])
+    root = planted("r3 B3 a lock in another format is rejected", {("lock", "header")},
+                   lambda root: edit(root, oracle.LOCK, lambda lock: lock.update(format=99)))
+    status, result = verdicts(oracle, root)
+    ctx.equal("r3 B3 nothing the rejected lock pins is signed", result and signed(result), [])
+
+    # B4: each row is its document's row at its position; an ambiguous or unknown row is that row's problem alone.
+    def draft_0157(semantic):
+        semantic["migrations"].insert(0, dict(row(semantic, "0157"), data_owner="LOCAL-DRAFT"))
+
+    root = planted("r3 B4 a second 0157 map row is rejected with the row it shadows",
+                   {("semantic-map[0]", "duplicate"), ("semantic-map[1]", "duplicate"),
+                    ("migration:0157", "semantic_map")}, lambda root: edit(root, SEMANTIC_MAP, draft_0157))
+    status, result = verdicts(oracle, root)
+    ctx.equal("r3 B4 neither 0157 row borrows a verdict, and the other 14 migrations stay verified",
+              result and ([(m["data_owner"], m["status"]) for m in result["semantic_map"]["migrations"][:2]],
+                          sorted(i for i, s in status.items() if i.startswith("migration:") and s != "verified")),
+              ([("LOCAL-DRAFT", "rejected"), ("CORE-072", "rejected")], ["migration:0157"]))
+    root = planted("r3 B4 a capability named a1 is rejected at its own row",
+                   {("feature-parity-baseline[9]", "unknown")},
+                   lambda root: edit(root, BASELINE, lambda b: b["facts"].append({"id": "a1"})))
+    status, result = verdicts(oracle, root)
+    ctx.equal("r3 B4 the capability named a1 never takes A1's verdict nor gives it its own",
+              (status.get("a1"), result and result["index"]["summary"]["migration"],
+               result and result["baseline"]["facts"][9]["status"]),
+              ("verified", {"verified": 15, "pending": 0, "rejected": 0}, "rejected"))
+
+    # B5: the taskbook inputs are decoded, typed and hold the 15 versions; a bad one never raises and signs nothing.
+    def taskbook_map(rows):
+        def change(root):
+            (root / oracle.MIGRATION_MAP).write_bytes(rows(read(root, oracle.MIGRATION_MAP)))
+            resign(root, oracle.MIGRATION_MAP)
+        return change
+
+    def bad_sums(root):
+        sums = root / oracle.TASKBOOK_SUMS
+        sums.write_bytes(b"\xff" + sums.read_bytes()[1:])
+
+    for name, expected, change in (
+            ("an empty taskbook migration map, re-signed,", ("input:migration-map", "versions"),
+             taskbook_map(lambda rows: b"[]\n")),
+            ("a taskbook migration map without 0165, re-signed,", ("input:migration-map", "versions"),
+             taskbook_map(lambda rows: json.dumps([r for r in rows if r["version"] != "0165"]).encode())),
+            ("a taskbook migration map that is an object, re-signed,", ("input:migration-map", "shape"),
+             taskbook_map(lambda rows: b"{}")),
+            ("a SHA256SUMS that is not UTF-8", ("input:taskbook-sums", "decode"), bad_sums)):
+        root = planted(f"r3 B5 {name} is rejected", {expected}, change)
+        status, result = verdicts(oracle, root)
+        before = snapshot(root)
+        refused = fetched(oracle, root)
+        ctx.equal(f"r3 B5 with {name} no migration is signed and fetch refuses without writing",
+                  (result and sorted({s for i, s in status.items() if i.startswith("migration:")}), refused,
+                   snapshot(root) == before), (["rejected"], [expected], True))
+
+    # B6: the capability sources are the oracle's own frozen copies, never the taskbook's.
+    root = probe(ctx)
+    for mirror in oracle.SOURCE_COPIES.values():
+        (root / mirror).unlink()
+    status, result = verdicts(oracle, root)
+    found["r3 B6 without the taskbook copies"] = sorted(outcome(oracle, root))
+    ctx.equal("r3 B6 the oracle reads its capability sources from its own copies, not the taskbook's",
+              (found["r3 B6 without the taskbook copies"], status.get("builtin_tools"), status.get("connector_version")),
+              ([], "verified", "verified"))
+
+    # B7: fetch signs a hand-written judgment only when check would; one check rejects is written pending.
+    root = probe(ctx)
+    edit(root, SEMANTIC_MAP, lambda semantic: row(semantic, "0161")["rebuildable"].append(
+        "model_invocations.request_kind"))
+    refused = fetched(oracle, root)
+    found["r3 B7 fetch over a contradicted judgment"] = refused
+    ctx.equal("r3 B7 fetch writes a judgment check rejects as pending, and both report it",
+              (refused, row(read(root, SEMANTIC_MAP), "0161")["status"], sorted(outcome(oracle, root))),
+              ([("migration:0161", "rebuildable")], "pending", [("migration:0161", "rebuildable")]))
+
+    # B8: a recording holds real content: each part or message has an allowed role and something in it.
+    responses = {"protocol": "responses",
+                 "request": {"method": "POST", "path": "/v1/responses",
+                             "body": {"model": "gpt", "input": [{"role": "user", "content": "ping"}]}},
+                 "response": {"status": 200, "body": {"output": [
+                     {"type": "message", "role": "assistant",
+                      "content": [{"type": "output_text", "text": "pong"}]}]}}}
+    anthropic = {"protocol": "anthropic_messages",
+                 "request": {"method": "POST", "path": "/v1/messages",
+                             "body": {"model": "claude", "max_tokens": 64,
+                                      "messages": [{"role": "user", "content": "ping"}]}},
+                 "response": {"status": 200, "body": {"content": [{"type": "text", "text": "pong"}]}}}
+    called = copy.deepcopy(chat)
+    called["response"]["body"]["choices"][0]["message"] = {
+        "role": "assistant", "content": None,
+        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "send", "arguments": "{}"}}]}
+    asked = copy.deepcopy(gemini)
+    asked["response"]["body"]["candidates"][0]["content"]["parts"] = [{"functionCall": {"name": "send", "args": {}}}]
+    root = probe(ctx)
+    for exchange in (responses, anthropic, called, asked):
+        recording(root, exchange["protocol"] + ".json", json.dumps(exchange).encode())
+        label = "r3 B8 a real " + exchange["protocol"] + " exchange verifies"
+        found[label] = sorted(outcome(oracle, root))
+        ctx.equal(label, (found[label], verdicts(oracle, root)[0].get("provider_recording:" + exchange["protocol"])),
+                  ([], "verified"))
+
+    def change(exchange, edit_exchange):
+        exchange = copy.deepcopy(exchange)
+        edit_exchange(exchange)
+        return exchange
+
+    def both_sides(key, value):
+        def change_both(x):
+            x["request"]["body"][key][0].update(value)
+            reply = x["response"]["body"]
+            (reply["choices"][0]["message"] if "choices" in reply else reply["candidates"][0]["content"]).update(value)
+        return change_both
+
+    broken = {
+        "a gemini exchange whose parts are empty": change(gemini, both_sides("contents", {"parts": [{}]})),
+        "a gemini part with empty text": change(gemini, lambda x: x["response"]["body"]["candidates"][0][
+            "content"].update(parts=[{"text": ""}])),
+        "a chat exchange whose roles are unknown": change(chat, both_sides("messages", {"role": "bad-role"})),
+        "a chat message with no content": change(chat, lambda x: x["request"]["body"]["messages"][0].update(
+            content="")),
+        "a chat reply with neither content nor tool calls": change(chat, lambda x: x["response"]["body"][
+            "choices"][0]["message"].pop("content")),
+        "a chat reply not from the assistant": change(chat, lambda x: x["response"]["body"]["choices"][0][
+            "message"].update(role="user")),
+        "a responses input of unknown role": change(responses, lambda x: x["request"]["body"]["input"][0].update(
+            role="bad-role")),
+        "a responses message with no content": change(responses, lambda x: x["response"]["body"]["output"][0].update(
+            content=[])),
+        "a responses text part with no text": change(responses, lambda x: x["response"]["body"]["output"][0][
+            "content"][0].update(text="")),
+        "an anthropic message from the system role": change(anthropic, lambda x: x["request"]["body"]["messages"][
+            0].update(role="system")),
+        "an anthropic reply block with no text": change(anthropic, lambda x: x["response"]["body"]["content"][
+            0].update(text="")),
+    }
+    for name, exchange in broken.items():
+        root = probe(ctx)
+        recording(root, exchange["protocol"] + ".json", json.dumps(exchange).encode())
+        label = "r3 B8 " + name + " is rejected"
+        found[label] = sorted(outcome(oracle, root))
+        ctx.equal(label, set(map(tuple, found[label])), {("provider_recording:" + exchange["protocol"], "recording")})
+
+    # B9: provider rows come from what A1 enumerates, so a rejected declaration rejects them instead of dropping them.
+    root = planted("r3 B9 a model_protocols declaration A1 does not read is rejected", {("model_protocols", "fact")},
+                   lambda root: edit(root, BASELINE, lambda b: fact(b, "model_protocols")["value"].pop()))
+    status, result = verdicts(oracle, root)
+    ctx.equal("r3 B9 every provider row A1 enumerates stays in the index, rejected through its declaration",
+              sorted((i, s) for i, s in status.items() if i.startswith("provider_recording:")),
+              [("provider_recording:" + p, "rejected")
+               for p in sorted(fact(read(ctx.root / FIXTURE, BASELINE), "model_protocols")["value"])])
+    return found
+
+
+def whole_case(ctx, oracle, label, root):
+    """The whole case, run on the checkout at root: (assertion count, failed names, failure)."""
+    nested = type(ctx)(root, ctx.working / f"{label}-evidence", {"seed": ctx.seed, "clock": ctx.clock_origin})
+    nested.working = ctx.working / f"{label}-work"
+    nested.write = lambda name, value: oracle.write_json(nested.output / name, value)
+    try:
+        verify(nested, oracle, whole=False)
+        failure = None
+    except Exception as error:
+        failure = f"{type(error).__name__}: {error}"
+    return {"assertions": len(nested.assertions), "failed": [a["name"] for a in nested.assertions if not a["passed"]],
+            "failure": failure}
+
+
 def pending_runs(ctx, oracle):
-    """Round 2, B5: the whole case runs on a fetched state where one migration could not be fetched."""
+    """The whole case runs on a fetched state where one migration (round 2, B5) or one capability source
+    (round 3, B6) could not be fetched."""
     found = {}
     for version in ("0165", "0171"):
         root = probe(ctx, nested=True)
@@ -595,20 +946,24 @@ def pending_runs(ctx, oracle):
         ctx.equal(f"r2 B5 fetch leaves only {version} pending",
                   (refused, sorted(i for i, s in status.items() if i.startswith("migration:") and s != "verified")),
                   ([], ["migration:" + version]))
-        nested = type(ctx)(root, ctx.working / f"pending-{version}-evidence",
-                           {"seed": ctx.seed, "clock": ctx.clock_origin})
-        nested.working = ctx.working / f"pending-{version}-work"
-        nested.write = lambda name, value, nested=nested: oracle.write_json(nested.output / name, value)
-        try:
-            verify(nested, oracle, whole=False)
-            failure = None
-        except Exception as error:
-            failure = f"{type(error).__name__}: {error}"
-        failed = [a["name"] for a in nested.assertions if not a["passed"]]
-        found[f"r2 B5 pending {version}"] = {"assertions": len(nested.assertions), "failed": failed,
-                                             "failure": failure}
+        found[f"r2 B5 pending {version}"] = result = whole_case(ctx, oracle, "pending-" + version, root)
         ctx.equal(f"r2 B5 the whole case runs on 14 verified migrations and a pending {version}",
-                  (failure, failed), (None, []))
+                  (result["failure"], result["failed"]), (None, []))
+    for fact_id in ("builtin_tools", "connector_version"):
+        root = probe(ctx, nested=True)
+        path = oracle.FACTS[fact_id][0]
+        sha = fact(read(root, BASELINE), fact_id)["source"]["blob_sha"]
+        for copy_of_source in (oracle.source_path(path), oracle.SOURCE_COPIES.get(path)):
+            if copy_of_source:
+                (root / copy_of_source).unlink(missing_ok=True)
+        refused = fetched(oracle, root, fail={sha})
+        status, _ = verdicts(oracle, root)
+        ctx.equal(f"r3 B6 fetch leaves {fact_id} pending beside the wire facts",
+                  (refused, sorted(i for i in oracle.FACTS if status.get(i) != "verified")),
+                  ([], sorted({fact_id, *WIRE})))
+        found[f"r3 B6 pending {fact_id}"] = result = whole_case(ctx, oracle, "pending-" + fact_id, root)
+        ctx.equal(f"r3 B6 the whole case runs with {fact_id} pending", (result["failure"], result["failed"]),
+                  (None, []))
     return found
 
 
@@ -618,7 +973,7 @@ def verify(ctx, oracle, whole=True):
     ctx.write("feature-parity-baseline.json", result["baseline"])
     ctx.write("source-coverage.json", result["coverage"])
     ctx.write("delta-oracle-index.json", result["index"])
-    per_entry(ctx, "committed", result)
+    per_entry(ctx, "committed", result, oracle)
     card_facts(ctx, "committed", oracle, ctx.root, result)
     complete(ctx, oracle)
     found = counterexamples(ctx, oracle)
