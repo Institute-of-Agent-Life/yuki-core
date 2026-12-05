@@ -63,14 +63,14 @@ def drive(S, roots=None, policy=None, measure=None):
     cfg = budget.host(roots, S["host"])
     spec = entry["platforms"][budget.platform_key(entry)]
     root = cfg["controlled_root"]
-    temp = cfg["temp_root"]
+    env_root = cfg["env_root"]
     transfer = cfg["platforms"][budget.platform_key(entry)]["transfer"]
     evidence = {"out": transfer / (S["run_id"] + "-out.zip"), "k16": transfer / (S["run_id"] + "-k16.json")}
-    lease = budget.Lease(cfg["lock"], "core:" + S["card"], policy, [temp / "tmp"])
+    lease = budget.Lease(cfg["lock"], "core:" + S["card"], policy, [env_root / "tmp"])
     result = {}
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
-        controlled = budget.controlled_env(policy, root, temp)
+        controlled = budget.controlled_env(policy, root, env_root)
         run = root / "runs" / lease.token  # named by its holder: reclaim keeps only the current one
         out = run / "out"
 
@@ -91,7 +91,7 @@ def drive(S, roots=None, policy=None, measure=None):
                 env.update(RUSTUP_HOME=profile["rustup_home"], YUKI_MINGW_BIN=profile["mingw_bin"])
                 prepend += [str(Path(profile["cargo_home"]) / "bin"), profile["mingw_bin"]]
             env["PATH"] = os.pathsep.join(prepend + [env.get("PATH", "")])
-            problems = budget.check_env(env, policy, root, temp)
+            problems = budget.check_env(env, policy, root, env_root)
             if problems:
                 raise RuntimeError("; ".join(problems))
             if S["mode"] == "suite":
@@ -121,10 +121,10 @@ def drive(S, roots=None, policy=None, measure=None):
             if run.exists():
                 budget.inventory_remove(run)
             snapshot.unlink(missing_ok=True)
-            budget.empty(temp / "tmp")
+            budget.empty(env_root / "tmp")
 
         record = budget.stage(S["platform"] + ":" + S["card"], stage, measure or (lambda: budget.observe_host(cfg)),
-                              policy, reclaim=lambda: budget.reclaim(policy, root, lease.token, temp_root=temp), cleanup=cleanup,
+                              policy, reclaim=lambda: budget.reclaim(policy, root, lease.token, env_root=env_root), cleanup=cleanup,
                               lease=lease)
     finally:
         lease.release()

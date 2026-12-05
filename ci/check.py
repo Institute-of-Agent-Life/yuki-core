@@ -27,7 +27,8 @@ def clean_environment():
                "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "YUKI_E2E_OUTPUT",
                "YUKI_V4_HOST", "YUKI_V4_POLICY_PATH", "YUKI_V4_ROOTS_PATH", "YUKI_V4_LEASE"}
     result = {key: value for key, value in os.environ.items() if key.upper() in allowed}
-    result.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", CARGO_NET_OFFLINE="true",
+    # CI never reuses incremental state, which roughly doubles a debug target.
+    result.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", CARGO_NET_OFFLINE="true", CARGO_INCREMENTAL="0",
                   UV_OFFLINE="1", NO_PROXY="127.0.0.1,::1,localhost")
     return result
 
@@ -47,7 +48,7 @@ def build_slot(card):
         budget.held_by(cfg["lock"], token, policy)
         yield {"slot": "inherited", "host": cfg["name"]}
         return
-    with budget.Lease(cfg["lock"], "check:" + card, policy, [cfg["temp_root"] / "tmp"]) as lease:
+    with budget.Lease(cfg["lock"], "check:" + card, policy, [cfg["env_root"] / "tmp"]) as lease:
         os.environ["YUKI_V4_LEASE"] = lease.token
         try:
             yield {"slot": "taken", "host": cfg["name"], "recovery": lease.recovery}
@@ -105,7 +106,7 @@ def run_card(args, prepared=None):
             child = {k.upper() if os.name == "nt" else k: v for k, v in clean_environment().items()}
             required = {name.upper() if os.name == "nt" else name for name in policy["required_env"]}
             problems = budget.check_env(child, dict(policy, required_env=sorted(required)), cfg["controlled_root"],
-                                        cfg["temp_root"])
+                                        cfg["env_root"])
             manifest["k16_environment"] = {"host": os.environ["YUKI_V4_HOST"], "problems": problems}
             if problems:
                 raise RuntimeError("child environment escapes the controlled root: " + "; ".join(problems))

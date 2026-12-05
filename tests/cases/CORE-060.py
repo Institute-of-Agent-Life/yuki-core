@@ -752,6 +752,8 @@ def environment_tests(ctx, root):
         value = next((v for k, v in env.items() if k.upper() == name.upper()), None)
         ctx.equal("card environment passes " + name, value, "/controlled/" + name)
     ctx.check("card environment still drops unrelated secrets", "AWS_SECRET_ACCESS_KEY" not in env)
+    ctx.equal("card builds are not incremental: CI never reuses incremental state, which doubles a target",
+              env.get("CARGO_INCREMENTAL"), "0")
 
 
 KILLED_WRITER = """
@@ -1562,25 +1564,31 @@ def roots_source_tests(ctx, budget, inventory):
                   sorted(r["path"] for r in scanned if r["kind"] == "toolchain"), sorted(str(p) for p in cfg["toolchains"]))
 
 
-def temp_root_tests(ctx, budget, policy, base):
-    """Temporaries may live in a second controlled root, measured with the first: on the Mac the
-    controlled root shares the repositories' exFAT volume, which has no hard links or Unix modes,
-    so build tools' temporaries go to a root on the system volume."""
-    root, temp = base / "temp-root" / "controlled", base / "temp-root" / "temporary"
-    env = budget.controlled_env(policy, root, temp_root=temp)
-    ctx.check("temporaries go to the temporary root, everything else to the controlled root",
-              all(Path(env[n]).parent == temp for n in ("TMPDIR", "TEMP", "TMP"))
-              and Path(env["CARGO_TARGET_DIR"]).parent == root)
-    ctx.equal("both roots pass the environment check", budget.check_env(env, policy, root, temp_root=temp), [])
+def env_root_tests(ctx, budget, policy, base):
+    """The controlled environment may live in its own root, measured with the controlled root. On the
+    Mac the controlled root shares the repositories' exFAT volume, whose 128 KiB clusters multiply a
+    cargo registry's disk use several times and which has no hard links or Unix modes; the
+    environment goes to a root on the system volume, while the quarantine stays beside the repositories."""
+    root, env_root = base / "env-root" / "controlled", base / "env-root" / "environment"
+    env = budget.controlled_env(policy, root, env_root=env_root)
+    ctx.check("every controlled variable points into the environment root",
+              all(Path(v).parent == env_root or env_root in Path(v).parents for v in env.values()))
+    ctx.equal("the environment root passes the environment check",
+              budget.check_env(env, policy, root, env_root=env_root), [])
+    ctx.check("a variable outside the environment root is refused, even inside the controlled root",
+              budget.check_env(dict(env, CARGO_HOME=str(root / "cargo-home")), policy, root, env_root=env_root) != [])
     ctx.check("a temporary outside both roots is refused",
-              budget.check_env(dict(env, TMPDIR=str(base / "elsewhere")), policy, root, temp_root=temp) != [])
-    ctx.check("a cache in the temporary root is refused",
-              budget.check_env(dict(env, CARGO_HOME=str(temp / "cargo")), policy, root, temp_root=temp) != [])
+              budget.check_env(dict(env, TMPDIR=str(base / "elsewhere")), policy, root, env_root=env_root) != [])
+    (env_root / policy["controlled_env"]["CARGO_TARGET_DIR"] / "debug").mkdir(parents=True, exist_ok=True)
+    (env_root / policy["controlled_env"]["CARGO_TARGET_DIR"] / "debug" / "x.o").write_bytes(b"o" * 64)
+    budget.reclaim(policy, root, env_root=env_root)
+    ctx.check("reclaim empties the build target where the environment put it",
+              not any((env_root / policy["controlled_env"]["CARGO_TARGET_DIR"]).iterdir()))
     if budget.platform_name() == "macos":
         cfg = budget.host(budget.load_roots(), "mac")
-        ctx.check("the Mac's temporary root is measured with its controlled root",
-                  str(cfg["temp_root"]) in map(str, cfg["measured"]) or cfg["temp_root"] == cfg["controlled_root"])
-        probe = Path(cfg["temp_root"]) / "tmp" / ("link-probe-" + os.urandom(4).hex())
+        ctx.check("the Mac's environment root is measured with its controlled root",
+                  str(cfg["env_root"]) in map(str, cfg["measured"]))
+        probe = Path(cfg["env_root"]) / "tmp" / ("link-probe-" + os.urandom(4).hex())
         probe.parent.mkdir(parents=True, exist_ok=True)
         probe.write_bytes(b"x")
         try:
@@ -1591,7 +1599,9 @@ def temp_root_tests(ctx, budget, policy, base):
             linked = False
         finally:
             probe.unlink()
-        ctx.check("the Mac's temporary root supports hard links, as cargo's tests need", linked)
+        ctx.check("the Mac's environment root supports hard links, as cargo's tests need", linked)
+        ctx.check("the Mac's environment root is not on the repositories' volume",
+                  os.stat(cfg["env_root"]).st_dev != os.stat(cfg["repos"]["core"]).st_dev)
 
 
 def run(ctx):
@@ -1601,7 +1611,7 @@ def run(ctx):
     clean = load(ctx.root, "ci/v4/clean.py", "clean")
     policy, protected = policy_tests(ctx, ctx.root, budget)
     environment_tests(ctx, ctx.root)
-    temp_root_tests(ctx, budget, policy, ctx.working / "temp-roots")
+    env_root_tests(ctx, budget, policy, ctx.working / "env-roots")
     roots_source_tests(ctx, budget, inventory)
     base = ctx.working / "fixture"
     base.mkdir(parents=True)
