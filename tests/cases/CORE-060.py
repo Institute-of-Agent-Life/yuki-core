@@ -1115,7 +1115,9 @@ def linux_roots_tests(ctx, budget, inventory):
               sorted(str(p) for p in cfg["protected"]))
     ctx.equal("linux: the inventory's toolchains are roots.json's",
               sorted(r["path"] for r in scanned if r["kind"] == "toolchain"), sorted(str(p) for p in cfg["toolchains"]))
-    ctx.check("linux: a protected D: root is reached through /mnt/d", "/mnt/d/Yuki-Bocchi" in protected)
+    # Simulated from Windows the paths are WindowsPath, so compare them with forward slashes.
+    ctx.check("linux: a protected D: root is reached through /mnt/d",
+              "/mnt/d/Yuki-Bocchi" in [p.replace("\\", "/") for p in protected])
 
 
 def real_path_tests(ctx, inventory, clean, base):
