@@ -388,22 +388,12 @@ def volume(path):
 
 
 def made(path):
-    """path as a directory no link reaches, made if it is missing. Its path is checked first: it must
-    resolve to itself. Then each part, from the top down, is made when missing and must be a directory
-    and no link, so nothing a cleanup creates lands where a link points. budget has no shared entry for
-    this yet; once it does, this is the one to replace."""
-    absolute = Path(path).absolute()
-    if absolute.resolve() != absolute:
-        raise Refused(f"{path} is reached through a link")
-    for part in reversed([absolute, *absolute.parents]):
-        if not os.path.lexists(part):
-            try:
-                os.mkdir(part)
-            except FileExistsError:
-                pass
-        if inventory.is_link(part) or not stat.S_ISDIR(os.lstat(part).st_mode):
-            raise Refused(f"{part} is not a directory reached without links")
-    return absolute
+    """budget.make_real_dir(path), refused the cleaner's way: a directory reached without links, made
+    where it is missing, so nothing a cleanup creates lands where a link points."""
+    try:
+        return budget.make_real_dir(path)
+    except OSError as error:
+        raise Refused(str(error))
 
 
 def quarantine_slot(host, slot, target):
