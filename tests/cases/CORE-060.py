@@ -1913,7 +1913,7 @@ def environment_tests(ctx, root):
         os.environ.update({name: "/controlled/" + name for name in
                            ("CARGO_TARGET_DIR", "CARGO_HOME", "UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache",
                             "TMPDIR", "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH",
-                            "YUKI_E2E_OUTPUT", "AWS_SECRET_ACCESS_KEY")})
+                            "YUKI_E2E_OUTPUT", "AWS_SECRET_ACCESS_KEY")}, CARGO_BUILD_JOBS="1")
         env = check.clean_environment()
     finally:
         os.environ.clear()
@@ -1926,6 +1926,8 @@ def environment_tests(ctx, root):
     ctx.check("card environment still drops unrelated secrets", "AWS_SECRET_ACCESS_KEY" not in env)
     ctx.equal("card builds are not incremental: CI never reuses incremental state, which doubles a target",
               env.get("CARGO_INCREMENTAL"), "0")
+    ctx.equal("card environment passes CARGO_BUILD_JOBS, which a memory-capped platform sets",
+              next((v for k, v in env.items() if k.upper() == "CARGO_BUILD_JOBS"), None), "1")
 
 
 KILLED_WRITER = """
@@ -2593,6 +2595,11 @@ def runner_tests(ctx, root, budget, policy, base):
               any(re.fullmatch(r'"C:\\Program Files\\WSL\\wsl\.exe" --distribution yuki-v41-ci --user root '
                                r'--exec /bin/sh /mnt/d/yuki-v41-fixture/transfer/[0-9a-f]{32}-launch\.sh', c)
                   for c in commands))
+    # PR #158's Linux suite: the unit's cgroup OOM-killed clippy, and systemd's default OOMPolicy=stop
+    # then killed the driver as well, which left no evidence and a slot never released.
+    launch = next((data.decode("utf-8") for name, data in uploaded.items() if name.endswith("-launch.sh")), "")
+    ctx.check("an OOM kill in the Linux unit ends only the killed process; the driver still records and releases",
+              "-p OOMPolicy=continue" in launch)
     fetched = [i for i, c in enumerate(calls) if c[0] == "scp" and c[-1].startswith(str(local))]
     ctx.check("both evidence files are fetched and verified before the remote copy is deleted",
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
@@ -4054,12 +4061,52 @@ def third_review_guard_tests(ctx, root, budget, policy, base):
             "vanishing": vanishing_entry_tests(ctx, budget, base)}
 
 
+# macOS caps a Unix socket path at 103 bytes. A card's owner binds
+# TMPDIR/yc-XXXXXXXX/<data folder>/operator.sock, and data folders run to 37 characters, so a
+# controlled TMPDIR of at most 32 bytes leaves room for names up to 44.
+TMPDIR_MAX_BYTES = 32
+
+
+def merge_gate_tests(ctx, budget, policy, base):
+    """What the first full suites on PR #158's merge commit hit, each on a path no single card took."""
+    # Windows: the suite's own `cargo fetch` failed with WinError 2. CreateProcess looks a bare
+    # program up on the parent's PATH, never on the PATH the child is given, as POSIX does.
+    folder = base / "bin"
+    folder.mkdir(parents=True)
+    if os.name == "nt":
+        (folder / "yuki-probe.cmd").write_bytes(b"@echo probe-found\r\n")
+    else:
+        (folder / "yuki-probe").write_bytes(b"#!/bin/sh\necho probe-found\n")
+        (folder / "yuki-probe").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PATH"}
+    env["PATH"] = str(folder)
+    try:
+        ran = budget.execute(["yuki-probe"], env=env, capture_output=True, timeout=60)
+        found = ran.returncode == 0 and b"probe-found" in ran.stdout
+    except OSError:
+        found = False
+    ctx.check("a stage child's program is looked up on the PATH the child is given", found)
+    # Linux: the unit's 2G cgroup OOM-killed clippy while cargo ran several compilers at once.
+    roots = budget.load_roots()
+    ctx.equal("the memory-capped Linux platform builds one crate at a time",
+              roots["hosts"]["hjw"]["platforms"]["linux"].get("toolchain_env", {}).get("CARGO_BUILD_JOBS"), "1")
+    # Mac: TMPDIR moved from /tmp into the controlled environment, and CORE-050's owners could not
+    # bind data/operator.sock.
+    platform = budget.platform_name()
+    if platform != "windows":
+        cfg = budget.host(roots, "mac" if platform == "macos" else "hjw")
+        tmpdir = os.fsencode(str(Path(cfg["env_root"]) / policy["controlled_env"]["TMPDIR"]))
+        ctx.check("this host's controlled TMPDIR leaves room for an owner's Unix socket path",
+                  len(tmpdir) <= TMPDIR_MAX_BYTES)
+
+
 def run(ctx):
     sys.path.insert(0, str(ctx.root / "ci/v4"))
     budget = load(ctx.root, "ci/v4/budget.py", "budget")
     inventory = load(ctx.root, "ci/v4/inventory.py", "inventory")
     clean = load(ctx.root, "ci/v4/clean.py", "clean")
     policy, protected = policy_tests(ctx, ctx.root, budget)
+    merge_gate_tests(ctx, budget, policy, resolved(ctx.working / "merge-gate"))
     environment_tests(ctx, ctx.root)
     env_root_tests(ctx, budget, policy, resolved(ctx.working / "env-roots"))
     roots_source_tests(ctx, budget, inventory)
