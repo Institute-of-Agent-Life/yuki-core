@@ -173,7 +173,7 @@ def run_card(args, prepared=None):
 def k16_stage(guard, work, out, manifest):
     """Run a business build's work in its own K16 stage: refused before it starts while the host is
     over H, and failed by any observation over H. The record is written to k16-stage.json whatever
-    happens; the work's own failure, else the stage's, fails the card."""
+    happens, a Ctrl-C included; the work's own failure, else the stage's, fails the card."""
     import budget
 
     lease, cfg, policy = guard
@@ -185,14 +185,16 @@ def k16_stage(guard, work, out, manifest):
         except Exception as error:
             failure.append(error)
             raise
+
+    def save(record):
+        record["problems"] = [budget.portable(p) for p in record["problems"]]
+        record["validation"] = budget.validate(record, policy)
+        (out / "k16-stage.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        manifest["k16"] = {k: record[k] for k in ("status", "pre_stage", "peak_observed", "post_cleanup", "problems",
+                                                  "validation")}
     record = budget.stage(cfg["name"] + ":" + manifest["card"], run, lambda: budget.observe_host(cfg), policy,
-                          reclaim=lease.reclaim, lease=lease,
+                          reclaim=lease.reclaim, lease=lease, save=save,
                           cleanup=lambda: budget.empty(cfg["env_root"] / policy["controlled_env"]["TMPDIR"]))
-    record["problems"] = [budget.portable(p) for p in record["problems"]]
-    record["validation"] = budget.validate(record, policy)
-    (out / "k16-stage.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    manifest["k16"] = {k: record[k] for k in ("status", "pre_stage", "peak_observed", "post_cleanup", "problems",
-                                              "validation")}
     if failure:
         raise failure[0]
     if record["status"] != "pass" or record["validation"]:

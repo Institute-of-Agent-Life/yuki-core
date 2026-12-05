@@ -123,22 +123,30 @@ def drive(S, roots, policy, measure=None):
                 budget.execute([sys.executable, "ci/candidate_job.py", "native", "--manifest", str(out / "manifest.json"),
                                 "--out", str(out / "release-host")], cwd=run, env=env, check=True)
 
-        def cleanup():
+        def pack():
             with zipfile.ZipFile(evidence["out"], "w", zipfile.ZIP_DEFLATED) as bundle:
                 for file in sorted(out.rglob("*")) if out.exists() else []:
                     if file.is_file():
                         bundle.write(file, file.relative_to(out))
+
+        def cleanup():
+            pack()
             if run.exists():
                 budget.inventory_remove(run)
             snapshot.unlink(missing_ok=True)
             budget.empty(env_root / policy["controlled_env"]["TMPDIR"])
 
+        def save(record):  # also when Ctrl-C ends the stage
+            if not evidence["out"].exists():
+                pack()  # the stage ran no cleanup: its slot was lost, so it deletes nothing
+            record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
+                          validation=budget.validate(record, policy))
+            evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
+
         record = budget.stage(S["platform"] + ":" + S["card"], stage, measure or (lambda: budget.observe_host(cfg)),
-                              policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease)
+                              policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease, save=save)
     finally:
         lease.release()
-    record.update(recovery=lease.recovery, exit_code=result.get("exit_code"), validation=budget.validate(record, policy))
-    evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
     passed = record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
     print(MARK + json.dumps({"run_id": S["run_id"], "exit_code": record["exit_code"], "k16": record["status"],
                              "peak_observed": record["peak_observed"], "post_cleanup": record["post_cleanup"],

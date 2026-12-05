@@ -916,18 +916,25 @@ def inventory_remove(path):
         path.unlink()
 
 
-def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None):
+def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None, save=None):
     """Run one stage between exact observations: before it, while it works, after it and after
     cleanup. The in-flight sampler starts only once the work has, and the stage needs a sample whose
     span overlaps the work's; one too short for that records the sample as missing. Spans are
     seconds on the stage's own high-resolution monotonic clock: the wall clock of Python 3.12 on
     Windows ticks every 15.6 ms, too coarse to order a sample against short work. Any observation
     over H fails the stage for good, and so does a missing measurement, a failed reclaim, run or
-    cleanup, and a slot lost to a newer generation; each still yields a complete record."""
+    cleanup, and a slot lost to a newer generation; each still yields a complete record.
+
+    Before each destructive step, the reclaim and the cleanup, the stage asks the lease whether it
+    still holds the slot. Once the slot is lost it records that and runs neither: the directories
+    belong to the new holder. Ctrl-C or any other BaseException ends the stage the same way, the
+    cleanup still run if the slot allows, and propagates only once the record is complete. save,
+    when given, receives the finished record either way, before the stage returns or re-raises."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
     interval = policy["observation"]["interval_seconds"] if interval is None else interval
     record = {"stage": name, "h_bytes": h, "warning_bytes": warn, "started": now(), "observations": [],
-              "reclaimed": False, "problems": []}
+              "reclaimed": False, "problems": [], "pre_stage": None, "post_stage": None, "post_cleanup": None}
+    interrupted = []
 
     def observe(label):
         start = time.perf_counter()
@@ -946,23 +953,27 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
         except Exception as error:
             record["problems"].append(f"{label} failed: {error}")
 
-    def slot_kept():
-        if lease and not lease.still_held():
-            record["problems"].append(f"the build slot was lost: {lease.lost}")
+    def held():
+        if lease is None or lease.still_held():
+            return True
+        lost = f"the build slot was lost: {lease.lost}"
+        if lost not in record["problems"]:
+            record["problems"].append(lost)
+        return False
 
-    if lease:
-        attempt("opening the stage", lambda: lease.open_stage(name))
-    before = observe("pre_stage")
-    if before is not None and before > warn and reclaim:
-        record["reclaim"] = attempt("reclaim", reclaim)
-        record["reclaimed"] = not any(p.startswith("reclaim failed") for p in record["problems"])
-        before = observe("pre_stage_after_reclaim")
-    record["pre_stage"] = before
-    record["post_stage"] = None
-    if before is not None and before > h:
-        record["problems"].append("over H before the stage; the stage did not run")
-    slot_kept()
-    if before is not None and not record["problems"]:
+    def body():
+        if lease:
+            attempt("opening the stage", lambda: lease.open_stage(name))
+        before = observe("pre_stage")
+        if before is not None and before > warn and reclaim and held():
+            record["reclaim"] = attempt("reclaim", reclaim)
+            record["reclaimed"] = not any(p.startswith("reclaim failed") for p in record["problems"])
+            before = observe("pre_stage_after_reclaim")
+        record["pre_stage"] = before
+        if before is not None and before > h:
+            record["problems"].append("over H before the stage; the stage did not run")
+        if before is None or not held() or record["problems"]:
+            return
         started, stop = threading.Event(), threading.Event()
 
         def sample():
@@ -982,18 +993,33 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
             sampler.join()
         if not overlapping(record["observations"], work):
             record["problems"].append("missing during: no observation overlapped the stage's work")
-        slot_kept()
+        held()
         record["post_stage"] = observe("post_stage")
-    if cleanup:
-        attempt("cleanup", cleanup)
-    record["post_cleanup"] = observe("post_cleanup")
-    if lease:
-        attempt("closing the stage", lambda: lease.close_stage(name))
+
+    def tail():
+        if cleanup and held():
+            attempt("cleanup", cleanup)
+        elif cleanup:
+            record["cleanup"] = "not run: the slot belongs to a newer generation"
+        record["post_cleanup"] = observe("post_cleanup")
+        if lease:
+            attempt("closing the stage", lambda: lease.close_stage(name))
+
+    for part in (body, tail):
+        try:
+            part()
+        except BaseException as error:  # Ctrl-C included: the record and the cleanup come first
+            interrupted.append(error)
+            record["problems"].append(f"interrupted: {type(error).__name__}")
     values = [o["bytes"] for o in record["observations"]]
     record["peak_observed"] = max(values) if values else None
     record["over_h"] = any(v > h for v in values)
     record["status"] = "fail" if record["over_h"] or record["problems"] else "pass"
     record["finished"] = now()
+    if save:
+        save(record)
+    if interrupted:
+        raise interrupted[0]
     return record
 
 

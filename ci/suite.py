@@ -96,17 +96,20 @@ def guarded(out, host_name):
         if result['exit_code']:
             raise RuntimeError('the suite exited ' + str(result['exit_code']))
 
+    def save(record):  # also when Ctrl-C ends the stage
+        record['exit_code'] = result.get('exit_code')
+        record['validation'] = budget.validate(record, policy)
+        out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
+        (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n',
+                                                                 encoding='utf-8')
+
     env_root = cfg['env_root']
     with budget.Lease(cfg['lock'], 'core:suite', policy, cfg) as lease:
         os.environ.update(budget.controlled_env(policy, root, env_root), YUKI_V4_HOST=cfg['name'],
                           YUKI_V4_LEASE=lease.token)
         record = budget.stage(cfg['name'] + ':suite', stage, lambda: budget.observe_host(cfg), policy,
-                              reclaim=lease.reclaim, lease=lease,
+                              reclaim=lease.reclaim, lease=lease, save=save,
                               cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
-    record['exit_code'] = result.get('exit_code')
-    record['validation'] = budget.validate(record, policy)
-    out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
-    (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
                       'post_cleanup': record['post_cleanup'], 'problems': record['problems']}))
     return 0 if record['exit_code'] == 0 and record['status'] == 'pass' and not record['validation'] else 1
