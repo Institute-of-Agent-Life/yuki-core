@@ -385,9 +385,10 @@ class Lease:
     slot: its heartbeat stops, its stage children are stopped and its stage fails.
 
     A generation is live while, seen from its own machine and platform, its holder (the same pid
-    with the same start) or any process of its group runs, whatever its heartbeat; seen from the
-    other platform, while its heartbeat is fresh. An empty or unparseable lease is live until its
-    mtime is older than the stale threshold. Only the holder deletes generations, and only ended
+    with the same start) or any process of its group runs, whatever its heartbeat. Seen from
+    anywhere else it is live until it ends: only a holder on its own platform can see its job or
+    group, so only such a holder takes the slot from it. An empty or unparseable lease is live until
+    its mtime is older than the stale threshold. Only the holder deletes generations, and only ended
     ones below its predecessor, so a waiter still looking at an older one finds its successor."""
 
     def __init__(self, directory, owner, policy, host=None):
@@ -518,13 +519,11 @@ class Lease:
         if self._same_side(holder):
             why = self._running(n, holder)
             return ("live", why) if why else ("stale", "its holder and its process group are gone")
-        beat = self._beat(n, holder)
-        if beat is None:
-            return "live", "its heartbeat is being replaced"
-        beats = [b for b in (holder.get("heartbeat"), beat.get("heartbeat")) if isinstance(b, (int, float))]
-        if time.time() - max(beats, default=0) > stale:
-            return "stale", "heartbeat expired"
-        return "live", "its heartbeat is fresh"
+        # This side cannot see the other platform's job or process group, and a stopped heartbeat
+        # proves nothing about them. Safety over liveness: a dead Windows holder blocks WSL until a
+        # Windows run recovers it, and the other way round.
+        return "live", (f"a {holder.get('platform')} generation on {holder.get('machine')}: "
+                        "only a holder there can see its processes and end it")
 
     def _others_running(self, mine=None):
         """Generations of this machine and platform, other than mine, that never ended and still run."""

@@ -1843,14 +1843,12 @@ def slot_tests(ctx, root, budget, policy, base):
     second.release()
     first.release()
 
-    # Seen from the other platform only the heartbeat tells, and the old holder's expired. It is
-    # replaced; it must notice, and its late writes must not reach the new generation.
+    # A waiter that judged the old holder gone while it still ran takes the slot. The old holder
+    # must notice, and its late writes must not reach the new generation.
     late = work / "late"
     old = budget.Lease(late, "old", policy)
     old.acquire(timeout=0)
-    expired = time.time() + policy["lease"]["stale_seconds"] + 5
-    with mock.patch.object(budget.time, "time", return_value=expired), \
-            mock.patch.object(budget.Lease, "_same_side", staticmethod(lambda holder: False)):
+    with mock.patch.object(budget.Lease, "_running", lambda self, n, holder: None):
         new = budget.Lease(late, "new", policy)
         new.acquire(timeout=0)
     replaced = {name: (late / name).read_bytes() for name in ("lease.1", "lease.1.beat")}
@@ -2929,6 +2927,12 @@ def group_tests(ctx, root, budget, policy, base):
     (cfg["lock"] / "lease.0").write_text(generation_record(budget, 0, platform=other, roots=theirs, heartbeat=0),
                                          encoding="utf-8")
     recoverer = budget.Lease(cfg["lock"], "this-side", policy, cfg)
+    ctx.check("a waiter on the other platform finds that generation live, and leaves its paths and its own alone",
+              attempt(recoverer, 0) == "busy" and (Path(theirs["env_root"]) / "tmp" / "still-theirs").exists()
+              and (cfg["controlled_root"] / "tmp" / "leftover.bin").exists())
+    # An older generation of the other platform, below a dead one of this side as the lock directory
+    # held it before a waiter always waited for the other platform, is skipped by a recovery here.
+    (cfg["lock"] / "lease.1").write_text(generation_record(budget, 1), encoding="utf-8")
     first = attempt(recoverer, 0)
     entries = recoverer.recovery or []
     ctx.check("a recovery from the other platform leaves that generation's paths and this side's own, and says so",
