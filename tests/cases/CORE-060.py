@@ -2583,7 +2583,8 @@ def review_tests(ctx, root, budget, policy, base):
             "measurement": measurement_tests(ctx, root, budget, inventory, policy, base),
             "driver": driver_tests(ctx, root, budget, policy, base),
             "runner": runner_tests(ctx, root, budget, policy, base),
-            "second_review": second_review_guard_tests(ctx, root, budget, policy, base)}
+            "second_review": second_review_guard_tests(ctx, root, budget, policy, base),
+            "third_review": third_review_guard_tests(ctx, root, budget, policy, base)}
 
 
 def policy_tests(ctx, root, budget):
@@ -3225,6 +3226,596 @@ def driver_source_tests(ctx, root, budget, policy, base):
         code, driven = run_driver(dict(good, **{key: "0" * 64}))
         ctx.check(f"the driver, run with optimize=1, refuses a {label} whose digest differs",
                   code not in (0, None) and driven is None)
+
+
+def build_sites(root, case):
+    """Where a card's own code compiles, packages or downloads, as {file: [(what, line), ...]}: each
+    list literal that starts a cargo command, each call of contract.install, contract.build or
+    contract.crate, and each call of a prepare step, in the card's case and in every local module or
+    script it imports or names, followed transitively. The runners are left out: check.py compiles a
+    card by its registry entry alone, which the caller checks against the same registry."""
+    import ast
+    import re
+    script = re.compile(r"(?:ci|tests)/[\w./-]+\.py")
+    runners = {"ci/check.py", "ci/suite.py", "ci/windows.py"}
+
+    def local(name):
+        parts = name.split(".")
+        found = [root.joinpath(*parts).with_suffix(".py"), root.joinpath(*parts, "__init__.py")]
+        found += [root / folder / (parts[0] + ".py") for folder in ("ci", "ci/v4", "tests/harness")]
+        return [path for path in found if path.is_file()]
+
+    def edges(tree):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    yield from local(alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                yield from local(node.module)
+                for alias in node.names:
+                    yield from local(node.module + "." + alias.name)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                yield from (root / name for name in script.findall(node.value) if (root / name).is_file())
+
+    def sites(tree):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.List) and node.elts and isinstance(node.elts[0], ast.Constant) \
+                    and node.elts[0].value == "cargo":
+                yield "cargo", node.lineno
+            elif isinstance(node, ast.Call):
+                function = node.func
+                name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", None)
+                owner = function.value.id if isinstance(function, ast.Attribute) and isinstance(
+                    function.value, ast.Name) else None
+                if name == "prepare" or (owner == "contract" and name in ("install", "build", "crate")):
+                    yield (owner + "." if owner else "") + name, node.lineno
+
+    found, seen, stack = {}, set(), [root / case]
+    while stack:
+        path = stack.pop().resolve()
+        name = path.relative_to(root.resolve()).as_posix()
+        if name in seen or name in runners:
+            continue
+        seen.add(name)
+        tree = ast.parse(path.read_bytes())
+        if hits := list(sites(tree)):
+            found[name] = hits
+        stack.extend(edges(tree))
+    return found
+
+
+def build_registry_tests(ctx, root, budget, policy, base):
+    """B10 (third review): ci/checks.json says whether each card builds, derived from what the card
+    runs, and check.py guards each card that does: over H, CORE-031, CORE-053 and CORE-045 compile and
+    download nothing, and CORE-045 prepares its consumer inputs only inside its K16 stage."""
+    import argparse
+    import types
+    import urllib.request
+    from unittest import mock
+    cards = json.loads((root / "ci/checks.json").read_text(encoding="utf-8"))["cards"]
+    ctx.equal("ci/checks.json says for every card whether it builds",
+              sorted(card for card, spec in cards.items() if not isinstance(spec.get("builds"), bool)), [])
+    reached = {card: build_sites(root, spec["case"]) for card, spec in cards.items()}
+    derived = {card for card, spec in cards.items() if reached[card] or spec.get("rust") or spec.get("consumer_matrix")}
+    ctx.equal("every card whose run reaches cargo, contract.install or a prepare step is registered as building",
+              sorted(card for card in derived if cards[card].get("builds") is not True), [])
+    ctx.equal("every card registered as building reaches one of them",
+              sorted(card for card, spec in cards.items() if spec.get("builds") and card not in derived), [])
+    ctx.check("CORE-031 and CORE-053 reach contract.install, so they build",
+              bool(reached["CORE-031"]) and bool(reached["CORE-053"]))
+    ctx.check("the governance cards CORE-059 and CORE-060 do not build, so they run while the host is over H",
+              cards["CORE-059"].get("builds") is False and cards["CORE-060"].get("builds") is False)
+
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    check = load(root, "ci/check.py", "check_module")
+    work = resolved(base / "build-registry")
+    host = fixture_roots_host(work, "host")
+    events, real_output = [], subprocess.check_output
+
+    def named(command):
+        return next((Path(str(p)).name for p in command if str(p).endswith(".py")), Path(str(command[0])).name)
+
+    def ran(command, *args, **kwargs):
+        events.append(("run", named(command)))
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    def versions(command, *args, **kwargs):
+        if command[0] not in ("cargo", "rustc"):
+            return real_output(command, *args, **kwargs)
+        events.append(("run", named(command)))
+        return str(command[0]) + " 1.96.0 (fixture)"
+
+    def download(*args, **kwargs):
+        events.append(("download", "urlopen"))
+        raise OSError("this test has no network")
+    inputs = types.ModuleType("compat_matrix")
+    inputs.prepare = lambda *args, **kwargs: events.append(("download", "prepare")) or {}
+
+    # A shell that already points every controlled variable into the host's roots, as a suite does.
+    cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+    exported = budget.controlled_env(policy, cfg["controlled_root"], cfg["env_root"])
+
+    def card(name, out, total):
+        events.clear()
+        controlled = set(policy["controlled_env"]) | {"YUKI_V4_LEASE", "YUKI_V4_HOST"}
+        values = {k: v for k, v in os.environ.items() if k not in controlled}
+        values.update(exported, YUKI_V4_ROOTS_PATH=str(host / "roots.json"), YUKI_V4_HOST="fixture")
+        with mock.patch.dict(os.environ, values, clear=True), mock.patch.dict(sys.modules, {"compat_matrix": inputs}), \
+                mock.patch.object(budget, "execute", ran), mock.patch.object(subprocess, "check_output", versions), \
+                mock.patch.object(urllib.request, "urlopen", download), \
+                mock.patch.object(budget, "observe_host", side_effect=lambda _: events.append(("measure", total)) or total):
+            code = check.run_card(argparse.Namespace(card=name, out=work / out, fault=None))
+        stage = work / out / "k16-stage.json"
+        return code, json.loads(stage.read_text(encoding="utf-8")) if stage.exists() else None
+
+    outcomes = {}
+    for name in ("CORE-031", "CORE-053", "CORE-045"):
+        code, stage = card(name, name + "-over-h", policy["hard_limit_bytes"] + 1)
+        outcomes[name] = sorted({what for kind, what in events if kind != "measure"})
+        ctx.check(f"over H, {name} is refused by K16 before it compiles or downloads anything",
+                  code != 0 and outcomes[name] == [] and stage is not None and stage["status"] == "fail"
+                  and any("over H" in p for p in stage["problems"]))
+    card("CORE-045", "CORE-045-under-h", 10)
+    order = [kind for kind, _ in events]
+    ctx.check("CORE-045 prepares its consumer inputs only inside its K16 stage, after the stage's first measurement",
+              "download" in order and "measure" in order and order.index("measure") < order.index("download"))
+    return {"over_h_calls": outcomes, "under_h_order": order[:3]}
+
+
+GATED = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import budget
+lease = budget.Lease(sys.argv[2], "dies-before-publishing", budget.load_policy())
+lease.acquire(timeout=0)
+budget.Lease._write_beat = lambda self: os._exit(9)  # it dies once the child exists, before recording it
+lease.spawn([sys.executable, "-c", "import sys; open(sys.argv[1], 'w').close()", sys.argv[3]])
+"""
+
+
+def gate_tests(ctx, root, budget, policy, base):
+    """B11 (third review): on POSIX a stage child starts its work only once the generation record names
+    its process group, and never if its holder dies first. A generation of the other platform is live
+    whatever its heartbeat, since this side cannot see its job or group; only a later holder on its
+    own platform may end it, once its processes are gone."""
+    from unittest import mock
+    work = resolved(base / "gate")
+    if os.name != "nt":
+        lease = budget.Lease(work / "lock", "gate", policy)
+        lease.acquire(timeout=0)
+        marker, seen = work / "ran", []
+        real_write = budget.Lease._write_beat
+
+        def publishing(self):
+            if not seen:
+                time.sleep(0.5)  # a slow publish: the child must not start meanwhile
+                seen.append(marker.exists())
+            return real_write(self)
+        try:
+            with mock.patch.object(budget.Lease, "_write_beat", publishing):
+                done = budget.execute([sys.executable, "-c", "import sys; open(sys.argv[1], 'w').close()", str(marker)],
+                                      timeout=30)
+        finally:
+            lease.release()
+        ctx.check("a stage child starts its work only once the generation record names its process group",
+                  seen == [False] and done.returncode == 0 and marker.exists())
+        script, orphan = base / "gated.py", work / "orphan-ran"
+        script.write_text(GATED, encoding="utf-8")
+        subprocess.run([sys.executable, str(script), str(root / "ci/v4"), str(work / "dying"), str(orphan)],
+                       capture_output=True, timeout=60)
+        time.sleep(1.5)
+        ctx.check("a stage child whose holder dies before recording it exits without running its work",
+                  not orphan.exists())
+
+    cross = work / "cross"
+    cross.mkdir()
+    other = "linux" if budget.platform_name() != "linux" else "windows"
+    (cross / "lease.0").write_text(generation_record(
+        budget, 0, platform=other, heartbeat=0, job="Local\\yuki-v41-fixture" if other == "windows" else None),
+        encoding="utf-8")
+    asked = []
+    with mock.patch.object(budget, "job_alive", side_effect=lambda name: asked.append(name) or False), \
+            mock.patch.object(budget, "group_alive", side_effect=lambda group: asked.append(group) or False):
+        verdict = budget.Lease(cross, "this-side", policy).judge(0)
+    ctx.check("a generation of the other platform is live whatever its heartbeat, and this side never judges its processes",
+              verdict[0] == "live" and asked == [])
+    ctx.equal("a waiter on this side finds that slot busy", attempt(budget.Lease(cross, "this-side", policy), 0), "busy")
+    with mock.patch.object(budget, "platform_name", return_value=other):
+        theirs = budget.Lease(cross, "their-side", policy)
+        taken = attempt(theirs, 0)
+        if theirs.held:
+            theirs.release()
+    ctx.check("a later holder on that generation's own platform takes the slot once its holder and processes are gone",
+              taken == "held" and any(e.get("generation") == 0 for e in theirs.recovery or []))
+    return {"cross_platform_verdict": list(verdict)}
+
+
+def group_end_tests(ctx, root, budget, policy, base):
+    """B12 (third review): a POSIX process group is signalled only while its leader is unreaped, alive or
+    a zombie, so the number cannot belong to another group; a group whose leader was reaped some other
+    way is never signalled, and the lease records it. On Windows a tree is a job, named by a handle."""
+    from unittest import mock
+    if os.name == "nt":
+        return {"skipped": "a Windows tree is a job, never a reusable number"}
+    lock = resolved(base / "group-end") / "lock"
+    lease = budget.Lease(lock, "group-end", policy)
+    lease.acquire(timeout=0)
+    signals = []
+    real_killpg = os.killpg
+
+    def watched(group, number):
+        if number == signal.SIGKILL:
+            signals.append((group, budget.process_start(group) is not None))
+        return real_killpg(group, number)
+    try:
+        with mock.patch.object(budget.os, "killpg", watched):
+            budget.execute([sys.executable, "-c", "print('done')"], capture_output=True, timeout=30)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                budget.execute([sys.executable, "-c", "import time; time.sleep(30)"], capture_output=True, timeout=0.5)
+        ctx.check("a stage child's group is signalled only while its leader is unreaped, on exit and on a timeout",
+                  len(signals) >= 2 and all(unreaped for _, unreaped in signals))
+        signals.clear()
+        child = lease.spawn([sys.executable, "-c", "pass"])
+        os.waitpid(child.pid, 0)  # reaped behind the lease's back
+        with mock.patch.object(budget.os, "killpg", watched):
+            lease.release()
+        log = [json.loads(line) for line in (lock / "lease-log.jsonl").read_text(encoding="utf-8").splitlines()]
+        ctx.check("a group whose leader was reaped elsewhere is never signalled, and the lease records it",
+                  not [g for g, _ in signals if g == child.pid]
+                  and any(e["event"] == "group not signalled" and e.get("group") == child.pid for e in log))
+    finally:
+        if lease.held:
+            lease.release()
+    return {"signals_checked": True}
+
+
+class StandInSlot:
+    """A lease whose slot a newer generation takes when take() is called, or already has."""
+
+    def __init__(self, held=True):
+        self.lost = None
+        if not held:
+            self.take()
+
+    def take(self):
+        self.lost = "generation 9 took the slot"
+
+    def still_held(self):
+        return self.lost is None
+
+    def open_stage(self, name):
+        pass
+
+    def close_stage(self, name):
+        pass
+
+
+def slot_loss_tests(ctx, budget, policy):
+    """B13 (third review): stage() asks whether it still holds the slot before each destructive step;
+    once the slot is lost it records that and runs neither the reclaim nor the cleanup."""
+    warn = policy["warning_bytes"]
+    calls = []
+    record = budget.stage("lost-before", lambda: calls.append("run"), counter([warn + 1, warn + 1, warn + 1]), policy,
+                          reclaim=lambda: calls.append("reclaim"), cleanup=lambda: calls.append("cleanup"), interval=0,
+                          lease=StandInSlot(held=False))
+    ctx.check("a stage whose slot is already lost runs neither its reclaim, its work nor its cleanup, and fails",
+              calls == [] and record["status"] == "fail" and any("lost" in p for p in record["problems"]))
+    slot = StandInSlot()
+    calls.clear()
+    work_fn, measure = lasting(counter([10, 10, 10, 0]))
+    record = budget.stage("lost-during", lambda: (calls.append("run"), work_fn(), slot.take()), measure, policy,
+                          cleanup=lambda: calls.append("cleanup"), interval=0, lease=slot)
+    ctx.check("a stage that loses its slot while it works runs no cleanup afterwards, and fails",
+              calls == ["run"] and record["status"] == "fail" and any("lost" in p for p in record["problems"]))
+    return {"lost_during": record["problems"]}
+
+
+def quiet_probe(paths):
+    """An open-file probe that inspected every process and found nothing open."""
+    return {"held": {}, "complete": True, "gaps": [], "failures": [], "method": "stand-in"}
+
+
+def reclaim_probe_tests(ctx, root, budget, policy, base):
+    """B13 (third review): before it empties each shared directory, the warning-line reclaim rechecks the
+    generations and runs the open-file probe there, with the gaps the operator accepted in
+    budget-policy.json or in the call; a directory held open, or one the probe could not fully
+    check, is kept and recorded."""
+    from unittest import mock
+    work = resolved(base / "reclaim-probe")
+
+    def fixture(name, lease_policy=policy):
+        host = fixture_roots_host(work, name)
+        cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+        env = budget.controlled_env(policy, cfg["controlled_root"], cfg["env_root"])
+        files = {n: Path(env[n]) / (n.lower() + ".bin") for n in ("CARGO_TARGET_DIR", "YUKI_E2E_OUTPUT", "TMPDIR")}
+        files["runs"] = cfg["controlled_root"] / "runs" / ("d" * 32) / "left.o"
+        for path in files.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"r" * 16)
+        lease = budget.Lease(cfg["lock"], "reclaimer", lease_policy, cfg)
+        lease.acquire(timeout=0)
+        return lease, files
+
+    def reclaimed(name, lease_policy=policy, **options):
+        lease, files = fixture(name, lease_policy)
+        try:
+            result = lease.reclaim(**options)
+        except TypeError as error:  # a reclaim that takes no probe
+            result = {"error": repr(error)}
+        finally:
+            lease.release()
+        return result, files
+
+    asked = []
+
+    def holding(paths):
+        asked.append(sorted(map(str, paths)))
+        return dict(quiet_probe(paths), held={p: [str(p)] for p in paths if "cargo-target" in str(p)})
+    result, files = reclaimed("held", probe=holding)
+    skipped = result.get("skipped") or {}
+    ctx.check("the warning-line reclaim probes each shared directory before it empties it, and keeps one held open",
+              files["CARGO_TARGET_DIR"].exists() and not any(files[n].exists() for n in ("YUKI_E2E_OUTPUT", "TMPDIR", "runs"))
+              and len(asked) == 4 and any("cargo-target" in d and "open" in r for d, r in skipped.items()))
+
+    def incomplete(paths):
+        return dict(quiet_probe(paths), complete=False, gaps=[{"pid": 7, "uid": 0, "executable": "/fixture/daemon"}])
+    result, files = reclaimed("incomplete", probe=incomplete)
+    ctx.check("a directory the probe could not fully check is kept and recorded",
+              all(p.exists() for p in files.values()) and len(result.get("skipped") or {}) == 4)
+    accepted = {"identities": [[0, "/fixture/daemon"]], "reason": "a fixture daemon the operator inspected"}
+    result, files = reclaimed("accepted-call", probe=incomplete, accepted_gaps=accepted)
+    ctx.check("gaps the call accepts let the reclaim proceed", not any(p.exists() for p in files.values()))
+    in_policy = dict(policy, reclaim=dict(policy.get("reclaim") or {}, accepted_gaps=accepted))
+    result, files = reclaimed("accepted-policy", in_policy, probe=incomplete)
+    ctx.check("gaps budget-policy.json accepts let the reclaim proceed", not any(p.exists() for p in files.values()))
+
+    looks = []
+
+    def started_meanwhile(self, *args, **kwargs):  # another generation of this side starts after the first look
+        looks.append(1)
+        return [] if len(looks) == 1 else [(7, "e" * 32)]
+    with mock.patch.object(budget.Lease, "_others_running", started_meanwhile):
+        result, files = reclaimed("recheck", probe=quiet_probe)
+    ctx.check("a generation that starts during the reclaim keeps every shared directory not yet emptied",
+              not files["CARGO_TARGET_DIR"].exists() and files["YUKI_E2E_OUTPUT"].exists() and files["TMPDIR"].exists())
+
+    lease, files = fixture("real-probe")
+    try:
+        with open(files["CARGO_TARGET_DIR"], "rb"):
+            result = lease.reclaim()
+    finally:
+        lease.release()
+    ctx.check("with the real open-file probe, a build output file held open survives the reclaim, and the skip is recorded",
+              files["CARGO_TARGET_DIR"].exists() and any("cargo-target" in d for d in result.get("skipped") or {}))
+    return {"real_probe_skipped": sorted((result.get("skipped") or {}).values())}
+
+
+def make_dir_tests(ctx, root, budget, policy, base):
+    """B14 (third review): one function makes every root this guard writes under. Each existing
+    component must be a real directory and each missing one is made by os.mkdir after an lstat, so
+    nothing is ever created through a link; the lease, controlled_env() and clean.py use it."""
+    from unittest import mock
+    work = resolved(base / "make-dirs")
+    real = work / "real"
+    real.mkdir()
+    linked = work / "linked"
+    dir_link(linked, real)
+    made = []
+    real_mkdir = os.mkdir
+
+    def recording(path, *args, **kwargs):
+        made.append(str(path))
+        return real_mkdir(path, *args, **kwargs)
+
+    def refused(operation):
+        made.clear()
+        try:
+            with mock.patch.object(os, "mkdir", recording):
+                operation()
+        except OSError:
+            return made == []
+        return False
+    ctx.check("controlled_env refuses a root reached through a link before it creates anything",
+              refused(lambda: budget.controlled_env(policy, linked / "root")) and not (real / "root").exists())
+    ctx.check("the lease refuses a lock directory reached through a link before it creates anything",
+              refused(lambda: budget.Lease(linked / "lock", "linked", policy).acquire(timeout=0))
+              and not (real / "lock").exists())
+    target = work / "new" / "deeper" / "root"
+    made.clear()
+    try:
+        with mock.patch.object(os, "mkdir", recording):
+            result = budget.make_real_dir(target)
+    except AttributeError:
+        result = None
+    ctx.check("make_real_dir makes each missing component with os.mkdir and returns the real directory",
+              result == target and made == [str(work / "new"), str(work / "new" / "deeper"), str(target)])
+
+    def swapped(path, *args, **kwargs):  # another process puts a link where a missing component goes
+        if Path(path).name == "swapped":
+            dir_link(Path(path), real)
+            raise FileExistsError(17, "File exists", str(path))
+        return real_mkdir(path, *args, **kwargs)
+    try:
+        with mock.patch.object(os, "mkdir", swapped):
+            budget.make_real_dir(work / "swapped" / "below")
+        outcome = "made"
+    except OSError:
+        outcome = "refused"
+    except AttributeError as error:
+        outcome = repr(error)
+    ctx.check("a link put where a missing component was about to be made is refused, and nothing is made through it",
+              outcome == "refused" and not (real / "below").exists())
+    return {"swapped": outcome}
+
+
+def precheck_tests(ctx, root, budget, policy, base):
+    """B15 (third review): a stage that knows the logical size it is about to create, such as DESK-005's
+    sparseimage, is refused before it creates anything when the host's total plus that size exceeds
+    H, and the refusal is recorded. budget.py precheck is the packaging stage's entry point."""
+    work = resolved(base / "precheck")
+    host = fixture_roots_host(work, "host")
+    cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+    created, image = [], 11 * 2 ** 30
+
+    def package(planned, record):
+        try:
+            budget.precheck(cfg, planned, policy, out=record, measure=lambda: 2 ** 20)
+        except Exception as error:
+            return type(error).__name__
+        created.append(planned)  # the stand-in image creator
+        return "created"
+    refused = package(image, work / "refused.json")
+    record = json.loads((work / "refused.json").read_text(encoding="utf-8")) if (work / "refused.json").exists() else {}
+    ctx.check("a known 11 GiB image is refused before its creator is called, and the refusal is recorded",
+              refused == "Refused" and created == [] and record.get("status") == "fail"
+              and record.get("planned_bytes") == image and record.get("pre_stage") == 2 ** 20)
+    ctx.check("a planned image that fits under H is created once",
+              package(2 ** 30, work / "fits.json") == "created" and created == [2 ** 30])
+    out = work / "cli.json"
+    done = subprocess.run([sys.executable, str(root / "ci/v4/budget.py"), "precheck", "--host", "fixture",
+                           "--planned-bytes", str(image), "--out", str(out)], capture_output=True,
+                          env=dict(os.environ, YUKI_V4_ROOTS_PATH=str(host / "roots.json")))
+    ctx.check("budget.py precheck, the packaging stage's entry point, exits non-zero and writes the refused record",
+              done.returncode != 0 and out.is_file()
+              and json.loads(out.read_text(encoding="utf-8")).get("status") == "fail")
+    return {"refused": refused}
+
+
+TREE = """import subprocess, sys, time
+grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"], stdout=sys.stdout, stderr=sys.stderr)
+print(grandchild.pid, flush=True)
+time.sleep(40)
+"""
+
+ESCAPING = """import os, subprocess, sys
+writer = subprocess.Popen([sys.executable, "-c", "import os, time; os.setsid(); time.sleep(40)"],
+                          stdout=sys.stdout, stderr=sys.stderr)
+print(writer.pid, flush=True)
+"""
+
+
+def ended(budget, pid, seconds=10):
+    deadline = time.monotonic() + seconds
+    while budget.alive(pid):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def timeout_tests(ctx, root, budget, policy, base):
+    """B16 (third review): a stage child that times out ends with its whole tree, its job on Windows and
+    its process group on POSIX, and what is left in its pipes is read within a bound, so a process
+    still holding them cannot stall the stage."""
+    from unittest import mock
+    work = resolved(base / "timeouts")
+    tree, escaping = work / "tree.py", work / "escaping.py"
+    tree.write_text(TREE, encoding="utf-8")
+    escaping.write_text(ESCAPING, encoding="utf-8")
+    lease = budget.Lease(work / "lock", "timeouts", policy)
+    lease.acquire(timeout=0)
+    outcomes, left = {}, []
+    try:
+        for mode in ("holder", "inherited"):
+            if mode == "inherited":
+                lease.release()  # this process now runs its children without holding the slot
+            started, pid = time.monotonic(), None
+            try:
+                budget.execute([sys.executable, str(tree)], capture_output=True, timeout=3)
+                outcome = "finished"
+            except subprocess.TimeoutExpired as error:
+                words = (error.stdout or b"").split()
+                pid = int(words[0]) if words and words[0].isdigit() else None
+                outcome = "timed out"
+            seconds = time.monotonic() - started
+            outcomes[mode] = {"outcome": outcome, "seconds": round(seconds, 1),
+                              "tree_ended": pid is not None and ended(budget, pid)}
+            left += [pid] if pid else []
+        ctx.check("a timed-out stage child of the holder ends with its whole tree, and execute returns promptly",
+                  outcomes["holder"]["outcome"] == "timed out" and outcomes["holder"]["seconds"] < 25
+                  and outcomes["holder"]["tree_ended"])
+        # A process that inherited the slot shares its process group with the holder's stage child on
+        # POSIX: it kills its own child, and the holder ends the group when that stage child ends.
+        ctx.check("in a process that inherited the slot a timed-out child returns promptly"
+                  + (", its job ending its tree" if os.name == "nt" else ""),
+                  outcomes["inherited"]["outcome"] == "timed out" and outcomes["inherited"]["seconds"] < 25
+                  and (outcomes["inherited"]["tree_ended"] or os.name != "nt"))
+        if os.name != "nt":
+            lease = budget.Lease(work / "lock", "escaping", policy)
+            lease.acquire(timeout=0)
+            started = time.monotonic()
+            try:
+                with mock.patch.object(budget, "PIPE_GRACE", 2, create=True):
+                    done = budget.execute([sys.executable, str(escaping)], capture_output=True, timeout=30)
+                code, words = done.returncode, done.stdout.split()
+            except subprocess.TimeoutExpired as error:  # the stage child had long exited
+                code, words = "stalled", (error.stdout or b"").split()
+            seconds = time.monotonic() - started
+            left += [int(words[0])] if words and words[0].isdigit() else []
+            outcomes["escaped_writer"] = {"exit": code, "seconds": round(seconds, 1)}
+            ctx.check("a writer that left the child's group cannot stall it: the rest of the output is read within a bound",
+                      code == 0 and seconds < 15 and bool(words))
+    finally:
+        if lease.held:
+            lease.release()
+        for pid in left:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
+    return outcomes
+
+
+def interrupt_tests(ctx, root, budget, policy, base):
+    """B16 (third review): Ctrl-C, or any BaseException, inside a card's K16 stage still writes the
+    failing stage record and runs the cleanup the slot allows; only then does it propagate."""
+    import argparse
+    from unittest import mock
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    check = load(root, "ci/check.py", "check_module")
+    work = resolved(base / "interrupt")
+    host = fixture_roots_host(work, "host")
+    leftover = host / "controlled" / "tmp" / "leftover.bin"
+
+    def ctrl_c(command, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    def versions(command, *args, **kwargs):
+        if command[0] not in ("cargo", "rustc"):
+            return real_output(command, *args, **kwargs)
+        return str(command[0]) + " 1.96.0 (fixture)"
+    real_output = subprocess.check_output
+    controlled = set(policy["controlled_env"]) | {"YUKI_V4_LEASE", "YUKI_V4_HOST"}
+    values = {k: v for k, v in os.environ.items() if k not in controlled}
+    values.update(YUKI_V4_ROOTS_PATH=str(host / "roots.json"), YUKI_V4_HOST="fixture")
+    out = work / "interrupted"
+    with mock.patch.dict(os.environ, values, clear=True), mock.patch.object(budget, "execute", ctrl_c), \
+            mock.patch.object(subprocess, "check_output", versions), mock.patch.object(budget, "observe_host", return_value=10):
+        try:
+            check.run_card(argparse.Namespace(card="CORE-005", out=out, fault=None))
+            outcome = "returned"
+        except KeyboardInterrupt:
+            outcome = "re-raised"
+    stage = json.loads((out / "k16-stage.json").read_text(encoding="utf-8")) if (out / "k16-stage.json").exists() else None
+    ctx.check("Ctrl-C inside a card's K16 stage writes the failing stage record and runs the stage's cleanup, then re-raises",
+              outcome == "re-raised" and stage is not None and stage["status"] == "fail" and not leftover.exists())
+    lock = host / "lock"
+    probe = budget.Lease(lock, "probe", policy)
+    ctx.check("and the card's slot is released", probe.judge(probe.current())[0] == "ended")
+    return {"outcome": outcome}
+
+
+def third_review_guard_tests(ctx, root, budget, policy, base):
+    """The third review's capacity-guard findings, B10 to B16."""
+    return {"timeouts": timeout_tests(ctx, root, budget, policy, base),
+            "build_registry": build_registry_tests(ctx, root, budget, policy, base),
+            "gate": gate_tests(ctx, root, budget, policy, base),
+            "group_end": group_end_tests(ctx, root, budget, policy, base),
+            "slot_loss": slot_loss_tests(ctx, budget, policy),
+            "reclaim_probe": reclaim_probe_tests(ctx, root, budget, policy, base),
+            "make_dirs": make_dir_tests(ctx, root, budget, policy, base),
+            "precheck": precheck_tests(ctx, root, budget, policy, base),
+            "interrupt": interrupt_tests(ctx, root, budget, policy, base)}
 
 
 def run(ctx):
