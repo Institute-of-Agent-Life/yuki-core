@@ -427,46 +427,64 @@ def claim(targets, planned, host, slot, touched, claimed, pinned):
     """Move a file action's files, a single file or a group's members, into the unit's quarantine slot,
     on the same volume, so a writer that names one afterwards makes a new file instead of losing it.
 
-    Each must first be the regular file the plan measured: their identities, as lstat shows them and as
-    touched lets the run's own removals stand, sum to the plan's. Each file then moves, unopened, and is
-    appended to claimed. Nothing opens a file before it sits in the slot, where no writer names it: a FIFO
-    that took a name is moved, seen, and moved back without anyone opening its read end. In the slot each
-    must be the regular file that left (same_file). On POSIX it is then held open, its handle added to
-    pinned for the caller to close, and its bytes are read through that handle; its change time after the
-    move and its digest go into its Claimed record for unchanged() to compare before it goes. Anything
-    else raises Skipped, and the caller moves back what claimed holds."""
-    before = []
-    for target in targets:
-        try:
-            info = os.lstat(target)
-        except FileNotFoundError:
-            raise Skipped(f"gone since the last check: {target}")
-        if not stat.S_ISREG(info.st_mode):
-            raise Skipped(f"no longer a regular file: {target}")
-        before.append((info, inventory.identity(target.name, info, target,
-                                                ctime=inventory.planned_change(info, touched))))
+    On POSIX each file is first held open, its handle added to pinned for the caller to close: lstat must
+    show a regular file before the open, and the handle must hold one after it, closed unread otherwise.
+    A FIFO that takes the name in the instant between the two is opened and closed at once; that window
+    stays, as reading a file's bytes before the move needs a handle on it, and a write in place right
+    before the move is otherwise lost.
+
+    Then each must be the regular file the plan measured: their identities, as lstat shows them and as
+    touched lets the run's own removals stand, sum to the plan's, before and after each one's bytes are
+    read, through its handle where one is held. Each file then moves and is appended to claimed. In the
+    slot each must be the file that left and hold the same bytes (unchanged); its change time after the
+    move and its digest stay in its Claimed record for the caller to compare again before it goes.
+    Anything else raises Skipped, and the caller moves back what claimed holds."""
+    handles = [None] * len(targets)
+    if os.name != "nt":  # Windows cannot rename a file held open by a handle Python opens
+        room_for_handles(len(pinned) + len(targets))
+        for index, target in enumerate(targets):
+            try:
+                if not stat.S_ISREG(os.lstat(target).st_mode):
+                    raise Skipped(f"no longer a regular file: {target}")
+                handles[index] = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                raise Skipped(f"gone since the last check: {target}")
+            except OSError as error:
+                raise Skipped(f"cannot be held open: {target}: {error.strerror or error}")
+            pinned.append(handles[index])
+            if not stat.S_ISREG(os.fstat(handles[index]).st_mode):
+                raise Skipped(f"no longer a regular file: {target}")
+
+    def marks():
+        found = []
+        for target, handle in zip(targets, handles):
+            try:
+                info = os.lstat(target)
+            except FileNotFoundError:
+                raise Skipped(f"gone since the last check: {target}")
+            if not stat.S_ISREG(info.st_mode):
+                raise Skipped(f"no longer a regular file: {target}")
+            if handle is not None and not same_file(info, os.fstat(handle)):
+                raise Skipped(f"another file than the one held open: {target}")
+            found.append((info, inventory.identity(target.name, info, target,
+                                                   ctime=inventory.planned_change(info, touched))))
+        return found
+    before = marks()
     known = [mark for _, mark in before]
     if None in known or format(sum(known) % inventory.IDENTITY_MOD, "064x") != planned["identity"]:
         raise Skipped("changed since the last check")
+    digests = [claimed_digest(target, handle) for target, handle in zip(targets, handles)]
+    if None in digests or [mark for _, mark in marks()] != known:
+        raise Skipped("changed while its bytes were read")
     room = quarantine_slot(host, slot, targets[0])
-    if os.name != "nt":
-        room_for_handles(len(pinned) + len(targets))
-    for target, (info, _) in zip(targets, before):
+    for target, (info, _), handle in zip(targets, before, handles):
         os.rename(target, room / target.name)
-        claimed.append(Claimed(room / target.name, target, info))
+        claimed.append(Claimed(room / target.name, target, info, handle))
     for index, item in enumerate(claimed):
-        now = os.lstat(item.place)
-        if not same_file(now, item.info, item.place):
-            raise Skipped(f"what moved into quarantine from {item.target} is another file")
-        handle = None
-        if os.name != "nt":  # Windows cannot delete a file held open by a handle Python opens
-            handle = os.open(item.place, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            pinned.append(handle)
-        shown = os.fstat(handle) if handle is not None else now
-        claimed[index] = item = item._replace(handle=handle, changed=shown.st_ctime_ns,
-                                              digest=claimed_digest(item.place, handle))
-        if item.digest is None or not unchanged(item, reread=False):
-            raise Skipped(f"what moved into quarantine from {item.target} changed while its bytes were read")
+        shown = os.fstat(item.handle) if item.handle is not None else os.lstat(item.place)
+        claimed[index] = item = item._replace(changed=shown.st_ctime_ns, digest=digests[index])
+        if not unchanged(item):
+            raise Skipped(f"what moved into quarantine from {item.target} is another file or holds other bytes")
 
 
 class Claimed(collections.namedtuple("Claimed", "place target info handle changed digest",
@@ -497,21 +515,19 @@ def room_for_handles(count):
             resource.setrlimit(resource.RLIMIT_NOFILE, (want if hard == resource.RLIM_INFINITY else min(want, hard), hard))
 
 
-def same_file(now, before, path):
-    """now, an lstat of path, shows the regular file before showed, unwritten: the same device, size,
-    mtime and inode. On a volume that makes up an empty file's inode number (inventory.made_up_inodes),
-    which a rename may change, an empty file is compared without it: it holds no bytes there."""
-    def mark(info):
-        return info.st_dev, inventory.stable_inode(info, path), info.st_size, info.st_mtime_ns
-    return stat.S_ISREG(now.st_mode) and stat.S_ISREG(before.st_mode) and mark(now) == mark(before)
+def same_file(now, before):
+    """now shows the regular file before showed, unwritten: the same device, inode, size and mtime."""
+    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == \
+        (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
 
 
 def unchanged(item, reread=True):
-    """The claimed file is as claim() checked it in the slot: its name and its handle show one regular
-    file, as the handle holds it, or on Windows, where none is held, the name shows the device and inode
-    of the file that left, which NTFS keeps across a rename; both show the size and mtime it left with
-    and the change time it had in the slot, which a write, a restored mtime or a new extended attribute
-    moves; and with reread its bytes still have the digest read then."""
+    """The claimed file is as claim() checked it: its name and its handle show the one regular file the
+    handle holds, or on Windows, where none is held, the name shows the device and inode of the file that
+    left, which NTFS keeps across a rename; macOS's exFAT may give an empty file another made-up inode
+    number at the rename, and its name and handle then show the same one. Both show the size and mtime it
+    left with and the change time it had in the slot, which a write, a restored mtime or a new extended
+    attribute moves; and with reread its bytes still have the digest read before the move."""
     now = os.lstat(item.place)
     held = os.fstat(item.handle) if item.handle is not None else now
     anchor = held if item.handle is not None else item.info

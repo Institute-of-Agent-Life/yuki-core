@@ -1423,22 +1423,8 @@ def empty_file_claim_tests(ctx, inventory, clean, base):
         result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=swapped)).get("pipe.bin", {})
     ctx.check("a file swapped for a FIFO after the last probe is skipped without being opened",
               not opened and result.get("result") == "skipped" and stat.S_ISFIFO(os.lstat(fifo).st_mode))
-    # the cleaner opens a file only once it sits in its own quarantine slot, where no writer names it: a
-    # FIFO that takes the name at any moment before the move is moved, seen, and moved back, never opened
+    # a FIFO that takes the name right before the move is moved, seen, and moved back, never opened
     late = repo / "artifacts/late.bin"
-    late.write_bytes(b"bytes")
-    plan_path, sha = one_action(inventory, repo, "late.bin", base / "late.json")
-    reached, opened = [], []
-
-    def opening(path, flags, *args, **kwargs):
-        if norm(path) == norm(late):
-            reached.append(True)
-            late.unlink()
-            os.mkfifo(late)
-        return watching(path, flags, *args, **kwargs)
-    with mock.patch.object(os, "open", opening):
-        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get("late.bin", {})
-    ctx.check("the cleaner never opens a file under the name a writer reaches it by", not reached and not opened)
     with contextlib.suppress(FileNotFoundError):  # gone as applied, or a FIFO a failing check left
         late.unlink()
     late.write_bytes(b"bytes")
