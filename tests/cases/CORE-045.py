@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from tests.peers.base.consumer_matrix import replay
+from tests.harness.cargo_target import cargo_binary
 
 
 def run(ctx):
@@ -28,9 +29,7 @@ def run(ctx):
         lambda: verify_asset(asset_path(ctx.root, selected["stable"]), changed),
     )
     candidate = (
-        ctx.root
-        / "target/release"
-        / ("yuki-core.exe" if sys.platform == "win32" else "yuki-core")
+        cargo_binary(ctx.root, profile="release")
     )
     current = source_identity(ctx.root)
     cells = {}

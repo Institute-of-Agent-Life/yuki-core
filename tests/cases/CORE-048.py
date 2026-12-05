@@ -15,6 +15,7 @@ from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
 from tests.harness.personal import matches_reply
 from tests.peers.chat.recorder import Recorder as BaseRecorder
+from tests.harness.cargo_target import cargo_binary
 
 
 class Recorder(BaseRecorder):
@@ -697,7 +698,7 @@ def run(ctx):
     results["embedding_restart"] = embedding_restart(ctx)
     results["independent_search_profile"] = search_profile(ctx)
     results["interrupted_embedding_configuration"] = interrupted_embedding_configuration(ctx)
-    binary = ctx.root / "target/debug" / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
+    binary = cargo_binary(ctx.root)
     return {"format_version": 1, "platform": os.name, "results": results,
             "physical_provider": "loopback-only", "paid_calls": 0, "real_extension_consumption": False,
             "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),

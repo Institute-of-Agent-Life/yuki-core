@@ -6,12 +6,13 @@ import json
 import os
 import subprocess
 from contextlib import contextmanager
+from tests.harness.cargo_target import cargo_binary
 
 class Service:
     def __init__(self, ctx, data, profile="debug"):
         self.ctx = ctx
         self.data = data
-        self.binary = ctx.root / "target" / profile / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
+        self.binary = cargo_binary(ctx.root, profile=profile)
         self.argv = [str(self.binary), "--data", str(data)]
 
     def command(self, *args, accepted=True):

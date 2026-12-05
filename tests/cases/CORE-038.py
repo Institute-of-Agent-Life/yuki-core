@@ -10,6 +10,7 @@ from tests.harness.selected_processor import run as selected_processor
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 from contextlib import closing
+from tests.harness.cargo_target import cargo_binary
 
 
 def png(pixel):
@@ -726,10 +727,7 @@ def run(ctx):
     return {
         "binary_sha256": hashlib.sha256(
             (
-                ctx.root
-                / "target"
-                / "debug"
-                / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
+                cargo_binary(ctx.root)
             ).read_bytes()
         ).hexdigest(),
         "media_schema_sha256": hashlib.sha256(

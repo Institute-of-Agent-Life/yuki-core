@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
 from tests.peers.chat.recorder import Recorder
+from tests.harness.cargo_target import cargo_binary
 
 
 def identity():
@@ -157,7 +158,7 @@ def run(ctx):
     results['deterministic_failures'] = measured('deterministic_failures',failures,ctx,wire)
     from tests.harness.permission_directory import run as permissions
     ctx.write('original-permission-directory.json',measured('permission-directory',permissions,ctx))
-    binary=ctx.root/'target/debug'/('yuki-core.exe' if os.name=='nt' else 'yuki-core')
+    binary=cargo_binary(ctx.root)
     return {'phase':'implemented-unpublished-candidate','results':results,'paid_calls':0,
             'real_extension_consumption':False,'database_schema_revision':results['outbox']['database_schema_version'],
             'binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),
