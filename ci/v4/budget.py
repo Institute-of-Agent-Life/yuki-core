@@ -36,14 +36,20 @@ class Busy(Exception):
     """Another build holds this host's slot."""
 
 
+def policy_path():
+    return Path(os.environ.get("YUKI_V4_POLICY_PATH") or HERE / "budget-policy.json")
+
+
+def roots_path():
+    return Path(os.environ.get("YUKI_V4_ROOTS_PATH") or HERE / "roots.json")
+
+
 def load_policy(path=None):
-    path = Path(path or os.environ.get("YUKI_V4_POLICY_PATH") or HERE / "budget-policy.json")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(Path(path or policy_path()).read_text(encoding="utf-8"))
 
 
 def load_roots(path=None):
-    path = Path(path or os.environ.get("YUKI_V4_ROOTS_PATH") or HERE / "roots.json")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(Path(path or roots_path()).read_text(encoding="utf-8"))
 
 
 def expand(text, workspace=None):

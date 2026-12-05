@@ -39,26 +39,34 @@ MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidenc
 UNQUOTED = re.compile(r"[A-Za-z0-9._/:+-]+")
 
 # Runs on the host with its own Python. It takes the slot before anything is unpacked, so the
-# driver itself is imported from the verified snapshot. SETTINGS is filled in per run.
+# driver itself is imported from the verified snapshot, and it uses exactly the roots and policy the
+# launcher used, checked against their digests. SETTINGS is filled in per run.
 DRIVER = r'''
 import hashlib, json, sys
 S = json.loads(SETTINGS)
-with open(S["snapshot"], "rb") as handle:
-    assert hashlib.file_digest(handle, "sha256").hexdigest() == S["zip_sha256"], "snapshot digest"
+
+
+def sent(path, expected):
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise SystemExit(path + " is not what the launcher sent")
+    return data
+
+
+sent(S["snapshot"], S["zip_sha256"])
+roots, policy = (json.loads(sent(S[name + "_path"], S[name + "_sha256"])) for name in ("roots", "policy"))
 sys.path[:0] = [S["snapshot"] + "/ci/v4", S["snapshot"] + "/ci"]
 import windows
-sys.exit(windows.drive(S))
+sys.exit(windows.drive(S, roots, policy))
 '''
 
 
-def drive(S, roots=None, policy=None, measure=None):
-    """The host side of one run: take the slot, then measure, unpack and run in one K16 stage.
-    Prints MARK and its result as the last line. Exits 0 only when the card or suite and the K16
-    stage both pass."""
+def drive(S, roots, policy, measure=None):
+    """The host side of one run: take the slot, then measure, unpack and run in one K16 stage, with
+    the roots and policy the launcher sent; the run's own processes read the same files. Prints MARK
+    and its result as the last line. Exits 0 only when the card or suite and the K16 stage both pass."""
     snapshot = Path(S["snapshot"])
-    with zipfile.ZipFile(snapshot) as bundle:
-        roots = roots or json.loads(bundle.read("ci/v4/roots.json"))
-        policy = policy or json.loads(bundle.read("ci/v4/budget-policy.json"))
     entry = roots["hosts"][S["host"]]
     cfg = budget.host(roots, S["host"])
     spec = entry["platforms"][budget.platform_key(entry)]
@@ -83,7 +91,8 @@ def drive(S, roots=None, policy=None, measure=None):
                 bundle.extractall(run)
             source_identity(run)
             env = dict(os.environ, **controlled, **spec.get("toolchain_env", {}))
-            env.update(YUKI_V4_HOST=S["host"], YUKI_V4_LEASE=lease.token)
+            env.update(YUKI_V4_HOST=S["host"], YUKI_V4_LEASE=lease.token, YUKI_V4_ROOTS_PATH=S["roots_path"],
+                       YUKI_V4_POLICY_PATH=S["policy_path"])
             prepend = list(spec.get("path_prepend", []))
             if spec.get("tooling_profile"):
                 # The host's read-only Rust and MinGW installation; caches and targets stay in the controlled root.
@@ -173,7 +182,9 @@ def main():
         parser.exit(2, "host candidate requires one of " + ", ".join(sorted(HOST_CANDIDATES)) + "\n")
     if out.exists():
         parser.exit(2, "output exists; choose a new attempt\n")
-    roots = budget.load_roots()
+    # Exactly these bytes go to the driver, which checks them against their digests and uses them.
+    sent = {"roots": budget.roots_path().read_bytes(), "policy": budget.policy_path().read_bytes()}
+    roots, policy = json.loads(sent["roots"]), json.loads(sent["policy"])
     platforms = roots["hosts"][args.host]["platforms"]  # remote paths stay text, never this machine's paths
     platform = "linux" if args.linux else "windows"
     spec = platforms[platform]
@@ -185,10 +196,14 @@ def main():
     local.mkdir(parents=True, exist_ok=True)
     source = source_identity(ROOT)
     run_id = uuid.uuid4().hex
-    inputs = [run_id + ".zip", run_id + "-driver.py"] + ([run_id + "-launch.sh"] if args.linux else [])
+    launch = run_id + "-launch.sh"
+    inputs = [run_id + ".zip", run_id + "-driver.py", run_id + "-roots.json", run_id + "-policy.json"]
+    inputs += [launch] if args.linux else []
     outputs = [run_id + "-out.zip", run_id + "-k16.json"]
     report = None
     try:
+        for name in sent:
+            (local / f"{run_id}-{name}.json").write_bytes(sent[name])
         with zipfile.ZipFile(local / inputs[0], "w", zipfile.ZIP_DEFLATED) as bundle:
             for name in source["files"]:
                 bundle.write(ROOT / name, name)
@@ -196,12 +211,14 @@ def main():
         values = {"run_id": run_id, "zip_sha256": digest((local / inputs[0]).read_bytes()), "host": args.host,
                   "platform": platform, "snapshot": here + "/" + inputs[0], "mode": "suite" if args.card == "suite" else "card",
                   "card": args.card, "fault": args.fault, "host_candidate": args.host_candidate,
-                  "release_candidate": args.release_candidate, "dirty": source["dirty"]}
+                  "release_candidate": args.release_candidate, "dirty": source["dirty"],
+                  **{f"{name}_path": f"{here}/{run_id}-{name}.json" for name in sent},
+                  **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
         (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
         if args.linux:
             # systemd needs a moment after the distribution boots; the driver runs as the CI user
             # under a memory ceiling so the shared WSL VM keeps room for the other distributions.
-            (local / inputs[2]).write_text(
+            (local / launch).write_text(
                 "for i in $(seq 60); do systemctl show-environment >/dev/null 2>&1 && break; sleep 1; done\n"
                 f"exec systemd-run --quiet --wait --collect --pipe -p MemoryMax={shlex.quote(spec['memory_max'])} "
                 f"-p User={shlex.quote(spec['wsl_user'])} python3.12 {shlex.quote(here + '/' + inputs[1])}\n",
@@ -210,7 +227,7 @@ def main():
         subprocess.run(["scp", "-q", *[str(local / name) for name in inputs], args.host + ":" + shared + "/"], check=True)
         if args.linux:
             command = " ".join([cmd(spec["wsl_exe"]), "--distribution", spec["wsl_distribution"], "--user", "root",
-                                "--exec", "/bin/sh", here + "/" + inputs[2]])
+                                "--exec", "/bin/sh", here + "/" + launch])
         else:
             command = cmd("python", windows_path(shared + "/" + inputs[1]))
         ran = ssh(args.host, command, capture=True)
@@ -244,7 +261,7 @@ def main():
     summary = out / ("suite.json" if args.card == "suite" else "manifest.json")
     summary = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else {}
     status = ("verified" if summary.get("verified") else "failed") if args.card == "suite" else summary.get("status", "failed")
-    problems = budget.validate(record, budget.load_policy())
+    problems = budget.validate(record, policy)
     passed = status == "verified" and record["status"] == "pass" and not problems and report.get("exit_code") == 0
     print(json.dumps({"out": str(out), "platform": platform, "status": status if passed else "failed",
                       "card_status": status, "k16": record["status"], "k16_problems": record["problems"] + problems,
