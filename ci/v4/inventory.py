@@ -176,6 +176,20 @@ def known_output(path, info=None):
     return head.startswith(EXECUTABLE_MAGIC)
 
 
+CACHEDIR_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
+
+
+def cache_tagged(directory):
+    """directory holds a CACHEDIR.TAG that its writer finished: a regular file whose first 43 bytes are
+    the Cache Directory Tagging signature. A name alone, an empty or partial file, or a directory
+    does not count."""
+    handle = open_regular(Path(directory) / "CACHEDIR.TAG")
+    if handle is None:
+        return False
+    with handle:
+        return handle.read(len(CACHEDIR_SIGNATURE)) == CACHEDIR_SIGNATURE
+
+
 def unrecognized_files(root, refused=None):
     """Entries under root, outside third-party and tagged build trees, that are not known build output:
     the files measure counts as unrecognized, and the ones a cleanup must archive first. A FIFO,
@@ -200,7 +214,7 @@ def unrecognized_files(root, refused=None):
                 yield current
             continue
         try:
-            if current.name in THIRD_PARTY_DIRS or (current / "CACHEDIR.TAG").exists():
+            if current.name in THIRD_PARTY_DIRS or cache_tagged(current):
                 continue
             stack.extend(current.iterdir())
         except OSError:
@@ -506,7 +520,7 @@ def leaf(path, rel, state):
                                                  "refs/remotes/origin/master"])
     if state == "ignored" and top == "artifacts":
         return unit(path, "artifacts", "reclaimable")
-    if path.is_dir() and (name == "target" or (path / ".rustc_info.json").exists() or (path / "CACHEDIR.TAG").exists()):
+    if path.is_dir() and (name == "target" or (path / ".rustc_info.json").exists() or cache_tagged(path)):
         return unit(path, "target", "reclaimable")
     if state == "ignored" and name in REGENERABLE_NAMES:
         return unit(path, REGENERABLE_NAMES[name], "reclaimable")

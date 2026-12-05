@@ -918,6 +918,29 @@ def output_tests(ctx, inventory, base):
               found("tagged-archive")["classification"], "reclaimable")
 
 
+def cache_tag_tests(ctx, inventory, base):
+    """CACHEDIR.TAG counts only as a regular file that starts with the specification's 43-byte signature,
+    for the scan and for the walk a cleanup archives from alike."""
+    repo = small_repo(base / "cache-tags")
+    signature = b"Signature: 8a477f597d28d172789f06886806bc55"
+    for name, make in (("valid", lambda tag: tag.write_bytes(signature + b"\n# a cache\n")),
+                       ("empty", lambda tag: tag.write_bytes(b"")),
+                       ("half-written", lambda tag: tag.write_bytes(signature[:20])),
+                       ("a-directory", lambda tag: tag.mkdir())):
+        folder = repo / ".cache" / name
+        folder.mkdir(parents=True)
+        make(folder / "CACHEDIR.TAG")
+        (folder / "only-backup.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    units = by_path(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet))
+    for name, tagged in (("valid", True), ("empty", False), ("half-written", False), ("a-directory", False)):
+        folder = repo / ".cache" / name
+        walked = [p.name for p in inventory.unrecognized_files(folder)]
+        ctx.equal(f"a CACHEDIR.TAG that is {name.replace('-', ' ')} "
+                  f"{'marks' if tagged else 'does not mark'} its tree as build output",
+                  (units.get(norm(folder), {}).get("classification"), "only-backup.zip" in walked),
+                  ("reclaimable", False) if tagged else ("needs_review", True))
+
+
 def special_file_tests(ctx, inventory, base):
     """A FIFO, socket or device is unrecognized and never opened, and a directory a walk cannot read
     makes its unit need review instead of stopping the scan."""
@@ -1051,6 +1074,7 @@ def run(ctx):
     receipt_parser_tests(ctx, inventory, ctx.working / "fixture")
     probe_tests(ctx, inventory, ctx.working / "fixture")
     output_tests(ctx, inventory, ctx.working / "fixture")
+    cache_tag_tests(ctx, inventory, ctx.working / "fixture")
     special_file_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
