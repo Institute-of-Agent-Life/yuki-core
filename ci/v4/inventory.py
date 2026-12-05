@@ -463,6 +463,13 @@ def git_checkout_unit(path, kind, integration_refs, exclude=frozenset(), locked=
     head = (git(path, "rev-parse", "--verify", "HEAD") or "").strip()
     if not contained(path, head, integration_refs):
         reasons.append("unmerged")
+    # An entry flagged assume-unchanged (a lower-case tag) or skip-worktree (S) keeps its edits out of
+    # git status, so a checkout holding one may hold edits nothing else shows.
+    flags = git(path, "ls-files", "-v", "-z")
+    if flags is None:
+        reasons.append("git_query_failed")
+    elif any(entry[:1].islower() or entry[:1] == "S" for entry in flags.split("\0")):
+        reasons.append("hidden_changes")
     if kind == "clone":
         # A worktree shares its repository's stash and branches; only a clone owns them.
         # A clone owns its stash, every local ref (branches, tags, archive refs) and the object store

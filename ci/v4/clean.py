@@ -21,10 +21,11 @@ this plan, archive/<plan digest prefix>/, each file verified (a receipt against 
 recorded), and published only once the unit still matches its plan; nothing there is overwritten.
 A directory moves into its own slot of <controlled root>/quarantine before it is deleted and moves
 back when it changed; one that cannot move back stays there and is reported. A checkout is
-rechecked (lock, HEAD, status, integration) right before it goes. A worktree is archived through
-git's plumbing under refs/archive/v41/<plan digest prefix>/<action index>, its staged and its working
-content both, with no hook run and its HEAD, index and files untouched; a worktree holding another
-repository or a subtree nobody can read is never archived. Git then drops its record through
+rechecked (lock, HEAD, status, index flags that hide edits, integration) right before it goes. A
+worktree is archived through git's plumbing under refs/archive/v41/<plan digest prefix>/<action index>,
+its staged and its working content both, with no hook run and its HEAD, index and files untouched; a
+worktree holding another repository, a subtree nobody can read or edits an index flag hides is never
+archived. Git then drops its record through
 `git worktree remove`, never forced. Right before that, with the tree already in quarantine, its HEAD,
 index file and the tree that index holds must still be what was recorded when the index was copied,
 else the tree moves back. Git has no lock that holds across its removal: a change between that check
@@ -66,8 +67,9 @@ FINAL_KINDS = {"protected", "toolchain", "git-metadata", "source"}
 DECISIONS = {"extract-unrecognized-then-delete", "archive-worktree-then-remove", "extract-all-then-delete",
              "delete", "keep"}
 # What a worktree archive cannot keep: a repository anywhere below the tree, whose commits git add never
-# records, and a subtree git or the walk cannot read. A worktree holding one is never archived.
-ARCHIVE_STOPS = {"nested_checkout", "unreadable"}
+# records, a subtree git or the walk cannot read, and edits an index flag hides, which git add skips as
+# git status does. A worktree holding one is never archived.
+ARCHIVE_STOPS = {"nested_checkout", "unreadable", "hidden_changes"}
 
 
 class Refused(Exception):
