@@ -2583,6 +2583,17 @@ def sampling_tests(ctx, root, budget, policy, base):
               record["status"] == "fail" and any("missing" in p and "during" in p for p in record["problems"]))
     ctx.check("validate() finds from the timestamps that no sample overlapped the work",
               budget.validate(dict(record, problems=[], status="pass"), policy) != [])
+    # Python 3.12's time.time() on Windows ticks every 15.6 ms, so a sample just after the work can
+    # carry the work's own end time (core060-r2-guard/final-win). A clock that never moves is the
+    # extreme of that.
+    events.clear()
+    with mock.patch.object(budget.time, "time", return_value=1e9):
+        record = budget.stage("coarse-clock", lambda: events.append("run"), lambda: events.append("measure") or 0,
+                              policy, interval=0)
+    ctx.check("a sample after the work never overlaps it, however coarse the wall clock",
+              events[:2] == ["measure", "run"] and record["status"] == "fail"
+              and any("missing" in p and "during" in p for p in record["problems"])
+              and budget.validate(dict(record, problems=[], status="pass"), policy) != [])
     work_fn, measure = lasting(counter([10, 20, 30, 0]))
     record = budget.stage("sampled", work_fn, measure, policy, interval=0)
     spans = [o for o in record["observations"] if o["at"] == "during"]
