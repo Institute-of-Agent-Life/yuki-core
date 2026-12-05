@@ -2202,7 +2202,8 @@ def suite_tests(ctx, root, budget, policy, base):
             with mock.patch.object(budget, "host", return_value=cfg), \
                     mock.patch.object(budget, "observe_host", side_effect=lambda _, m=measure: m()), \
                     mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
-                    mock.patch.object(suite, "run", side_effect=lambda _, w=work_fn, e=suite_exit: w() or e):
+                    mock.patch.object(suite, "run", side_effect=lambda o, w=work_fn, e=suite_exit: (
+                        o.mkdir(parents=True, exist_ok=True), (o / "suite.json").write_text("{}"), w())[2] or e):
                 code = suite.guarded(out, "fixture")
             record = json.loads((host / "out-k16-stage.json").read_text(encoding="utf-8"))
             outcomes[label] = {"exit": code, "k16": record["status"], "reclaimed": record["reclaimed"],
@@ -4175,6 +4176,41 @@ def merge_gate_tests(ctx, budget, policy, base):
         os.environ.update(saved)
     ctx.equal("suite --k16 and a card that takes the slot both build with the platform's settings",
               seen, {"suite": "1", "check": "1"})
+    # A direct suite run names its stage as the remote runner does, refuses an output its cleanup
+    # would empty, and fails when it leaves no suite.json to bind its record to.
+    direct = fixture_roots_host(base, "direct")
+    data = json.loads((direct / "roots.json").read_text(encoding="utf-8"))
+    data["hosts"]["fixture"]["platforms"] = {"linux": data["hosts"]["fixture"]["platforms"]["any"]}
+    cfg = budget.host(data, "fixture")
+    (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
+
+    def guarded(out, writes):
+        work_fn, measure = lasting(counter([0, 10, 10, 0]))
+
+        def fake_run(target):
+            target.mkdir(parents=True, exist_ok=True)
+            if writes:
+                (target / "suite.json").write_text("{}", encoding="utf-8")
+            work_fn()
+            return 0
+        saved = dict(os.environ)
+        try:
+            with mock.patch.object(budget, "host", return_value=cfg), \
+                    mock.patch.object(budget, "observe_host", side_effect=lambda _: measure()), \
+                    mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
+                    mock.patch.object(suite, "run", side_effect=fake_run):
+                return suite.guarded(out, "fixture")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+    code = guarded(direct / "named", True)
+    stage = json.loads((direct / "named-k16-stage.json").read_text(encoding="utf-8"))
+    ctx.check("a direct suite run on a Linux host passes and names its stage linux:suite",
+              code == 0 and stage["stage"] == "linux:suite" and stage.get("suite_sha256"))
+    inside = Path(cfg["env_root"]) / policy["controlled_env"]["TMPDIR"] / "attempt"
+    ctx.check("a suite output in the controlled TMPDIR, which cleanup empties, is refused",
+              guarded(inside, True) != 0 and not inside.exists())
+    ctx.check("a suite that leaves no suite.json exits non-zero", guarded(direct / "silent", False) != 0)
     # The merge gate read suite.json alone, so a suite whose K16 stage failed could still merge.
     matrix = load(ctx.root, "ci/local_matrix.py", "local_matrix_module")
     registry = json.dumps({"cards": {"CORE-001": {"artifact": "a.json"}}}).encode()
@@ -4183,17 +4219,20 @@ def merge_gate_tests(ctx, budget, policy, base):
     over = dict(budget.stage("mac:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy,
                              cleanup=lambda: None, interval=0), exit_code=0)
 
+    rules = {"policy": policy, "policy_sha256": "p" * 64, "roots_sha256": "r" * 64}
+
     def refusal(record, beside):
         suite = base / ("suite-" + os.urandom(4).hex())
         suite.mkdir()
         (suite / "suite.json").write_text(json.dumps({"verified": False, "registered": 0, "cards": {}, "failed": [],
                                                      "not_finished": [], "seconds": 0}), encoding="utf-8")
         if record is not None:
-            record = dict(record, suite_sha256=hashlib.sha256((suite / "suite.json").read_bytes()).hexdigest())
+            record = dict(record, suite_sha256=hashlib.sha256((suite / "suite.json").read_bytes()).hexdigest(),
+                          policy_sha256=rules["policy_sha256"], roots_sha256=rules["roots_sha256"])
             where = suite.parent / (suite.name + "-k16-stage.json") if beside else suite / "k16-stage.json"
             where.write_text(json.dumps(record), encoding="utf-8")
         try:
-            matrix.verify_suite(suite, "macos", {}, registry, policy)
+            matrix.verify_suite(suite, "macos", {}, registry, rules)
         except (ValueError, KeyError, OSError) as error:
             return str(error)
         return None
@@ -4227,6 +4266,18 @@ def merge_gate_tests(ctx, budget, policy, base):
     finally:
         os.chdir(here)
     ctx.check("a relative PATH entry is never searched", ignored)
+    if os.name == "nt":  # \\folder: absolute to ntpath, yet on whatever drive is current
+        drive_relative = str(relative / "bin")[len(os.path.splitdrive(str(relative))[0]):]
+        os.chdir(relative)
+        try:
+            try:
+                budget.on_path(["yuki-relative"], {"PATH": drive_relative, "PATHEXT": ".EXE"})
+                ignored = False
+            except FileNotFoundError:
+                ignored = True
+        finally:
+            os.chdir(here)
+        ctx.check("a PATH entry without its drive is never searched", ignored)
     ctx.equal("an absolute PATH entry gives the program's absolute path",
               budget.on_path(["yuki-relative"], {"PATH": str(relative / "bin"), "PATHEXT": ".EXE"}),
               [str(relative / "bin" / "yuki-relative.EXE")])
