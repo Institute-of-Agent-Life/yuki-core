@@ -747,6 +747,35 @@ def digest_tests(ctx, inventory, base):
               ("needs_review", ["invalid_digest"]))
 
 
+def receipt_parser_tests(ctx, inventory, base):
+    """A Markdown link destination in <...> is one path, spaces included. Once a SHA-256 marker is
+    recognized, in any spelling the parser accepts, what follows it is a digest only when it is exactly
+    64 hex digits; anything else states an invalid one."""
+    sha = "ab" * 32
+    ctx.equal("a link destination in angle brackets is one receipt path, spaces included",
+              inventory.receipt_refs("[proof](<artifacts/CI run/r.json>)"), {"artifacts/CI run/r.json": []})
+    ctx.equal("a digest after a link destination in angle brackets belongs to it",
+              inventory.receipt_refs(f"[proof](<artifacts/CI run/r.json>) SHA-256 `{sha}`"),
+              {"artifacts/CI run/r.json": [sha]})
+    for label, follow, stated in (("CJK and 63 hex digits", "SHA-256為" + "A" * 63 + "。", [None]),
+                                  ("CJK and 64 hex digits", "SHA-256為" + "A" * 64 + "。", ["a" * 64]),
+                                  ("65 hex digits", "SHA-256 " + "a" * 65, [None]),
+                                  ("64 hex digits run into a letter", "SHA-256 " + "a" * 64 + "g", [None]),
+                                  ("a word", "SHA256 pending", [None])):
+        ctx.equal(f"a SHA-256 marker followed by {label} states {'that digest' if stated[0] else 'an invalid one'}",
+                  inventory.receipt_refs("`artifacts/x/r.json` " + follow), {"artifacts/x/r.json": stated})
+    repo = small_repo(base / "bracketed")
+    (repo / "artifacts/CI run").mkdir(parents=True)
+    (repo / "artifacts/CI run/r.json").write_bytes(b'{"run": 1}\n')
+    (repo / "artifacts/CI run/bulk.bin").write_bytes(b"\1" * 64)
+    text = f"[proof](<artifacts/CI run/r.json>) SHA-256 `{hashlib.sha256(b'{\"run\": 1}\n').hexdigest()}`\n"
+    units = by_path(inventory.scan([{"path": str(repo), "kind": "git-repo", "receipts": inventory.receipt_refs(text)}],
+                                   probe=quiet))
+    ctx.equal("a receipt named by an angle-bracket link is verified and kept",
+              [(r["path"], r["state"]) for r in units.get(norm(repo / "artifacts/CI run"), {}).get("preserve", [])],
+              [("artifacts/CI run/r.json", "verified")])
+
+
 def probe_tests(ctx, inventory, base):
     """Every process the probe lists is inspected or reported as a gap, as root too, and a gap whose
     executable is unknown is never accepted."""
@@ -975,6 +1004,7 @@ def run(ctx):
     pure_fixture(ctx, inventory, ctx.working / "fixture")
     latest_tests(ctx, inventory, ctx.working / "fixture")
     digest_tests(ctx, inventory, ctx.working / "fixture")
+    receipt_parser_tests(ctx, inventory, ctx.working / "fixture")
     probe_tests(ctx, inventory, ctx.working / "fixture")
     output_tests(ctx, inventory, ctx.working / "fixture")
     special_file_tests(ctx, inventory, ctx.working / "fixture")

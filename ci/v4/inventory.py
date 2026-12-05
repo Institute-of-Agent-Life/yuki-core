@@ -303,42 +303,50 @@ def unit(path, kind, classification, reasons=(), paths=None, exclude=frozenset()
 
 
 RECEIPT_PATH = re.compile(r"(?:\.\./)?((?:artifacts|\.ci-transfer)/[^\s`)\]'\"，。、]+)")
-RECEIPT_SPAN = re.compile(r"`((?:\.\./)?(?:artifacts|\.ci-transfer)/[^`]+)`|\]\(((?:\.\./)?(?:artifacts|\.ci-transfer)/)")
+# A path in backticks, a Markdown link destination in <...> (no line break or bracket inside), or the
+# start of a plain link destination, whose end the parser finds.
+RECEIPT_SPAN = re.compile(r"`((?:\.\./)?(?:artifacts|\.ci-transfer)/[^`]+)`"
+                          r"|\]\(<((?:\.\./)?(?:artifacts|\.ci-transfer)/[^<>\n]*)>"
+                          r"|\]\(((?:\.\./)?(?:artifacts|\.ci-transfer)/)")
 # Only a hash introduced right after the path belongs to it, as in "`path`，SHA-256 `x`"
 # or "`a-{mac,linux}` SHA-256 分別為 `x`、`y`". A hash in a later sentence describes something else.
-# Hex digits of either case are read and kept in lower case.
-RECEIPT_SHA = re.compile(r"[`)\]]*[，,]?\s*SHA-?256\s*(?:分別為|分別是|為)?\s*"
-                         r"((?:`?(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])`?\s*[、,，和及與]?\s*)+)")
-RECEIPT_MARK = re.compile(r"[`)\]]*[，,]?\s*SHA-?256\b")
+# The marker may run straight into the text after it, as in "SHA-256為x".
+RECEIPT_MARK = re.compile(r"[`)\]]*[，,]?\s*SHA-?256(?![0-9A-Za-z_])\s*(?:分別為|分別是|為)?\s*")
+DIGEST_TOKEN = re.compile(r"`([^`\n]*)`|([0-9A-Za-z_]+)")
+DIGEST_SEPARATOR = re.compile(r"\s*[、,，和及與]?\s*")
+HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def stated_digests(text, end):
+    """The SHA-256 digests stated right after a receipt path that ends at end, in lower case. [] without
+    a marker. The marker's first token is its digest: anything there but exactly 64 hex digits, or
+    nothing, states None, an invalid digest. Further tokens count while they are valid digests."""
+    mark = RECEIPT_MARK.match(text, end)
+    if not mark:
+        return []
+    digests, at = [], mark.end()
+    while True:
+        token = DIGEST_TOKEN.match(text, at)
+        value = token and (token.group(1) if token.group(1) is not None else token.group(2))
+        if value is None or not HEX64.fullmatch(value):
+            return digests or [None]
+        digests.append(value.lower())
+        at = DIGEST_SEPARATOR.match(text, token.end()).end()
 
 
 def receipt_refs(text):
-    """Receipt paths a progress document names, each with every SHA-256 stated for it.
+    """Receipt paths a progress document names, in the order it names them, each with every SHA-256
+    stated for it.
 
-    A path in backticks or a Markdown link target is taken whole, spaces included. A bare
-    path ends at whitespace. When the hashes after a brace path do not pair one to one,
-    every name gets all of them, which marks each as a conflict. A SHA-256 marker after the
-    path with no valid digest states None, which marks the receipt's digest invalid."""
-    refs, spans = {}, []
-
-    def take(raw, end):
-        raw = raw.removeprefix("../").rstrip("/")
-        brace = re.search(r"\{([^}]*)\}", raw)
-        names = [raw[:brace.start()] + option + raw[brace.end():] for option in brace.group(1).split(",")] \
-            if brace else [raw]
-        follow = RECEIPT_SHA.match(text, end)
-        shas = [sha.lower() for sha in re.findall(r"[0-9a-fA-F]{64}", follow.group(1))] if follow else []
-        if not shas and RECEIPT_MARK.match(text, end):
-            shas = [None]
-        for position, name in enumerate(names):
-            mine = [shas[position]] if len(shas) == len(names) and len(names) > 1 else shas
-            stated = refs.setdefault(name, [])
-            stated.extend(sha for sha in mine if sha not in stated)
-
+    A path in backticks or a Markdown link destination is taken whole, spaces included, also one in
+    <...>. A bare path ends at whitespace. When the hashes after a brace path do not pair one to one,
+    every name gets all of them, which marks each as a conflict. A SHA-256 marker after the path with
+    no valid digest states None, which marks the receipt's digest invalid."""
+    found, spans = [], []  # (start, path as written, where its text ends)
     for match in RECEIPT_SPAN.finditer(text):
-        if match.group(1):
+        if match.group(1) or match.group(2) is not None:
             spans.append(range(match.start(), match.end()))
-            take(match.group(1), match.end())
+            found.append((match.start(), match.group(1) or match.group(2), match.end()))
             continue
         # A Markdown link destination may hold balanced parentheses; it ends at the unmatched ")".
         depth, end = 0, match.end()
@@ -347,10 +355,21 @@ def receipt_refs(text):
             end += 1
         if end < len(text) and text[end] == ")":
             spans.append(range(match.start(), end + 1))
-            take(text[match.start(2):end], end + 1)
+            found.append((match.start(), text[match.start(3):end], end + 1))
     for match in RECEIPT_PATH.finditer(text):
         if not any(match.start() in span for span in spans):
-            take(match.group(1), match.end())
+            found.append((match.start(), match.group(1), match.end()))
+    refs = {}
+    for _, raw, end in sorted(found):
+        raw = raw.removeprefix("../").rstrip("/")
+        brace = re.search(r"\{([^}]*)\}", raw)
+        names = [raw[:brace.start()] + option + raw[brace.end():] for option in brace.group(1).split(",")] \
+            if brace else [raw]
+        shas = stated_digests(text, end)
+        for position, name in enumerate(names):
+            mine = [shas[position]] if len(shas) == len(names) and len(names) > 1 else shas
+            stated = refs.setdefault(name, [])
+            stated.extend(sha for sha in mine if sha not in stated)
     return refs
 
 
