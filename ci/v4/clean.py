@@ -436,7 +436,9 @@ def claim(targets, planned, host, slot, touched, claimed, pinned):
     if os.name != "nt":
         room_for_handles(len(pinned) + len(targets))
     for target in targets if os.name != "nt" else ():  # Windows cannot rename a file held open
-        try:
+        try:  # a FIFO that took the name is never opened: that would let a writer blocked on it go on
+            if not stat.S_ISREG(os.lstat(target).st_mode):
+                raise Skipped(f"no longer a regular file: {target}")
             handles.append(os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
         except FileNotFoundError:
             raise Skipped(f"gone since the last check: {target}")
@@ -493,14 +495,17 @@ def same_file(now, before):
 
 
 def held_file(place, info, handle):
-    """place shows the regular file claimed as info, unwritten: the size and mtime info showed, and the
-    file the handle holds open, or on Windows, where none is held, the device and inode info showed, which
-    NTFS keeps across a rename. macOS's exFAT may give an empty file another made-up inode number when it
-    is renamed; the handle and the name then show the same one."""
+    """place shows the regular file claimed as info, unwritten: the file the handle holds open, or on
+    Windows, where none is held, the device and inode info showed, which NTFS keeps across a rename; and
+    the name and the handle both show the size and mtime info showed, so a write either reading saw stops
+    it. macOS's exFAT may give an empty file another made-up inode number when it is renamed; the handle
+    and the name then show the same one."""
     now = os.lstat(place)
-    held = os.fstat(handle) if handle is not None else info
-    return stat.S_ISREG(now.st_mode) and (now.st_dev, now.st_ino) == (held.st_dev, held.st_ino) and \
-        (now.st_size, now.st_mtime_ns) == (info.st_size, info.st_mtime_ns)
+    held = os.fstat(handle) if handle is not None else now
+    anchor = held if handle is not None else info
+    return stat.S_ISREG(now.st_mode) and stat.S_ISREG(held.st_mode) and \
+        (now.st_dev, now.st_ino) == (anchor.st_dev, anchor.st_ino) and \
+        all((seen.st_size, seen.st_mtime_ns) == (info.st_size, info.st_mtime_ns) for seen in (now, held))
 
 
 def restore(place, target):

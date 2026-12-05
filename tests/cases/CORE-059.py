@@ -1328,6 +1328,61 @@ def probe_name_tests(ctx, inventory, base):
     with mock.patch.object(inventory, source, lambda *a: ([], set(), {(str(base / "elsewhere.log"), stale)}, [])):
         found = inventory.posix_probe([target])
     ctx.check("a name outside every target holds nothing", not found["held"])
+    # two names of one file, each under its own target: the file open by either name holds both targets
+    first, second = base / "probe-link-a", base / "probe-link-b"
+    first.mkdir()
+    second.mkdir()
+    (first / "a.log").write_bytes(b"x")
+    os.link(first / "a.log", second / "b.log")
+    info = os.lstat(second / "b.log")
+    with mock.patch.object(inventory, source,
+                           lambda *a: ([], set(), {(str(second / "b.log"), (info.st_dev, info.st_ino))}, [])):
+        found = inventory.posix_probe([first, second])
+    held = {Path(p).name for p in found["held"]}
+    ctx.check("a file open under one of its names holds every target that names it", held == {first.name, second.name})
+
+
+def lsof_name_tests(ctx, inventory, base):
+    """lsof's names reach the probe whole, a line separator inside one included, and in the form lsof
+    escapes them to as well: a name ends only at a newline, and a name with lsof's escapes counts both as
+    printed and unescaped. Each form can only add a hold."""
+    if os.name == "nt":
+        return  # the Windows probe reads no names
+    odd = base / "lsof-name" / "line\u2028sep"
+    odd.mkdir(parents=True)
+    held_name = str(odd / "out.log")
+    escaped = held_name.replace("\u2028", "\\xe2\\x80\\xa8")
+    listing = "1 501 S python3\n"
+    for printed in (held_name, escaped):
+        output = f"p1\nf3\ntREG\nD0x1\ni2\nn{printed}\n".encode("utf-8")
+
+        def run(command, **kwargs):  # ps answers in text, lsof in bytes
+            return subprocess.CompletedProcess(command, 0, stdout=output if command[0] == "lsof" else listing)
+        with mock.patch.object(inventory.subprocess, "run", run):
+            processes, inspected, opened, failures = inventory.darwin_processes()
+        names = {name for name, _ in opened}
+        label = "literal" if printed == held_name else "escaped"
+        ctx.check(f"lsof's {label} name with a line separator reaches the probe whole", held_name in names)
+        with mock.patch.object(inventory, "darwin_processes", lambda *a: (processes, inspected, opened, failures)), \
+                mock.patch.object(inventory.sys, "platform", "darwin"):
+            found = inventory.posix_probe([odd])
+        ctx.check(f"a file whose {label} name lies below a target holds it, whatever inode lsof read",
+                  bool(found["held"]))
+
+
+def volume_cache_tests(ctx, inventory, base):
+    """A volume type that could not be read is never remembered for the device: once a later path on it
+    reads, the device counts as what it is."""
+    device = -424242  # no real device has it
+    inventory.VOLUME_TYPES.pop(device, None)
+    answers = {"missing": None, "present": b"exfat"}
+    with mock.patch.object(inventory, "volume_type", lambda path, *rest: answers[Path(path).name]), \
+            mock.patch.object(inventory.sys, "platform", "darwin"):
+        first = inventory.made_up_inodes(device, base / "missing")
+        second = inventory.made_up_inodes(device, base / "present")
+    inventory.VOLUME_TYPES.pop(device, None)
+    ctx.check("a vanished path's unread volume type leaves the device to the next path that reads",
+              first is False and second is True)
 
 
 def run(ctx):
@@ -1352,6 +1407,8 @@ def run(ctx):
     latest_package_tests(ctx, inventory, ctx.working / "fixture")
     empty_inode_tests(ctx, inventory, ctx.working / "fixture")
     probe_name_tests(ctx, inventory, ctx.working / "fixture")
+    lsof_name_tests(ctx, inventory, ctx.working / "fixture")
+    volume_cache_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()

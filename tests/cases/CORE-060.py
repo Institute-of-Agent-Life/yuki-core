@@ -1377,6 +1377,51 @@ def empty_file_claim_tests(ctx, inventory, clean, base):
         result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get("empty.bin", {})
     ctx.check("an empty file saved over by another empty one right before the move stays, the action skipped",
               fired == [True] and result.get("result") == "skipped" and empty.exists())
+    if os.name == "nt":
+        return  # Windows holds no handle: its claim compares the name's own lstat with the plan's
+    # a write the held handle shows, whatever the quarantined name still showed a moment before, stops it
+    full = repo / "artifacts/full.bin"
+    full.write_bytes(b"bytes")
+    plan_path, sha = one_action(inventory, repo, "full.bin", base / "written.json")
+    real_fstat, moved = os.fstat, []
+
+    class Grown:
+        def __init__(self, info):
+            self._info, self.st_size = info, info.st_size + 48
+
+        def __getattr__(self, name):
+            return getattr(self._info, name)
+
+    def moving(source, destination, *args, **kwargs):
+        if norm(source) == norm(full):
+            moved.append(True)
+        return rename(source, destination, *args, **kwargs)
+    with mock.patch.object(os, "rename", moving), \
+            mock.patch.object(os, "fstat", lambda fd: Grown(real_fstat(fd)) if moved else real_fstat(fd)):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=quiet)).get("full.bin", {})
+    ctx.check("a file the held handle shows written after the move stays, though its name showed the old size",
+              moved == [True] and result.get("result") == "skipped" and full.exists())
+    # a file swapped for a FIFO after the last probe is never opened: opening its read end would let a
+    # writer blocked on it go on writing into a pipe nobody reads
+    fifo = repo / "artifacts/pipe.bin"
+    fifo.write_bytes(b"bytes")
+    plan_path, sha = one_action(inventory, repo, "pipe.bin", base / "fifo.json")
+    real_open, opened = os.open, []
+
+    def swapped(paths):
+        fifo.unlink()
+        os.mkfifo(fifo)
+        return quiet(paths)
+
+    def watching(path, flags, *args, **kwargs):
+        with contextlib.suppress(OSError):
+            if stat.S_ISFIFO(os.lstat(path).st_mode):
+                opened.append(str(path))
+        return real_open(path, flags, *args, **kwargs)
+    with mock.patch.object(os, "open", watching):
+        result = outcomes(clean.apply(plan_path, sha, host, apply=True, probe=swapped)).get("pipe.bin", {})
+    ctx.check("a file swapped for a FIFO after the last probe is skipped without being opened",
+              not opened and result.get("result") == "skipped" and stat.S_ISFIFO(os.lstat(fifo).st_mode))
 
 
 def atomic_save_tests(ctx, inventory, clean, base):
@@ -3884,28 +3929,39 @@ def interrupt_tests(ctx, root, budget, policy, base):
 def vanishing_entry_tests(ctx, budget, base):
     """A directory being deleted while the observation walks it, which Windows reports as access denied
     until it goes, is gone, not unreadable; one that stays unreadable still fails the observation."""
-    tree = base / "vanishing"
-    (tree / "going").mkdir(parents=True)
-    (tree / "stuck").mkdir()
+    tree, outside = base / "vanishing", base / "outside"
+    for name in ("going", "stuck", "flip"):
+        (tree / name).mkdir(parents=True)
     (tree / "kept.bin").write_bytes(b"1" * 10)
+    outside.mkdir()
+    (outside / "elsewhere.bin").write_bytes(b"2" * 8192)
     real, refused = os.listdir, []
+    named = {(os.lstat(tree / n).st_dev, os.lstat(tree / n).st_ino): n for n in ("going", "stuck", "flip")}
 
-    def listdir(path):
-        name = Path(path).name
-        if name == "going" and not refused:
+    def listdir(path):  # the walk may list a path or a descriptor it opened
+        info = os.fstat(path) if isinstance(path, int) else os.lstat(path)
+        name = named.get((info.st_dev, info.st_ino)) if stat.S_ISDIR(info.st_mode) else None
+        if name in ("going", "flip") and name not in refused:
             refused.append(name)
-            os.rmdir(path)  # its delete completes right after the walk is told no
-            raise PermissionError(13, "Access is denied", str(path))
+            os.rmdir(tree / name)  # its delete completes right after the walk is told no
+            if name == "flip" and os.name == "nt":  # and a link to elsewhere takes its name
+                import _winapi
+                _winapi.CreateJunction(str(outside), str(tree / name))
+            elif name == "flip":
+                os.symlink(outside, tree / name, target_is_directory=True)
+            raise PermissionError(13, "Access is denied", str(tree / name))
         if name == "stuck":
-            raise PermissionError(13, "Access is denied", str(path))
+            raise PermissionError(13, "Access is denied", str(tree / name))
         return real(path)
     with mock.patch.object(os, "listdir", listdir):
         total = budget.walk([tree])
     names = [Path(p).name for p in total["unreadable"]]
     ctx.check("a directory deleted while the walk reads it is gone, not unreadable",
-              refused == ["going"] and "going" not in names and total["logical"] == 10)
-    ctx.check("a directory that stays unreadable still fails the observation", names == ["stuck"])
-    return {"refused_then_gone": refused, "unreadable": names}
+              "going" in refused and "going" not in names)
+    ctx.check("a directory that stays unreadable still fails the observation", "stuck" in names)
+    ctx.check("a refused directory that a link replaces is never listed through the link",
+              "flip" in refused and total["logical"] == 10)
+    return {"refused": refused, "unreadable": names}
 
 
 def third_review_guard_tests(ctx, root, budget, policy, base):

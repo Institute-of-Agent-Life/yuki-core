@@ -1282,7 +1282,9 @@ def walk(paths):
     """Logical and allocated bytes under paths, links and junctions never followed and a file with
     several names counted once, with every entry that could not be read. Windows refuses an entry whose
     delete is pending, as one a running card removes, until it goes: an entry refused is read again a few
-    times, and counts as nothing once gone, as unreadable only while it stays."""
+    times, and counts as nothing once gone, as unreadable only while it stays. A directory is listed
+    through a handle opened without following a link and checked to be the one lstat showed, or on Windows
+    checked again after the listing, so a link that takes its name between the two is never listed."""
     total = {"logical": 0, "allocated": 0, "unreadable": []}
     seen, stack = set(), [str(p) for p in paths]
 
@@ -1296,6 +1298,21 @@ def walk(paths):
                 if attempt == 4:
                     raise
                 time.sleep(0.05 * (attempt + 1))
+    def listing(path, info):  # the names in the directory info showed, never through a link
+        if os.listdir in os.supports_fd:
+            handle = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                held = os.fstat(handle)
+                if (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino):
+                    raise OSError(f"replaced while listed: {path}")
+                return os.listdir(handle)
+            finally:
+                os.close(handle)
+        names, now = os.listdir(path), os.lstat(path)
+        if stat.S_ISLNK(now.st_mode) or os.path.isjunction(path) or \
+                (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
+            raise OSError(f"replaced while listed: {path}")
+        return names
     while stack:
         path = stack.pop()
         try:
@@ -1309,7 +1326,7 @@ def walk(paths):
             continue
         if stat.S_ISDIR(info.st_mode):
             try:
-                stack.extend(os.path.join(path, name) for name in settled(os.listdir, path) or ())
+                stack.extend(os.path.join(path, name) for name in settled(lambda p: listing(p, info), path) or ())
             except OSError:
                 total["unreadable"].append(path)
             continue

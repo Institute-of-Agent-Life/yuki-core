@@ -106,16 +106,21 @@ def made_up_inodes(device, path):
     """Whether the volume holding path, whose device is device, makes up an empty file's inode number:
     macOS's exFAT and FAT drivers give a file with no cluster a number near 2**64 and another once its
     vnode is recycled or the file is renamed, as measured on exFAT. A volume whose type cannot be read
-    counts as one with real numbers, so its identities only get stricter."""
+    counts as one with real numbers, so its identities only get stricter; only a type read for this very
+    device is remembered, and a path that could not be read leaves the device to the next."""
     if sys.platform != "darwin":
         return False
     if device not in VOLUME_TYPES:
-        VOLUME_TYPES[device] = volume_type(path)
+        found = volume_type(path, device)
+        if found is None:
+            return False
+        VOLUME_TYPES[device] = found
     return VOLUME_TYPES[device] in (b"exfat", b"msdos")
 
 
-def volume_type(path):
-    """The file system type macOS's statfs names for path, or None."""
+def volume_type(path, device):
+    """The file system type macOS's statfs names for path, or None when statfs fails or reports a volume
+    other than device, as when path was replaced by a link to another volume."""
     import ctypes
 
     class StatFS(ctypes.Structure):  # struct statfs with 64-bit inodes
@@ -132,7 +137,9 @@ def volume_type(path):
     except AttributeError:
         call = libc.statfs
     found = StatFS()
-    return found.f_fstypename if call(os.fsencode(path), ctypes.byref(found)) == 0 else None
+    if call(os.fsencode(path), ctypes.byref(found)) != 0:
+        return None
+    return found.f_fstypename if found.f_fsid[0] & 0xFFFFFFFF == device & 0xFFFFFFFF else None
 
 
 @functools.cache
@@ -1044,11 +1051,12 @@ def darwin_processes():
         if name is None:
             return
         try:
-            opened.add((name, (int(record["D"], 16), int(record["i"]))))
+            identity = (int(record["D"], 16), int(record["i"]))
+            opened.update((form, identity) for form in {name, lsof_unescaped(name)})
         except (KeyError, ValueError):
             if record.get("t", "REG") in FILE_TYPES and name.startswith("/"):
                 failures.append(f"lsof gave a {record.get('t', 'file')} of pid {pid} no device or inode")
-    for line in output.splitlines():
+    for line in output.split("\n"):  # str.splitlines() also splits inside a name, at U+2028 and others
         tag, value = line[:1], line[1:]
         if tag == "p" and value.isdigit():
             held(record)
@@ -1075,6 +1083,24 @@ def darwin_processes():
             pass
         return True
     return [p for p in processes if alive(p[0])], inspected, opened, failures
+
+
+LSOF_ESCAPES = re.compile(rb"\\x([0-9a-fA-F]{2})|\\([bfnrt])|\^([@-_?])")
+
+
+def lsof_unescaped(name):
+    """name as the file system spells it, undoing lsof's escapes for bytes it does not print: \\xNN, \\b,
+    \\f, \\n, \\r, \\t and ^X for a control character. lsof leaves a backslash or caret of the name itself
+    as it is, so this form is a guess the probe adds beside the printed one, never one it replaces."""
+    def byte(match):
+        code, letter, caret = match.groups()
+        if code:
+            return bytes([int(code, 16)])
+        if letter:
+            return {b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t"}[letter]
+        return b"\x7f" if caret == b"?" else bytes([caret[0] - 0x40])
+    raw = name.encode("utf-8", errors="surrogateescape")
+    return LSOF_ESCAPES.sub(byte, raw).decode("utf-8", errors="surrogateescape")
 
 
 def linux_processes(proc):
@@ -1133,8 +1159,8 @@ def linux_processes(proc):
 
 
 def identities(paths):
-    """(device, inode) of every entry at or below each of paths, links not followed, mapped to that path;
-    and the paths whose walk failed."""
+    """(device, inode) of every entry at or below each of paths, links not followed, mapped to each such
+    path, as a file with several names may lie below several; and the paths whose walk failed."""
     index, failed = {}, []
     for top in paths:
         stack = [os.fspath(top)]
@@ -1142,7 +1168,9 @@ def identities(paths):
             current = stack.pop()
             try:
                 info = os.lstat(current)
-                index.setdefault((info.st_dev, info.st_ino), top)
+                owners = index.setdefault((info.st_dev, info.st_ino), [])
+                if top not in owners:
+                    owners.append(top)
                 if stat.S_ISDIR(info.st_mode):
                     stack.extend(os.path.join(current, name) for name in os.listdir(current))
             except FileNotFoundError:
@@ -1178,13 +1206,11 @@ def posix_probe(paths, proc="/proc"):
     held, tops = {}, [(text, top) for top in paths for text in {os.fspath(top), os.path.realpath(top)}]
 
     def named(name):
-        return next((top for text, top in tops if name == text or name.startswith(text.rstrip(os.sep) + os.sep)),
-                    None)
+        return {top for text, top in tops if name == text or name.startswith(text.rstrip(os.sep) + os.sep)}
     for name, found in opened:
-        owner = index.get(found)
-        if owner is None and isinstance(name, str):
-            owner = named(name)
-        if owner is not None:
+        owners = list(index.get(found, ()))
+        owners += [top for top in (named(name) if isinstance(name, str) else ()) if top not in owners]
+        for owner in owners:
             held.setdefault(owner, []).append(name)
     return {"held": held, "complete": not gaps and not failures, "gaps": gaps, "failures": failures,
             "method": method, "scope": f"every process of uid {me}" + (" (root: every process)" if me == 0 else "")}
