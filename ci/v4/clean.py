@@ -14,7 +14,8 @@ planning, or when the open-file probe meets a process it cannot inspect that the
 --accept-gaps names those processes ({"identities": [[uid, executable], ...], "reason": ...}); a
 process whose executable cannot be read is never accepted. An accepted process is trusted by
 identity alone: a file it holds open is deleted anyway, and whatever it writes there afterwards is
-lost when it closes the file. The operator accepts that risk.
+lost when it closes the file. The operator accepts that risk. On Linux the probe can read, and with
+/proc's hidepid even see, other users' processes only as root, so there --apply runs only as root.
 Receipts and files that are not known build output are copied into the archive's directory for
 this plan, archive/<plan digest prefix>/, each file verified (a receipt against the digest the plan
 recorded), and published only once the unit still matches its plan; nothing there is overwritten.
@@ -520,6 +521,8 @@ def apply(plan_path, approve, host, apply=False, probe=None):
     plan = json.loads(data)
     if plan.get("dry_run") is not True or plan.get("format") != 2:
         raise Refused("not a CORE-059 dry-run plan")
+    if apply and probe is None and sys.platform.startswith("linux") and os.geteuid() != 0:
+        raise Refused("on Linux only root sees every process that may hold a file open; apply as root")
     accepted = (plan.get("open_probe") or {}).get("accepted_gaps")
     archive = Path(host["archive"]) / approve[:16]  # each approved plan archives into its own directory
     report = {"plan_sha256": approve, "applied": apply, "archive": str(archive), "actions": [], "freed_bytes": 0}

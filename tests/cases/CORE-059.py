@@ -862,6 +862,7 @@ def probe_tests(ctx, inventory, base):
             os.symlink(f"/usr/bin/fixture-{pid}", folder / "exe")
         for name in sealed:
             (folder / name).chmod(0)
+    process(1)  # init: a probe that cannot see it is incomplete whatever else it reads
     process(100)
     os.symlink(os.path.realpath(target), proc / "100/fd/3")
     process(101, sealed=("status",))
@@ -882,6 +883,55 @@ def probe_tests(ctx, inventory, base):
     accepted = {"identities": [[me, "/usr/bin/fixture-101"], [me, "/usr/bin/fixture-103"], [me, None]]}
     ctx.equal("a gap whose executable is unknown is never accepted",
               [g["pid"] for g in inventory.unaccepted(found, accepted)], [102])
+
+
+def probe_evidence_tests(ctx, inventory, base):
+    """A handle the probe saw stays seen when a later read of the same process fails, which is a gap of
+    its own. lsof that exits non-zero or stops mid-record leaves the probe incomplete, and so does a
+    non-root Linux probe that cannot see pid 1. The accepted-gap summary counts processes it matched."""
+    units = inventory.scan([{"path": str(small_repo(base / "evidence")), "kind": "git-repo"}],
+                           accepted_gaps={"identities": [[200, "/usr/bin/tee"]], "reason": "fixture"},
+                           probe=lambda paths: {"held": {}, "complete": False, "gaps": [], "failures": ["backend"],
+                                                "method": "stub", "scope": "fixture"})
+    ctx.equal("a failed probe with no gap matched no accepted process",
+              inventory.summary(units, inventory.plan(units))["open_probe"]["accepted_gaps"]["matched_pids"], 0)
+    if os.name == "nt":
+        return  # the POSIX probe never runs on Windows
+    target = base / "evidence-held.bin"
+    target.write_bytes(b"held")
+    proc, me = base / "evidence-proc", os.getuid()
+    for pid in (1, 300):
+        folder = proc / str(pid)
+        (folder / "fd").mkdir(parents=True)
+        (folder / "status").write_text(f"Name:\tx\nState:\tS (sleeping)\nUid:\t{me}\n", encoding="utf-8")
+        (folder / "maps").write_text("", encoding="utf-8")
+        os.symlink(str(base), folder / "cwd")
+        os.symlink(f"/usr/bin/fixture-{pid}", folder / "exe")
+    os.symlink(os.path.realpath(target), proc / "300/fd/3")
+    (proc / "300/maps").chmod(0)
+    try:
+        with mock.patch.object(inventory.sys, "platform", "linux"):
+            found = inventory.posix_probe([str(target)], proc=proc)
+    finally:
+        (proc / "300/maps").chmod(0o644)
+    ctx.check("a file a process holds stays held when a later read of that process fails, which is a gap",
+              list(found["held"]) == [str(target)] and [g["pid"] for g in found["gaps"]] == [300])
+    (proc / "1").rename(proc / "hidden-1")
+    with mock.patch.object(inventory.sys, "platform", "linux"), mock.patch.object(inventory.os, "getuid",
+                                                                                     return_value=1000):
+        hidden = inventory.posix_probe([str(target)], proc=proc)
+    ctx.equal("a non-root Linux probe that cannot see pid 1 is incomplete", hidden["complete"], False)
+    parent = os.getppid()
+    for label, out, code in (("exits non-zero", f"p{parent}\n", 1), ("stops mid-record", f"p{parent}\nfcwd\n", 0),
+                             ("ends without a newline", f"p{parent}\nfcwd\nn/", 0)):
+        def listing(command, **kwargs):
+            if command[0] == "ps":
+                return subprocess.CompletedProcess(command, 0, f"{parent} {me} Ss /usr/bin/tee\n", "")
+            return subprocess.CompletedProcess(command, code, out.encode(), b"")
+        with mock.patch.object(inventory.sys, "platform", "darwin"), \
+                mock.patch.object(inventory.subprocess, "run", listing):
+            ctx.equal(f"lsof output that {label} leaves the probe incomplete",
+                      inventory.posix_probe([str(target)])["complete"], False)
 
 
 def output_tests(ctx, inventory, base):
@@ -1073,6 +1123,7 @@ def run(ctx):
     digest_tests(ctx, inventory, ctx.working / "fixture")
     receipt_parser_tests(ctx, inventory, ctx.working / "fixture")
     probe_tests(ctx, inventory, ctx.working / "fixture")
+    probe_evidence_tests(ctx, inventory, ctx.working / "fixture")
     output_tests(ctx, inventory, ctx.working / "fixture")
     cache_tag_tests(ctx, inventory, ctx.working / "fixture")
     special_file_tests(ctx, inventory, ctx.working / "fixture")

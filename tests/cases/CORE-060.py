@@ -758,6 +758,7 @@ def second_review_tests(ctx, root, budget, inventory, clean, base):
     index_recheck_tests(ctx, inventory, clean, base / "index-recheck")
     tampered_index_tests(ctx, inventory, clean, base / "tampered-index")
     nested_receipt_tests(ctx, inventory, clean, base / "nested-receipts")
+    linux_root_tests(ctx, inventory, clean, base / "linux-root")
 
 
 def one_action(inventory, repo, name, path):
@@ -1058,6 +1059,24 @@ def nested_receipt_tests(ctx, inventory, clean, base):
     ctx.check("a directory receipt and a receipt inside it are archived once, each verified, before the unit goes",
               result["result"] == "applied" and not (repo / "artifacts/CORE-990").exists()
               and (kept / "receipt.json").read_bytes() == body and (kept / "bulk.bin").read_bytes() == b"\1" * 64)
+
+
+def linux_root_tests(ctx, inventory, clean, base):
+    """On Linux the cleaner's open-file probe sees every process only as root, so it applies a plan there
+    only as root. A dry run changes nothing and is not held to it."""
+    repo = small_repo(base / "repo")
+    (repo / ".cache/build").mkdir(parents=True)
+    (repo / ".cache/build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    plan_path = base / "plan.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet)))
+    host = fixture_host(base, repo)
+    with mock.patch.object(clean.sys, "platform", "linux"), \
+            mock.patch.object(clean.os, "geteuid", return_value=1000, create=True):
+        ctx.rejects("on Linux the cleaner refuses to apply a plan without root", clean.Refused,
+                    lambda: clean.apply(plan_path, sha, host, apply=True))
+        dry = outcomes(clean.apply(plan_path, sha, host, apply=False, probe=quiet))
+    ctx.check("on Linux without root a dry run still reports, changing nothing",
+              dry["build"]["result"] == "would apply" and (repo / ".cache/build").is_dir())
 
 
 def environment_tests(ctx, root):
