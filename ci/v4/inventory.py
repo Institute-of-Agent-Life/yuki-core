@@ -1369,6 +1369,7 @@ def progress_receipts(repo):
 
 
 LATEST_INDEX = "verified-candidates.json"
+REPO_UNREADABLE = "a registered repository whose .git is missing or cannot be read"
 
 
 def latest_index(text):
@@ -1381,7 +1382,8 @@ def latest_index(text):
 def latest_candidates(repo, text):
     """Packages the newest candidate index lists: the single latest Host set, which a cleanup leaves
     where it is. They count only when the index's bytes match the one digest the progress document
-    declares for it and parse as {"candidates": [{"path": ..., "sha256": ...}, ...]}. None in any
+    declares for it and parse as {"candidates": [{"path": ..., "sha256": ...}, ...]}, and when each
+    package resolves inside repo to a regular file holding the bytes its entry states. None in any
     other case: the latest is then unknown."""
     named = latest_index(text)
     if named is None:
@@ -1401,12 +1403,13 @@ def latest_candidates(repo, text):
             isinstance(c, dict) and isinstance(c.get("path"), str) and c["path"]
             and isinstance(c.get("sha256"), str) and HEX64.fullmatch(c["sha256"]) for c in candidates):
         return None
-    found = []
+    found, inside = [], Path(repo).resolve()
     for candidate in candidates:
         path = Path(candidate["path"])
         path = path if path.is_absolute() else Path(repo) / path
-        if path.is_file() and norm(Path(repo)) in norm(path).parents:
-            found.append(path)
+        if inside not in path.resolve().parents or read_receipt(path)[0] != candidate["sha256"].lower():
+            return None
+        found.append(path)
     return found
 
 
@@ -1423,11 +1426,16 @@ def latest_roots(repo, text):
 
 
 def repo_root(path):
-    """A checkout scanned with its receipts, followed by its single latest candidate set kept in
-    place; or a plain directory."""
+    """A registered repository's checkout scanned with its receipts, followed by its single latest
+    candidate set kept in place. One whose .git is missing or cannot be read is held whole, a protected
+    root: nothing tells its receipts or its latest candidate from reclaimable output."""
     path = Path(path)
-    if not (path / ".git").exists():
-        return [{"path": str(path), "kind": "plain"}]
+    try:
+        present = (path / ".git").exists()
+    except OSError:
+        present = False
+    if not present:
+        return [{"path": str(path), "kind": "protected", "reason": REPO_UNREADABLE}]
     text = progress_text(path)
     latest = None if text is None else latest_roots(path, text)
     root = {"path": str(path), "kind": "git-repo", "receipts": receipt_refs(text) if text else {}}

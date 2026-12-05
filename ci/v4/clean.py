@@ -329,7 +329,7 @@ def standing_roots(host):
     """What no action of this run may touch, whatever its plan says, read when the run starts:
     protected and toolchain roots, the archive and the quarantine, and each repository's latest
     candidate index and packages as its progress document names them now. A repository whose latest candidate
-    cannot be read stands whole. [(path, what it is)]"""
+    cannot be read, or whose .git is missing, stands whole. [(path, what it is)]"""
     roots = [(p, "a protected root") for p in host["protected"]]
     roots += [(p, "a toolchain root") for p in host.get("toolchains", ())]
     roots += [(host["archive"], "the archive"), (Path(host["controlled_root"]) / "quarantine", "the quarantine")]
@@ -338,7 +338,8 @@ def standing_roots(host):
             if root.get("receipts_failed"):
                 roots.append((repo, "a repository whose latest candidate cannot be read"))
             elif root["kind"] == "protected":
-                roots.append((root["path"], "the latest candidate"))
+                roots.append((root["path"], root["reason"] if root["reason"] == inventory.REPO_UNREADABLE
+                              else "the latest candidate"))
     return [(inventory.norm(Path(p)), Path(p).resolve(), what) for p, what in roots]
 
 
