@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import uuid
@@ -201,6 +202,7 @@ def main():
     inputs += [launch] if args.linux else []
     outputs = [run_id + "-out.zip", run_id + "-k16.json"]
     report = None
+    verified = published = False
     try:
         for name in sent:
             (local / f"{run_id}-{name}.json").write_bytes(sent[name])
@@ -240,23 +242,35 @@ def main():
         fetched = {"out": local / outputs[0], "k16": local / outputs[1]}
         verified = report is not None and all(
             path.is_file() and digest(path.read_bytes()) == report["evidence"].get(name) for name, path in fetched.items())
-        if verified:
-            ssh(args.host, "del /q " + cmd(*[windows_path(shared + "/" + name) for name in outputs]))
-        else:
+        remote = [shared + "/" + name for name in outputs]
+        if not verified:
             print(json.dumps({"status": "failed", "failure": "evidence not fetched and verified; kept on the host",
-                              "remote_evidence": [shared + "/" + name for name in outputs]}))
+                              "remote_evidence": remote}))
             return 1
-        out.mkdir(parents=True, exist_ok=False)
-        with zipfile.ZipFile(fetched["out"]) as bundle:
-            for member in bundle.infolist():
-                if not (out / member.filename).resolve().is_relative_to(out):
-                    raise ValueError("artifact path escapes output")
-            bundle.extractall(out)
-        (out / "k16-stage.json").write_bytes(fetched["k16"].read_bytes())
+        # The output appears whole or not at all, and only then does the host's copy go.
+        partial = out.parent / f".{out.name}.{run_id}.partial"
+        try:
+            partial.mkdir(parents=True)
+            with zipfile.ZipFile(fetched["out"]) as bundle:
+                for member in bundle.infolist():
+                    if not (partial / member.filename).resolve().is_relative_to(partial.resolve()):
+                        raise ValueError("artifact path escapes output")
+                bundle.extractall(partial)
+            (partial / "k16-stage.json").write_bytes(fetched["k16"].read_bytes())
+            os.rename(partial, out)
+        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            if partial.exists():
+                shutil.rmtree(partial, ignore_errors=True)
+            print(json.dumps({"status": "failed", "failure": "verified evidence could not be published: " + str(error),
+                              "local_evidence": [str(p) for p in fetched.values()], "remote_evidence": remote}))
+            return 1
+        published = True
         record = json.loads(fetched["k16"].read_bytes())
+        ssh(args.host, "del /q " + cmd(*[windows_path(name) for name in remote]))
     finally:
         ssh(args.host, "del /q " + cmd(*[windows_path(shared + "/" + name) for name in inputs]) + " 2>nul & exit 0")
-        for name in inputs + outputs:
+        # A verified archive that could not be published here stays, as its remote copy does.
+        for name in inputs + (outputs if published or not verified else []):
             (local / name).unlink(missing_ok=True)
     summary = out / ("suite.json" if args.card == "suite" else "manifest.json")
     summary = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else {}
