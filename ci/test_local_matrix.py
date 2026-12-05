@@ -109,6 +109,9 @@ class LocalMatrix(unittest.TestCase):
                 stage.write_text(json.dumps(record))
                 with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'K16'):
                     verify_suite(root, 'linux', source, registry, RULES)
+            # The stage reclaims only above the warning line, so a start exactly on it needs none.
+            stage.write_text(json.dumps(k16_record('linux:suite', suite, first=POLICY['warning_bytes'])))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
             stage.write_text(json.dumps(k16_record('linux:suite', suite)))
             (folder / 'manifest.json').write_text(json.dumps(dict(manifest, assertions=[{'passed': True}] * 2)))
             with self.assertRaises(ValueError):  # a manifest the suite did not record
