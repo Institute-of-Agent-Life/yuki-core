@@ -4099,19 +4099,21 @@ def merge_gate_tests(ctx, budget, policy, base):
     cwd.mkdir()
     for folder_, name in ((elsewhere, "yuki-parent-only"), (cwd, "yuki-cwd-only")):
         if os.name == "nt":
-            (folder_ / (name + ".cmd")).write_bytes(b"@echo ran\r\n")
+            # A native program: CreateProcess appends only .exe to a bare name, never .cmd.
+            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe", folder_ / (name + ".exe"))
         else:
             (folder_ / name).write_bytes(b"#!/bin/sh\necho ran\n")
             (folder_ / name).chmod(0o755)
+    arguments = ["/c", "echo", "ran"] if os.name == "nt" else []
     parent_path = str(elsewhere) + os.pathsep + os.environ.get("PATH", "")
     with mock.patch.dict(os.environ, {"PATH": parent_path}):
         ctx.check("a program found only on the parent's PATH is refused, never run",
-                  refused(["yuki-parent-only"], env))
+                  refused(["yuki-parent-only", *arguments], env))
     here = os.getcwd()
     os.chdir(cwd)
     try:
         ctx.check("a program found only in the working directory is refused, never run",
-                  refused(["yuki-cwd-only"], env, cwd=cwd))
+                  refused(["yuki-cwd-only", *arguments], env, cwd=cwd))
     finally:
         os.chdir(here)
     # Linux: the unit's 2G cgroup OOM-killed clippy while cargo ran several compilers at once.
