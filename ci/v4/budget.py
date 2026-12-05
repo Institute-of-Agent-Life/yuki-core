@@ -290,7 +290,7 @@ class Lease:
             if seen is not None and self.stale(seen, self.guard):
                 aside = self._take(self.guard, seen, "guard")
                 if aside:
-                    aside.unlink()
+                    settle(os.unlink, aside)
                     self.record("guard recovered", holder=(parse(seen) or {}).get("owner"))
             yield False
             return
@@ -298,13 +298,13 @@ class Lease:
             yield True
         finally:
             if read(self.guard) == mine:
-                self.guard.unlink()
+                settle(os.unlink, self.guard)
 
     def _take(self, path, seen, kind):
         """Move path aside if it still holds exactly the bytes seen; put back anything else."""
         aside = self.directory / f"stale-{uuid.uuid4().hex}.{kind}"
         try:
-            os.rename(path, aside)
+            settle(os.rename, path, aside)
         except FileNotFoundError:
             return None
         if aside.read_bytes() == seen:
@@ -317,7 +317,7 @@ class Lease:
             if error.errno not in LINKLESS:
                 raise
             exclusive(path, aside.read_bytes())
-        aside.unlink()
+        settle(os.unlink, aside)
         self.record("moved back", kind=kind)
         return None
 
@@ -344,7 +344,8 @@ class Lease:
                 beat = self.directory / f"beat-{holder['token']}.json"
                 with contextlib.suppress(OSError, ValueError):
                     stages += json.loads(beat.read_bytes()).get("open_stages", [])
-                beat.unlink(missing_ok=True)
+                with contextlib.suppress(FileNotFoundError):
+                    settle(os.unlink, beat)
             result = {"stale_owner": holder.get("owner"), "reason": self._reasons.pop(aside.name, "moved aside"),
                       "aborted_stages": stages}
             try:
@@ -352,7 +353,7 @@ class Lease:
             except OSError as error:
                 result["temporary_refused"] = str(error)
             self.record("recovered", **result)
-            aside.unlink()
+            settle(os.unlink, aside)
         return result
 
     def _write_beat(self):
@@ -399,10 +400,11 @@ class Lease:
                 if alone:
                     mine = (parse(read(self.path) or b"") or {}).get("token") == self.token
                     if mine:
-                        self.path.unlink()
+                        settle(os.unlink, self.path)
                     break
             time.sleep(0.05)
-        self.beat.unlink(missing_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            settle(os.unlink, self.beat)
         self.record("released" if mine else "lost", reason=None if mine else "replaced before release")
 
     def __enter__(self):
@@ -414,6 +416,18 @@ class Lease:
 
 
 LINKLESS = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM)  # os.link on a volume without hard links
+
+
+def settle(operation, *args):
+    """operation(*args), retried while Windows refuses it because another process has the file open
+    for a moment, as every reader of the lease or guard does."""
+    for attempt in range(40):
+        try:
+            return operation(*args)
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
 
 
 def exclusive(target, content):

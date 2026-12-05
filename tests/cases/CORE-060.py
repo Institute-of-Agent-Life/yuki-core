@@ -1439,11 +1439,44 @@ def linkless_tests(ctx, budget, policy, base):
     return {"first": took, "second": waited}
 
 
+def sharing_tests(ctx, budget, policy, base):
+    """B1 on Windows: a lease or guard another process is reading cannot be renamed or removed for
+    that moment (WinError 32 in core060-guard/final-win). The holder retries instead of failing."""
+    from unittest import mock
+    work = base / "sharing"
+    work.mkdir()
+    (work / "lease.json").write_text(dead_holder(budget), encoding="utf-8")
+    real = {"unlink": os.unlink, "rename": os.rename}
+    refused = set()
+
+    def open_elsewhere(kind):
+        def operation(path, *args, **kwargs):
+            if Path(path).name in ("guard", "lease.json") and (kind, Path(path).name) not in refused:
+                refused.add((kind, Path(path).name))
+                raise PermissionError(13, "being used by another process", str(path))
+            return real[kind](path, *args, **kwargs)
+        return operation
+    lease = budget.Lease(work, "sharing", policy)
+    outcome = "released"
+    with mock.patch.object(budget.os, "unlink", open_elsewhere("unlink")), \
+            mock.patch.object(budget.os, "rename", open_elsewhere("rename")):
+        try:
+            lease.acquire(timeout=0)
+            lease.release()
+        except (OSError, budget.Busy) as error:
+            outcome = repr(error)
+    ctx.check("a lease or guard open in another process for a moment is renamed or removed once it is free",
+              outcome == "released" and len(refused) == 3
+              and not (work / "lease.json").exists() and not (work / "guard").exists())
+    return {"refused_once": sorted(f"{kind} {name}" for kind, name in refused)}
+
+
 def review_tests(ctx, root, budget, policy, base):
     """The first review's capacity-guard findings, one function per finding."""
     inventory = sys.modules["inventory"]
     return {"slot": slot_tests(ctx, root, budget, policy, base),
             "linkless": linkless_tests(ctx, budget, policy, base),
+            "sharing": sharing_tests(ctx, budget, policy, base),
             "records": record_tests(ctx, budget, policy),
             "ordering": ordering_tests(ctx, root, budget, policy, base),
             "suite": suite_tests(ctx, root, budget, policy, base),
