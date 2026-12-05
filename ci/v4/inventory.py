@@ -50,8 +50,9 @@ RANK = {"keep": 0, "needs_review": 1, "reclaimable": 2}
 LOOSE = {"appledouble": "._*", "cache": "*"}
 CI_ZIP = re.compile(r"^(CORE|EXT|DESK|CI-SUITE)-[0-9a-f]{3,12}-[0-9a-f]{8,12}(-artifacts)?\.zip$|"
                     r"^(CORE|EXT|DESK)-\d{3}-[0-9a-f]{12}-[0-9a-f]{8}(-artifacts)?\.zip$")
-RECEIPT_PROBLEMS = {"missing", "mismatch", "conflict", "unreadable", "dir_unverified"}
-REPORTED_STATES = RECEIPT_PROBLEMS | {"tracked_missing", "tracked_mismatch", "tracked_conflict"}
+RECEIPT_PROBLEMS = {"missing", "mismatch", "conflict", "invalid_digest", "unreadable", "dir_unverified"}
+REPORTED_STATES = RECEIPT_PROBLEMS | {"tracked_missing", "tracked_mismatch", "tracked_conflict",
+                                      "tracked_invalid_digest"}
 
 
 def git(cwd, *args):
@@ -252,8 +253,10 @@ RECEIPT_PATH = re.compile(r"(?:\.\./)?((?:artifacts|\.ci-transfer)/[^\s`)\]'\"�
 RECEIPT_SPAN = re.compile(r"`((?:\.\./)?(?:artifacts|\.ci-transfer)/[^`]+)`|\]\(((?:\.\./)?(?:artifacts|\.ci-transfer)/)")
 # Only a hash introduced right after the path belongs to it, as in "`path`，SHA-256 `x`"
 # or "`a-{mac,linux}` SHA-256 分別為 `x`、`y`". A hash in a later sentence describes something else.
+# Hex digits of either case are read and kept in lower case.
 RECEIPT_SHA = re.compile(r"[`)\]]*[，,]?\s*SHA-?256\s*(?:分別為|分別是|為)?\s*"
-                         r"((?:`?(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])`?\s*[、,，和及與]?\s*)+)")
+                         r"((?:`?(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])`?\s*[、,，和及與]?\s*)+)")
+RECEIPT_MARK = re.compile(r"[`)\]]*[，,]?\s*SHA-?256\b")
 
 
 def receipt_refs(text):
@@ -261,7 +264,8 @@ def receipt_refs(text):
 
     A path in backticks or a Markdown link target is taken whole, spaces included. A bare
     path ends at whitespace. When the hashes after a brace path do not pair one to one,
-    every name gets all of them, which marks each as a conflict."""
+    every name gets all of them, which marks each as a conflict. A SHA-256 marker after the
+    path with no valid digest states None, which marks the receipt's digest invalid."""
     refs, spans = {}, []
 
     def take(raw, end):
@@ -270,7 +274,9 @@ def receipt_refs(text):
         names = [raw[:brace.start()] + option + raw[brace.end():] for option in brace.group(1).split(",")] \
             if brace else [raw]
         follow = RECEIPT_SHA.match(text, end)
-        shas = re.findall(r"[0-9a-f]{64}", follow.group(1)) if follow else []
+        shas = [sha.lower() for sha in re.findall(r"[0-9a-fA-F]{64}", follow.group(1))] if follow else []
+        if not shas and RECEIPT_MARK.match(text, end):
+            shas = [None]
         for position, name in enumerate(names):
             mine = [shas[position]] if len(shas) == len(names) and len(names) > 1 else shas
             stated = refs.setdefault(name, [])
@@ -469,7 +475,7 @@ def attach_receipts(units, repo, refs, tracked):
         record = {"repo": repo.name, "path": name, "source": str(target), "stated_sha256": stated}
         if name in tracked:
             restored = blob_sha256(repo, tracked[name])
-            state = "tracked_conflict" if len(stated) > 1 else \
+            state = "tracked_conflict" if len(stated) > 1 else "tracked_invalid_digest" if None in stated else \
                 "tracked_mismatch" if stated and restored not in stated else \
                 "tracked_missing" if not target.is_file() else "tracked"
             record.update(state=state, blob=tracked[name], blob_sha256=restored)
@@ -479,6 +485,7 @@ def attach_receipts(units, repo, refs, tracked):
             actual, size = read_receipt(target)
             record.update(sha256=actual, bytes=size)
             state = "unreadable" if actual is None else "conflict" if len(stated) > 1 else \
+                "invalid_digest" if None in stated else \
                 "mismatch" if stated and actual not in stated else "verified" if stated else "present"
         elif target.is_dir():
             m = measure([target])
@@ -500,7 +507,8 @@ def attach_receipts(units, repo, refs, tracked):
             item["preserve"].append(record)
             if state in RECEIPT_PROBLEMS:
                 reason = {"missing": "missing_receipt", "mismatch": "receipt_mismatch", "conflict": "receipt_conflict",
-                          "unreadable": "receipt_unreadable", "dir_unverified": "receipt_dir_unverified"}[state]
+                          "invalid_digest": "receipt_invalid_digest", "unreadable": "receipt_unreadable",
+                          "dir_unverified": "receipt_dir_unverified"}[state]
                 if reason not in item["reasons"]:
                     item["reasons"].append(reason)
                 if item["classification"] == "reclaimable":

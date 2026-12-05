@@ -683,6 +683,44 @@ def latest_tests(ctx, inventory, base):
               (packages["new"].parent / "build.log").resolve() in doomed)
 
 
+def quiet(paths):
+    """An open-file probe that sees every process and finds nothing open."""
+    return {"held": {}, "complete": True, "method": "stub", "scope": "fixture"}
+
+
+def small_repo(path, ignore=".cache/\nartifacts/\n"):
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "-b", "main")
+    (path / ".gitignore").write_text(ignore, encoding="utf-8")
+    git(path, "add", ".gitignore")
+    git(path, "commit", "-q", "-m", "base")
+    git(path, "update-ref", "refs/remotes/origin/main", "main")
+    return path
+
+
+def digest_tests(ctx, inventory, base):
+    """A stated digest is read in either case; a SHA-256 marker without a valid digest is a receipt problem."""
+    upper = "AB" * 32
+    ctx.equal("an upper-case digest is read, in lower case",
+              inventory.receipt_refs(f"`artifacts/run/proof.json` SHA-256 {upper}"),
+              {"artifacts/run/proof.json": [upper.lower()]})
+    repo = small_repo(base / "digests")
+    body = b'{"u": 1}\n'
+    for name in ("upper", "short"):
+        (repo / "artifacts" / name).mkdir(parents=True)
+        (repo / "artifacts" / name / "r.json").write_bytes(body)
+    text = (f"`artifacts/upper/r.json` SHA-256 `{hashlib.sha256(body).hexdigest().upper()}`。\n"
+            f"`artifacts/short/r.json` SHA-256 `{'a' * 63}`。\n")
+    units = by_path(inventory.scan([{"path": str(repo), "kind": "git-repo", "receipts": inventory.receipt_refs(text)}],
+                                   probe=quiet))
+    ctx.equal("a receipt stated with an upper-case digest verifies",
+              [r["state"] for r in units.get(norm(repo / "artifacts/upper"), {}).get("preserve", [])], ["verified"])
+    short = units.get(norm(repo / "artifacts/short"), {})
+    ctx.equal("a SHA-256 marker followed by an invalid digest is a receipt problem, not a receipt without one",
+              (short.get("classification"), [r["state"] for r in short.get("preserve", [])]),
+              ("needs_review", ["invalid_digest"]))
+
+
 def ledger_fixture(ctx, root, base):
     path = base / "ledger.json"
 
@@ -751,6 +789,7 @@ def run(ctx):
     historical_fixture(ctx, inventory)
     pure_fixture(ctx, inventory, ctx.working / "fixture")
     latest_tests(ctx, inventory, ctx.working / "fixture")
+    digest_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()
