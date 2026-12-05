@@ -812,77 +812,100 @@ def default_probe(paths):
 
 
 
-def probe_gaps(processes, inspected, me):
-    """Processes the probe could not inspect, as (pid, uid, executable). Root inspects every one; any
-    other process left uninspected is a gap, whatever its uid or name."""
-    if me == 0:
-        return []
+def probe_gaps(processes, inspected):
+    """Processes the probe listed but could not inspect, as (pid, uid, executable). Root is held to the
+    same account: a listed process nobody reported on is a gap, whatever its uid or name."""
     return [{"pid": pid, "uid": uid, "executable": exe} for pid, uid, exe in processes if pid not in inspected]
 
 
-def posix_probe(paths):
-    """Files held open (descriptor, cwd or mapping) by the processes this probe can inspect, and the
-    processes it could not."""
-    me = os.getuid()
-    opened, inspected, processes, failures = set(), set(), [], []
-    try:
-        if sys.platform == "darwin":
-            listing = subprocess.run(["ps", "-axo", "pid=,uid=,stat=,comm="], capture_output=True, text=True,
-                                     errors="surrogateescape")
-            if listing.returncode:
-                failures.append("process listing failed")
-            for line in listing.stdout.splitlines():
-                fields = line.split(None, 3)
-                if len(fields) == 4 and not fields[2].startswith("Z"):
-                    processes.append((int(fields[0]), int(fields[1]), fields[3]))
-            result = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pn"], capture_output=True)
-            for line in result.stdout.decode("utf-8", errors="surrogateescape").splitlines():
-                if line.startswith("p") and line[1:].isdigit():
-                    inspected.add(int(line[1:]))
-                elif line.startswith("n/"):
-                    opened.add(line[1:])
-            method = "ps and lsof"
-        else:
-            for pid in filter(str.isdigit, os.listdir("/proc")):
-                try:
-                    with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as status:
-                        uid = int(next(line for line in status if line.startswith("Uid:")).split()[1])
-                    try:
-                        exe = os.readlink(f"/proc/{pid}/exe")
-                    except OSError:
-                        with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as comm:
-                            exe = comm.read().strip()
-                    processes.append((int(pid), uid, exe))
-                    names = ["cwd"] + [f"fd/{fd}" for fd in os.listdir(f"/proc/{pid}/fd")]
-                    for name in names:
-                        try:
-                            opened.add(os.readlink(f"/proc/{pid}/{name}"))
-                        except FileNotFoundError:
-                            pass
-                    with open(f"/proc/{pid}/maps", encoding="utf-8", errors="surrogateescape") as maps:
-                        for line in maps:
-                            fields = line.split(None, 5)
-                            if len(fields) == 6 and fields[5].startswith("/"):
-                                opened.add(fields[5].strip())
-                    inspected.add(int(pid))
-                except (FileNotFoundError, ProcessLookupError, StopIteration):
-                    continue  # the process exited
-                except PermissionError:
-                    pass
-            method = "/proc status, exe, fd, cwd and maps"
-    except OSError as error:
-        failures.append(f"process probe failed: {error.strerror or error}")
-        method = "unavailable"
-    alive = []
-    for pid, uid, exe in processes:
+def darwin_processes():
+    """(pid, uid, executable) from ps, the pids lsof reported on, and the paths they hold."""
+    processes, inspected, opened, failures = [], set(), set(), []
+    listing = subprocess.run(["ps", "-axo", "pid=,uid=,stat=,comm="], capture_output=True, text=True,
+                             errors="surrogateescape")
+    if listing.returncode:
+        failures.append("process listing failed")
+    for line in listing.stdout.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) == 4 and not fields[2].startswith("Z"):
+            processes.append((int(fields[0]), int(fields[1]), fields[3]))
+    result = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pn"], capture_output=True)
+    for line in result.stdout.decode("utf-8", errors="surrogateescape").splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            inspected.add(int(line[1:]))
+        elif line.startswith("n/"):
+            opened.add(line[1:])
+
+    def alive(pid):
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
-            continue  # exited between listing and probing
+            return False
         except PermissionError:
             pass
-        alive.append((pid, uid, exe))
-    gaps = probe_gaps([p for p in alive if p[0] != os.getpid()], inspected, me)
+        return True
+    return [p for p in processes if alive(p[0])], inspected, opened, failures
+
+
+def linux_processes(proc):
+    """Every pid under proc with the owner of its directory and the executable its exe link names (None
+    when that link cannot be read), the pids whose status, cwd, descriptors and maps were all read, and
+    the paths they hold. A zombie holds nothing and is left out."""
+    processes, inspected, opened = [], set(), set()
+    for name in filter(str.isdigit, os.listdir(proc)):
+        pid, folder = int(name), Path(proc) / name
+        try:
+            uid = os.stat(folder).st_uid
+        except FileNotFoundError:
+            continue  # exited
+        except OSError:
+            uid = None
+        try:
+            exe = os.readlink(folder / "exe")
+        except OSError:
+            exe = None
+        try:
+            with open(folder / "status", encoding="utf-8", errors="replace") as status:
+                state = next((line.split()[1:2] for line in status if line.startswith("State:")), [])
+        except OSError:
+            state = None
+        if state == ["Z"]:
+            continue
+        processes.append((pid, uid, exe))
+        if state is None:
+            continue  # a gap, unless it exited
+        try:
+            held = [os.readlink(folder / "cwd")]
+            for fd in os.listdir(folder / "fd"):
+                try:
+                    held.append(os.readlink(folder / "fd" / fd))
+                except FileNotFoundError:
+                    pass  # closed since the listing
+            with open(folder / "maps", encoding="utf-8", errors="surrogateescape") as maps:
+                held += [fields[5].strip() for fields in (line.split(None, 5) for line in maps)
+                         if len(fields) == 6 and fields[5].startswith("/")]
+        except OSError:
+            continue  # a gap, unless it exited
+        opened.update(held)
+        inspected.add(pid)
+    return [p for p in processes if (Path(proc) / str(p[0])).exists()], inspected, opened, []
+
+
+def posix_probe(paths, proc="/proc"):
+    """Files held open (descriptor, cwd or mapping) by the processes this probe can inspect, and every
+    listed process it could not."""
+    me = os.getuid()
+    try:
+        if sys.platform == "darwin":
+            processes, inspected, opened, failures = darwin_processes()
+            method = "ps and lsof"
+        else:
+            processes, inspected, opened, failures = linux_processes(proc)
+            method = "/proc owner, exe, status, cwd, fd and maps"
+    except OSError as error:
+        processes, inspected, opened = [], set(), set()
+        failures, method = [f"process probe failed: {error.strerror or error}"], "unavailable"
+    gaps = probe_gaps([p for p in processes if p[0] != os.getpid()], inspected)
     index = {str(norm(p)): p for p in paths}
     held = {}
     for name in opened:
@@ -936,14 +959,15 @@ def windows_probe(paths):
 
 
 def unaccepted(result, accepted):
-    """The probe's gaps an operator has not accepted; a gap without an identity is never accepted."""
+    """The probe's gaps an operator has not accepted. A gap without an identity, or whose executable
+    is unknown, is never accepted."""
     identities = {tuple(i) for i in (accepted or {}).get("identities", [])}
     gaps = result.get("gaps")
     if result.get("complete") or "incomplete_paths" in result:
         return []  # a per-path probe names exactly the paths it could not check
     if not isinstance(gaps, list) or result.get("failures") or not gaps:
         return ["probe incomplete"]
-    return [g for g in gaps if (g.get("uid"), g.get("executable")) not in identities]
+    return [g for g in gaps if g.get("executable") is None or (g.get("uid"), g.get("executable")) not in identities]
 
 
 def mark_open(units, probe, accepted=None):
@@ -951,12 +975,14 @@ def mark_open(units, probe, accepted=None):
     result = probe(paths)
     open_gaps = unaccepted(result, accepted)
     incomplete = set(result.get("incomplete_paths") or (paths if open_gaps else []))
+    relied = accepted and not result.get("complete")
+    matched = len(result["gaps"]) - len(open_gaps) if relied and isinstance(result.get("gaps"), list) else 0
     for item in units:
         handles = result["held"].get(item["path"], [])
         item["open_handles"] = handles[:20]
         item["open_probe"] = {"method": result.get("method"), "scope": result.get("scope"),
                               "complete": item["path"] not in incomplete and not open_gaps,
-                              "accepted_gaps": accepted if accepted and not result.get("complete") else None}
+                              "accepted_gaps": accepted if relied else None, "accepted_pids": matched}
         if item["classification"] != "reclaimable":
             continue
         if handles:
@@ -992,16 +1018,16 @@ def plan(units):
     preserved = sum(size for (repo, path), size in records.items()
                     if not any(other_repo == repo and path.startswith(other + "/") for other_repo, other in records))
     sums = totals(units)
-    probes = {json.dumps({k: v for k, v in (u.get("open_probe") or {}).items() if k not in ("complete", "accepted_gaps")},
-                         sort_keys=True) for u in units}
-    accepted = next((u["open_probe"]["accepted_gaps"] for u in units
-                     if (u.get("open_probe") or {}).get("accepted_gaps")), None)
+    probes = {json.dumps({k: v for k, v in (u.get("open_probe") or {}).items()
+                          if k not in ("complete", "accepted_gaps", "accepted_pids")}, sort_keys=True) for u in units}
+    relied = next((u["open_probe"] for u in units if (u.get("open_probe") or {}).get("accepted_gaps")), {})
     return {"format": 2, "dry_run": True, "deleted_bytes": 0, "h_bytes": H_BYTES,
             "precondition": "immediately before acting, re-measure each action and compare its fingerprint, "
                             "recheck a checkout's lock, HEAD and status, re-hash every preserved receipt, "
                             "re-probe open files; skip the action on any change",
             "open_probe": {"complete": all((u.get("open_probe") or {}).get("complete", False) for u in units),
-                           "probes": sorted(probes), "accepted_gaps": accepted},
+                           "probes": sorted(probes), "accepted_gaps": relied.get("accepted_gaps"),
+                           "accepted_pids": relied.get("accepted_pids", 0)},
             "allocated_measured": not any("allocated_source" in u for u in units),
             "totals": sums, "projected_after_bytes": sums["keep"] + sums["needs_review"] + preserved,
             "blockers": [a for a in actions if a["action"] == "review"], "actions": actions}
@@ -1017,9 +1043,11 @@ def totals(units):
 
 
 def accepted_summary(probe):
-    """How many uninspectable processes an operator accepted, and why; their executables stay local."""
+    """How many uninspectable identities an operator accepted, how many live processes matched them, and
+    why; their executables stay local."""
     accepted = probe.get("accepted_gaps")
-    return {"processes": len(accepted.get("identities", [])), "reason": accepted.get("reason")} if accepted else None
+    return {"identities": len(accepted.get("identities", [])), "matched_pids": probe.get("accepted_pids", 0),
+            "reason": accepted.get("reason")} if accepted else None
 
 
 def summary(units, plan):

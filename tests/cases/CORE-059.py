@@ -619,10 +619,9 @@ def pure_fixture(ctx, inventory, base):
     os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
     ctx.check("an equal-length rewrite that restores mtime changes the fingerprint",
               inventory.fingerprint(inventory.measure([target])) != before)
-    gaps = inventory.probe_gaps([(10, 200, "/usr/bin/tee"), (11, 501, "/bin/zsh")], inspected={11}, me=501)
+    gaps = inventory.probe_gaps([(10, 200, "/usr/bin/tee"), (11, 501, "/bin/zsh")], inspected={11})
     ctx.equal("a process the probe cannot inspect is a gap whatever its uid",
               [(g["uid"], g["executable"]) for g in gaps], [(200, "/usr/bin/tee")])
-    ctx.equal("root inspects every process", inventory.probe_gaps([(10, 200, "/usr/bin/tee")], inspected={10}, me=0), [])
     with mock.patch.object(inventory.subprocess, "run", side_effect=PermissionError(1, "denied", "ps")), \
             mock.patch.object(inventory.os, "listdir", side_effect=PermissionError(1, "denied", "/proc")):
         denied = inventory.posix_probe([str(target)]) if os.name != "nt" else {"complete": False}
@@ -734,6 +733,71 @@ def digest_tests(ctx, inventory, base):
               ("needs_review", ["invalid_digest"]))
 
 
+def probe_tests(ctx, inventory, base):
+    """Every process the probe lists is inspected or reported as a gap, as root too, and a gap whose
+    executable is unknown is never accepted."""
+    repo = small_repo(base / "accepted")
+    (repo / ".cache/run").mkdir(parents=True)
+    (repo / ".cache/run/a.log").write_text("log\n", encoding="utf-8")
+    twins = [{"pid": 7, "uid": 200, "executable": "/usr/bin/tee"}, {"pid": 8, "uid": 200, "executable": "/usr/bin/tee"}]
+    units = inventory.scan([{"path": str(repo), "kind": "git-repo"}], accepted_gaps={
+        "identities": [[200, "/usr/bin/tee"]], "reason": "fixture"}, probe=lambda paths: {
+        "held": {}, "complete": False, "gaps": twins, "failures": [], "method": "stub", "scope": "fixture"})
+    ctx.equal("the summary counts accepted identities and the live processes that matched them",
+              inventory.summary(units, inventory.plan(units))["open_probe"]["accepted_gaps"],
+              {"identities": 1, "matched_pids": 2, "reason": "fixture"})
+    if os.name == "nt":
+        return  # os.kill(pid, 0) terminates a process on Windows; the POSIX probe never runs there
+    target = base / "held.bin"
+    target.write_bytes(b"held")
+    parent = os.getppid()
+
+    def listing(command, **kwargs):
+        if command[0] == "ps":
+            return subprocess.CompletedProcess(command, 0, f"{parent} 200 Ss /usr/bin/tee\n1 0 Ss /sbin/launchd\n", "")
+        return subprocess.CompletedProcess(command, 0, b"p1\nn/dev/null\n", b"")
+    with mock.patch.object(inventory.sys, "platform", "darwin"), \
+            mock.patch.object(inventory.os, "getuid", return_value=0), \
+            mock.patch.object(inventory.subprocess, "run", listing):
+        rooted = inventory.posix_probe([str(target)])
+    ctx.check("as root, a listed process lsof never reported is a gap",
+              not rooted["complete"] and [(g["pid"], g["uid"], g["executable"]) for g in rooted["gaps"]]
+              == [(parent, 200, "/usr/bin/tee")])
+
+    proc, me = base / "proc", os.getuid()
+
+    def process(pid, exe=True, state="S (sleeping)", sealed=()):
+        folder = proc / str(pid)
+        (folder / "fd").mkdir(parents=True)
+        (folder / "status").write_text(f"Name:\tx\nState:\t{state}\nUid:\t{me}\t{me}\t{me}\t{me}\n", encoding="utf-8")
+        (folder / "maps").write_text("", encoding="utf-8")
+        os.symlink(str(base), folder / "cwd")
+        if exe:
+            os.symlink(f"/usr/bin/fixture-{pid}", folder / "exe")
+        for name in sealed:
+            (folder / name).chmod(0)
+    process(100)
+    os.symlink(os.path.realpath(target), proc / "100/fd/3")
+    process(101, sealed=("status",))
+    process(102, exe=False, sealed=("fd",))
+    process(103, sealed=("maps",))
+    process(104, exe=False, state="Z (zombie)")
+    (proc / "self").mkdir()
+    try:
+        with mock.patch.object(inventory.sys, "platform", "linux"):
+            found = inventory.posix_probe([str(target)], proc=proc)
+    finally:
+        for pid, name in ((101, "status"), (102, "fd"), (103, "maps")):
+            (proc / str(pid) / name).chmod(0o755)
+    ctx.equal("a process holding the target is reported", list(found["held"]), [str(target)])
+    ctx.equal("every listed process whose status, fd or maps cannot be read is a gap",
+              sorted((g["pid"], g["uid"], g["executable"]) for g in found["gaps"]),
+              [(101, me, "/usr/bin/fixture-101"), (102, me, None), (103, me, "/usr/bin/fixture-103")])
+    accepted = {"identities": [[me, "/usr/bin/fixture-101"], [me, "/usr/bin/fixture-103"], [me, None]]}
+    ctx.equal("a gap whose executable is unknown is never accepted",
+              [g["pid"] for g in inventory.unaccepted(found, accepted)], [102])
+
+
 def ledger_fixture(ctx, root, base):
     path = base / "ledger.json"
 
@@ -803,6 +867,7 @@ def run(ctx):
     pure_fixture(ctx, inventory, ctx.working / "fixture")
     latest_tests(ctx, inventory, ctx.working / "fixture")
     digest_tests(ctx, inventory, ctx.working / "fixture")
+    probe_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()

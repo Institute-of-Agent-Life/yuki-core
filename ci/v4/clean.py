@@ -8,7 +8,10 @@ The plan's exact bytes must hash to --approve. Without --apply nothing changes. 
 refused outside the host's repositories and controlled root, inside a protected root, or on a
 link; it is skipped when its fingerprint, worktree status or open files changed since planning, or
 when the open-file probe meets a process it cannot inspect that the plan did not accept.
---accept-gaps names those processes ({"identities": [[uid, executable], ...], "reason": ...}).
+--accept-gaps names those processes ({"identities": [[uid, executable], ...], "reason": ...}); a
+process whose executable cannot be read is never accepted. An accepted process is trusted by
+identity alone: a file it holds open is deleted anyway, and whatever it writes there afterwards is
+lost when it closes the file. The operator accepts that risk.
 Receipts and files that are not known build output are copied to the archive and verified before
 any deletion. A checkout is rechecked (lock, HEAD, status, integration) right before it goes; a
 worktree is removed only through `git worktree remove`, never forced.
