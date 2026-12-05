@@ -1588,9 +1588,10 @@ def suite_tests(ctx, root, budget, policy, base):
             (cfg["controlled_root"] / "cargo-target/debug").mkdir(parents=True)
             (cfg["controlled_root"] / "cargo-target/debug/old.rlib").write_bytes(b"r" * 64)
             out = host / "out"
+            work_fn, measure = lasting(counter(values))  # the suite runs until it is sampled once
             with mock.patch.object(budget, "host", return_value=cfg), \
-                    mock.patch.object(budget, "observe_host", side_effect=lambda _, m=counter(values): m()), \
-                    mock.patch.object(suite, "run", return_value=suite_exit):
+                    mock.patch.object(budget, "observe_host", side_effect=lambda _, m=measure: m()), \
+                    mock.patch.object(suite, "run", side_effect=lambda _, w=work_fn, e=suite_exit: w() or e):
                 code = suite.guarded(out, "fixture")
             record = json.loads((host / "out-k16-stage.json").read_text(encoding="utf-8"))
             outcomes[label] = {"exit": code, "k16": record["status"], "reclaimed": record["reclaimed"],
