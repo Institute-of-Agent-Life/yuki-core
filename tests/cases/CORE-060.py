@@ -4061,14 +4061,14 @@ def third_review_guard_tests(ctx, root, budget, policy, base):
             "vanishing": vanishing_entry_tests(ctx, budget, base)}
 
 
-# macOS caps a Unix socket path at 103 bytes. A card's owner binds
-# TMPDIR/yc-XXXXXXXX/<data folder>/operator.sock, and data folders run to 37 characters, so a
-# controlled TMPDIR of at most 32 bytes leaves room for names up to 44.
-TMPDIR_MAX_BYTES = 32
+# The longest data folder a card gives an owner, which binds <folder>/operator.sock in the card's
+# working directory (CORE-048's profile wires).
+LONGEST_DATA_FOLDER = "profile-wire-anthropic-anthropic_messages"
 
 
 def merge_gate_tests(ctx, budget, policy, base):
     """What the first full suites on PR #158's merge commit hit, each on a path no single card took."""
+    from unittest import mock
     # Windows: the suite's own `cargo fetch` failed with WinError 2. CreateProcess looks a bare
     # program up on the parent's PATH, never on the PATH the child is given, as POSIX does.
     folder = base / "bin"
@@ -4086,18 +4086,87 @@ def merge_gate_tests(ctx, budget, policy, base):
     except OSError:
         found = False
     ctx.check("a stage child's program is looked up on the PATH the child is given", found)
+
+    def refused(command, env, **options):
+        try:
+            budget.execute(command, env=env, capture_output=True, timeout=60, **options)
+        except FileNotFoundError:
+            return True
+        return False
+    elsewhere = base / "parent-bin"
+    elsewhere.mkdir()
+    cwd = base / "cwd"
+    cwd.mkdir()
+    for folder_, name in ((elsewhere, "yuki-parent-only"), (cwd, "yuki-cwd-only")):
+        if os.name == "nt":
+            (folder_ / (name + ".cmd")).write_bytes(b"@echo ran\r\n")
+        else:
+            (folder_ / name).write_bytes(b"#!/bin/sh\necho ran\n")
+            (folder_ / name).chmod(0o755)
+    parent_path = str(elsewhere) + os.pathsep + os.environ.get("PATH", "")
+    with mock.patch.dict(os.environ, {"PATH": parent_path}):
+        ctx.check("a program found only on the parent's PATH is refused, never run",
+                  refused(["yuki-parent-only"], env))
+    here = os.getcwd()
+    os.chdir(cwd)
+    try:
+        ctx.check("a program found only in the working directory is refused, never run",
+                  refused(["yuki-cwd-only"], env, cwd=cwd))
+    finally:
+        os.chdir(here)
     # Linux: the unit's 2G cgroup OOM-killed clippy while cargo ran several compilers at once.
     roots = budget.load_roots()
     ctx.equal("the memory-capped Linux platform builds one crate at a time",
               roots["hosts"]["hjw"]["platforms"]["linux"].get("toolchain_env", {}).get("CARGO_BUILD_JOBS"), "1")
     # Mac: TMPDIR moved from /tmp into the controlled environment, and CORE-050's owners could not
-    # bind data/operator.sock.
-    platform = budget.platform_name()
-    if platform != "windows":
-        cfg = budget.host(roots, "mac" if platform == "macos" else "hjw")
-        tmpdir = os.fsencode(str(Path(cfg["env_root"]) / policy["controlled_env"]["TMPDIR"]))
-        ctx.check("this host's controlled TMPDIR leaves room for an owner's Unix socket path",
-                  len(tmpdir) <= TMPDIR_MAX_BYTES)
+    # bind data/operator.sock. sun_path holds 104 bytes on macOS and 108 on Linux, with the NUL.
+    if os.name != "nt":
+        socket_path = os.fsencode(str(ctx.working / LONGEST_DATA_FOLDER / "operator.sock"))
+        ctx.check("the longest owner socket path in a card's working directory fits sun_path",
+                  len(socket_path) < (104 if sys.platform == "darwin" else 108))
+        # A controlled TMPDIR that refuses writes must fail the card, not move it to /tmp.
+        if os.geteuid() != 0:
+            locked = base / "locked-tmp"
+            locked.mkdir(mode=0o500)
+            out = base / "worker-out"
+            out.mkdir()
+            subprocess.run([sys.executable, str(ctx.root / "tests/harness/worker.py"), "NO-SUCH-CARD", str(out)],
+                           env=dict(os.environ, TMPDIR=str(locked)), capture_output=True, timeout=120)
+            locked.chmod(0o700)
+            failure = json.loads((out / "case-result.json").read_text(encoding="utf-8"))["failure"] or ""
+            ctx.check("a card whose TMPDIR refuses writes fails instead of working elsewhere",
+                      "Permission denied" in failure)
+    # Astra B5: a run started on the host itself gets the platform's toolchain settings too.
+    host = fixture_roots_host(base, "toolchain")
+    data = json.loads((host / "roots.json").read_text(encoding="utf-8"))
+    data["hosts"]["fixture"]["platforms"]["any"]["toolchain_env"] = {"CARGO_BUILD_JOBS": "1"}
+    cfg = budget.host(data, "fixture")
+    (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)
+    suite = load(ctx.root, "ci/suite.py", "suite_gate_module")
+    check = load(ctx.root, "ci/check.py", "check_gate_module")
+    seen = {}
+    work_fn, measure = lasting(counter([0, 10, 10, 0]))
+
+    def suite_run(_):
+        seen["suite"] = os.environ.get("CARGO_BUILD_JOBS")
+        work_fn()
+        return 0
+    saved = dict(os.environ)
+    try:
+        os.environ.pop("CARGO_BUILD_JOBS", None)
+        with mock.patch.object(budget, "host", return_value=cfg), \
+                mock.patch.object(budget, "observe_host", side_effect=lambda _: measure()), \
+                mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
+                mock.patch.object(suite, "run", side_effect=suite_run):
+            suite.guarded(host / "out", "fixture")
+            os.environ.pop("YUKI_V4_LEASE", None)
+            with check.build_slot("CORE-001"):
+                seen["check"] = os.environ.get("CARGO_BUILD_JOBS")
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    ctx.equal("suite --k16 and a card that takes the slot both build with the platform's settings",
+              seen, {"suite": "1", "check": "1"})
     # The merge gate read suite.json alone, so a suite whose K16 stage failed could still merge.
     if str(ctx.root / "ci") not in sys.path:
         sys.path.insert(0, str(ctx.root / "ci"))
