@@ -39,7 +39,7 @@ def verify_k16(directory, platform, rules, suite_raw):
             and record.get('roots_sha256') == rules['roots_sha256'], f'{platform}: the K16 stage record is not this run\'s')
     first = [o.get('bytes') for o in record.get('observations') or [] if isinstance(o, dict) and o.get('at') == 'pre_stage']
     require(bool(first) and isinstance(first[0], int)
-            and (first[0] < policy['warning_bytes'] or record.get('reclaimed') is True),
+            and (first[0] <= policy['warning_bytes'] or record.get('reclaimed') is True),  # as budget.stage decides
             f'{platform}: the K16 stage began over the warning line without a reclaim')
     require(record.get('status') == 'pass' and record.get('exit_code') == 0 and record.get('over_h') is False
             and type(record.get('peak_observed')) is int
