@@ -25,7 +25,9 @@ def run(out):
         print('Starting ' + card, flush=True)
         clock = time.monotonic()
         rc = run_card(argparse.Namespace(card=card, out=out / card / 'ci', fault=None), prepared)
-        return {'exit_code': rc, 'seconds': round(time.monotonic() - clock, 3)}
+        manifest = out / card / 'ci' / 'manifest.json'  # the evidence this run, and its K16 record, cover
+        return {'exit_code': rc, 'seconds': round(time.monotonic() - clock, 3),
+                'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None}
 
     def save():
         pending = sorted(cards.keys() - results.keys())
@@ -98,6 +100,12 @@ def guarded(out, host_name):
     cfg = budget.host(budget.load_roots(), host_name)
     root = cfg['controlled_root']
     result = {}
+    emptied = [Path(cfg['env_root']) / policy['controlled_env'][name] for name in budget.REGENERABLE]
+    if any(out.resolve().is_relative_to(Path(path).resolve()) for path in emptied + [Path(root) / 'runs']):
+        print('the output lies where the stage cleanup or reclaim empties; choose another', file=sys.stderr)
+        return 2
+    bound = {name + '_sha256': hashlib.sha256(path().read_bytes()).hexdigest()
+             for name, path in (('policy', budget.policy_path), ('roots', budget.roots_path))}
 
     def stage():
         if not (Path(os.environ['CARGO_HOME']) / 'registry').exists():
@@ -109,8 +117,12 @@ def guarded(out, host_name):
 
     def save(record):  # also when Ctrl-C ends the stage
         record['exit_code'] = result.get('exit_code')
-        summary = out / 'suite.json'  # binds the record to this run for the merge gate
-        record['suite_sha256'] = hashlib.sha256(summary.read_bytes()).hexdigest() if summary.is_file() else None
+        summary = out / 'suite.json'  # binds the record to this run, its policy and roots for the merge gate
+        try:
+            record['suite_sha256'] = hashlib.sha256(summary.read_bytes()).hexdigest()
+        except OSError:
+            record['suite_sha256'] = None
+        record.update(bound)
         record['validation'] = budget.validate(record, policy)
         out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
         (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n',
@@ -120,12 +132,14 @@ def guarded(out, host_name):
     with budget.Lease(cfg['lock'], 'core:suite', policy, cfg) as lease:
         os.environ.update(budget.controlled_env(policy, root, env_root), **budget.toolchain_env(cfg),
                           YUKI_V4_HOST=cfg['name'], YUKI_V4_LEASE=lease.token)
-        record = budget.stage(cfg['name'] + ':suite', stage, lambda: budget.observe_host(cfg), policy,
+        name = {'macos': 'mac'}.get(cfg['platform'], cfg['platform'])  # as the merge gate and windows.py name it
+        record = budget.stage(name + ':suite', stage, lambda: budget.observe_host(cfg), policy,
                               reclaim=lease.reclaim, lease=lease, save=save,
                               cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
     print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
                       'post_cleanup': record['post_cleanup'], 'problems': record['problems']}))
-    return 0 if record['exit_code'] == 0 and record['status'] == 'pass' and not record['validation'] else 1
+    return 0 if (record['exit_code'] == 0 and record['status'] == 'pass' and not record['validation']
+                 and record.get('suite_sha256')) else 1
 
 
 if __name__ == '__main__':

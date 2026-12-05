@@ -144,6 +144,7 @@ def drive(S, roots, policy, measure=None):
             summary = out / "suite.json"  # binds the record to this run for the merge gate
             record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
                           suite_sha256=digest(summary.read_bytes()) if summary.is_file() else result.get("suite_sha256"),
+                          policy_sha256=S["policy_sha256"], roots_sha256=S["roots_sha256"],
                           validation=budget.validate(record, policy))
             evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
 
@@ -151,7 +152,8 @@ def drive(S, roots, policy, measure=None):
                               policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease, save=save)
     finally:
         lease.release()
-    passed = record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
+    passed = (record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
+              and (S["mode"] != "suite" or bool(record.get("suite_sha256"))))
     print(MARK + json.dumps({"run_id": S["run_id"], "exit_code": record["exit_code"], "k16": record["status"],
                              "peak_observed": record["peak_observed"], "post_cleanup": record["post_cleanup"],
                              "evidence": {k: digest(p.read_bytes()) for k, p in evidence.items() if p.exists()}}),
