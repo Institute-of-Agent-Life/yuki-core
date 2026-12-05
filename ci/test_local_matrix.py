@@ -9,6 +9,18 @@ import local_matrix
 from local_matrix import verify_suite
 from source import digest
 
+POLICY = {'hard_limit_bytes': 3221225472}
+
+
+def k16_record(stage, suite_bytes, peak=10, h=3221225472):
+    """A passing K16 stage record of a suite run, bound to that run's suite.json."""
+    seen = [('pre_stage', 10, 0.0), ('during', peak, 1.0), ('post_stage', 10, 2.0), ('post_cleanup', 0, 3.0)]
+    observations = [{'at': at, 'bytes': value, 'start': start, 'end': start + 0.1} for at, value, start in seen]
+    return {'stage': stage, 'h_bytes': h, 'observations': observations, 'pre_stage': 10, 'post_stage': 10,
+            'post_cleanup': 0, 'work': {'start': 0.5, 'end': 1.5}, 'peak_observed': peak, 'over_h': peak > h,
+            'problems': [], 'status': 'fail' if peak > h else 'pass', 'exit_code': 0,
+            'suite_sha256': digest(suite_bytes)}
+
 
 class LocalMatrix(unittest.TestCase):
     def test_hosted_windows_receipt_requires_the_successful_run_for_this_merge(self):
@@ -75,10 +87,21 @@ class LocalMatrix(unittest.TestCase):
                 lock_sha256=digest(registry), exit_code=0, status='verified', failure=None,
                 assertions=[{'passed': True}], artifacts={'proof.json': digest(b'{}')})
             (folder / 'manifest.json').write_text(json.dumps(manifest))
-            self.assertEqual(verify_suite(root, 'linux', source, registry)['cards'], 1)
+            suite = (root / 'suite.json').read_bytes()
+            stage = root / 'k16-stage.json'  # where hjw's runner puts it
+            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, POLICY)['cards'], 1)
             for platform, expected in [('macos', source), ('linux', dict(source, commit='other'))]:
                 with self.assertRaises(ValueError):
-                    verify_suite(root, platform, expected, registry)
+                    verify_suite(root, platform, expected, registry, POLICY)
+            for label, record in [('another platform', k16_record('windows:suite', suite)),
+                                  ('another run', k16_record('linux:suite', suite + b' ')),
+                                  ('another H', k16_record('linux:suite', suite, h=4 * 2 ** 30)),
+                                  ('over H', k16_record('linux:suite', suite, peak=3221225473))]:
+                stage.write_text(json.dumps(record))
+                with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'K16'):
+                    verify_suite(root, 'linux', source, registry, POLICY)
+            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
             artifact.write_bytes(b'changed')
             with self.assertRaises(ValueError):
-                verify_suite(root, 'linux', source, registry)
+                verify_suite(root, 'linux', source, registry, POLICY)

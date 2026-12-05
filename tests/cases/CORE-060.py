@@ -4189,10 +4189,11 @@ def merge_gate_tests(ctx, budget, policy, base):
         (suite / "suite.json").write_text(json.dumps({"verified": False, "registered": 0, "cards": {}, "failed": [],
                                                      "not_finished": [], "seconds": 0}), encoding="utf-8")
         if record is not None:
+            record = dict(record, suite_sha256=hashlib.sha256((suite / "suite.json").read_bytes()).hexdigest())
             where = suite.parent / (suite.name + "-k16-stage.json") if beside else suite / "k16-stage.json"
             where.write_text(json.dumps(record), encoding="utf-8")
         try:
-            matrix.verify_suite(suite, "macos", {}, registry)
+            matrix.verify_suite(suite, "macos", {}, registry, policy)
         except (ValueError, KeyError, OSError) as error:
             return str(error)
         return None
@@ -4200,6 +4201,41 @@ def merge_gate_tests(ctx, budget, policy, base):
     ctx.check("the merge gate refuses a suite whose K16 stage went over H", "K16" in (refusal(over, True) or ""))
     ctx.check("the merge gate reads the K16 record the Mac writes beside the suite and hjw inside it",
               "K16" not in (refusal(passing, True) or "K16") and "K16" not in (refusal(passing, False) or "K16"))
+    # A record that skips its first measurement, or counts negative bytes, proves nothing.
+    reclaimed = budget.stage("reclaimed", *lasting(counter([policy["warning_bytes"] + 1, 10, 10, 10, 0])), policy,
+                             reclaim=lambda: None, cleanup=lambda: None, interval=0)
+    ctx.equal("a reclaimed stage's full record validates", budget.validate(reclaimed, policy), [])
+    first = dict(reclaimed, observations=[o for o in reclaimed["observations"] if o["at"] != "pre_stage"])
+    ctx.check("a record without its measurement before the reclaim does not validate",
+              budget.validate(first, policy) != [])
+    negative = dict(passing, observations=[dict(o, bytes=-1) for o in passing["observations"]], pre_stage=-1,
+                    post_stage=-1, post_cleanup=-1, peak_observed=-1)
+    ctx.check("a record of negative bytes does not validate", budget.validate(negative, policy) != [])
+    # The lookup reads neither relative PATH entries, which CreateProcess resolves against this
+    # process's directory, nor a command line it would have to split.
+    relative = base / "relative"
+    (relative / "bin").mkdir(parents=True)
+    (relative / "bin" / "yuki-relative.EXE").write_bytes(b"")
+    here = os.getcwd()
+    os.chdir(relative)
+    try:
+        try:
+            budget.on_path(["yuki-relative"], {"PATH": "bin"})
+            ignored = False
+        except FileNotFoundError:
+            ignored = True
+    finally:
+        os.chdir(here)
+    ctx.check("a relative PATH entry is never searched", ignored)
+    ctx.equal("an absolute PATH entry gives the program's absolute path",
+              budget.on_path(["yuki-relative"], {"PATH": str(relative / "bin"), "PATHEXT": ".EXE"}),
+              [str(relative / "bin" / "yuki-relative.EXE")])
+    try:
+        budget.on_path("yuki-relative", {"PATH": str(relative / "bin")})
+        split = False
+    except (TypeError, ValueError):
+        split = True
+    ctx.check("a command line given as one string is refused", split)
 
 
 def run(ctx):
