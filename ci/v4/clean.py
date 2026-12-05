@@ -293,10 +293,13 @@ WHOLE = {"extract-all-then-delete", "extract-unrecognized-then-delete", "archive
 def projection(plan):
     """(bytes freed, host total after) once the plan's final actions run: a file with several names is
     freed when its last name goes, and the total after still holds every copy they keep, each preserved
-    receipt once and, for an action that archives what the plan does not size, its whole unit."""
+    receipt once and, for an action that archives what the plan does not size, its whole unit. An
+    archive copies each name of a file with several names into a file of its own, so a unit's copy
+    counts each name it archives, apart from the bytes its delete frees."""
     going = [a for a in plan["actions"] if a["action"] in RECLAIM]
     released = sum(freed(going))
-    whole = sum(a["bytes"] for a in going if a["action"] in WHOLE)
+    whole = sum(a.get("unshared_bytes", a["bytes"]) + sum(size * names for _, _, size, names, _ in a.get("shared", ()))
+                for a in going if a["action"] in WHOLE)
     records = {(r["repo"], r["path"]): r.get("bytes") or 0 for a in going
                if a["action"] not in PLAIN | WHOLE for r in a["preserve"]}
     receipts = sum(size for (repo, path), size in records.items()  # one inside a kept directory is in its bytes
