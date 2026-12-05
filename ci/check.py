@@ -109,9 +109,13 @@ def run_card(args, prepared=None):
         spec = lock["cards"][args.card]
         manifest["capabilities"] = spec["capabilities"]
         guard = None
-        if spec.get("rust") and prepared is None:
-            # A business build: in the host's slot, and alone in its own K16 stage unless it runs
-            # inside the stage of the process it inherited the slot from.
+        builds = spec.get("builds")
+        if not isinstance(builds, bool):
+            raise RuntimeError("ci/checks.json must say whether " + args.card + " builds")
+        if builds:
+            # A business build, or a card whose case compiles, packages or downloads: in the host's
+            # slot, and alone in its own K16 stage unless it runs inside the stage of the process it
+            # inherited the slot from, even when the suite prepared its Rust checks.
             manifest["build_slot"], guard = slot.enter_context(build_slot(args.card))
         if os.environ.get("YUKI_V4_HOST"):
             # Under the K16 guard every child process must keep its caches, temporaries and
@@ -126,11 +130,6 @@ def run_card(args, prepared=None):
                                            "problems": [budget.portable(p) for p in problems]}
             if problems:
                 raise RuntimeError("child environment escapes the controlled root: " + "; ".join(problems))
-        if spec.get("consumer_matrix"):
-            from compat_matrix import prepare
-
-            manifest["network"] = "fixed-public-inputs-then-python-loopback-only"
-            manifest["consumer_inputs"] = prepare(ROOT)
         if guard:
             k16_stage(guard, lambda: work(args, spec, out, manifest, command, prepared), out, manifest)
         else:
@@ -202,9 +201,16 @@ def k16_stage(guard, work, out, manifest):
 
 
 def work(args, spec, out, manifest, command, prepared):
-    """The card itself: its Rust checks, prepared or run here, then its case in the worker."""
+    """The card itself: its consumer inputs, its Rust checks, prepared or run here, then its case in
+    the worker. It runs inside the card's K16 stage, or the stage of the process it inherited the
+    slot from, so a cold download is measured and refused over H like a build."""
     import budget
 
+    if spec.get("consumer_matrix"):
+        from compat_matrix import prepare
+
+        manifest["network"] = "fixed-public-inputs-then-python-loopback-only"
+        manifest["consumer_inputs"] = prepare(ROOT)
     if spec.get("rust") and prepared is not None:
         # The suite creates this in memory from a successful card in THIS job.
         # A standalone card always runs the compiler, lint and writer checks.

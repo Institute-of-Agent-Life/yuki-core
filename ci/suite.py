@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -51,14 +52,23 @@ def run(out):
             raise ValueError('no verified native build')
         prepared = path, receipt
 
-    # Start the slowest observed Windows cases first; new cards are always included.
+    # Start the slowest observed Windows cases first; new cards are always included. Outside a held
+    # slot a card that builds takes the host's slot itself, which also sets this process's
+    # environment, so it runs alone: the cards that build go first, one at a time, then the rest.
     heavy = ['CORE-051', 'CORE-050', 'CORE-034', 'CORE-037', 'CORE-058', 'CORE-035', 'CORE-023']
-    queue = iter(sorted(cards.keys() - results.keys(), key=lambda c: (heavy.index(c) if c in heavy else len(heavy), c)))
+    alone = not os.environ.get('YUKI_V4_LEASE')
+    builds = {card: alone and bool(cards[card].get('builds')) for card in cards}
+    queue = sorted(cards.keys() - results.keys(),
+                   key=lambda c: (not builds[c], heavy.index(c) if c in heavy else len(heavy), c))
+
+    def fits(card):
+        return not active if builds[card] else len(active) < 2 and not any(builds[c] for c in active.values())
     failed = False
     with ThreadPoolExecutor(max_workers=2) as pool:
         active = {}
         while True:
-            while not failed and len(active) < 2 and (card := next(queue, None)) is not None:
+            while not failed and queue and fits(queue[0]):
+                card = queue.pop(0)
                 active[pool.submit(one, card, prepared)] = card
             if not active:
                 break
