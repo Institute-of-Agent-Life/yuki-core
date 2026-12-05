@@ -74,13 +74,15 @@ def norm(path):
 IDENTITY_MOD = 2 ** 256
 
 
-def identity(name, info, path, times=True):
+def identity(name, info, path, times=True, ctime=None):
     """One entry's identity: its name below the measured top, type, size, times, device and inode,
     plus the time of its last change of any kind. That time moves on every write, even one that
     restores mtime, so an equal-length rewrite still changes it. POSIX reports it as st_ctime; Windows
     reports creation time there, so the change time is read from the file itself. None when it cannot
-    be. Without times, an entry counts by name, type, size, device and inode only."""
-    changed = 0 if not times else info.st_ctime_ns if os.name != "nt" else windows_change_time(path)
+    be. Without times, an entry counts by name, type, size, device and inode only. ctime, when given,
+    stands for the change time the entry shows."""
+    changed = 0 if not times else ctime if ctime is not None else \
+        info.st_ctime_ns if os.name != "nt" else windows_change_time(path)
     if changed is None:
         return None
     text = f"{os.fsencode(name).hex()}\0{stat.S_IFMT(info.st_mode)}\0{info.st_size}\0" \
@@ -124,6 +126,14 @@ def windows_change_time(path):
         return info.change
     finally:
         kernel.CloseHandle(handle)
+
+
+def planned_change(info, touched):
+    """The change time a plan saw for info's file, when the only change since is the one this run made by
+    removing other names of it: touched maps (device, inode) to (the change time the plan saw, and the
+    change time and link count the run's last removal left). None in any other case."""
+    mark = (touched or {}).get((info.st_dev, info.st_ino))
+    return mark[0] if mark is not None and (info.st_ctime_ns, info.st_nlink) == mark[1:] else None
 
 
 def fingerprint(m):
@@ -223,7 +233,7 @@ def unrecognized_files(root, refused=None):
             yield current
 
 
-def measure(paths, exclude=frozenset()):
+def measure(paths, exclude=frozenset(), touched=None):
     """Sizes over paths without following links or entering exclude; a file with several names counts once.
     A directory at the top counts without its own times: they move when it is renamed, as a cleanup
     does before deleting it, and when an entry in it changes, which that entry's own identity shows.
@@ -233,7 +243,7 @@ def measure(paths, exclude=frozenset()):
     classified, so a hand-written name that shares an inode with a build file is still seen:
     unrecognized counts files outside third-party trees whose kind is not known build output.
     Links that are broken or point outside paths, and repositories nested below the top, are
-    counted too."""
+    counted too. touched: what planned_change() reads, so an apply run sees past its own removals."""
     m = {"logical": 0, "allocated": 0, "files": 0, "links": 0, "broken_links": 0, "external_links": 0,
          "nested_git": 0, "unreadable": False, "allocated_known": True, "unrecognized": 0,
          "unrecognized_sample": [], "newest_mtime_ns": 0, "identity": 0, "identity_known": True, "multi": {}}
@@ -251,7 +261,7 @@ def measure(paths, exclude=frozenset()):
             m["unreadable"] = True
             continue
         top_dir = "/" not in name and stat.S_ISDIR(info.st_mode)
-        entry = identity(name, info, current, times=not top_dir)
+        entry = identity(name, info, current, times=not top_dir, ctime=planned_change(info, touched))
         if entry is None:
             m["identity_known"] = False
         else:

@@ -490,15 +490,20 @@ def freed_tests(ctx, inventory, clean, base):
     os.link(both / ".cache/build-a/shared.o", both / ".cache/build-b/shared.o")
     own = {str(norm(both / ".cache" / name)): file_bytes(both / ".cache" / name / ".rustc_info.json")
            for name in ("build-a", "build-b")}
+    shared = file_bytes(both / ".cache/build-a/shared.o")
     plan_path = base / "both.json"
     sha = approve(plan_path, inventory.plan(inventory.scan([{"path": str(both), "kind": "git-repo"}], probe=quiet)))
     report = clean.apply(plan_path, sha, fixture_host(base, both), apply=True, probe=quiet)
     went = [a for a in report["actions"] if a["result"] == "applied"]
-    # Removing the first name changes the file's ctime, so the second unit no longer matches its plan.
-    ctx.check("of two units sharing a file, the second is skipped once the first changed it, and only the "
-              "first one's own bytes count as freed",
-              len(went) == 1 and report["freed_bytes"] == own.get(str(norm(went[0]["path"])))
-              and [a.get("reason") for a in report["actions"] if a["result"] == "skipped"] == ["changed since planning"])
+    if os.name == "nt":  # a change time is read only through a name there, so the run cannot see past its own
+        ctx.check("of two units sharing a file, the second is skipped once the first changed it, and only the "
+                  "first one's own bytes count as freed",
+                  len(went) == 1 and report["freed_bytes"] == own.get(str(norm(went[0]["path"])))
+                  and [a.get("reason") for a in report["actions"] if a["result"] == "skipped"]
+                  == ["changed since planning"])
+    else:  # removing the first name changes the file's ctime, a change of the run's own
+        ctx.check("of two units sharing a file, both go in one run, the shared file freed once with the last",
+                  len(went) == 2 and report["freed_bytes"] == sum(own.values()) + shared)
 
 def archive_tests(ctx, inventory, clean, base):
     """An archive is never overwritten, every copy is verified against the plan, and nothing is
@@ -1701,6 +1706,11 @@ def hard_link_run_tests(ctx, inventory, clean, base):
         return quiet(paths)
     report = outcomes(clean.apply(plan_path, sha, fixture_host(base, repo), apply=True, probe=touching))
     went = {name: report[name]["result"] for name in ("one.bin", "two.bin", "dir-a", "three.bin", "pair-a.bin")}
+    if os.name == "nt":  # a change time is read only through a name there, so the run cannot see past its own
+        ctx.equal("on Windows a later action holding another name of a file this run removed is skipped", went,
+                  {"one.bin": "applied", "two.bin": "skipped", "dir-a": "applied", "three.bin": "skipped",
+                   "pair-a.bin": "applied"})
+        return
     ctx.equal("a later action accepts the change this run's own removal made to its file's other name", went,
               {name: "applied" for name in went})
     ctx.check("a file freed by removing its last name counts once in the freed bytes",
