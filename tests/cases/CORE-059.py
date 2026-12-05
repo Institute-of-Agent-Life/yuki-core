@@ -798,6 +798,40 @@ def probe_tests(ctx, inventory, base):
               [g["pid"] for g in inventory.unaccepted(found, accepted)], [102])
 
 
+def output_tests(ctx, inventory, base):
+    """A checkout below a unit's top holds the unit back wherever it sits, and an extensionless file is
+    an executable only by its full header."""
+    repo = small_repo(base / "output")
+    tag = "Signature: 8a477f597d28d172789f06886806bc55\n"
+    for name, inner in (("vendored", "vendor/private"), ("built", "target/private")):
+        folder = repo / ".cache" / name
+        (folder / inner / ".git").mkdir(parents=True)
+        (folder / "CACHEDIR.TAG").write_text(tag, encoding="utf-8")
+        (folder / inner / ".git/HEAD").write_text("ref: refs/heads/topic\n", encoding="utf-8")
+    (repo / ".cache/tagged-archive").mkdir()
+    (repo / ".cache/tagged-archive/CACHEDIR.TAG").write_text(tag, encoding="utf-8")
+    (repo / ".cache/tagged-archive/only-backup.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    (repo / ".cache/memo").mkdir()
+    (repo / ".cache/memo/NOTES").write_bytes(b"MZ notes: call the vendor back\n")
+    pe = bytearray(b"MZ" + b"\x00" * 62)
+    pe[0x3C:0x40] = (64).to_bytes(4, "little")
+    (repo / ".cache/pe").mkdir()
+    (repo / ".cache/pe/tool").write_bytes(bytes(pe) + b"PE\x00\x00" + b"\x00" * 20)
+    units = by_path(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet))
+
+    def found(name):
+        return units.get(norm(repo / ".cache" / name), {"classification": None, "reasons": []})
+    for name in ("vendored", "built"):
+        ctx.check(f"a repository under a tagged tree's third-party directory holds it back ({name})",
+                  found(name)["classification"] == "needs_review" and "nested_checkout" in found(name)["reasons"])
+    ctx.equal("an extensionless file that starts with MZ but has no PE header is not build output",
+              found("memo")["classification"], "needs_review")
+    ctx.equal("an extensionless PE executable is build output", found("pe")["classification"], "reclaimable")
+    # Not adopted from review: CACHEDIR.TAG is the writing tool's own statement that the tree is regenerable.
+    ctx.equal("a lone archive inside a CACHEDIR.TAG tree stays build output",
+              found("tagged-archive")["classification"], "reclaimable")
+
+
 def ledger_fixture(ctx, root, base):
     path = base / "ledger.json"
 
@@ -868,6 +902,7 @@ def run(ctx):
     latest_tests(ctx, inventory, ctx.working / "fixture")
     digest_tests(ctx, inventory, ctx.working / "fixture")
     probe_tests(ctx, inventory, ctx.working / "fixture")
+    output_tests(ctx, inventory, ctx.working / "fixture")
     ledger_fixture(ctx, ctx.root, ctx.working / "fixture")
     manifest, history, lock = real_sources(ctx, inventory, ctx.root)
     host = inventory.host_name()

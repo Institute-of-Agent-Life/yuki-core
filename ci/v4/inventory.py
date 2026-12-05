@@ -42,8 +42,9 @@ REGENERABLE_SUFFIXES = {".log", ".out", ".err", ".stderr", ".stdout", ".whl", ".
 # Trees of downloaded or generated files.
 THIRD_PARTY_DIRS = {"node_modules", "vendor", "target", ".venv", "site-packages", "__pycache__"}
 APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
-# ELF, PE, Mach-O (both byte orders and fat): an extensionless executable is a build's output.
-EXECUTABLE_MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+# ELF and Mach-O (both byte orders and fat): an extensionless executable is a build's output. A PE
+# file starts with MZ and holds "PE\0\0" at the offset stored at 0x3C.
+EXECUTABLE_MAGIC = (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
                     b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe")
 RANK = {"keep": 0, "needs_review": 1, "reclaimable": 2}
 # Loose files of these kinds are reported per directory, with every member named.
@@ -140,10 +141,15 @@ def known_output(path):
         return False
     try:
         with open(path, "rb") as handle:
-            head = handle.read(4)
+            head = handle.read(64)
+            if sidecar:
+                return head[:4] == APPLEDOUBLE_MAGIC
+            if head.startswith(b"MZ") and len(head) == 64:
+                handle.seek(int.from_bytes(head[0x3C:0x40], "little"))
+                return handle.read(4) == b"PE\x00\x00"
     except OSError:
         return False
-    return head == APPLEDOUBLE_MAGIC if sidecar else head.startswith(EXECUTABLE_MAGIC)
+    return head.startswith(EXECUTABLE_MAGIC)
 
 
 def unrecognized_files(root):
@@ -201,8 +207,8 @@ def measure(paths, exclude=frozenset()):
                     m["external_links"] += 1
             continue
         m["newest_mtime_ns"] = max(m["newest_mtime_ns"], info.st_mtime_ns)
-        if current.name == ".git" and name.count("/") >= 2 and not third_party:
-            m["nested_git"] += 1  # a repository below the top; the top's own .git is not nested
+        if current.name == ".git" and name.count("/") >= 2:
+            m["nested_git"] += 1  # a repository below the top, third-party trees included; the top's own .git is not nested
         if stat.S_ISDIR(info.st_mode):
             inner = third_party or current.name in THIRD_PARTY_DIRS
             try:
