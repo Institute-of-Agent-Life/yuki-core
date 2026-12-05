@@ -262,11 +262,11 @@ def cleanup_tests(ctx, root, inventory, clean, base):
     exact.mkdir()
     # A name that is not valid UTF-8 (a raw 0xFF byte on POSIX, a lone surrogate on Windows), and a
     # valid name spelled exactly like its escaped form.
-    odd = inventory.portable({"path": str(exact / "x\udcff"), "kind": "cache", "action": "review",
+    odd = inventory.portable({"path": str(exact / "x\udcff"), "kind": "cache", "action": "review", "bytes": 0,
                               "reasons": [], "preserve": []})
     literal = odd["path"]
     twins = {"format": 2, "dry_run": True, "actions": [
-        odd, {"path": literal, "kind": "cache", "action": "review", "reasons": [], "preserve": []}]}
+        odd, {"path": literal, "kind": "cache", "action": "review", "bytes": 0, "reasons": [], "preserve": []}]}
     (work / "twins.json").write_text(json.dumps(twins), encoding="utf-8")
     (work / "twins-review.json").write_text(json.dumps([{"path": literal, "decision": "delete",
                                                          "reason": "only the literal name"}]), encoding="utf-8")
@@ -434,6 +434,62 @@ def decision_tests(ctx, inventory, clean, base):
     ctx.check("an action whose identity cannot be verified is skipped, whatever the review decided",
               report["blind"]["result"] == "skipped" and "identity" in report["blind"].get("reason", ""))
 
+def norm(path):
+    """Parents resolved, last component kept."""
+    path = Path(path)
+    return path.parent.resolve() / path.name
+
+def file_bytes(path):
+    """The bytes one file holds on disk, as the inventory counts them."""
+    info = os.lstat(path)
+    blocks = getattr(info, "st_blocks", None)
+    return max(info.st_size, blocks * 512 if blocks is not None else info.st_size)
+
+
+def freed_tests(ctx, inventory, clean, base):
+    """A file with several names is freed only when the last of its names goes, whatever a review kept."""
+    repo = small_repo(base / "repo")
+    for name in ("build-a", "build-b"):
+        (repo / ".cache" / name).mkdir(parents=True)
+        (repo / ".cache" / name / ".rustc_info.json").write_text("{}", encoding="utf-8")
+    (repo / ".cache/build-a/shared.o").write_bytes(b"\5" * 8)
+    os.link(repo / ".cache/build-a/shared.o", repo / ".cache/build-b/shared.o")
+    plan_path = base / "plan.json"
+    plan = inventory.plan(inventory.scan([{"path": str(repo), "kind": "git-repo"}], probe=quiet))
+    approve(plan_path, plan)
+    builds = sorted((a for a in plan["actions"] if Path(a["path"]).name.startswith("build-")), key=lambda a: a["bytes"])
+    kept, doomed = builds[0]["path"], builds[1]["path"]  # the inventory counted the shared file in doomed
+    reviews = base / "reviews.json"
+    reviews.write_text(json.dumps([{"path": kept, "decision": "keep", "reason": "still in use"}]), encoding="utf-8")
+    decided_path = base / "decided.json"
+    clean.decide(plan_path, reviews, decided_path)
+    alone = file_bytes(Path(doomed) / ".rustc_info.json")
+    ctx.equal("decide counts no byte of a shared file a review keeps another name of",
+              json.loads(decided_path.read_text(encoding="utf-8")).get("projected_freed_bytes"), alone)
+    report = clean.apply(decided_path, hashlib.sha256(decided_path.read_bytes()).hexdigest(), fixture_host(base, repo),
+                         apply=True, probe=quiet)
+    ctx.check("apply frees no byte of a file whose other name stays",
+              report["freed_bytes"] == alone and not Path(doomed).exists()
+              and (Path(kept) / "shared.o").read_bytes() == b"\5" * 8)
+
+    both = small_repo(base / "both")
+    for name in ("build-a", "build-b"):
+        (both / ".cache" / name).mkdir(parents=True)
+        (both / ".cache" / name / ".rustc_info.json").write_text("{}", encoding="utf-8")
+    (both / ".cache/build-a/shared.o").write_bytes(b"\5" * 8)
+    os.link(both / ".cache/build-a/shared.o", both / ".cache/build-b/shared.o")
+    own = {str(norm(both / ".cache" / name)): file_bytes(both / ".cache" / name / ".rustc_info.json")
+           for name in ("build-a", "build-b")}
+    plan_path = base / "both.json"
+    sha = approve(plan_path, inventory.plan(inventory.scan([{"path": str(both), "kind": "git-repo"}], probe=quiet)))
+    report = clean.apply(plan_path, sha, fixture_host(base, both), apply=True, probe=quiet)
+    went = [a for a in report["actions"] if a["result"] == "applied"]
+    # Removing the first name changes the file's ctime, so the second unit no longer matches its plan.
+    ctx.check("of two units sharing a file, the second is skipped once the first changed it, and only the "
+              "first one's own bytes count as freed",
+              len(went) == 1 and report["freed_bytes"] == own.get(str(norm(went[0]["path"])))
+              and [a.get("reason") for a in report["actions"] if a["result"] == "skipped"] == ["changed since planning"])
+
 def environment_tests(ctx, root):
     sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
@@ -489,6 +545,7 @@ def run(ctx):
     transitions = lease_tests(ctx, ctx.root, budget, policy, base)
     cleanup = cleanup_tests(ctx, ctx.root, inventory, clean, base)
     decision_tests(ctx, inventory, clean, base / "decisions")
+    freed_tests(ctx, inventory, clean, base / "freed")
     ctx.write("budget-policy.json", policy)
     ctx.write("protected-paths.json", protected)
     ctx.write("three-repo-slot-transitions.json", transitions)

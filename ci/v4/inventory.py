@@ -211,7 +211,8 @@ def unrecognized_files(root, refused=None):
 def measure(paths, exclude=frozenset()):
     """Sizes over paths without following links or entering exclude; a file with several names counts once.
 
-    multi holds those files, so a later pass can count each inode once across units. Every name is
+    multi holds those files, (dev, inode) -> [size, allocated, names here, link count], so a later pass
+    can count each inode once across units and a cleanup can tell when its last name goes. Every name is
     classified, so a hand-written name that shares an inode with a build file is still seen:
     unrecognized counts files outside third-party trees whose kind is not known build output.
     Links that are broken or point outside paths, and repositories nested below the top, are
@@ -266,8 +267,9 @@ def measure(paths, exclude=frozenset()):
         if info.st_nlink > 1:
             key = (info.st_dev, info.st_ino)
             if key in m["multi"]:
+                m["multi"][key][2] += 1
                 continue
-            m["multi"][key] = (info.st_size, allocated)
+            m["multi"][key] = [info.st_size, allocated, 1, info.st_nlink]
         m["files"] += 1
         m["logical"] += info.st_size
         m["allocated"] += allocated
@@ -722,15 +724,26 @@ def outermost(units):
     return special + kept
 
 
+def shared_files(logical, allocated, multi):
+    """A measured set's files with several names, as [dev, inode, bytes, names in the set, link count],
+    and the bytes of its other files: what deleting the set alone frees."""
+    shared = [[dev, ino, max(size, alloc), names, nlink] for (dev, ino), (size, alloc, names, nlink) in sorted(multi.items())]
+    return shared, max(logical - sum(v[0] for v in multi.values()), allocated - sum(v[1] for v in multi.values()))
+
+
 def count_inodes_once(units):
     """A file with several names is counted once, in a unit that keeps it when one does: deleting
-    the other names frees nothing while that one stays."""
+    the other names frees nothing while that one stays. Each unit also records its shared files,
+    so a cleanup can count one only when its last name goes, whatever a review kept."""
     owner = {}
     for item in sorted(units, key=lambda u: RANK[u["classification"]]):
         for key in item["_multi"]:
             owner.setdefault(key, id(item))
     for item in units:
-        for key, (logical, allocated) in item.pop("_multi").items():
+        multi = item.pop("_multi")
+        if multi:
+            item["shared"], item["unshared_bytes"] = shared_files(item["logical_bytes"], item["allocated_bytes"], multi)
+        for key, (logical, allocated, _, _) in multi.items():
             if owner[key] != id(item):
                 item["logical_bytes"] -= logical
                 item["allocated_bytes"] -= allocated
@@ -788,6 +801,9 @@ def group_loose(units):
         unmeasured = [m["allocated_source"] for m in members if "allocated_source" in m]
         if unmeasured:
             merged["allocated_source"] = unmeasured[0]
+        if together["multi"]:
+            merged["shared"], merged["unshared_bytes"] = shared_files(together["logical"], together["allocated"],
+                                                                      together["multi"])
         rest.append(merged)
     return rest
 
@@ -1076,9 +1092,11 @@ def plan(units):
                 records[(record["repo"], record["path"])] = record.get("bytes") or 0
         entry = {"path": item["path"], "kind": item["kind"], "action": action, "bytes": item["bytes"],
                  "reasons": item["reasons"], "preserve": item["preserve"], "fingerprint": item["fingerprint"]}
-        for key in ("path_hex", "members", "members_hex"):
+        for key in ("path_hex", "members", "members_hex", "shared"):
             if item.get(key):
                 entry[key] = item[key]
+        if item.get("shared"):
+            entry["unshared_bytes"] = item["unshared_bytes"]
         if item["kind"] in ("worktree", "clone"):
             entry["git"] = {"repo": item.get("repo"), "head": item.get("head"),
                             "integration_refs": item.get("integration_refs")}

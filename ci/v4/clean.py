@@ -103,7 +103,23 @@ def decide(plan_path, reviews_path, out_path):
                       ", ".join(sorted(os.fsdecode(k).encode("utf-8", "backslashreplace").decode() for k in unknown)))
     plan["reviewed"] = True
     plan["blockers"] = [a for a in plan["actions"] if a["action"] == "review"]
+    plan["projected_freed_bytes"] = sum(freed([a for a in plan["actions"] if a["action"] in RECLAIM]))
     Path(out_path).write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def freed(actions):
+    """Bytes each action frees when all of them are deleted in this order: its files with one name, and
+    a file with several names once its last name goes. A name no action deletes keeps its file."""
+    names, result = {}, []
+    for action in actions:
+        total = action.get("unshared_bytes", action["bytes"])
+        for dev, ino, size, count, nlink in action.get("shared", ()):
+            before = names.get((dev, ino), 0)
+            names[(dev, ino)] = before + count
+            if before < nlink <= before + count:
+                total += size
+        result.append(total)
+    return result
 
 
 def owner(path, host):
@@ -258,7 +274,8 @@ def checkout_changed(action, target):
 
 
 def apply(plan_path, approve, host, apply=False, probe=None):
-    """freed_bytes adds each applied action's planned bytes, the measure the plan was approved on."""
+    """freed_bytes counts, from the plan's measure, each applied action's own files and a shared file
+    once the applied actions took its last name."""
     data = Path(plan_path).read_bytes()
     if hashlib.sha256(data).hexdigest() != approve:
         raise Refused("the plan's digest is not the approved one")
@@ -267,6 +284,7 @@ def apply(plan_path, approve, host, apply=False, probe=None):
         raise Refused("not a CORE-059 dry-run plan")
     accepted = (plan.get("open_probe") or {}).get("accepted_gaps")
     report = {"plan_sha256": approve, "applied": apply, "actions": [], "freed_bytes": 0}
+    went = []
     for action in plan["actions"]:
         entry = {"path": action["path"], "action": action["action"]}
         report["actions"].append(entry)
@@ -331,8 +349,11 @@ def apply(plan_path, approve, host, apply=False, probe=None):
         except (OSError, Refused) as error:
             entry.update(result="failed", reason=str(error))
             continue
-        entry.update(result="applied", freed_bytes=action["bytes"])
-        report["freed_bytes"] += action["bytes"]
+        entry["result"] = "applied"
+        went.append((entry, action))
+    for (entry, _), amount in zip(went, freed([action for _, action in went])):
+        entry["freed_bytes"] = amount
+        report["freed_bytes"] += amount
     return report
 
 
