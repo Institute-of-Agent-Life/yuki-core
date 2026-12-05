@@ -1,0 +1,341 @@
+"""Phase 0 capacity guard: one build slot per host, four exact measurements per stage,
+H + 1 byte is red for good, the environment stays inside the controlled root, and a
+cleanup touches only what an approved plan still describes."""
+
+import hashlib
+import importlib.util
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def load(root, relative, name):
+    spec = importlib.util.spec_from_file_location(name, root / relative)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def dir_link(path, target):
+    try:
+        os.symlink(target, path, target_is_directory=True)
+    except OSError:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)], check=True, capture_output=True)
+
+
+def counter(values):
+    """A synthetic measurement: each call returns the next value, the last one repeating."""
+    state = list(values)
+
+    def measure():
+        return state.pop(0) if len(state) > 1 else state[0]
+    return measure
+
+
+def guard_tests(ctx, budget, policy, base):
+    h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
+    results = {}
+
+    record = budget.stage("h-plus-one", lambda: None, counter([h - 10, h + 1, h - 10, 0]), policy,
+                          cleanup=lambda: None, interval=0)
+    ctx.equal("an observation of H + 1 byte fails the stage", record["status"], "fail")
+    ctx.check("H + 1 stays red after cleanup brings it down", record["over_h"] and record["post_cleanup"] < h)
+    ctx.equal("peak is the largest single observation", record["peak_observed"], h + 1)
+    results["h_plus_one"] = record
+
+    record = budget.stage("at-h", lambda: None, counter([h, h, h, 0]), policy, cleanup=lambda: None, interval=0)
+    ctx.equal("exactly H passes", record["status"], "pass")
+
+    order = []
+    record = budget.stage("warning", lambda: order.append("run"), counter([warn + 1, warn - 1000, warn - 1000, 0]),
+                          policy, reclaim=lambda: order.append("reclaim"), cleanup=lambda: None, interval=0)
+    ctx.equal("over the warning line, reclaim runs before the stage", order, ["reclaim", "run"])
+    ctx.check("the reclaim is recorded", record["reclaimed"] and record["status"] == "pass")
+    results["warning"] = record
+
+    record = budget.stage("still-over", lambda: order.append("ran-over"), counter([h + 5, h + 5, h + 5, 0]),
+                          policy, reclaim=lambda: None, cleanup=lambda: None, interval=0)
+    ctx.check("a stage that starts over H after reclaim does not run",
+              record["status"] == "fail" and "ran-over" not in order)
+    results["over_cap_start"] = record
+
+    def broken():
+        raise OSError("measurement failed")
+    calls = iter([h - 100, None])
+
+    def half():
+        value = next(calls)
+        if value is None:
+            raise OSError("post-stage measurement failed")
+        return value
+    for name, measure in (("no-pre", broken), ("no-post", half)):
+        record = budget.stage(name, lambda: None, measure, policy, cleanup=lambda: None, interval=0)
+        ctx.check(f"a stage missing a measurement fails ({name})",
+                  record["status"] == "fail" and any("missing" in p for p in record["problems"]))
+    ctx.check("a complete record validates", budget.validate(results["warning"], policy) == [])
+    ctx.check("a record without post_cleanup does not validate",
+              budget.validate({k: v for k, v in results["warning"].items() if k != "post_cleanup"}, policy) != [])
+
+    root = base / "controlled"
+    env = budget.controlled_env(policy, root)
+    ctx.equal("the controlled environment is clean", budget.check_env(env, policy, root), [])
+    for name in policy["required_env"]:
+        ctx.check("controlled environment sets " + name, name in env)
+    escaped = dict(env, UV_CACHE_DIR=str(base / "elsewhere"))
+    ctx.check("a cache outside the controlled root is refused",
+              any("UV_CACHE_DIR" in p for p in budget.check_env(escaped, policy, root)))
+    missing = {k: v for k, v in env.items() if k != "npm_config_cache"}
+    ctx.check("a missing npm cache setting is refused",
+              any("npm_config_cache" in p for p in budget.check_env(missing, policy, root)))
+    temp = dict(env, TMPDIR=str(base / "tmp-outside"), TEMP=str(base / "tmp-outside"), TMP=str(base / "tmp-outside"))
+    ctx.check("a temporary directory outside the controlled root is refused",
+              budget.check_env(temp, policy, root) != [])
+    outside = base / "outside-cache"
+    outside.mkdir()
+    link = Path(env["PIP_CACHE_DIR"])
+    os.rmdir(link)
+    dir_link(link, outside)
+    ctx.check("a cache that links out of the controlled root is refused",
+              any("PIP_CACHE_DIR" in p for p in budget.check_env(env, policy, root)))
+    results["environment"] = {"variables": sorted(env), "required": policy["required_env"]}
+    return results
+
+
+HOLDER = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import budget
+policy = budget.load_policy()
+lease = budget.Lease(sys.argv[2], sys.argv[3], policy)
+lease.acquire(timeout=0)
+lease.open_stage("held-stage")
+print("held", flush=True)
+time.sleep(float(sys.argv[4]))
+lease.release()
+"""
+
+
+def lease_tests(ctx, root, budget, policy, base):
+    host_a, host_b = base / "host-a", base / "host-b"
+    transitions = []
+    script = base / "holder.py"
+    script.write_text(HOLDER, encoding="utf-8")
+    holder = subprocess.Popen([sys.executable, str(script), str(root / "ci/v4"), str(host_a), "core", "60"],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        ctx.equal("first build process takes the host slot", holder.stdout.readline().strip(), "held")
+        second = budget.Lease(host_a, "extensions", policy)
+        ctx.rejects("a second repository waits while the slot is held", budget.Busy, lambda: second.acquire(timeout=1))
+        transitions.append({"host": "a", "owner": "extensions", "result": "busy"})
+        other = budget.Lease(host_b, "desktop", policy)
+        other.acquire(timeout=0)
+        ctx.check("another host's slot is independent", True)
+        transitions.append({"host": "b", "owner": "desktop", "result": "acquired"})
+        other.release()
+        (host_a / "tmp" / "leftover.bin").parent.mkdir(parents=True, exist_ok=True)
+        (host_a / "tmp" / "leftover.bin").write_bytes(b"x" * 4096)
+        if os.name == "nt":
+            holder.kill()
+        else:
+            os.kill(holder.pid, signal.SIGKILL)
+        holder.wait()
+        transitions.append({"host": "a", "owner": "core", "result": "killed"})
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait()
+    third = budget.Lease(host_a, "desktop", policy)
+    recovery = third.acquire(timeout=5)
+    ctx.check("the next owner recovers a killed holder's slot", recovery is not None and recovery["stale_owner"] == "core")
+    ctx.check("recovery closes the killed stage as aborted", "held-stage" in recovery["aborted_stages"])
+    ctx.check("recovery clears the killed holder's temporary files", not (host_a / "tmp" / "leftover.bin").exists())
+    transitions.append({"host": "a", "owner": "desktop", "result": "recovered", "recovery": recovery})
+    third.release()
+    fourth = budget.Lease(host_a, "core", policy)
+    ctx.equal("a released slot is taken without recovery", fourth.acquire(timeout=0), None)
+    fourth.release()
+    log = [json.loads(line) for line in (host_a / "lease-log.jsonl").read_text(encoding="utf-8").splitlines()]
+    ctx.check("every slot transition is logged",
+              {"acquired", "released", "busy", "recovered"} <= {entry["event"] for entry in log})
+    return transitions
+
+
+def cleanup_tests(ctx, root, inventory, clean, base):
+    work = base / "cleanup"
+    repo = work / "repo"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / ".gitignore").write_text(".cache/\ntarget/\nartifacts/\n", encoding="utf-8")
+    (repo / "src.txt").write_text("source\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    (repo / "target/debug").mkdir(parents=True)
+    (repo / "target/debug/app.o").write_bytes(b"\1" * 8192)
+    receipt = repo / "artifacts/CORE-950/run/receipt.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text('{"kept": true}\n', encoding="utf-8")
+    (repo / "artifacts/CORE-950/run/bulk.bin").write_bytes(b"\2" * 8192)
+    (repo / ".cache/scratch").mkdir(parents=True)
+    (repo / ".cache/scratch/tool.py").write_text("print('only copy')\n", encoding="utf-8")
+    (repo / ".cache/scratch/big.log").write_bytes(b"\3" * 8192)
+    (repo / ".cache/stale-build/.rustc_info.json").parent.mkdir(parents=True)
+    (repo / ".cache/stale-build/.rustc_info.json").write_text("{}", encoding="utf-8")
+    (repo / ".cache/stale-build/later.o").write_bytes(b"\4" * 1024)
+    worktrees = repo / ".cache/worktrees"
+    worktrees.mkdir()
+    git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "clean"), "main")
+    git(repo, "worktree", "add", "-q", "--detach", str(worktrees / "turns-dirty"), "main")
+    git(repo, "worktree", "add", "-q", "-b", "side", str(worktrees / "unmerged"), "main")
+    (worktrees / "unmerged/src.txt").write_text("side work\n", encoding="utf-8")
+    git(worktrees / "unmerged", "commit", "-q", "-am", "side work")
+    (worktrees / "unmerged/notes.md").write_text("untracked note\n", encoding="utf-8")
+    outside = work / "outside"
+    outside.mkdir()
+    (outside / "precious.txt").write_text("not ours\n", encoding="utf-8")
+    dir_link(repo / ".cache/escape", outside)
+    protected = work / "protected"
+    protected.mkdir()
+    (protected / "login.db").write_bytes(b"\5" * 1024)
+    sha = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    roots = [{"path": str(repo), "kind": "git-repo", "receipts": inventory.receipt_refs(
+        f"回條 `artifacts/CORE-950/run/receipt.json` SHA-256 `{sha}`。")},
+             {"path": str(protected), "kind": "protected"}]
+    units = inventory.scan(roots)
+    plan = inventory.plan(units)
+    host = {"name": "fixture", "repos": {"core": repo}, "controlled_root": work / "controlled",
+            "protected": [protected], "archive": work / "archive"}
+    plan_path = work / "plan.json"
+    plan_path.write_bytes(json.dumps(plan, indent=2).encode())
+    approved = hashlib.sha256(plan_path.read_bytes()).hexdigest()
+
+    ctx.rejects("an unapproved plan is refused", clean.Refused,
+                lambda: clean.apply(plan_path, "0" * 64, host, apply=True))
+    dry = clean.apply(plan_path, approved, host, apply=False)
+    ctx.check("a dry run deletes nothing", (repo / "target/debug/app.o").exists() and dry["deleted_bytes"] == 0)
+
+    reviews = work / "reviews.json"
+    reviews.write_text(json.dumps([
+        {"path": str(repo / ".cache/scratch"), "decision": "extract-authored-then-delete",
+         "reason": "agent scratch; hand-written files kept in the archive"},
+        {"path": str(worktrees / "unmerged"), "decision": "archive-worktree-then-remove",
+         "reason": "unmerged side work kept under refs/archive"},
+    ], indent=2), encoding="utf-8")
+    decided_path = work / "plan-decided.json"
+    clean.decide(plan_path, reviews, decided_path)
+    decided_sha = hashlib.sha256(decided_path.read_bytes()).hexdigest()
+    ctx.rejects("the reviewed plan needs its own approval", clean.Refused,
+                lambda: clean.apply(decided_path, approved, host, apply=True))
+
+    # Changes after planning: a file lands in an idle build cache and a clean worktree is edited.
+    time.sleep(0.01)
+    (repo / ".cache/stale-build/new-after-plan.o").write_bytes(b"\6" * 512)
+    (worktrees / "turns-dirty/src.txt").write_text("edited after the plan\n", encoding="utf-8")
+    report = clean.apply(decided_path, decided_sha, host, apply=True)
+    outcome = {Path(a["path"]).name: a for a in report["actions"]}
+    ctx.check("idle build output is deleted", not (repo / "target").exists())
+    ctx.check("the receipt is extracted with its digest before the rest is deleted",
+              not (repo / "artifacts/CORE-950").exists() and hashlib.sha256(
+                  (host["archive"] / "repo/artifacts/CORE-950/run/receipt.json").read_bytes()).hexdigest() == sha)
+    ctx.check("hand-written scratch files reach the archive before deletion",
+              not (repo / ".cache/scratch").exists() and (host["archive"] / "repo/.cache/scratch/tool.py").is_file())
+    ctx.check("a directory that changed after planning is skipped",
+              (repo / ".cache/stale-build/new-after-plan.o").exists()
+              and outcome["stale-build"]["result"] == "skipped")
+    ctx.check("a worktree that turned dirty is skipped, never forced",
+              (worktrees / "turns-dirty/src.txt").exists() and outcome["turns-dirty"]["result"] == "skipped")
+    ctx.check("a clean merged worktree is removed through git", not (worktrees / "clean").exists())
+    archived = subprocess.run(["git", "-C", str(repo), "show", "refs/archive/v41/unmerged:notes.md"],
+                              capture_output=True, text=True)
+    ctx.check("an unmerged worktree is archived under a ref before removal",
+              not (worktrees / "unmerged").exists() and archived.stdout == "untracked note\n")
+    ctx.check("the linked directory outside the repository is untouched", (outside / "precious.txt").is_file())
+    ctx.check("the protected root is untouched", (protected / "login.db").is_file())
+    ctx.check("tracked source is untouched", (repo / "src.txt").read_text(encoding="utf-8") == "source\n")
+
+    forged = json.loads(decided_path.read_text(encoding="utf-8"))
+    forged["actions"].append({"path": str(protected / "login.db"), "kind": "cache", "action": "delete",
+                              "bytes": 1024, "reasons": [], "preserve": [],
+                              "fingerprint": {"files": 1, "logical_bytes": 1024, "newest_mtime_ns": 0}})
+    forged["actions"].append({"path": str(outside), "kind": "cache", "action": "delete", "bytes": 9,
+                              "reasons": [], "preserve": [],
+                              "fingerprint": {"files": 1, "logical_bytes": 9, "newest_mtime_ns": 0}})
+    forged_path = work / "plan-forged.json"
+    forged_path.write_bytes(json.dumps(forged).encode())
+    forged_report = clean.apply(forged_path, hashlib.sha256(forged_path.read_bytes()).hexdigest(), host, apply=True)
+    refused = {Path(a["path"]).name: a["result"] for a in forged_report["actions"]}
+    ctx.check("even an approved plan cannot delete inside a protected root",
+              refused.get("login.db") == "refused" and (protected / "login.db").is_file())
+    ctx.check("even an approved plan cannot delete outside the host roots",
+              refused.get("outside") == "refused" and (outside / "precious.txt").is_file())
+    return {"approved_plan_sha256": decided_sha, "actions": report["actions"],
+            "before_bytes": report["before_bytes"], "after_bytes": report["after_bytes"]}
+
+
+def environment_tests(ctx, root):
+    check = load(root, "ci/check.py", "check_module")
+    saved = dict(os.environ)
+    try:
+        os.environ.update({name: "/controlled/" + name for name in
+                           ("CARGO_TARGET_DIR", "CARGO_HOME", "UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache",
+                            "TMPDIR", "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH",
+                            "YUKI_E2E_OUTPUT", "AWS_SECRET_ACCESS_KEY")})
+        env = check.clean_environment()
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    for name in ("CARGO_TARGET_DIR", "UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache", "TMPDIR",
+                 "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "YUKI_E2E_OUTPUT"):
+        ctx.equal("card environment passes " + name, env.get(name), "/controlled/" + name)
+    ctx.check("card environment still drops unrelated secrets", "AWS_SECRET_ACCESS_KEY" not in env)
+
+
+def policy_tests(ctx, root, budget):
+    policy = budget.load_policy()
+    audit = json.loads((root / "docs/taskbook/v4.1/audit/budget-policy.json").read_text(encoding="utf-8"))
+    ctx.equal("runtime H matches the taskbook", policy["hard_limit_bytes"], audit["hard_limit_bytes"])
+    ctx.equal("runtime warning matches the taskbook", policy["warning_bytes"], audit["warning_bytes"])
+    ctx.equal("runtime policy names its taskbook source digest", policy["source_sha256"],
+              hashlib.sha256((root / policy["source"]).read_bytes()).hexdigest())
+    roots = budget.load_roots()
+    hosts = {name: budget.host(roots, name) for name in roots["hosts"]}
+    ctx.check("every host has a controlled root and protected list",
+              all(h["controlled_root"] and h["protected"] for h in hosts.values()))
+    ctx.check("Windows CI state stays on D:", str(hosts["hjw"]["platforms"]["windows"]["controlled_root"])
+              .upper().startswith("D:"))
+    ctx.check("Yuki-Bocchi data is protected on hjw",
+              any("Yuki-Bocchi" in str(p) for p in hosts["hjw"]["protected"]))
+    text = (root / "ci/v4/roots.json").read_text(encoding="utf-8")
+    ctx.check("roots.json names no user home or workspace path", str(Path.home()) not in text
+              and str(root.parent) not in text)
+    return policy, {name: {"protected": [str(p) for p in h["protected"]]} for name, h in hosts.items()}
+
+
+def run(ctx):
+    sys.path.insert(0, str(ctx.root / "ci/v4"))
+    budget = load(ctx.root, "ci/v4/budget.py", "budget")
+    inventory = load(ctx.root, "ci/v4/inventory.py", "inventory")
+    clean = load(ctx.root, "ci/v4/clean.py", "clean")
+    policy, protected = policy_tests(ctx, ctx.root, budget)
+    environment_tests(ctx, ctx.root)
+    base = ctx.working / "fixture"
+    base.mkdir(parents=True)
+    guards = guard_tests(ctx, budget, policy, base)
+    transitions = lease_tests(ctx, ctx.root, budget, policy, base)
+    cleanup = cleanup_tests(ctx, ctx.root, inventory, clean, base)
+    ctx.write("budget-policy.json", policy)
+    ctx.write("protected-paths.json", protected)
+    ctx.write("three-repo-slot-transitions.json", transitions)
+    ctx.write("cleanup-before-after.json", cleanup)
+    return {"guards": guards, "policy_sha256": hashlib.sha256(
+        json.dumps(policy, sort_keys=True).encode()).hexdigest()}

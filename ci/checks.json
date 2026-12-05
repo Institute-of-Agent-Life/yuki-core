@@ -329,6 +329,12 @@
       "artifact": "inventory-before.json",
       "timeout_seconds": 1800,
       "capabilities": ["phase0-inventory", "dry-run-cleanup-plan", "source-lock", "historical-card-ledger"]
+    },
+    "CORE-060": {
+      "case": "tests/cases/CORE-060.py",
+      "artifact": "budget-guard-tests.json",
+      "timeout_seconds": 600,
+      "capabilities": ["k16-host-budget", "single-build-slot", "controlled-environment", "approved-cleanup"]
     }
   }
 }
