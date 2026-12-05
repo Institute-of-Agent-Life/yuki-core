@@ -10,7 +10,7 @@
       "platforms": {
         "macos": {
           "controlled_root": "{workspace}/.yuki-v41/mac",
-          "env_root": "{home}/.yuki-v41/mac-env"
+          "env_root": "{home}/.yk41"
         }
       },
       "repos": {

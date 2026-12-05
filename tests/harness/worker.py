@@ -26,7 +26,8 @@ def main():
     result = {"assertions": ctx.assertions, "failure": None}
     install()
     try:
-        with tempfile.TemporaryDirectory(prefix="yuki-card-") as working:
+        # Short: an owner binds <working>/<data>/operator.sock, and macOS caps that path at 103 bytes.
+        with tempfile.TemporaryDirectory(prefix="yc-") as working:
             ctx.working = Path(working)
             spec = importlib.util.spec_from_file_location("card_case", ROOT / lock["cards"][args.card]["case"])
             module = importlib.util.module_from_spec(spec)
