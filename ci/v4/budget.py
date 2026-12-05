@@ -383,7 +383,11 @@ def on_path(command, env):
     """command with a bare program name resolved on env's PATH and PATHEXT, as POSIX resolves a
     child's. CreateProcess would search this process's own directory, working directory and PATH
     instead, so a name that env's PATH does not hold is refused, never handed to it."""
-    if env is None or isinstance(command, (str, bytes)) or os.path.dirname(command[0]):
+    if env is None:
+        return command
+    if isinstance(command, (str, bytes)):
+        raise TypeError("a stage child's command is a list, never a line CreateProcess would split")
+    if os.path.dirname(command[0]):
         return command
 
     def variable(name, default=""):
@@ -391,7 +395,8 @@ def on_path(command, env):
     name = command[0]
     extensions = [""] if os.path.splitext(name)[1] else [
         extension for extension in variable("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if extension]
-    for folder in filter(None, (entry.strip('"') for entry in variable("PATH").split(os.pathsep))):
+    # A relative entry would resolve against this process's directory, not the child's.
+    for folder in filter(os.path.isabs, (entry.strip('"') for entry in variable("PATH").split(os.pathsep))):
         for extension in extensions:
             candidate = os.path.join(folder, name + extension)
             if os.path.isfile(candidate):
@@ -1283,12 +1288,12 @@ def validate(record, policy):
     must follow from the full observation list."""
     observations = record.get("observations")
     if not isinstance(observations, list) or not all(
-            isinstance(o, dict) and type(o.get("bytes")) is int for o in observations):
+            isinstance(o, dict) and type(o.get("bytes")) is int and o["bytes"] >= 0 for o in observations):
         return ["observations are missing or malformed"]
 
     def at(*labels):
         return [o["bytes"] for o in observations if o.get("at") in labels]
-    problems = []
+    problems = [] if at("pre_stage") else ["missing the measurement before any reclaim"]
     for key, found in (("pre_stage", at("pre_stage_after_reclaim") or at("pre_stage")),
                        ("post_stage", at("post_stage")), ("post_cleanup", at("post_cleanup"))):
         if not found or record.get(key) != found[-1]:
