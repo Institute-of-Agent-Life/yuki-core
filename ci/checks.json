@@ -361,6 +361,16 @@
       "rust": true,
       "capabilities": ["scoped-auxiliary-model", "original-model-attempts", "native-jev-wire"]
     },
+    "CORE-061": {
+      "case": "tests/cases/CORE-061.py",
+      "artifact": "profile-matrix.json",
+      "timeout_seconds": 900,
+      "builds": true,
+      "rust": true,
+      "release": true,
+      "footprint": true,
+      "capabilities": ["fixed-rust-profiles", "keyed-prepared-reuse", "build-generation-cleanup", "cold-warm-footprint"]
+    },
     "CORE-059": {
       "case": "tests/cases/CORE-059.py",
       "artifact": "inventory-before.json",
