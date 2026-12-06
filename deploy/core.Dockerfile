@@ -7,6 +7,7 @@ COPY protocol/plugin/gateway/ protocol/plugin/gateway/
 COPY src/ src/
 COPY build/ build/
 COPY native/opencc/ native/opencc/
+COPY native/vec1/ native/vec1/
 COPY migrations/ migrations/
 COPY character/SOUL.md character/SOUL.md
 COPY config/qq_face_map.json config/qq_face_map.json
