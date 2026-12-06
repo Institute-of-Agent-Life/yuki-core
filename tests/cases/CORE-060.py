@@ -2683,7 +2683,7 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
                             text=True).stdout.strip()
     (core / "ci/v4/tool.py").write_bytes(b"print('a later working tree')\n")  # never what is sent
     (ext / "ci/v4").mkdir(parents=True)
-    (ext / "ci/check.py").write_text(FOREIGN_CHECK, encoding="utf-8")
+    (ext / "ci/check.py").write_bytes(FOREIGN_CHECK.encode())  # write_text would turn its newlines into CRLF on Windows
 
     def pin(digest):
         (ext / "ci/v4/core-tools.lock.json").write_text(json.dumps(
