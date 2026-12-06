@@ -356,13 +356,23 @@ if __name__ == "__main__":
     parser.add_argument("--vec1-report", type=Path, required=True)
     parser.add_argument("--sizes", type=int, nargs="+", default=[1500, 10000, 100000])
     parser.add_argument(
-        "--binary", type=Path, default=ROOT / "target/release/yuki-core"
+        "--build",
+        type=Path,
+        required=True,
+        help="rust-build.json of the ci/check.py run whose release binary is measured",
     )
     parser.add_argument(
         "--backends", nargs="+", choices=["vec1", "exact"], default=["vec1", "exact"]
     )
     args = parser.parse_args()
     args.out.mkdir(exist_ok=False, parents=True)
+    os.environ["YUKI_RUST_BUILD"] = str(args.build.resolve())
+    from tests.harness.cargo_target import cargo_binary
+
     measure(
-        args.out, args.vec1_report, args.sizes, args.binary.resolve(), args.backends
+        args.out,
+        args.vec1_report,
+        args.sizes,
+        cargo_binary(ROOT, profile="release").resolve(),
+        args.backends,
     )

@@ -24,6 +24,11 @@ w.mkdir(exist_ok=False)
 out = w / "proof"
 out.mkdir()
 sys.dont_write_bytecode = True
+# The snapshot's harness starts the binary a build record names, under CARGO_TARGET_DIR; this
+# witness's record names the candidate's own executable, by its bytes.
+target = w / "target"
+os.environ["CARGO_TARGET_DIR"] = str(target)
+os.environ["YUKI_RUST_BUILD"] = str(w / "rust-build.json")
 sys.path.insert(0, str(source))
 from tests.harness import Context
 from tests.harness.compact import Owner, call, reply
@@ -53,9 +58,15 @@ with zipfile.ZipFile(arc) as z:
     )
     exe = z.read("bin/yuki-core.exe")
     assert H(exe) == c["members"]["bin/yuki-core.exe"]["sha256"]
-    dest = w / "target/debug/yuki-core.exe"
+    dest = target / "ci/yuki-core.exe"
     dest.parent.mkdir(parents=True)
     dest.write_bytes(exe)
+    (w / "rust-build.json").write_text(
+        json.dumps(
+            {"binaries": {"service": {"path": "ci/yuki-core.exe", "sha256": H(exe)}}}
+        ),
+        encoding="utf-8",
+    )
 prev = json.loads((old / "media-inspection.json").read_bytes())
 pkg = w / "ext-package"
 pkg.mkdir()

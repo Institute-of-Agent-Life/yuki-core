@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -36,7 +37,10 @@ def rust(out):
     from bench.core_long import run
     from ci.source import source_identity
     from tests.harness import Context
+    from tests.harness.cargo_target import cargo_binary
     from tests.harness.network import install
+
+    cargo_binary(ROOT)  # refused before any work without this run's build record
 
     source = source_identity(ROOT)
     lock = read(ROOT / "ci/checks.json")
@@ -58,11 +62,7 @@ def rust(out):
                 )
             finally:
                 ctx.write("assertions.json", ctx.assertions)
-    binary = (
-        ROOT
-        / "target/debug"
-        / ("yuki-core.exe" if sys.platform == "win32" else "yuki-core")
-    )
+    binary = cargo_binary(ROOT)  # the service binary every work ran, by its build's record
     meta = {
         "arm": "C",
         "source_commit": source["commit"],
@@ -169,12 +169,20 @@ def compare(a, b, c):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
-    sub.add_parser("rust").add_argument("out", type=Path)
+    r = sub.add_parser("rust")
+    r.add_argument("out", type=Path)
+    r.add_argument(
+        "--build",
+        type=Path,
+        required=True,
+        help="rust-build.json of the ci/check.py run whose service binary the works run",
+    )
     p = sub.add_parser("compare")
     for name in ("a", "b", "c", "out"):
         p.add_argument(name, type=Path)
     args = parser.parse_args()
     if args.mode == "rust":
+        os.environ["YUKI_RUST_BUILD"] = str(args.build.resolve())
         args.out.mkdir(parents=True, exist_ok=False)
         sys.exit(rust(args.out))
     result = compare(args.a, args.b, args.c)
