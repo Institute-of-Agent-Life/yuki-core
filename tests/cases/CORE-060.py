@@ -2647,6 +2647,181 @@ def runner_tests(ctx, root, budget, policy, base):
     return {"upload_names": names}
 
 
+FOREIGN_CHECK = """import json, os, pathlib, sys
+out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
+out.mkdir(parents=True)
+names = ("YUKI_CORE_TOOLS_DIR", "YUKI_SOURCE_SNAPSHOT_SHA256", "YUKI_V4_PYTHON", "YUKI_V4_LEASE")
+(out / "env.json").write_text(json.dumps({n: os.environ.get(n) for n in names}), encoding="utf-8")
+tool = pathlib.Path(os.environ.get("YUKI_CORE_TOOLS_DIR") or "-") / "ci/v4/tool.py"
+(out / "manifest.json").write_text(json.dumps({"status": "PASS" if tool.is_file() else "FAIL"}), encoding="utf-8")
+"""
+
+
+def foreign_runner_tests(ctx, root, budget, policy, base):
+    """Another repository's card reaches the test host as yuki-core's do. Its own checkout is the
+    snapshot, with this runner and the yuki-core files its lock pins beside it, read from the pinned
+    commit's git objects and checked. On the host its slot names its repository, and the card runs
+    with the carried tools, the snapshot's digest and the driver's Python. It passes on its own
+    repository's verdict."""
+    import io
+    import re
+    import uuid
+    import zipfile
+    from unittest import mock
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    windows = load(root, "ci/windows.py", "windows_module")
+    work = base / "foreign"
+    core, ext = work / "yuki-core", work / "yuki-extensions"
+    (core / "ci/v4").mkdir(parents=True)
+    tool = b"print('the locked tool')\n"
+    (core / "ci/v4/tool.py").write_bytes(tool)
+    git(core, "init", "-q", "-b", "main")
+    git(core, "add", ".")
+    git(core, "commit", "-q", "-m", "tools")
+    pinned = subprocess.run(["git", "-C", str(core), "rev-parse", "HEAD"], capture_output=True,
+                            text=True).stdout.strip()
+    (core / "ci/v4/tool.py").write_bytes(b"print('a later working tree')\n")  # never what is sent
+    (ext / "ci/v4").mkdir(parents=True)
+    (ext / "ci/check.py").write_text(FOREIGN_CHECK, encoding="utf-8")
+
+    def pin(digest):
+        (ext / "ci/v4/core-tools.lock.json").write_text(json.dumps(
+            {"repo": "yuki-core", "commit": pinned, "files": {"ci/v4/tool.py": digest}}), encoding="utf-8")
+    pin(hashlib.sha256(tool).hexdigest())
+    git(ext, "init", "-q", "-b", "main")
+    git(ext, "add", ".")
+    git(ext, "commit", "-q", "-m", "card")
+
+    roots = budget.load_roots()
+    roots["hosts"]["mac"]["platforms"]["macos"]["controlled_root"] = str(work / "mac")
+    (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
+    local = work / "mac/transfer"
+    work_fn, measure = lasting(counter([10, 10, 10, 0]))
+    passing = json.dumps(budget.stage("fixture", work_fn, measure, policy, cleanup=lambda: None)).encode()
+    real = subprocess.run
+
+    def launch(*argv, verdict="PASS"):
+        """windows.main() with argv, as (exit code, ssh and scp calls, files left here, uploads)."""
+        calls, uploaded = [], {}
+        manifest = zipped({"manifest.json": json.dumps({"status": verdict}).encode()})
+
+        def fake(command, *args, **kwargs):
+            if command[0] not in ("ssh", "scp"):
+                return real(command, *args, **kwargs)
+            calls.append([str(part) for part in command])
+            text = " ".join(map(str, command))
+            if command[0] == "scp" and not str(command[-1]).startswith(str(local)):
+                uploaded.update({Path(p).name: Path(p).read_bytes() for p in command[2:-1]})
+            if command[0] == "ssh" and "driver.py" in text:
+                digests = {"out": hashlib.sha256(manifest).hexdigest(), "k16": hashlib.sha256(passing).hexdigest()}
+                line = "YUKI-V4-RUN " + json.dumps({"exit_code": 0, "k16": "pass", "evidence": digests})
+                return subprocess.CompletedProcess(command, 0, stdout=line + "\n", stderr="")
+            if command[0] == "scp" and str(command[-1]).startswith(str(local)):
+                run_id = re.search(r"([0-9a-f]{32})-out\.zip", text).group(1)
+                (local / (run_id + "-out.zip")).write_bytes(manifest)
+                (local / (run_id + "-k16.json")).write_bytes(passing)
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        out = work / ("out-" + uuid.uuid4().hex)
+        with contextlib.ExitStack() as patches:
+            patches.enter_context(mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(work / "roots.json")}))
+            patches.enter_context(mock.patch.object(sys, "argv", ["windows.py", *argv, "--out", str(out)]))
+            patches.enter_context(mock.patch.object(windows, "CORE", core, create=True))
+            patches.enter_context(mock.patch.object(windows.subprocess, "run", side_effect=fake))
+            try:
+                code = windows.main()
+            except SystemExit as stop:
+                code = stop.code
+            except Exception as error:
+                code = type(error).__name__
+        left = sorted(p.name for p in local.iterdir()) if local.exists() else []
+        return code, calls, left, uploaded
+
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+    bundle = next((data for name, data in uploaded.items() if name.endswith(".zip")), None)
+    members = {}
+    if bundle:
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            members = {name: archive.read(name) for name in archive.namelist()}
+    listed = json.loads(members.get(".yuki-source.json", b"{}")).get("files", {})
+    ctx.check("another repository's card is snapshotted from its own checkout",
+              members.get("ci/check.py") == FOREIGN_CHECK.encode() and sorted(listed) == [
+                  "ci/check.py", "ci/v4/core-tools.lock.json"])
+    ctx.check("with this runner beside it, never inside the card's own tree",
+              members.get(".yuki-runner/ci/windows.py") == (root / "ci/windows.py").read_bytes()
+              and members.get(".yuki-runner/ci/v4/budget.py") == (root / "ci/v4/budget.py").read_bytes())
+    ctx.equal("and the yuki-core files its lock pins, read from the pinned commit, not the working tree",
+              members.get(".yuki-core-tools/ci/v4/tool.py"), tool)
+    ctx.check("and it passes on its own repository's verdict", code == 0)
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext), verdict="FAIL")
+    ctx.check("which can fail it", code not in (0, None))
+    for name in left:
+        (local / name).unlink()
+    pin("0" * 64)
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+    ctx.check("a pinned file whose bytes are not the lock's refuses the run before any file or command",
+              code not in (0, None) and calls == [] and left == [])
+    pin(hashlib.sha256(tool).hexdigest())
+    for argv, label in ((("EXT-071",), "a foreign card without its repository"),
+                        (("CORE-060", "--repo", str(ext)), "a yuki-core card with another repository"),
+                        (("XYZ-001", "--repo", str(ext)), "a card of no known repository"),
+                        (("suite", "--repo", str(ext)), "another repository's suite")):
+        code, calls, left, uploaded = launch(*argv)
+        ctx.check(label + " is refused before any file or command", code not in (0, None) and calls == [] and left == [])
+    ctx.equal("a Desktop card runs its own wrapper under Node",
+              getattr(windows, "card_command", lambda *a: None)("DESK-001", "OUT"),
+              ["node", "build-tools/check-v41.mjs", "DESK-001", "--out", "OUT"])
+
+    # The host side: the driver unpacks such a snapshot and runs the card in it.
+    drive = getattr(windows, "drive", None)
+    controlled, transfer, lockdir = work / "host/controlled", work / "host/transfer", work / "host/lock"
+    transfer.mkdir(parents=True)
+    host_roots = {"format": 1, "hosts": {"fixture": {
+        "platforms": {"any": {"controlled_root": str(controlled), "transfer": str(transfer)}},
+        "repos": {}, "protected": [], "toolchains": [], "archive": str(work / "host/archive"), "lock": str(lockdir)}}}
+    files = {"ci/check.py": FOREIGN_CHECK.encode()}
+    named = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    source = {"files": named, "tree_sha256": hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()}
+    snapshot = transfer / "foreign.zip"
+    snapshot.write_bytes(zipped({**files, ".yuki-source.json": json.dumps(source).encode(),
+                                 ".yuki-core-tools/ci/v4/tool.py": tool}))
+    sent = {"roots": transfer / "foreign-roots.json", "policy": transfer / "foreign-policy.json"}
+    sent["roots"].write_text(json.dumps(host_roots), encoding="utf-8")
+    sent["policy"].write_text(json.dumps(policy), encoding="utf-8")
+    zip_sha = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    settings = {"run_id": "foreign", "zip_sha256": zip_sha, "host": "fixture", "platform": "any",
+                "snapshot": str(snapshot), "mode": "card", "card": "EXT-071", "fault": None,
+                "host_candidate": False, "release_candidate": False, "dirty": False, "wait_seconds": 30,
+                "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"]),
+                **{name + "_sha256": hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sent.items()}}
+    owners, real_lease = [], budget.Lease
+
+    class Spy(real_lease):
+        def __init__(self, directory, owner, *args, **kwargs):
+            owners.append(owner)
+            super().__init__(directory, owner, *args, **kwargs)
+    printed = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(printed), mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
+                mock.patch.object(budget, "Lease", Spy):
+            exit_code = drive(settings, roots=host_roots, policy=policy, measure=counter([10, 10, 10, 0]))
+    except Exception as error:
+        exit_code = type(error).__name__
+    evidence = {}
+    if (transfer / "foreign-out.zip").is_file():
+        with zipfile.ZipFile(transfer / "foreign-out.zip") as archive:
+            evidence = {name: json.loads(archive.read(name)) for name in archive.namelist() if name.endswith(".json")}
+    env = evidence.get("env.json", {})
+    carried = Path(env.get("YUKI_CORE_TOOLS_DIR") or "-")
+    ctx.equal("on the host a foreign card's slot names its repository", owners, ["extensions:EXT-071"])
+    ctx.check("and the card runs from its unpacked checkout with the carried core tools",
+              exit_code == 0 and evidence.get("manifest.json", {}).get("status") == "PASS"
+              and carried.name == ".yuki-core-tools" and carried.parent.parent.name == "runs")
+    ctx.equal("the snapshot's verified digest and the driver's Python",
+              (env.get("YUKI_SOURCE_SNAPSHOT_SHA256"), env.get("YUKI_V4_PYTHON")), (zip_sha, sys.executable))
+    return {"owners": owners}
+
+
 def linkless_tests(ctx, budget, policy, base):
     """B1 and B9 on a volume without hard links, such as the Mac's exFAT controlled root (Errno 45 in
     core060-guard/final-rust-mac): each generation is still created exclusively with its content,
@@ -2774,6 +2949,7 @@ def review_tests(ctx, root, budget, policy, base):
             "measurement": measurement_tests(ctx, root, budget, inventory, policy, base),
             "driver": driver_tests(ctx, root, budget, policy, base),
             "runner": runner_tests(ctx, root, budget, policy, base),
+            "foreign": foreign_runner_tests(ctx, root, budget, policy, base),
             "second_review": second_review_guard_tests(ctx, root, budget, policy, base),
             "third_review": third_review_guard_tests(ctx, root, budget, policy, base)}
 
