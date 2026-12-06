@@ -919,7 +919,8 @@ def round_three(ctx, oracle, held, planted, recording, gemini, chat):
 
 
 def whole_case(ctx, oracle, label, root):
-    """The whole case, run on the checkout at root: (assertion count, failed names, failure)."""
+    """The whole case, run on the checkout at root: (assertion count, failed names, failure). Its working
+    copies and evidence go once counted, so at most one run's copies are on disk at a time (K16)."""
     nested = type(ctx)(root, ctx.working / f"{label}-evidence", {"seed": ctx.seed, "clock": ctx.clock_origin})
     nested.working = ctx.working / f"{label}-work"
     nested.write = lambda name, value: oracle.write_json(nested.output / name, value)
@@ -928,8 +929,12 @@ def whole_case(ctx, oracle, label, root):
         failure = None
     except Exception as error:
         failure = f"{type(error).__name__}: {error}"
-    return {"assertions": len(nested.assertions), "failed": [a["name"] for a in nested.assertions if not a["passed"]],
-            "failure": failure}
+    result = {"assertions": len(nested.assertions), "failed": [a["name"] for a in nested.assertions if not a["passed"]],
+              "failure": failure}
+    for folder in (nested.working, nested.output):
+        if folder.exists():
+            shutil.rmtree(folder)
+    return result
 
 
 def pending_runs(ctx, oracle):
@@ -947,6 +952,7 @@ def pending_runs(ctx, oracle):
                   (refused, sorted(i for i, s in status.items() if i.startswith("migration:") and s != "verified")),
                   ([], ["migration:" + version]))
         found[f"r2 B5 pending {version}"] = result = whole_case(ctx, oracle, "pending-" + version, root)
+        shutil.rmtree(root)
         ctx.equal(f"r2 B5 the whole case runs on 14 verified migrations and a pending {version}",
                   (result["failure"], result["failed"]), (None, []))
     for fact_id in ("builtin_tools", "connector_version"):
@@ -963,6 +969,7 @@ def pending_runs(ctx, oracle):
                   (refused, sorted(i for i in oracle.FACTS if status.get(i) != "verified")),
                   ([], sorted({fact_id, *WIRE})))
         found[f"r3 B6 pending {fact_id}"] = result = whole_case(ctx, oracle, "pending-" + fact_id, root)
+        shutil.rmtree(root)
         ctx.equal(f"r3 B6 the whole case runs with {fact_id} pending", (result["failure"], result["failed"]),
                   (None, []))
     # K16: each whole-case run makes every probe of the case again; kept to the end, they peaked near 875 MB.
