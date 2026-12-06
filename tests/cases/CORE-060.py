@@ -3587,7 +3587,7 @@ def driver_source_tests(ctx, root, budget, policy, base):
 
     def sha(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
-    good = {"snapshot": str(snapshot), "zip_sha256": sha(snapshot), "roots_path": str(sent["roots"]),
+    good = {"snapshot": str(snapshot), "runner": "", "zip_sha256": sha(snapshot), "roots_path": str(sent["roots"]),
             "roots_sha256": sha(sent["roots"]), "policy_path": str(sent["policy"]), "policy_sha256": sha(sent["policy"])}
 
     def run_driver(settings):
