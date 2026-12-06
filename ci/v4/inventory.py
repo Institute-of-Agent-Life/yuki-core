@@ -1574,12 +1574,17 @@ def historical(registry, texts):
     return result
 
 
+def source_pin(pin):
+    """The commit the taskbook was written from. A pin moved on along a drift chain keeps it as baseline_commit."""
+    return pin.get("baseline_commit", pin["commit"])
+
+
 def check_lock(lock, pins, manifest):
     """Problems with a source lock, checked against the taskbook pins and a fresh manifest_check."""
     problems = []
     for name, pin in pins["repositories"].items():
         entry = lock["repositories"].get(name, {})
-        if entry.get("repository") != pin["repository"] or entry.get("commit") != pin["commit"]:
+        if entry.get("repository") != pin["repository"] or entry.get("commit") != source_pin(pin):
             problems.append(name + " differs from desktop-integration-lock.json")
     for key in ("repository", "desktop_contract_commit", "current_reference_commit", "intervening_commits"):
         if key in pins["oracle"] and lock["oracle"].get(key) != pins["oracle"][key]:
@@ -1734,9 +1739,9 @@ def write_lock():
     repositories = {}
     for name, pin in pins["repositories"].items():
         live = (git(local[name], "rev-parse", "origin/" + pin.get("branch", "main")) or "").strip()
-        if live != pin["commit"]:
-            raise SystemExit(f"{name}: origin/main is {live or 'unknown'}, pin is {pin['commit']}")
-        repositories[name] = {"repository": pin["repository"], "commit": pin["commit"],
+        if live != source_pin(pin):
+            raise SystemExit(f"{name}: origin/main is {live or 'unknown'}, pin is {source_pin(pin)}")
+        repositories[name] = {"repository": pin["repository"], "commit": source_pin(pin),
                               "verified": "git rev-parse origin/main after fetch"}
     oracle = {"repository": pins["oracle"]["repository"]}
     for key in ("desktop_contract_commit", "current_reference_commit"):

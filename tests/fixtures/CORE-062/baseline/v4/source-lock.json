@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "generated_at": "2026-12-05",
+  "repositories": {
+    "core": {
+      "repository": "Institute-of-Agent-Life/yuki-core",
+      "commit": "c440e69af09a09baa2409f5a6f0b261593891d3a",
+      "verified": "git rev-parse origin/main after fetch"
+    },
+    "extensions": {
+      "repository": "Institute-of-Agent-Life/yuki-extensions",
+      "commit": "9388cc1599ff4d96cdb09950fc861b73fe4a8e2c",
+      "verified": "git rev-parse origin/main after fetch"
+    },
+    "desktop": {
+      "repository": "Institute-of-Agent-Life/Yuki-Desktop",
+      "commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+      "verified": "git rev-parse origin/main after fetch"
+    }
+  },
+  "oracle": {
+    "repository": "YuanYeYouTao/Yuki",
+    "desktop_contract_commit": "930292c762b8746b8c80baa3be3af9691b406e25",
+    "current_reference_commit": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    "intervening_commits": 10,
+    "verified": "GitHub commits and compare API"
+  },
+  "local_heads": {
+    "core": "c440e69af09a09baa2409f5a6f0b261593891d3a",
+    "extensions": "5ea1d55fc99590f8b54883885948d0d813e83518",
+    "desktop": "a5687a66cf74485c94394e1008ddfbc0ebd926a2"
+  },
+  "source_bundle": {
+    "files": 35,
+    "mismatched": [],
+    "missing": []
+  }
+}
