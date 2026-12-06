@@ -6,3 +6,5 @@ __pycache__/
 target/
 artifacts/
 .yuki-source.json
+# A receipt the extensions recorded, mirrored at its pinned path: a release record, never run output.
+!release/compat/extensions/artifacts/

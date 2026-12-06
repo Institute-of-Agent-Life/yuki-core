@@ -214,6 +214,10 @@
   },
   "extensions": {
     "files": {
+      "artifacts/EXT-026/01/self-tick-diff.json": {
+        "blob": "f1d364775e387bf6aa6b7e4cec75a83d1e9fad27",
+        "sha256": "3a45365176576ee24da7376ddb021229801f2051df5d902f01d24d001970970d"
+      },
       "compat/stable-1.0/source.lock.json": {
         "blob": "f07bdaf7788ac99198a07bd93af109d3954ae3b5",
         "sha256": "3e40e71c7e7c66794591a79f7a3651220496b4c3a4101b3abb8a77c3e8688418"

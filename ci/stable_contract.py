@@ -69,6 +69,8 @@ PREVIEWS = ("protocol/plugin/method-index.json",
             "docs/taskbook/v4.1/audit/source/yuki-core-current/protocol-method-index.json")
 EXTENSION_PREVIEW = "docs/taskbook/v4.1/audit/source/yuki-extensions-current/contracts.lock"
 PLATFORMS = ("linux", "macos", "windows")
+# Released-package runs on the released 1.4 Host the extensions recorded at the pin, by plugin release.
+RECEIPTS = {"plugin/participation/v0.2.0": "artifacts/EXT-026/01/self-tick-diff.json"}
 # The SDK files protocol/plugin/generate.py writes, as each released package holds them.
 GENERATED = {
     "sdk/rust/src/generated.rs": ("rust", "src/generated.rs"),
@@ -159,6 +161,7 @@ def fetch(root):
     plugins = [name.split("/") for name in index["extensions"]["releases"] if name.startswith("plugin/")]
     paths = [f"compat/stable-{v.rsplit('.', 1)[0]}/source.lock.json" for v in STABLE]
     paths += [f"releases/{plugin}/{version.removeprefix('v')}/plugin.toml" for _, plugin, version in plugins]
+    paths += sorted(RECEIPTS.values())
     for path in paths:
         meta = json.loads(gh("api", f"repos/{EXTENSIONS}/contents/{path}?ref={EXTENSIONS_PIN}"))
         data = base64.b64decode(meta["content"])
@@ -381,9 +384,11 @@ def platform_of(asset):
     return None
 
 
-def released_plugins(root, index, links, kit, grants):
-    """Each released extension plugin: the grants its manifest declares, the 1.4 methods they open, and
-    for each platform whether its released bytes ran on the released 1.4 Host, by the 1.4 records."""
+def released_plugins(root, index, links, kit, grants, packages):
+    """Each released extension plugin: the grants its manifest declares, the 1.4 methods they open, and for
+    each platform the record that ran its released bytes on the released 1.4 Host, that platform's Host by
+    digest: the 1.4 qualification, the 1.4 kit's replay, or a receipt at the extensions pin. A cell no
+    record ran stays pending, and CORE-074's check fails until a run on that platform supplies it."""
     latest = links[-1]["manifest"]
     prior = json.loads(kit["prior-participation.json"])
     stables = sorted((index["core"]["releases"][tag(v)]["published_at"], v) for v in STABLE)
@@ -395,27 +400,35 @@ def released_plugins(root, index, links, kit, grants):
         version = version.removeprefix("v")
         declared_grants = tomllib.loads((root / COMPAT / "extensions/releases" / plugin / version
                                          / "plugin.toml").read_text(encoding="utf-8")).get("grants", [])
+        receipt = released_receipt(root, index, name, release, packages, latest)
         on_latest = {}
         for asset, entry in sorted(release["assets"].items()):
             platform = platform_of(asset)
             if not platform:
                 continue
+            host = packages["host-" + platform]["sha256"]
+            cell = {"package_sha256": entry["sha256"], "host_sha256": host}
             matrix = latest["compatibility_matrix"].get(platform, {}).get(plugin, {})
-            replay = prior.get(platform, {}).get("published_plugin", {}) if plugin == "participation" else {}
-            if matrix.get("consumer_sha256") == entry["sha256"] and matrix.get("status") == "verified":
-                on_latest[platform] = {"status": "qualified", "package_sha256": entry["sha256"],
+            replay = kit_replay(kit, prior, platform) if plugin == "participation" else {}
+            ran = receipt.get(platform, {})
+            if (matrix.get("consumer_sha256"), matrix.get("host_sha256"), matrix.get("status")) == (
+                    entry["sha256"], host, "verified"):
+                on_latest[platform] = {"status": "qualified", **cell,
                                        "evidence": f"{tag(LATEST)} manifest.json compatibility_matrix: "
                                                    + ", ".join(matrix["cases"]) + " on the released Host"}
-            elif replay.get("sha256") == entry["sha256"]:
-                on_latest[platform] = {"status": "replayed", "package_sha256": entry["sha256"],
-                                       "evidence": f"{SUPPORT} prior-participation.json; its recorded wire "
-                                                   "replays through the released 1.4 SDKs in CORE-074's check"}
+            elif (replay.get("plugin_archive_sha256"), replay.get("host_sha256")) == (entry["sha256"], host):
+                on_latest[platform] = {"status": "replayed", **cell,
+                                       "evidence": f"{SUPPORT} {replay['path']}; its recorded wire replays "
+                                                   "through the released 1.4 SDKs in CORE-074's check"}
+            elif (ran.get("package_sha256"), ran.get("host_binary_sha256")) == (entry["sha256"], host):
+                on_latest[platform] = {"status": "receipt", **cell,
+                                       "evidence": f"{EXTENSIONS} {EXTENSIONS_PIN[:12]} {RECEIPTS[name]}: PASS"}
             else:
                 on_latest[platform] = {
-                    "status": "pending", "package_sha256": entry["sha256"],
-                    "reason": f"the {LATEST} qualification ran another build of {plugin} ("
-                              + str(matrix.get("consumer_source")) + "); rerunning these released bytes on the "
-                              f"released Host needs yuki-plugin-base-{LATEST}.zip, over the download limit"}
+                    "status": "pending", **cell,
+                    "reason": f"no record ran these bytes on the released {LATEST} Host for {platform}; the "
+                              f"{LATEST} qualification ran another build of {plugin} ("
+                              + str(matrix.get("consumer_source")) + "); a run on that platform supplies it"}
         plugins.append({
             "id": plugin, "version": version, "tag": name, "commit": release["commit"],
             "published_at": release["published_at"],
@@ -424,6 +437,35 @@ def released_plugins(root, index, links, kit, grants):
             "methods": sorted(m for m, spec in latest["surface"]["methods"].items() if spec["grant"] in declared_grants),
             "on_latest": on_latest})
     return plugins
+
+
+def kit_replay(kit, prior, platform):
+    """The 1.4 kit's record of replaying the released participation 0.1.0 on platform's released Host, with
+    its path, once its digest and the wires it names are the ones the kit's own index holds."""
+    entry = prior.get(platform, {}).get("original_replay")
+    if not entry or sha(kit[entry["path"]]) != entry["sha256"]:
+        return {}
+    replay = json.loads(kit[entry["path"]])
+    wires = {name: prior[platform][name]["sha256"] for name in ("rule-wire.jsonl", "review-wire.jsonl")}
+    return {**replay, "path": entry["path"]} if replay.get("wire_sha256") == wires else {}
+
+
+def released_receipt(root, index, name, release, packages, latest):
+    """The platforms a receipt at the extensions pin records name's released bytes passing on the released
+    1.4 Host, each {package_sha256, host_binary_sha256}; {} when the receipt names another plugin release,
+    another Host, main package or SDK, or did not pass."""
+    if name not in RECEIPTS:
+        return {}
+    value = read(root / COMPAT / "extensions" / RECEIPTS[name])
+    plugin, host, core = value.get("plugin", {}), value.get("host", {}), index["core"]["releases"][tag(LATEST)]
+    bound = (value.get("status") == "PASS" and value.get("published") is True
+             and (plugin.get("tag"), plugin.get("source_commit"), plugin.get("release_receipt_sha256"))
+             == (name, release["commit"], release["assets"].get("release-receipt.json", {}).get("sha256"))
+             and (host.get("tag"), host.get("source_commit"), host.get("archive_sha256"), host.get("surface_sha256"))
+             == (tag(LATEST), core["commit"], packages[f"yuki-plugin-base-{LATEST}.zip"]["sha256"],
+                 latest["surface_sha256"])
+             and value.get("sdk", {}).get("sha256") in {packages["rust-sdk"]["sha256"], packages["python-sdk"]["sha256"]})
+    return value.get("platforms", {}) if bound else {}
 
 
 def source_locks(root, index, links):
@@ -560,7 +602,7 @@ def build_lock(root):
         "increments": steps,
         "previews": previews,
         "consumers": {"source_locks": source_locks(root, index, links),
-                      "released_plugins": released_plugins(root, index, links, kit, grants)},
+                      "released_plugins": released_plugins(root, index, links, kit, grants, packages)},
     }
 
 
@@ -770,14 +812,24 @@ def wires(kit):
     return found
 
 
+# Which side of a plugin connection sends each kind of call.
+SENDER = {"plugin_to_host": "from_plugin", "host_to_plugin": "from_host", "host_notification": "from_host"}
+
+
 def frame_problems(rows, methods, handshake):
-    """Each frame of a recorded wire the contract refuses, as (frame number, why): a request, notification or
-    reply checked against its method's params or result in methods, initialize against handshake."""
+    """Each frame of a recorded wire the contract refuses, as (frame number, why): a call going the other way
+    than its method's direction, a request, notification or reply checked against its method's params or
+    result in methods, initialize against handshake."""
     problems, pending = [], {}
     for number, row in enumerate(rows):
         frame, side = row["frame"], row["direction"]
         if "method" in frame:
             name = frame["method"]
+            sender = "from_plugin" if name == "initialize" else SENDER.get(methods.get(name, {}).get("direction"))
+            if name in methods or name == "initialize":
+                if side != sender:
+                    problems.append((number, f"{name} goes {side}, against its direction"))
+                    continue
             if name == "initialize":
                 pending.clear()
                 errors = schema_errors(frame.get("params"), {"$ref": "#/$defs/Initialize"}, handshake)
@@ -802,6 +854,20 @@ def frame_problems(rows, methods, handshake):
                 errors = schema_errors(frame.get("result"), methods[name].get("result", True))
         problems += [(number, f"{name}: {error}") for error in errors]
     return problems
+
+
+def host_refusals(rows):
+    """Each error reply of the Host in a recorded wire, with the plugin call it answers: the Host's refusals,
+    apart from anything an SDK refused."""
+    found, calls = [], {}
+    for number, row in enumerate(rows):
+        frame = row["frame"]
+        if row["direction"] == "from_plugin" and "method" in frame and "id" in frame:
+            calls[json.dumps(frame["id"])] = (number, frame["method"])
+        elif row["direction"] == "from_host" and "error" in frame:
+            call, method = calls.pop(json.dumps(frame.get("id")), (None, None))
+            found.append({"frame": number, "call": call, "method": method, "error": frame["error"]})
+    return found
 
 
 def replay_steps(rows):

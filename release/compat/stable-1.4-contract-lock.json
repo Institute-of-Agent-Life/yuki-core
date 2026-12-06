@@ -147,16 +147,19 @@
         "on_latest": {
           "linux": {
             "evidence": "plugin-base-v1.4.0 manifest.json compatibility_matrix: denied, normal, restart on the released Host",
+            "host_sha256": "c488a5267cd314ef9b007440449349fade8ac926250f3be30a230d765795e54d",
             "package_sha256": "2f39ee1cd95e5c75f71023932953be5aace039bd0e360cab7c445d9323c81cb4",
             "status": "qualified"
           },
           "macos": {
             "evidence": "plugin-base-v1.4.0 manifest.json compatibility_matrix: denied, normal, restart on the released Host",
+            "host_sha256": "7336c48821ce1a8f5292d7c916728abd61698d42f37d7400d7eca0a288a3bebe",
             "package_sha256": "c275a019d646c8e81d3e1c1ea12257548d1d251d53448d3046cba4aac63c50f1",
             "status": "qualified"
           },
           "windows": {
             "evidence": "plugin-base-v1.4.0 manifest.json compatibility_matrix: denied, normal, restart on the released Host",
+            "host_sha256": "f41858f65afb783f892b67d86da2473590ddc5c7bd88f92c13adfce91bf2b2bd",
             "package_sha256": "97434ca71a779016ebbe3096fbc5979fccfa66e02e053b81cfd58affb7aa57af",
             "status": "qualified"
           }
@@ -184,18 +187,21 @@
         ],
         "on_latest": {
           "linux": {
+            "host_sha256": "c488a5267cd314ef9b007440449349fade8ac926250f3be30a230d765795e54d",
             "package_sha256": "1d97ee140c88ae595f923d078b18158a2667b5945d275b77a131e49be33bc550",
-            "reason": "the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for linux; the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); a run on that platform supplies it",
             "status": "pending"
           },
           "macos": {
+            "host_sha256": "7336c48821ce1a8f5292d7c916728abd61698d42f37d7400d7eca0a288a3bebe",
             "package_sha256": "494c171058faa26142a7b7d293819ac699ae18833ebc8bfd5df7bef239e43d9b",
-            "reason": "the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for macos; the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); a run on that platform supplies it",
             "status": "pending"
           },
           "windows": {
+            "host_sha256": "f41858f65afb783f892b67d86da2473590ddc5c7bd88f92c13adfce91bf2b2bd",
             "package_sha256": "bba870f56f0ef5823657e258201e4c92d98b36f948cface3d5cd9f1a6ac7ead3",
-            "reason": "the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for windows; the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); a run on that platform supplies it",
             "status": "pending"
           }
         },
@@ -222,17 +228,20 @@
         ],
         "on_latest": {
           "linux": {
-            "evidence": "yuki-plugin-base-1.4.0-support.zip prior-participation.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "evidence": "yuki-plugin-base-1.4.0-support.zip platforms/linux/participation/prior/released-replay.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "host_sha256": "c488a5267cd314ef9b007440449349fade8ac926250f3be30a230d765795e54d",
             "package_sha256": "af751c77ac155992042bdfdba6900661b667ab3bf7912cc7b3f8246d79e2252c",
             "status": "replayed"
           },
           "macos": {
-            "evidence": "yuki-plugin-base-1.4.0-support.zip prior-participation.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "evidence": "yuki-plugin-base-1.4.0-support.zip platforms/macos/participation/prior/released-replay.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "host_sha256": "7336c48821ce1a8f5292d7c916728abd61698d42f37d7400d7eca0a288a3bebe",
             "package_sha256": "d9d357265e162f3c65375197379f487d0e94e22d0a6ba9b66e0280aba3a6c527",
             "status": "replayed"
           },
           "windows": {
-            "evidence": "yuki-plugin-base-1.4.0-support.zip prior-participation.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "evidence": "yuki-plugin-base-1.4.0-support.zip platforms/windows/participation/prior/released-replay.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "host_sha256": "f41858f65afb783f892b67d86da2473590ddc5c7bd88f92c13adfce91bf2b2bd",
             "package_sha256": "d1147fc19dc806890fe4a4739fe065a7221f91041bf79b7677cda4daeebb2ff7",
             "status": "replayed"
           }
@@ -260,19 +269,22 @@
         ],
         "on_latest": {
           "linux": {
+            "evidence": "Institute-of-Agent-Life/yuki-extensions 9388cc1599ff artifacts/EXT-026/01/self-tick-diff.json: PASS",
+            "host_sha256": "c488a5267cd314ef9b007440449349fade8ac926250f3be30a230d765795e54d",
             "package_sha256": "629a155520bec8edc42a9fd54e14d59405ba89526c9208c9a21ba23664f5d230",
-            "reason": "the 1.4.0 qualification ran another build of participation (ca6c318cdbbbe96ec6b7bbc27af4b1bbdbe99506); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
-            "status": "pending"
+            "status": "receipt"
           },
           "macos": {
+            "evidence": "Institute-of-Agent-Life/yuki-extensions 9388cc1599ff artifacts/EXT-026/01/self-tick-diff.json: PASS",
+            "host_sha256": "7336c48821ce1a8f5292d7c916728abd61698d42f37d7400d7eca0a288a3bebe",
             "package_sha256": "369ad74e09ac1a6536b3649d2b3ebfa88d360828dad743642778f30bed06db24",
-            "reason": "the 1.4.0 qualification ran another build of participation (ca6c318cdbbbe96ec6b7bbc27af4b1bbdbe99506); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
-            "status": "pending"
+            "status": "receipt"
           },
           "windows": {
+            "evidence": "Institute-of-Agent-Life/yuki-extensions 9388cc1599ff artifacts/EXT-026/01/self-tick-diff.json: PASS",
+            "host_sha256": "f41858f65afb783f892b67d86da2473590ddc5c7bd88f92c13adfce91bf2b2bd",
             "package_sha256": "855f1fe01e1b2c1efe96e4420ed0d6b24b206c8cb5792d44ad2c9e1e5ead1100",
-            "reason": "the 1.4.0 qualification ran another build of participation (ca6c318cdbbbe96ec6b7bbc27af4b1bbdbe99506); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
-            "status": "pending"
+            "status": "receipt"
           }
         },
         "outside_stable": [],
@@ -298,18 +310,21 @@
         ],
         "on_latest": {
           "linux": {
+            "host_sha256": "c488a5267cd314ef9b007440449349fade8ac926250f3be30a230d765795e54d",
             "package_sha256": "8d92721c543b4e78d2e9ff46ea02dfbdaef44b0ead2eaf90554f30db1dfdae73",
-            "reason": "the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for linux; the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); a run on that platform supplies it",
             "status": "pending"
           },
           "macos": {
+            "host_sha256": "7336c48821ce1a8f5292d7c916728abd61698d42f37d7400d7eca0a288a3bebe",
             "package_sha256": "0b8aaa1b53cfd3c61ea9d8a7af4eb941780587fa421c54b8b8f9f76e71098af3",
-            "reason": "the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for macos; the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); a run on that platform supplies it",
             "status": "pending"
           },
           "windows": {
+            "host_sha256": "f41858f65afb783f892b67d86da2473590ddc5c7bd88f92c13adfce91bf2b2bd",
             "package_sha256": "15bb4f2c76d145c74b2ecc6b8c1631edff02bcd6826998ac4d1da823c1cec417",
-            "reason": "the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for windows; the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); a run on that platform supplies it",
             "status": "pending"
           }
         },
@@ -331,18 +346,21 @@
         ],
         "on_latest": {
           "linux": {
+            "host_sha256": "c488a5267cd314ef9b007440449349fade8ac926250f3be30a230d765795e54d",
             "package_sha256": "ad00e6f26e09376aeea4d5672913795b8683e4df1a65a4b35d12aeb84c4ea3a3",
-            "reason": "the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for linux; the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); a run on that platform supplies it",
             "status": "pending"
           },
           "macos": {
+            "host_sha256": "7336c48821ce1a8f5292d7c916728abd61698d42f37d7400d7eca0a288a3bebe",
             "package_sha256": "0ea0832127bb4da089b80bddc16183e043afcb6d7d9dcf58b907cd5cb4d78758",
-            "reason": "the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for macos; the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); a run on that platform supplies it",
             "status": "pending"
           },
           "windows": {
+            "host_sha256": "f41858f65afb783f892b67d86da2473590ddc5c7bd88f92c13adfce91bf2b2bd",
             "package_sha256": "3bd1a795288c243d4f5015ae7f0a82752b0de780a3b2230cfcf5ae2def58bd95",
-            "reason": "the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "reason": "no record ran these bytes on the released 1.4.0 Host for windows; the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); a run on that platform supplies it",
             "status": "pending"
           }
         },
