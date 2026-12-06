@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from tests.harness.cargo_target import cargo_binary
 
 class Service:
-    def __init__(self, ctx, data, profile="debug"):
+    def __init__(self, ctx, data, profile="ci"):
         self.ctx = ctx
         self.data = data
         self.binary = cargo_binary(ctx.root, profile=profile)

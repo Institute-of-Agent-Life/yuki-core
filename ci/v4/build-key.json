@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "about": "The key of a prepared Rust build (taskbook v4.1 §5.4, CORE-061). ci/check.py computes it before it builds and before it reuses a build the suite prepared; a card reuses a prepared build only under an identical key. Each run records its own key in its build-key.json artifact, never here: this file is part of the source the key hashes.",
+  "profile": "ci",
+  "fields": [
+    "source_tree_sha256",
+    "source_dirty",
+    "cargo_lock_sha256",
+    "rustc",
+    "target",
+    "features",
+    "profile",
+    "rustflags",
+    "build_script_inputs_sha256",
+    "sdk_source_sha256"
+  ],
+  "field_sources": {
+    "source_tree_sha256": "ci/source.py source_identity(): every tracked and untracked, unignored file",
+    "source_dirty": "ci/source.py source_identity(): git status is not empty",
+    "cargo_lock_sha256": "Cargo.lock as the source tree holds it",
+    "rustc": "the full output of rustc -vV from the toolchain the build runs",
+    "target": "CARGO_BUILD_TARGET, else the host rustc -vV names",
+    "features": "the card's features in ci/checks.json, sorted",
+    "profile": "the profile CI prepares; release builds are made under the same key",
+    "rustflags": "each of rustflags present in the build's environment",
+    "build_script_inputs_sha256": "the files under build_script_inputs.paths and the values of build_script_inputs.environment",
+    "sdk_source_sha256": "the files under sdk_source"
+  },
+  "rustflags": ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"],
+  "build_script_inputs": {
+    "paths": ["build.rs", "build/", "native/", "migrations/"],
+    "environment": ["YUKI_PLUGIN_SURFACE_PLAN", "YUKI_PLUGIN_SURFACE_SHA256", "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS"]
+  },
+  "sdk_source": ["sdk/rust/"],
+  "generation_fields": ["cargo_lock_sha256", "rustc", "target", "features", "profile", "rustflags"],
+  "profiles": ["ci", "release"],
+  "stamp": ".yuki-build-key.json"
+}

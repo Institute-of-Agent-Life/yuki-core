@@ -488,7 +488,7 @@ def build(manifest_path, out, development=False):
         "CORE-034": "nested-boundary.json",
     }[m["card"]]
     data = json.loads(receipt(proof_name))
-    files, os_name, arch, host, sdk, idl = tested_contents(receipt, "debug", card=m["card"])
+    files, os_name, arch, host, sdk, idl = tested_contents(receipt, "ci", card=m["card"])
     target = (
         (
             {
@@ -528,7 +528,7 @@ def build(manifest_path, out, development=False):
         "dirty": source["dirty"],
         "os": os_name,
         "arch": arch,
-        "binary_profile": "tested debug",
+        "binary_profile": "tested ci",
         "rust_host": host,
         "host_schema_revision": 2,
         "host_schema_sha256": digest(idl),

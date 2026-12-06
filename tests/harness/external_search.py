@@ -126,7 +126,7 @@ def search_readiness(ctx, owner, model, provider, folder):
     }
 
 
-def exercise(ctx, sdk, profile="debug"):
+def exercise(ctx, sdk, profile="ci"):
     owner = Owner(ctx, "search-owner", 54, profile)
     plugin = Peer(owner, ctx.working / "external-search-peer")
     foreign = Peer(owner, ctx.working / "other-search-peer")

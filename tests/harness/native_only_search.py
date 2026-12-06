@@ -8,7 +8,7 @@ from tests.harness.compact import Owner
 from tests.peers.chat.recorder import Recorder
 
 
-def exercise(ctx, profile="debug"):
+def exercise(ctx, profile="ci"):
     owner = Owner(ctx, "native-only-profile", 54, profile)
     receipts = {}
     with Recorder("/responses") as model:
