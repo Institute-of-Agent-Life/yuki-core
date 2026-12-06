@@ -622,7 +622,7 @@ def k16_env(budget, host, tools):
     """check.py's environment under a fixture host's K16 guard: its own roots, policy, slot and
     controlled environment, the fake toolchain first on the PATH, and an open-file probe that finds
     every path free, so the warning-line reclaim removes what it may."""
-    free = lambda paths: {"held": {}, "incomplete_paths": []}  # noqa: E731
+    free = lambda paths: {"held": {}, "complete": True, "method": "stub", "scope": "fixture"}  # noqa: E731
     with mock.patch.dict(os.environ, k16_values(host, tools)), \
             mock.patch.object(budget.inventory, "default_probe", free):
         for name in ("YUKI_V4_LEASE", "YUKI_RUST_BUILD", "CARGO_TARGET_DIR", "CARGO_HOME"):
@@ -1398,7 +1398,7 @@ def inherited_tests(ctx, budget, base, evidence):
         cfg = budget.host(budget.load_roots(), "fixture")
         policy = budget.load_policy()
     name = policy["controlled_env"]["CARGO_TARGET_DIR"]
-    free = lambda paths: {"held": {}, "incomplete_paths": []}  # noqa: E731
+    free = lambda paths: {"held": {}, "complete": True, "method": "stub", "scope": "fixture"}  # noqa: E731
 
     def fill(root):
         path = Path(root) / name / "left.o"
@@ -1981,7 +1981,7 @@ def halt_tests(ctx, budget, base, evidence):
         cfg = budget.host(budget.load_roots(), "fixture")
         policy = budget.load_policy()
     shared = Path(cfg["env_root"]) / policy["controlled_env"]["CARGO_TARGET_DIR"]
-    free = lambda paths: {"held": {}, "incomplete_paths": []}  # noqa: E731
+    free = lambda paths: {"held": {}, "complete": True, "method": "stub", "scope": "fixture"}  # noqa: E731
     for relative in ("deep/a.o", "deep/inner/b.o", "deep/inner/c.o"):
         (shared / relative).parent.mkdir(parents=True, exist_ok=True)
         (shared / relative).write_bytes(b"left")
