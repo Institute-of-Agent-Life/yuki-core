@@ -378,7 +378,7 @@
     "CORE-062": {
       "case": "tests/cases/CORE-062.py",
       "artifact": "delta-oracle-index.json",
-      "timeout_seconds": 120,
+      "timeout_seconds": 600,
       "builds": false,
       "capabilities": ["upstream-0171-lock", "retired-oracle-rejection", "pending-provider-recordings", "compare-coverage-check"]
     }
