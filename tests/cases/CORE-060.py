@@ -769,6 +769,7 @@ def second_review_cleanup_tests(ctx, root, budget, inventory, clean, base):
     group_archive_tests(ctx, inventory, clean, base / "group-archive")
     worktree_stop_tests(ctx, inventory, clean, base / "worktree-stops")
     temporary_index_tests(ctx, inventory, clean, base / "temporary-index")
+    hidden_untracked_tests(ctx, inventory, clean, base / "hidden-untracked")
     index_recheck_tests(ctx, inventory, clean, base / "index-recheck")
     tampered_index_tests(ctx, inventory, clean, base / "tampered-index")
     nested_receipt_tests(ctx, inventory, clean, base / "nested-receipts")
@@ -943,6 +944,27 @@ def archive_worktree_plan(inventory, clean, repo, base, label, trees):
     out = base / (label + "-decided.json")
     clean.decide(plan_path, reviews, out)
     return out, hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+def hidden_untracked_tests(ctx, inventory, clean, base):
+    """A user's status.showUntrackedFiles=no hides ignored files from a plain git status too; the
+    inventory and the worktree archive still see them, so an ignored only copy reaches the archive."""
+    repo = small_repo(base / "repo")
+    tree = repo / ".cache/worktrees/side"
+    git(repo, "worktree", "add", "-q", "-b", "side", str(tree), "main")
+    (tree / "notes.md").write_text("untracked note\n", encoding="utf-8")
+    (tree / ".cache").mkdir()
+    (tree / ".cache/plan.txt").write_text("ignored only copy\n", encoding="utf-8")
+    git(repo, "config", "status.showUntrackedFiles", "no")
+    ctx.equal("a checkout's ignored hand-written files are found whatever status.showUntrackedFiles says",
+              [norm(f) for f in inventory.uncovered_ignored(tree, []) or []], [norm(tree / ".cache/plan.txt")])
+    host = fixture_host(base, repo)
+    decided, sha = archive_worktree_plan(inventory, clean, repo, base, "side", [tree])
+    result = outcomes(clean.apply(decided, sha, host, apply=True, probe=quiet))["side"]
+    kept = host["archive"] / sha[:16] / "repo/.cache/worktrees/side/.cache/plan.txt"
+    ctx.equal("and an archived worktree's ignored only copy reaches the archive under that setting",
+              (result["result"], kept.read_text(encoding="utf-8") if kept.is_file() else None),
+              ("applied", "ignored only copy\n"))
 
 
 def temporary_index_tests(ctx, inventory, clean, base):
