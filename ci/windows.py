@@ -354,13 +354,15 @@ def main():
         if args.linux:
             # systemd needs a moment after the distribution boots, and systemd-run --wait --pipe needs
             # systemd itself on the system bus, which comes up after systemd answers on its private
-            # socket; without it nothing is dispatched. The driver runs as the CI user under a memory
+            # socket; without it nothing is dispatched. An unanswered probe waits out its own timeout,
+            # so the two minutes are counted on the clock. The driver runs as the CI user under a memory
             # ceiling so the shared WSL VM keeps room for the other distributions, and is the kernel's
             # first victim should the VM itself run short. An OOM kill ends only its victim: under the
             # default OOMPolicy=stop it ended the driver too, which then left no evidence and never
             # released the slot.
             (local / launch).write_text(
-                "ready=; for i in $(seq 120); do busctl --system call org.freedesktop.systemd1 /org/freedesktop/systemd1 "
+                'ready=; end=$(($(date +%s) + 120)); while [ "$(date +%s)" -lt "$end" ]; do '
+                "busctl --system --timeout=2 call org.freedesktop.systemd1 /org/freedesktop/systemd1 "
                 "org.freedesktop.DBus.Peer Ping >/dev/null 2>&1 && ready=1 && break; sleep 1; done\n"
                 '[ -n "$ready" ] || { echo "systemd never answered on the system bus" >&2; exit 75; }\n'
                 f"exec systemd-run --quiet --wait --collect --pipe -p MemoryMax={shlex.quote(spec['memory_max'])} "
