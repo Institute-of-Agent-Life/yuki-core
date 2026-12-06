@@ -1113,14 +1113,20 @@ def darwin_processes():
         return True
     late = sorted(unseen - {p[0] for p in processes})
     if late:  # started after ps listed every process; ps names them now, or they stay unknown
-        again = subprocess.run(["ps", "-o", "pid=,uid=,stat=,comm=", "-p", ",".join(map(str, late))],
-                               capture_output=True, text=True, errors="surrogateescape")
-        named = {}
-        for line in again.stdout.splitlines():
+        try:
+            text = subprocess.run(["ps", "-o", "pid=,uid=,stat=,comm=", "-p", ",".join(map(str, late))],
+                                  capture_output=True, text=True, errors="surrogateescape").stdout
+        except OSError:
+            text = ""
+        named, zombies = {}, set()
+        for line in text.splitlines():
             fields = line.split(None, 3)
-            if len(fields) == 4 and fields[0].isdigit():
-                named[int(fields[0])] = (int(fields[0]), int(fields[1]), fields[3])
-        processes += [named.get(pid, (pid, None, None)) for pid in late]
+            if len(fields) == 4 and fields[0].isdigit() and fields[1].isdigit():
+                if fields[2].startswith("Z"):
+                    zombies.add(int(fields[0]))
+                else:
+                    named[int(fields[0])] = (int(fields[0]), int(fields[1]), fields[3])
+        processes += [named.get(pid, (pid, None, None)) for pid in late if pid not in zombies]
     return [p for p in processes if alive(p[0])], inspected - unseen, opened, failures
 
 
@@ -1205,28 +1211,29 @@ def linux_processes(proc):
 def identities(paths):
     """(device, inode) of every entry at or below each of paths, links not followed, mapped to each such
     path, as a file with several names may lie below several; and, for each path the walk cannot vouch
-    for, why. An entry that moved while the walk ran may have been listed under no name, and two that
-    traded names may each have been read under the other's, so once the walk ends every directory is
-    listed and every name read again: other names, or a name now reading another entry, is a change."""
-    def identity(path):
-        try:
-            info = os.lstat(path)
-        except FileNotFoundError:
-            return None
-        return info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)
-    index, incomplete = {}, {}
+    for, why. An entry that moved while the probe ran may have been listed under no name, and two that
+    traded names may each have been read under the other's. So once every path has been walked, every
+    directory is listed and every name read again, and other names, or a name now reading another entry,
+    is a change of that path; walking every path first makes a move from one path into another show in
+    the one it reached. An empty file whose volume makes up its number is compared by stable_inode(),
+    and every number either read gave it is indexed."""
+    index, incomplete, walks = {}, {}, []
+
+    def note(info, top):
+        owners = index.setdefault((info.st_dev, info.st_ino), [])
+        if top not in owners:
+            owners.append(top)
+
+    def identity(info, path):
+        return info.st_dev, stable_inode(info, path), stat.S_IFMT(info.st_mode)
     for top in paths:
         stack, read, listed = [os.fspath(top)], {}, {}
-        unreadable, changed = f"cannot read every entry below {os.fspath(top)}", \
-            f"entries below {os.fspath(top)} changed while the probe walked it"
         while stack:
             current = stack.pop()
             try:
                 info = os.lstat(current)
-                read[current] = info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)
-                owners = index.setdefault((info.st_dev, info.st_ino), [])
-                if top not in owners:
-                    owners.append(top)
+                read[current] = identity(info, current)
+                note(info, top)
                 if stat.S_ISDIR(info.st_mode):
                     names = os.listdir(current)
                     listed[current] = sorted(names)
@@ -1234,15 +1241,31 @@ def identities(paths):
             except FileNotFoundError:
                 read[current] = None
             except OSError:
-                incomplete[os.fspath(top)] = unreadable
+                incomplete[os.fspath(top)] = f"cannot read every entry below {os.fspath(top)}"
                 break
         else:
-            try:
-                if any(sorted(os.listdir(directory)) != names for directory, names in listed.items()) or \
-                        any(identity(path) != seen for path, seen in read.items()):
-                    incomplete[os.fspath(top)] = changed
-            except OSError:
-                incomplete[os.fspath(top)] = unreadable
+            walks.append((top, read, listed))
+    for top, read, listed in walks:
+        changed = False
+        try:
+            for directory, names in listed.items():
+                try:
+                    changed = changed or sorted(os.listdir(directory)) != names
+                except FileNotFoundError:
+                    changed = True
+            for path, seen in read.items():
+                try:
+                    info = os.lstat(path)
+                except FileNotFoundError:
+                    changed = changed or seen is not None
+                    continue
+                note(info, top)
+                changed = changed or identity(info, path) != seen
+        except OSError:
+            incomplete[os.fspath(top)] = f"cannot read every entry below {os.fspath(top)}"
+            continue
+        if changed:
+            incomplete[os.fspath(top)] = f"entries below {os.fspath(top)} changed while the probe walked it"
     return index, incomplete
 
 
@@ -1336,38 +1359,39 @@ def unaccepted(result, accepted):
     """The probe's gaps an operator has not accepted, which stop every path it was asked about. A gap
     without an identity, or whose executable is unknown, is never accepted. A path the probe could not
     check on its own is named in incomplete_paths, which stops that path alone."""
-    gaps = result.get("gaps")
+    gaps, named = result.get("gaps"), result.get("incomplete_paths") or []
     if result.get("complete"):
         return []
     if result.get("failures"):
         return ["probe incomplete"]
-    if isinstance(gaps, list):
+    if isinstance(gaps, list) and (gaps or named):
         return [g for g in gaps if not accepts(g, accepted)]
-    if "incomplete_paths" in result:
+    if type(gaps) is int and gaps == len(named) > 0:
         return []  # the Windows probe counts its gaps per path, and names those paths
-    return ["probe incomplete"]
+    return ["probe incomplete"]  # incomplete for no reason it states
 
 
 def mark_open(units, probe, accepted=None):
     paths = [u["path"] for u in units if u["classification"] == "reclaimable"]
     result = probe(paths)
     open_gaps = unaccepted(result, accepted)
-    incomplete = set(result.get("incomplete_paths") or ()) | set(paths if open_gaps else ())
+    incomplete = {os.fspath(path) for path in [*(result.get("incomplete_paths") or ()), *(paths if open_gaps else ())]}
+    held = {os.fspath(path): handles for path, handles in result["held"].items()}
     relied = accepted and not result.get("complete")
     gaps = result.get("gaps") if isinstance(result.get("gaps"), list) else []
     matched = sum(1 for gap in gaps if accepts(gap, accepted)) if relied else 0  # live processes, never negative
     for item in units:
-        handles = result["held"].get(item["path"], [])
+        handles = held.get(os.fspath(item["path"]), [])
         item["open_handles"] = handles[:20]
         item["open_probe"] = {"method": result.get("method"), "scope": result.get("scope"),
-                              "complete": item["path"] not in incomplete and not open_gaps,
+                              "complete": os.fspath(item["path"]) not in incomplete and not open_gaps,
                               "accepted_gaps": accepted if relied else None, "accepted_pids": matched}
         if item["classification"] != "reclaimable":
             continue
         if handles:
             item["classification"] = "keep"
             item["reasons"].append("in_use")
-        if item["path"] in incomplete:
+        if os.fspath(item["path"]) in incomplete:
             item["classification"] = "keep" if handles else "needs_review"
             item["reasons"].append("open_probe_incomplete")
 
