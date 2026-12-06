@@ -194,7 +194,7 @@ def k16_stage(guard, work, out, manifest):
         manifest["k16"] = {k: record[k] for k in ("status", "pre_stage", "peak_observed", "post_cleanup", "problems",
                                                   "validation")}
     record = budget.stage(cfg["name"] + ":" + manifest["card"], run, lambda: budget.observe_host(cfg), policy,
-                          reclaim=lease.reclaim, lease=lease, save=save,
+                          reclaim=lease.reclaim, lease=lease, save=save, switch=lease.reclaim_inactive,
                           cleanup=lambda: budget.empty(cfg["env_root"] / policy["controlled_env"]["TMPDIR"]))
     if failure:
         raise failure[0]

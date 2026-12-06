@@ -108,9 +108,7 @@ def guarded(out, host_name):
              for name, path in (('policy', budget.policy_path), ('roots', budget.roots_path))}
 
     def stage():
-        if not (Path(os.environ['CARGO_HOME']) / 'registry').exists():
-            fetch = {k: v for k, v in os.environ.items() if k != 'CARGO_NET_OFFLINE'}
-            budget.execute(['cargo', 'fetch', '--locked'], cwd=ROOT, env=fetch, check=True)
+        budget.fetch_crates(ROOT, dict(os.environ))  # a switch may have emptied the cache's downloads
         result['exit_code'] = run(out)
         if result['exit_code']:
             raise RuntimeError('the suite exited ' + str(result['exit_code']))
@@ -134,7 +132,7 @@ def guarded(out, host_name):
                           YUKI_V4_HOST=cfg['name'], YUKI_V4_LEASE=lease.token)
         name = {'macos': 'mac'}.get(cfg['platform'], cfg['platform'])  # as the merge gate and windows.py name it
         record = budget.stage(name + ':suite', stage, lambda: budget.observe_host(cfg), policy,
-                              reclaim=lease.reclaim, lease=lease, save=save,
+                              reclaim=lease.reclaim, lease=lease, save=save, switch=lease.reclaim_inactive,
                               cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
     print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
                       'post_cleanup': record['post_cleanup'], 'problems': record['problems']}))

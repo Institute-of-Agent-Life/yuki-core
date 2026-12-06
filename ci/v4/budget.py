@@ -107,6 +107,19 @@ def host(roots, name=None, workspace=None):
     def place(text):
         return expand(view(text, views), workspace)
     measured = []
+    # The host's other platforms, inactive while this one holds the slot: their roots as text,
+    # "wsl://DISTRO/path" when only that distribution can reach them.
+    inactive = {p: {k: expand_text(view(spec.get(k) or spec["controlled_root"], views), workspace)
+                    for k in ("controlled_root", "env_root")}
+                for p, spec in entry["platforms"].items() if p != key}
+    for p, spec in inactive.items():  # the lock as that platform reaches it, for a run there
+        spec["lock"] = expand_text(entry["lock"][p] if isinstance(entry["lock"], dict) else entry["lock"], workspace)
+    own = entry["platforms"][key]
+    # What a platform switch never empties, as this platform reaches it.
+    kept = [expand_text(view(t, views), workspace) for t in (
+        *entry["protected"], *entry["toolchains"], entry["archive"], own["controlled_root"],
+        own.get("env_root") or own["controlled_root"])]
+    kept += [WSL + name + "/" for name in entry.get("protected_wsl_distributions", [])]
     for spec in entry["platforms"].values():
         for root in (expand_text(view(spec[k], views), workspace) for k in ("controlled_root", "env_root", "transfer")
                      if k in spec):
@@ -120,6 +133,8 @@ def host(roots, name=None, workspace=None):
         # Caches, targets and temporaries may need a filesystem the controlled root's volume lacks.
         "env_root": place(entry["platforms"][key].get("env_root") or entry["platforms"][key]["controlled_root"]),
         "measured": measured,
+        "inactive": inactive,
+        "kept": kept,
         "platform": key,
         "repos": {k: place(v) for k, v in entry["repos"].items()},
         "protected": [place(p) for p in entry["protected"]],
@@ -662,6 +677,70 @@ class Lease:
         self._beat_thread.start()
         return self.recovery
 
+    def reclaim_inactive(self):
+        """Make this platform the host's active one before a stage builds (stage(switch=...), once it
+        has measured the host): empty what the host's other platforms can regenerate, their shared
+        targets, end-to-end output and temporaries, the downloads in their cargo home (never its
+        configuration), and their run directories. Taking the slot alone empties nothing. No
+        generation of theirs runs: acquire() waits while one has not ended, and a Windows holder's
+        children end with its job. Nothing is emptied on a platform any of whose targets meets a
+        protected root or distribution, a toolchain, the archive or this platform's own roots, or
+        once the slot is lost; a root reached through a link is skipped. A root inside a WSL
+        distribution is emptied by a run there, which goes on only while the lock shows this
+        generation and token as the current holder, and only under that platform's roots.
+        Returns, for each other platform, what was removed and what was skipped."""
+        results = {}
+        for platform, spec in ((self.host or {}).get("inactive") or {}).items():
+            home = f"{spec['env_root']}/{self.names['CARGO_HOME']}"
+            directories = [f"{spec['env_root']}/{self.names[name]}" for name in REGENERABLE]
+            directories += [f"{home}/{name}" for name in CARGO_DOWNLOADS]
+            directories.append(f"{spec['controlled_root']}/runs")
+            removed, skipped = 0, {}
+            met = [(text, kept) for text in directories for kept in self.host.get("kept", []) if overlaps(text, kept)]
+            if met:
+                skipped = {text: "the targets meet " + met[0][1] + ", which a switch never empties"
+                           for text in directories}
+            elif not self.still_held():
+                skipped = {text: "the build slot was lost" for text in directories}
+            elif spec["env_root"].startswith(WSL) or spec["controlled_root"].startswith(WSL):
+                by_distribution, roots = {}, {}
+                for key in ("env_root", "controlled_root"):  # the roots, as the distribution names them
+                    distribution, _, path = spec[key][len(WSL):].partition("/")
+                    if spec[key].startswith(WSL):
+                        roots.setdefault(distribution, set()).add("/" + path)
+                for text in directories:
+                    if not text.startswith(WSL):
+                        skipped[text] = "one root of the platform is inside WSL and this one is not"
+                        continue
+                    distribution, _, inside = text[len(WSL):].partition("/")
+                    by_distribution.setdefault(distribution, []).append("/" + inside)
+                for distribution, paths in by_distribution.items():
+                    try:
+                        report = empty_in_wsl(self.host, distribution, paths, spec["lock"], self.generation,
+                                              self.token, sorted(roots.get(distribution, ())))
+                    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                        skipped.update({f"{WSL}{distribution}{p}": str(error) for p in paths})
+                        continue
+                    for path, outcome in report.items():
+                        if "skipped" in outcome:
+                            skipped[f"{WSL}{distribution}{path}"] = outcome["skipped"]
+                        removed += outcome.get("removed", 0)
+            else:
+                for text in directories:
+                    if not self.still_held():
+                        skipped[text] = "the build slot was lost"
+                        continue
+                    try:
+                        if os.path.lexists(text) and (os.path.islink(text) or not os.path.isdir(text)):
+                            raise OSError("not a real directory")
+                        removed += empty(text)
+                    except OSError as error:
+                        skipped[text] = str(error)
+            results[platform] = {"removed": removed, "skipped": skipped}
+        if results:
+            self.record("reclaimed_inactive", platforms=results)
+        return results
+
     def _recover(self):
         """Close what each earlier generation of this side left once its holder and process group are
         gone: its open stages are recorded as aborted, and its temporaries and run directory, at the
@@ -1149,10 +1228,31 @@ def empty(directory, keep=()):
 
 
 REGENERABLE = ("CARGO_TARGET_DIR", "YUKI_E2E_OUTPUT", "TMPDIR")
+CARGO_DOWNLOADS = ("registry", "git")  # what cargo downloads into its home; its configuration stays
+
+
+def comparable(text):
+    """A path as text, compared by prefix: its names joined by "/" and ending in one, without "." or
+    empty names, each case folded and without the trailing dots and spaces Windows drops. A Windows
+    drive keeps its case-blind names when WSL reaches it (/mnt/d/a is /mnt/d/A), and taking two
+    names for one only ever refuses more. None when a ".." makes the text name another place
+    through a link."""
+    names = [name for name in str(text).replace("\\", "/").split("/") if name not in ("", ".")]
+    if ".." in names:
+        return None
+    return "".join(name.rstrip(". ").casefold() + "/" for name in names)
+
+
+def overlaps(a, b):
+    """Whether either path is the other or lies below it, or cannot be told apart from it by name."""
+    a, b = comparable(a), comparable(b)
+    return a is None or b is None or a.startswith(b) or b.startswith(a)
 
 
 def inventory_remove(path):
-    """Delete path without following links: a link is removed, never its target."""
+    """Delete path without following links: a link is removed, never its target. What is removed is
+    made writable first: Windows refuses to delete a read-only file, as git leaves its objects, and
+    POSIX to delete from a directory without write permission."""
     path = Path(path)
     if inventory.is_link(path):
         if os.path.isjunction(path):
@@ -1160,14 +1260,53 @@ def inventory_remove(path):
         else:
             path.unlink()
     elif path.is_dir():
+        writable(path, stat.S_IRWXU)
         for child in path.iterdir():
             inventory_remove(child)
         path.rmdir()
     elif path.exists():
+        if os.name == "nt":  # POSIX deletes by the directory's permission, not the file's
+            facts = os.lstat(path)
+            if facts.st_nlink > 1 and not facts.st_mode & stat.S_IWRITE:
+                unlink_read_only(path)  # its other names share the attribute, which stays
+                return
+            writable(path, stat.S_IWUSR)
         path.unlink()
 
 
-def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None, save=None):
+def unlink_read_only(path):
+    """Windows: remove one name of a read-only file and leave the read-only attribute, which the file's
+    other names share, as it is (FileDispositionInfoEx, NTFS on Windows 10 1809 and later). Raises
+    where the platform cannot, so the file is kept and the failure reported."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel32.SetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    delete, share_all, open_existing, open_reparse_point = 0x00010000, 0x7, 3, 0x00200000
+    handle = kernel32.CreateFileW(str(path), delete, share_all, None, open_existing, open_reparse_point, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        flags = wintypes.DWORD(0x1 | 0x2 | 0x10)  # delete, POSIX semantics, ignore the read-only attribute
+        if not kernel32.SetFileInformationByHandle(handle, 21, ctypes.byref(flags), ctypes.sizeof(flags)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def writable(path, bits):
+    """Add bits to path's own mode where they are missing; path is never a link here."""
+    mode = os.lstat(path).st_mode
+    if mode & bits != bits:
+        os.chmod(path, stat.S_IMODE(mode) | bits)
+
+
+def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None, save=None,
+          switch=None):
     """Run one stage between exact observations: before it, while it works, after it and after
     cleanup. The in-flight sampler starts only once the work has, and the stage needs a sample whose
     span overlaps the work's; one too short for that records the sample as missing. Spans are
@@ -1180,7 +1319,11 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
     still holds the slot. Once the slot is lost it records that and runs neither: the directories
     belong to the new holder. Ctrl-C or any other BaseException ends the stage the same way, the
     cleanup still run if the slot allows, and propagates only once the record is complete. save,
-    when given, receives the finished record either way, before the stage returns or re-raises."""
+    when given, receives the finished record either way, before the stage returns or re-raises.
+
+    switch, when given, makes this platform the host's active one (Lease.reclaim_inactive) right
+    after the first observation, so a host over H at the handoff stays red; the reclaim over the
+    warning line then follows what is left."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
     interval = policy["observation"]["interval_seconds"] if interval is None else interval
     record = {"stage": name, "h_bytes": h, "warning_bytes": warn, "started": now(), "observations": [],
@@ -1216,6 +1359,10 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
         if lease:
             attempt("opening the stage", lambda: lease.open_stage(name))
         before = observe("pre_stage")
+        if before is not None and switch and held():
+            record["switch"] = attempt("switch", switch)
+            if record["switch"] != {}:  # {}: the host has no other platform to switch from
+                before = observe("pre_stage_after_switch")
         if before is not None and before > warn and reclaim and held():
             record["reclaim"] = attempt("reclaim", reclaim)
             record["reclaimed"] = not any(p.startswith("reclaim failed") for p in record["problems"])
@@ -1295,7 +1442,19 @@ def validate(record, policy):
     def at(*labels):
         return [o["bytes"] for o in observations if o.get("at") in labels]
     problems = [] if at("pre_stage") else ["missing the measurement before any reclaim"]
-    for key, found in (("pre_stage", at("pre_stage_after_reclaim") or at("pre_stage")),
+    labels = [o.get("at") for o in observations]
+    switched = "switch" in record and record["switch"] != {}  # {}: no other platform to switch from
+    if labels[:1] != ["pre_stage"] or labels.count("pre_stage") != 1:
+        problems.append("the stage does not open with exactly one measurement")
+    elif labels.count("pre_stage_after_switch") != switched or (switched and labels[1] != "pre_stage_after_switch"):
+        problems.append("a switch needs exactly one measurement right after it, and only a switch has one")
+    reclaimed = "reclaim" in record  # the stage's own reclaim ran, and the host was measured right after
+    if labels.count("pre_stage_after_reclaim") != reclaimed or (
+            reclaimed and labels[1 + switched:2 + switched] != ["pre_stage_after_reclaim"]):
+        problems.append("a reclaim needs exactly one measurement right after the opening, and only a reclaim has one")
+    if record.get("reclaimed") and not reclaimed:
+        problems.append("the record states a reclaim it does not hold")
+    for key, found in (("pre_stage", at("pre_stage_after_reclaim") or at("pre_stage_after_switch") or at("pre_stage")),
                        ("post_stage", at("post_stage")), ("post_cleanup", at("post_cleanup"))):
         if not found or record.get(key) != found[-1]:
             problems.append("missing " + key if not found else key + " is not its observation")
@@ -1310,6 +1469,27 @@ def validate(record, policy):
     if record.get("status") != ("fail" if over or record.get("problems") else "pass"):
         problems.append("status does not follow from the observations and problems")
     return problems
+
+
+def opening(record):
+    """The host as the stage's own reclaim judged it: after the platform switch when the stage made
+    one, else before anything. None when not measured."""
+    for label in ("pre_stage_after_switch", "pre_stage"):
+        found = [o.get("bytes") for o in record.get("observations") or [] if isinstance(o, dict) and o.get("at") == label]
+        if found:
+            return found[0]
+    return None
+
+
+def fetch_crates(cwd, env):
+    """Before an offline build, fetch what the cargo cache cannot give offline: a platform switch empties
+    the downloads of a platform while another builds. Only the runners call it."""
+    if execute([*FETCH, "--offline"], cwd=cwd, env=env).returncode:
+        online = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
+        execute(list(FETCH), cwd=cwd, env=online, check=True)
+
+
+FETCH = ("cargo", "fetch", "--locked")
 
 
 def walk(paths):
@@ -1431,6 +1611,269 @@ def walk_in_wsl(cfg, distribution, paths):
                            "python3.12", "-", *paths], input=WALK_SCRIPT.encode(), capture_output=True, timeout=900)
     if done.returncode:
         raise OSError(f"cannot measure {paths} in {distribution}: "
+                      + done.stderr.decode("utf-8", errors="replace").strip()[-300:])
+    return json.loads(done.stdout.decode("utf-8").strip().splitlines()[-1])
+
+
+# Runs as root in a WSL distribution with its Python. Its arguments name the distribution's CI user,
+# the slot's lock as the distribution reaches it, the generation and token the caller holds, and the
+# roots the targets lie under; it then empties each other argument, a directory the CI user owns under
+# one of those roots, opened from / one component at a time without following any link. It skips a
+# directory a process works in or holds, runs or maps a file under, and one with a mount at or below
+# it or between its root and it; it reads every process and mount again for each directory, and
+# removes nothing while any cannot be read. It first moves the directory's entries into a folder of
+# its own inside it, checking right before each move that the lock still shows the caller's generation
+# and token as the current holder, so nothing a newer holder reaches by name is touched once the slot
+# changed hands. It then removes that folder, and any an earlier run left, through descriptors, never
+# following a link, entering no mount (it reads the mounts again after opening each directory) and
+# going on only while the slot stays the caller's, checked every half second.
+EMPTY_SCRIPT = r'''
+import json, os, pwd, re, stat, sys, time
+
+PROC = "/proc"
+owner, lock, generation, token = pwd.getpwnam(sys.argv[1]).pw_uid, sys.argv[2], int(sys.argv[3]), sys.argv[4]
+roots = [os.path.abspath(root) for root in json.loads(sys.argv[5])]
+
+
+class Lost(Exception):
+    """The slot is no longer the caller's."""
+
+
+def ours():
+    """Whether the lock shows the caller's generation as the newest, held by its token and not ended."""
+    try:
+        names = set(os.listdir(lock))
+        with open(os.path.join(lock, f"lease.{generation}"), encoding="utf-8") as handle:
+            holder = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    newest = max((int(name[6:]) for name in names if re.fullmatch(r"lease\.[0-9]+", name)), default=None)
+    return (newest == generation and isinstance(holder, dict) and holder.get("token") == token
+            and not names & {f"lease.{generation}.released", f"lease.{generation}.recovered"})
+
+
+checked = [0.0]
+
+
+def still_ours(now=False):
+    if now or time.monotonic() - checked[0] > 0.5:
+        if not ours():
+            raise Lost()
+        checked[0] = time.monotonic()
+
+
+def places():
+    """Every path a live process other than this one works in, holds, runs or maps, or None if one
+    cannot be read. This one holds each directory it empties open."""
+    found = []
+    try:
+        me = os.path.basename(os.readlink(os.path.join(PROC, "self")))
+    except OSError:
+        return None
+    for pid in filter(str.isdigit, os.listdir(PROC)):
+        if pid == me:
+            continue
+        folder = os.path.join(PROC, pid)
+        try:
+            with open(os.path.join(folder, "status"), encoding="utf-8", errors="replace") as status:
+                if any(line.startswith("State:") and line.split()[1:2] == ["Z"] for line in status):
+                    continue
+            links = [os.path.join(folder, name) for name in ("cwd", "exe")]
+            links += [os.path.join(folder, "fd", fd) for fd in os.listdir(os.path.join(folder, "fd"))]
+            with open(os.path.join(folder, "maps"), encoding="utf-8", errors="replace") as maps:
+                found += [line.split(None, 5)[5].strip() for line in maps if len(line.split(None, 5)) == 6]
+        except FileNotFoundError:
+            continue  # it exited
+        except OSError:
+            return None
+        for link in links:
+            try:
+                found.append(os.readlink(link))
+            except FileNotFoundError:
+                continue  # a descriptor closed meanwhile
+            except OSError:
+                return None
+    return found
+
+
+def mounts():
+    """Every mount point, or None when they cannot be read."""
+    try:
+        with open(os.path.join(PROC, "self/mountinfo"), encoding="utf-8", errors="surrogateescape") as info:
+            fields = [line.split() for line in info]
+    except OSError:
+        return None
+    return [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[4]) for f in fields if len(f) > 4]
+
+
+def opened(top):
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in [p for p in top.split("/") if p]:
+            inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def below(place, top):
+    return place == top or place.startswith(top.rstrip("/") + "/")
+
+
+ASIDE = ".yuki-reclaim-"  # a folder of what a run moved out of a directory it empties, to be removed
+
+
+def identity(fd, name=None):
+    found = os.fstat(fd) if name is None else os.lstat(name, dir_fd=fd)
+    return found.st_dev, found.st_ino
+
+
+def mounted_below(top):
+    points = mounts()
+    return points is None or any(below(point, top) for point in points)
+
+
+def set_aside(fd, moved):
+    """Move every entry of the directory fd holds into a new folder inside it, owned as fd is, while
+    the slot is the caller's, checked right before each move; moved counts the entries."""
+    aside = f"{ASIDE}{generation}-{os.getpid()}"
+    os.mkdir(aside, 0o700, dir_fd=fd)
+    held = os.open(aside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    try:
+        os.fchown(held, owner, os.fstat(fd).st_gid)  # what a run leaves, the CI user can remove
+        for name in os.listdir(fd):
+            if not name.startswith(ASIDE):
+                still_ours(now=True)
+                os.rename(name, name, src_dir_fd=fd, dst_dir_fd=held)
+                moved[0] += 1
+    finally:
+        os.close(held)
+
+
+def clear(top, fd):
+    """Remove everything in the directory fd holds, at or below top, deepest entries first. It holds
+    one descriptor below fd at a time, opened without following a link, and climbs back only through
+    ".." to the directory it came from, so no depth exhausts the stack or the descriptors. A mount
+    found below top after it opens a directory stops it, so one that appears meanwhile is never
+    entered. What is already gone, as another run removes the same leftovers, is passed over."""
+    here, trail, names = fd, [], os.listdir(fd)  # trail: per level below fd, its name, parent, names left
+    try:
+        while names or trail:
+            if not names:  # this directory is empty: climb back and remove it
+                name, parent, names = trail.pop()
+                gone, up = identity(here), fd if not trail else os.open("..", os.O_RDONLY | os.O_DIRECTORY,
+                                                                         dir_fd=here)
+                os.close(here)
+                here = up
+                if identity(here) != parent:
+                    raise OSError("a directory moved while it was emptied")
+                try:
+                    if identity(here, name) == gone:
+                        os.rmdir(name, dir_fd=here)
+                except FileNotFoundError:
+                    pass
+                continue
+            name = names.pop()
+            still_ours()
+            try:
+                if not stat.S_ISDIR(os.lstat(name, dir_fd=here).st_mode):
+                    os.unlink(name, dir_fd=here)
+                    continue
+                inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=here)
+            except FileNotFoundError:
+                continue
+            trail.append((name, identity(here), names))
+            if here != fd:
+                os.close(here)
+            here = inner
+            if mounted_below(top):
+                raise OSError("something was mounted below it while it was emptied")
+            names = os.listdir(here)
+    finally:
+        if here != fd:
+            os.close(here)
+
+
+def empty(top, fd, moved):
+    set_aside(fd, moved)
+    for name in os.listdir(fd):
+        if not name.startswith(ASIDE):
+            continue
+        try:
+            if not stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode):
+                os.unlink(name, dir_fd=fd)
+                continue
+            held = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            continue
+        try:
+            if mounted_below(top):
+                raise OSError("something was mounted below it while it was emptied")
+            clear(top, held)
+        finally:
+            os.close(held)
+        try:
+            os.rmdir(name, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+
+
+report = {}
+for top in map(os.path.abspath, sys.argv[6:]):
+    try:
+        still_ours(now=True)
+    except Lost:
+        report[top] = {"skipped": "the lock no longer shows the slot as the caller's"}
+        continue
+    root = next((root for root in roots if below(top, root) and top != root), None)
+    if root is None:
+        report[top] = {"skipped": "under none of the roots it was given"}
+        continue
+    try:
+        fd = opened(top)
+    except FileNotFoundError:
+        report[top] = {"removed": 0}
+        continue
+    except OSError:
+        report[top] = {"skipped": "not a directory reached without links"}
+        continue
+    removed = [0]
+    try:
+        seen, mounted = places(), mounts()
+        if os.fstat(fd).st_uid != owner:
+            report[top] = {"skipped": "not owned by the CI user"}
+        elif seen is None or mounted is None:
+            report[top] = {"skipped": "a process or the mounts could not be read"}
+        elif any(below(point, top) or (below(top, point) and below(point, root) and point != root)
+                 for point in mounted):
+            report[top] = {"skipped": "something is mounted at or below it, or between its root and it"}
+        elif any(below(place, top) for place in seen):
+            report[top] = {"skipped": "a process works in it or holds, runs or maps a file under it"}
+        else:
+            empty(top, fd, removed)
+            report[top] = {"removed": removed[0]}
+    except Lost:
+        report[top] = {"removed": removed[0], "skipped": "the lock no longer shows the slot as the caller's"}
+    except OSError as error:
+        report[top] = {"removed": removed[0], "skipped": str(error)}
+    finally:
+        os.close(fd)
+print(json.dumps(report))
+'''
+
+
+def empty_in_wsl(cfg, distribution, paths, lock, generation, token, roots):
+    """EMPTY_SCRIPT run as root inside a WSL distribution of this host, for roots Windows cannot reach,
+    while generation and token of the slot at lock (as the distribution reaches it) are the caller's."""
+    spec = next(s for s in cfg["platforms"].values() if s.get("wsl_distribution") == distribution)
+    done = subprocess.run([spec["wsl_exe"], "--distribution", distribution, "--user", "root", "--exec",
+                           "python3.12", "-", spec["wsl_user"], lock, str(generation), token, json.dumps(roots),
+                           *paths], input=EMPTY_SCRIPT.encode(), capture_output=True, timeout=900)
+    if done.returncode:
+        raise OSError(f"cannot empty {paths} in {distribution}: "
                       + done.stderr.decode("utf-8", errors="replace").strip()[-300:])
     return json.loads(done.stdout.decode("utf-8").strip().splitlines()[-1])
 

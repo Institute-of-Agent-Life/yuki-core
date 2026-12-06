@@ -69,6 +69,14 @@ python3 ci/windows.py CORE-001 --host hjw --out artifacts/CORE-001/windows-01
 python3 ci/windows.py CORE-005 --host hjw --out artifacts/CORE-005/windows-01
 ```
 
+A yuki-extensions or Yuki-Desktop card runs on the same host, in the same build slot
+and K16 stage, from its own checkout. The snapshot carries the yuki-core files that
+the checkout's `ci/v4/core-tools.lock.json` pins, read from that commit:
+
+```text
+python3 ci/windows.py EXT-071 --repo ../yuki-extensions --out OUTPUT [--linux]
+```
+
 Each attempt writes a manifest and named evidence. Output directories are never
 reused. The Windows helper verifies the snapshot's SHA-256 and every source file,
 then retrieves the original evidence. See [evidence](docs/evidence.md),

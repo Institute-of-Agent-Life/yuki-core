@@ -769,6 +769,7 @@ def second_review_cleanup_tests(ctx, root, budget, inventory, clean, base):
     group_archive_tests(ctx, inventory, clean, base / "group-archive")
     worktree_stop_tests(ctx, inventory, clean, base / "worktree-stops")
     temporary_index_tests(ctx, inventory, clean, base / "temporary-index")
+    hidden_untracked_tests(ctx, inventory, clean, base / "hidden-untracked")
     index_recheck_tests(ctx, inventory, clean, base / "index-recheck")
     tampered_index_tests(ctx, inventory, clean, base / "tampered-index")
     nested_receipt_tests(ctx, inventory, clean, base / "nested-receipts")
@@ -943,6 +944,32 @@ def archive_worktree_plan(inventory, clean, repo, base, label, trees):
     out = base / (label + "-decided.json")
     clean.decide(plan_path, reviews, out)
     return out, hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+def hidden_untracked_tests(ctx, inventory, clean, base):
+    """A user's status.showUntrackedFiles=no hides ignored files from a plain git status too; the
+    inventory and the worktree archive still see them, so an ignored only copy reaches the archive."""
+    repo = small_repo(base / "repo")
+    tree = repo / ".cache/worktrees/side"
+    git(repo, "worktree", "add", "-q", "-b", "side", str(tree), "main")
+    (tree / "notes.md").write_text("untracked note\n", encoding="utf-8")
+    (tree / ".cache").mkdir()
+    (tree / ".cache/plan.txt").write_text("ignored only copy\n", encoding="utf-8")
+    git(repo, "config", "status.showUntrackedFiles", "no")
+    ctx.equal("a checkout's ignored hand-written files are found whatever status.showUntrackedFiles says",
+              [norm(f) for f in inventory.uncovered_ignored(tree, []) or []], [norm(tree / ".cache/plan.txt")])
+    host = fixture_host(base, repo)
+    decided, sha = archive_worktree_plan(inventory, clean, repo, base, "side", [tree])
+    result = outcomes(clean.apply(decided, sha, host, apply=True, probe=quiet))["side"]
+    kept = host["archive"] / sha[:16] / "repo/.cache/worktrees/side/.cache/plan.txt"
+    ctx.equal("and an archived worktree's ignored only copy reaches the archive under that setting",
+              (result["result"], kept.read_text(encoding="utf-8") if kept.is_file() else None),
+              ("applied", "ignored only copy\n"))
+    source = load(ctx.root, "ci/source.py", "source_module")
+    (repo / "draft.md").write_text("not committed\n", encoding="utf-8")
+    identity = source.source_identity(repo)
+    ctx.check("and a checkout with an untracked file is dirty under that setting, as its snapshot says",
+              "draft.md" in identity["files"] and identity["dirty"] is True)
 
 
 def temporary_index_tests(ctx, inventory, clean, base):
@@ -2200,6 +2227,7 @@ def suite_tests(ctx, root, budget, policy, base):
             out = host / "out"
             work_fn, measure = lasting(counter(values))  # the suite runs until it is sampled once
             with mock.patch.object(budget, "host", return_value=cfg), \
+                    mock.patch.object(budget, "fetch_crates", lambda cwd, env: None), \
                     mock.patch.object(budget, "observe_host", side_effect=lambda _, m=measure: m()), \
                     mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
                     mock.patch.object(suite, "run", side_effect=lambda o, w=work_fn, e=suite_exit: (
@@ -2399,9 +2427,11 @@ sys.exit(CODE)
 
 
 def fake_snapshot(path, code):
-    """A source snapshot whose ci/check.py writes a manifest and exits with code."""
+    """A source snapshot whose ci/check.py writes a manifest and exits with code, with the registry
+    every yuki-core snapshot carries."""
     files = {"ci/check.py": RUN_CHECK.replace("STATUS", repr("verified" if code == 0 else "failed"))
-             .replace("CODE", str(code)).encode()}
+             .replace("CODE", str(code)).encode(),
+             "ci/checks.json": json.dumps({"cards": {"CORE-060": {"builds": True}}}).encode()}
     listed = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     source = {"files": listed, "tree_sha256": hashlib.sha256(json.dumps(listed, sort_keys=True).encode()).hexdigest()}
     path.write_bytes(zipped({**files, ".yuki-source.json": json.dumps(source).encode()}))
@@ -2517,17 +2547,19 @@ def runner_tests(ctx, root, budget, policy, base):
     work_fn, measure = lasting(counter([10, 10, 10, 0]))
     passing = budget.stage("fixture", work_fn, measure, policy, cleanup=lambda: None)
     over_h = budget.stage("over", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy)
-    manifest = zipped({"manifest.json": json.dumps({"status": "verified"}).encode()})
+    result = b"{}"  # every passing manifest declares its evidence, as ci/check.py's always does
+    manifest = zipped({"manifest.json": json.dumps({"status": "verified", "artifacts": {
+        "case-result.json": hashlib.sha256(result).hexdigest()}}).encode(), "case-result.json": result})
     local = work / "mac/transfer"
     real = subprocess.run
     uploaded, published_at_delete = {}, []
 
     def scenario(card, fetch, linux=False, record=passing, wsl_transfer="/mnt/d/yuki-v41-fixture/transfer",
-                 unpack_fails=False):
+                 unpack_fails=False, noise=False, evidence=manifest):
         hjw["platforms"]["linux"]["transfer"] = wsl_transfer
         (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
         calls = []
-        k16 = json.dumps(record).encode()
+        k16 = json.dumps(dict(record, stage=("linux:" if linux else "windows:") + card)).encode()  # this run's
         out = work / ("out-" + uuid.uuid4().hex)
 
         def fake(command, *args, **kwargs):
@@ -2540,12 +2572,18 @@ def runner_tests(ctx, root, budget, policy, base):
             if command[0] == "ssh" and "del " in text and "-k16.json" in text:
                 published_at_delete.append((out / "manifest.json").is_file() and (out / "k16-stage.json").is_file())
             if command[0] == "ssh" and ("driver.py" in text or "launch.sh" in text):
-                digests = {"out": hashlib.sha256(manifest).hexdigest(), "k16": hashlib.sha256(k16).hexdigest()}
-                line = "YUKI-V4-RUN " + json.dumps({"exit_code": 0, "k16": record["status"], "evidence": digests})
+                digests = {"out": hashlib.sha256(evidence).hexdigest(), "k16": hashlib.sha256(k16).hexdigest()}
+                run_id = re.search(r"([0-9a-f]{32})-(driver\.py|launch\.sh)", text).group(1)
+                line = "YUKI-V4-RUN " + json.dumps({"run_id": run_id, "exit_code": 0, "k16": record["status"],
+                                                    "evidence": digests})
+                if noise:  # what a Windows tool prints in the console's code page, through ssh's own decoding
+                    said = b"\xb2\xbb\xca\xc7\n" + line.encode() + b"\n"
+                    return real([sys.executable, "-c", f"import sys; sys.stdout.buffer.write({said!r}); "
+                                 f"sys.stderr.buffer.write({said[:5]!r})"], *args, **kwargs)
                 return subprocess.CompletedProcess(command, 0, stdout="driver output\n" + line + "\n", stderr="")
             if command[0] == "scp" and str(command[-1]).startswith(str(local)) and fetch:
                 run_id = re.search(r"([0-9a-f]{32})-out\.zip", text).group(1)
-                (local / (run_id + "-out.zip")).write_bytes(manifest)
+                (local / (run_id + "-out.zip")).write_bytes(evidence)
                 (local / (run_id + "-k16.json")).write_bytes(k16 if fetch == "ok" else k16 + b" ")
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
@@ -2607,6 +2645,12 @@ def runner_tests(ctx, root, budget, policy, base):
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
     ctx.check("the remote evidence is deleted only once the local output is published whole",
               published_at_delete == [True])
+    code, calls, left = scenario("CORE-060", "ok", noise=True)
+    ctx.check("a driver whose output is not UTF-8, as a Windows tool's localized message is, still reports its run",
+              code == 0)
+    code, calls, left = scenario("CORE-060", "ok", evidence=zipped({"manifest.json": json.dumps(
+        {"status": "verified"}).encode()}))
+    ctx.check("a verified manifest that declares no evidence never passes the card", code not in (0, None))
     for fetch, label in ((None, "a failed fetch"), ("changed", "a fetched file that differs from the driver's digest")):
         code, calls, left = scenario("CORE-060", fetch)
         ctx.check(label + " keeps the remote evidence and fails the run",
@@ -2623,6 +2667,446 @@ def runner_tests(ctx, root, budget, policy, base):
     ctx.check("a WSL path wsl.exe cannot take unquoted is refused before any file or command",
               code not in (0, None) and calls == [] and left == [])
     return {"upload_names": names}
+
+
+def read_only_tests(ctx, budget, base):
+    """A run directory holds whatever its card left there, read-only entries included: git leaves its
+    objects read-only, which Windows refuses to delete (WinError 5 when EXT-071's run ended on hjw),
+    and a directory without write permission keeps its entries on POSIX. The runner removes it whole."""
+    run = base / "read-only-run"
+    (run / "repo/.git/objects/09").mkdir(parents=True)
+    (run / "repo/.git/objects/09/632345").write_bytes(b"object")
+    os.chmod(run / "repo/.git/objects/09/632345", stat.S_IREAD)
+    (run / "sealed").mkdir()
+    (run / "sealed/left.txt").write_bytes(b"left")
+    os.chmod(run / "sealed", stat.S_IREAD | stat.S_IEXEC)
+    try:
+        budget.inventory_remove(run)
+        failure = None
+    except OSError as error:
+        failure = f"{type(error).__name__}: {error}"
+    finally:
+        if (run / "sealed").exists():
+            os.chmod(run / "sealed", stat.S_IRWXU)
+    ctx.equal("a run directory holding read-only files and directories is removed whole",
+              (failure, os.path.lexists(run)), (None, False))
+    if os.name == "nt":  # a local git clone hard-links its objects: one file, a name in the run and one outside
+        shared = base / "outside-object"
+        shared.write_bytes(b"object")
+        os.chmod(shared, stat.S_IREAD)
+        (base / "linked-run").mkdir()
+        os.link(shared, base / "linked-run" / "object")
+        try:
+            budget.inventory_remove(base / "linked-run")
+            failure = None
+        except OSError as error:
+            failure = f"{type(error).__name__}: {error}"
+        ctx.equal("and a read-only file's name in the run goes while its name outside stays read-only",
+                  (failure, os.path.lexists(base / "linked-run"), not os.stat(shared).st_mode & stat.S_IWRITE),
+                  (None, False, True))
+        os.chmod(shared, stat.S_IWRITE)
+
+
+FOREIGN_CHECK = """import json, os, pathlib, sys
+out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
+out.mkdir(parents=True)
+names = ("YUKI_CORE_TOOLS_DIR", "YUKI_SOURCE_SNAPSHOT_SHA256", "YUKI_V4_PYTHON", "YUKI_V4_LEASE")
+(out / "env.json").write_text(json.dumps({n: os.environ.get(n) for n in names}), encoding="utf-8")
+tool = pathlib.Path(os.environ.get("YUKI_CORE_TOOLS_DIR") or "-") / "ci/v4/tool.py"
+(out / "manifest.json").write_text(json.dumps({"status": "PASS" if tool.is_file() else "FAIL"}), encoding="utf-8")
+try:  # a link out of the output, to a file of the run
+    os.symlink(os.path.abspath(sys.argv[0]), out / "leak.py")
+except OSError:
+    pass
+"""
+
+
+def foreign_runner_tests(ctx, root, budget, policy, base):
+    """Another repository's card reaches the test host as yuki-core's do. Its own checkout is the
+    snapshot, with this runner and the yuki-core files its lock pins beside it, read from the pinned
+    commit's git objects and checked. On the host its slot names its repository, and the card runs
+    with the carried tools, the snapshot's digest and the driver's Python. It passes on its own
+    repository's verdict."""
+    import io
+    import re
+    import uuid
+    import zipfile
+    from unittest import mock
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    windows = load(root, "ci/windows.py", "windows_module")
+    work = base / "foreign"
+    core, ext = work / "yuki-core", work / "yuki-extensions"
+    (core / "ci/v4").mkdir(parents=True)
+    tool = b"print('the locked tool')\n"
+    (core / "ci/v4/tool.py").write_bytes(tool)
+    git(core, "init", "-q", "-b", "main")
+    git(core, "add", ".")
+    git(core, "commit", "-q", "-m", "tools")
+    pinned = subprocess.run(["git", "-C", str(core), "rev-parse", "HEAD"], capture_output=True,
+                            text=True).stdout.strip()
+    (core / "ci/v4/tool.py").write_bytes(b"print('a later working tree')\n")  # never what is sent
+    (ext / "ci/v4").mkdir(parents=True)
+    (ext / "ci/check.py").write_bytes(FOREIGN_CHECK.encode())  # write_text would turn its newlines into CRLF on Windows
+
+    def pin(digest):
+        (ext / "ci/v4/core-tools.lock.json").write_text(json.dumps(
+            {"repo": "yuki-core", "commit": pinned, "files": {"ci/v4/tool.py": digest}}), encoding="utf-8")
+    pin(hashlib.sha256(tool).hexdigest())
+    git(ext, "init", "-q", "-b", "main")
+    git(ext, "add", ".")
+    git(ext, "commit", "-q", "-m", "card")
+
+    roots = budget.load_roots()
+    roots["hosts"]["mac"]["platforms"]["macos"]["controlled_root"] = str(work / "mac")
+    (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
+    local = work / "mac/transfer"
+    real = subprocess.run
+
+    def k16(name):
+        work_fn, measure = lasting(counter([10, 10, 10, 0]))
+        return json.dumps(budget.stage(name, work_fn, measure, policy, cleanup=lambda: None)).encode()
+
+    proof = {"files": {"proof.json": hashlib.sha256(b"proof").hexdigest()}}
+
+    def launch(*argv, verdict="PASS", fields=None, stage="windows:EXT-071", answer_for=None, extra=None,
+               drop=()):
+        """windows.main() with argv, as (exit code, ssh and scp calls, files left here, uploads). The
+        fake driver answers for this run, or for answer_for, with a K16 record of stage and a manifest
+        of the card's own shape for the snapshot sent, changed by fields."""
+        calls, uploaded, answer = [], {}, {}
+
+        def fake(command, *args, **kwargs):
+            if command[0] not in ("ssh", "scp"):
+                return real(command, *args, **kwargs)
+            calls.append([str(part) for part in command])
+            text = " ".join(map(str, command))
+            if command[0] == "scp" and not str(command[-1]).startswith(str(local)):
+                uploaded.update({Path(p).name: Path(p).read_bytes() for p in command[2:-1]})
+            if command[0] == "ssh" and "driver.py" in text:
+                run_id = re.search(r"([0-9a-f]{32})-driver\.py", text).group(1)
+                sent = hashlib.sha256(uploaded.get(run_id + ".zip", b"")).hexdigest()
+                card = next(a for a in argv if "-" in a and not a.startswith("-"))
+                stated = dict({"task": card, "status": verdict, "phase": "acceptance",
+                               "source_snapshot_sha256": sent, **proof}, **(fields or {}))
+                for key in drop:
+                    stated.pop(key)
+                answer.update(manifest=zipped({"manifest.json": json.dumps(stated).encode(), "proof.json": b"proof",
+                                               **(extra or {})}), k16=k16(stage))
+                digests = {"out": hashlib.sha256(answer["manifest"]).hexdigest(),
+                           "k16": hashlib.sha256(answer["k16"]).hexdigest()}
+                line = "YUKI-V4-RUN " + json.dumps({"run_id": answer_for or run_id, "exit_code": 0, "k16": "pass",
+                                                    "evidence": digests})
+                return subprocess.CompletedProcess(command, 0, stdout=line + "\n", stderr="")
+            if command[0] == "scp" and str(command[-1]).startswith(str(local)) and answer:
+                run_id = re.search(r"([0-9a-f]{32})-out\.zip", text).group(1)
+                (local / (run_id + "-out.zip")).write_bytes(answer["manifest"])
+                (local / (run_id + "-k16.json")).write_bytes(answer["k16"])
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        out = work / ("out-" + uuid.uuid4().hex)
+        with contextlib.ExitStack() as patches:
+            patches.enter_context(mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(work / "roots.json")}))
+            patches.enter_context(mock.patch.object(sys, "argv", ["windows.py", *argv, "--out", str(out)]))
+            patches.enter_context(mock.patch.object(windows, "CORE", core, create=True))
+            patches.enter_context(mock.patch.object(windows.subprocess, "run", side_effect=fake))
+            try:
+                code = windows.main()
+            except SystemExit as stop:
+                code = stop.code
+            except Exception as error:
+                code = type(error).__name__
+        left = sorted(p.name for p in local.iterdir()) if local.exists() else []
+        return code, calls, left, uploaded
+
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+    bundle = next((data for name, data in uploaded.items() if name.endswith(".zip")), None)
+    members = {}
+    if bundle:
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            members = {name: archive.read(name) for name in archive.namelist()}
+    listed = json.loads(members.get(".yuki-source.json", b"{}")).get("files", {})
+    ctx.check("another repository's card is snapshotted from its own checkout",
+              members.get("ci/check.py") == FOREIGN_CHECK.encode() and sorted(listed) == [
+                  "ci/check.py", "ci/v4/core-tools.lock.json"])
+    ctx.check("with this runner beside it, never inside the card's own tree",
+              members.get(".yuki-runner/ci/windows.py") == (root / "ci/windows.py").read_bytes()
+              and members.get(".yuki-runner/ci/v4/budget.py") == (root / "ci/v4/budget.py").read_bytes())
+    ctx.equal("and the yuki-core files its lock pins, read from the pinned commit, not the working tree",
+              members.get(".yuki-core-tools/ci/v4/tool.py"), tool)
+    ctx.check("and it passes on its own repository's verdict", code == 0)
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext), verdict="FAIL")
+    ctx.check("which can fail it", code not in (0, None))
+    for name in left:
+        (local / name).unlink()
+    for label, options in (("another card's manifest", {"fields": {"task": "EXT-072"}}),
+                           ("a preparation run's manifest", {"fields": {"phase": "preparation"}}),
+                           ("a manifest of another snapshot", {"fields": {"source_snapshot_sha256": "0" * 64}}),
+                           ("a K16 record of another stage", {"stage": "fixture"}),
+                           ("evidence the driver reports for another run", {"answer_for": "e" * 32}),
+                           ("a manifest whose declared evidence is missing",
+                            {"fields": {"files": {"absent.json": hashlib.sha256(b"proof").hexdigest()}}}),
+                           ("a manifest whose declared evidence has other bytes",
+                            {"extra": {"proof.json": b"other"}}),
+                           ("a manifest declaring evidence outside its output",
+                            {"fields": {"files": {"../proof.json": hashlib.sha256(b"proof").hexdigest()}}}),
+                           ("a manifest declaring no evidence", {"fields": {"files": {}}}),
+                           ("a manifest without its evidence list", {"drop": ("files",)})):
+        code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext), **options)
+        ctx.check(label + " never passes the card", code not in (0, None))
+        for name in left:
+            (local / name).unlink()
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+    ctx.check("a manifest whose declared evidence arrived whole passes the card", code == 0)
+    for name in left:
+        (local / name).unlink()
+    pin("0" * 64)
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+    ctx.check("a pinned file whose bytes are not the lock's refuses the run before any file or command",
+              code not in (0, None) and calls == [] and left == [])
+    tree = subprocess.run(["git", "-C", str(core), "rev-parse", "HEAD^{tree}"], capture_output=True,
+                          text=True).stdout.strip()
+    (ext / "ci/v4/core-tools.lock.json").write_text(json.dumps(
+        {"repo": "yuki-core", "commit": tree, "files": {"ci/v4/tool.py": hashlib.sha256(tool).hexdigest()}}),
+        encoding="utf-8")
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+    ctx.check("a lock whose commit names a tree, not a commit, is refused before any file or command",
+              code not in (0, None) and calls == [] and left == [])
+    pin(hashlib.sha256(tool).hexdigest())
+    # A checkout carrying a source record of its own would be read by that record, never by git.
+    (ext / ".yuki-source.json").write_text(json.dumps(windows.source_identity(ext)), encoding="utf-8")
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+    ctx.check("a checkout that carries a source record is refused before any file or command",
+              code not in (0, None) and calls == [] and left == [])
+    (ext / ".yuki-source.json").unlink()
+    # Windows drops a name's trailing dots and spaces, and takes "\\" as a separator: ".yuki-runner./x"
+    # and ".yuki-runner\\x" unpack as ".yuki-runner/x", ".yuki-source.json./x" as a folder of the record's name.
+    aliases = (".yuki-runner./ci/windows.py", ".yuki-runner\\notes.txt", ".yuki-source.json./note.txt") \
+        if os.name != "nt" else ()
+    for name in (".yuki-runner/ci/windows.py", ".Yuki-Core-Tools/ci/v4/tool.py", ".YUKI-SOURCE.json", *aliases):
+        planted = ext / name
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_bytes(b"planted\n")
+        code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+        ctx.check(f"a checkout that tracks the runner's own name {name} is refused before any file or command",
+                  code not in (0, None) and calls == [] and left == [])
+        planted.unlink()
+        if planted.parent != ext:
+            shutil.rmtree(ext / name.split("/")[0])
+    for argv, label in ((("EXT-071",), "a foreign card without its repository"),
+                        (("CORE-060", "--repo", str(ext)), "a yuki-core card with another repository"),
+                        (("XYZ-001", "--repo", str(ext)), "a card of no known repository"),
+                        (("suite", "--repo", str(ext)), "another repository's suite")):
+        code, calls, left, uploaded = launch(*argv)
+        ctx.check(label + " is refused before any file or command", code not in (0, None) and calls == [] and left == [])
+    ctx.equal("a Desktop card runs its own wrapper under Node",
+              getattr(windows, "card_command", lambda *a: None)("DESK-001", "OUT"),
+              ["node", "build-tools/check-v41.mjs", "DESK-001", "--out", "OUT"])
+
+    # The host side: the driver unpacks such a snapshot and runs the card in it.
+    drive = getattr(windows, "drive", None)
+    controlled, transfer, lockdir = work / "host/controlled", work / "host/transfer", work / "host/lock"
+    transfer.mkdir(parents=True)
+    host_roots = {"format": 1, "hosts": {"fixture": {
+        "platforms": {"any": {"controlled_root": str(controlled), "transfer": str(transfer)}},
+        "repos": {}, "protected": [], "toolchains": [], "archive": str(work / "host/archive"), "lock": str(lockdir)}}}
+    files = {"ci/check.py": FOREIGN_CHECK.encode()}
+    named = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    source = {"files": named, "tree_sha256": hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()}
+    snapshot = transfer / "foreign.zip"
+    snapshot.write_bytes(zipped({**files, ".yuki-source.json": json.dumps(source).encode(),
+                                 ".yuki-core-tools/ci/v4/tool.py": tool}))
+    sent = {"roots": transfer / "foreign-roots.json", "policy": transfer / "foreign-policy.json"}
+    sent["roots"].write_text(json.dumps(host_roots), encoding="utf-8")
+    sent["policy"].write_text(json.dumps(policy), encoding="utf-8")
+    zip_sha = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    settings = {"run_id": "foreign", "zip_sha256": zip_sha, "host": "fixture", "platform": "any",
+                "snapshot": str(snapshot), "mode": "card", "card": "EXT-071", "fault": None,
+                "host_candidate": False, "release_candidate": False, "dirty": False, "wait_seconds": 30,
+                "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"]),
+                **{name + "_sha256": hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sent.items()}}
+    owners, real_lease = [], budget.Lease
+
+    class Spy(real_lease):
+        def __init__(self, directory, owner, *args, **kwargs):
+            owners.append(owner)
+            super().__init__(directory, owner, *args, **kwargs)
+    printed = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(printed), mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
+                mock.patch.object(budget, "Lease", Spy):
+            exit_code = drive(settings, roots=host_roots, policy=policy, measure=counter([10, 10, 10, 0]))
+    except Exception as error:
+        exit_code = type(error).__name__
+    evidence = {}
+    if (transfer / "foreign-out.zip").is_file():
+        with zipfile.ZipFile(transfer / "foreign-out.zip") as archive:
+            evidence = {name: json.loads(archive.read(name)) for name in archive.namelist() if name.endswith(".json")}
+    env = evidence.get("env.json", {})
+    carried = Path(env.get("YUKI_CORE_TOOLS_DIR") or "-")
+    ctx.equal("on the host a foreign card's slot names its repository", owners, ["extensions:EXT-071"])
+    ctx.check("and the card runs from its unpacked checkout with the carried core tools",
+              exit_code == 0 and evidence.get("manifest.json", {}).get("status") == "PASS"
+              and carried.name == ".yuki-core-tools" and carried.parent.parent.name == "runs")
+    ctx.equal("the snapshot's verified digest and the driver's Python",
+              (env.get("YUKI_SOURCE_SNAPSHOT_SHA256"), env.get("YUKI_V4_PYTHON")), (zip_sha, sys.executable))
+    packed = zipfile.ZipFile(transfer / "foreign-out.zip").namelist() if (transfer / "foreign-out.zip").is_file() else []
+    ctx.check("a link the card leaves in its output is never followed into the evidence",
+              bool(packed) and "leak.py" not in packed)
+    return {"owners": owners}
+
+
+def fetch_tests(ctx, root, budget, policy, base):
+    """B2 of the post-r3 review: switching platforms empties the other platform's cargo downloads, so a
+    single Rust card on hjw first fetches what its offline cache cannot give, before it runs; a card
+    without Rust fetches nothing."""
+    import io
+    import zipfile
+    from unittest import mock
+    if str(root / "ci") not in sys.path:
+        sys.path.insert(0, str(root / "ci"))
+    windows = load(root, "ci/windows.py", "windows_module")
+    work = base / "fetch"
+    controlled, transfer, lockdir = work / "controlled", work / "transfer", work / "lock"
+    transfer.mkdir(parents=True)
+    roots = {"format": 1, "hosts": {"fixture": {
+        "platforms": {"any": {"controlled_root": str(controlled), "transfer": str(transfer)}},
+        "repos": {}, "protected": [], "toolchains": [], "archive": str(work / "archive"), "lock": str(lockdir)}}}
+    files = {"ci/check.py": RUN_CHECK.replace("STATUS", repr("verified")).replace("CODE", "0").encode(),
+             "ci/checks.json": json.dumps({"cards": {"CORE-005": {"rust": True}, "CORE-060": {}}}).encode()}
+    named = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    source = {"files": named, "tree_sha256": hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()}
+    real = budget.execute
+    results = {}
+    for card in ("CORE-005", "CORE-060"):
+        snapshot = transfer / (card + ".zip")
+        snapshot.write_bytes(zipped({**files, ".yuki-source.json": json.dumps(source).encode()}))
+        sent = {"roots": transfer / (card + "-roots.json"), "policy": transfer / (card + "-policy.json")}
+        sent["roots"].write_text(json.dumps(roots), encoding="utf-8")
+        sent["policy"].write_text(json.dumps(policy), encoding="utf-8")
+        settings = {"run_id": card, "zip_sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(), "host": "fixture",
+                    "platform": "any", "snapshot": str(snapshot), "mode": "card", "card": card, "fault": None,
+                    "host_candidate": False, "release_candidate": False, "dirty": False, "wait_seconds": 30,
+                    "roots_path": str(sent["roots"]), "policy_path": str(sent["policy"]),
+                    **{name + "_sha256": hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sent.items()}}
+        seen = []
+
+        def spy(command, *args, **kwargs):
+            seen.append([str(part) for part in command])
+            if command[0] == "cargo":  # the offline cache is empty here; the network is not used
+                return subprocess.CompletedProcess(command, 1 if "--offline" in command else 0, b"", b"")
+            return real(command, *args, **kwargs)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(budget, "execute", spy), \
+                    mock.patch.object(budget.inventory, "default_probe", quiet_probe):
+                code = windows.drive(settings, roots=roots, policy=policy, measure=counter([10, 10, 10, 0]))
+        except Exception as error:
+            code = type(error).__name__
+        results[card] = (code, seen)
+    code, seen = results["CORE-005"]
+    cargo = [c for c in seen if c[0] == "cargo"]
+    ctx.check("a Rust card on the test host fetches what its offline cargo cache cannot give, before it runs",
+              code == 0 and [tuple(c) for c in cargo] == [("cargo", "fetch", "--locked", "--offline"),  # tuples: the
+                                                          ("cargo", "fetch", "--locked")]  # card runs no cargo itself
+              and seen.index(cargo[-1]) < next((i for i, c in enumerate(seen) if "ci/check.py" in c), -1))
+    code, seen = results["CORE-060"]
+    ctx.check("a card without Rust fetches nothing", code == 0 and not [c for c in seen if c[0] == "cargo"])
+
+    if os.name != "nt":  # a card whose output folder is a link to a folder elsewhere
+        linked = transfer / "linked.zip"
+        check = (b"import json, os, pathlib, sys\n"
+                 b"out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+                 b"elsewhere = out.parent.parent / 'elsewhere'\n"
+                 b"elsewhere.mkdir(parents=True, exist_ok=True)\n"
+                 b"(elsewhere / 'manifest.json').write_text(json.dumps({'status': 'verified'}))\n"
+                 b"os.symlink(elsewhere, out, target_is_directory=True)\n")
+        own = {"ci/check.py": check, "ci/checks.json": files["ci/checks.json"]}
+        named = {name: hashlib.sha256(data).hexdigest() for name, data in own.items()}
+        record = {"files": named, "tree_sha256": hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()}
+        linked.write_bytes(zipped({**own, ".yuki-source.json": json.dumps(record).encode()}))
+        settings = dict(settings, run_id="linked", snapshot=str(linked), card="CORE-060",
+                        zip_sha256=hashlib.sha256(linked.read_bytes()).hexdigest())
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(budget.inventory, "default_probe",
+                                                                              quiet_probe):
+                windows.drive(settings, roots=roots, policy=policy, measure=counter([10, 10, 10, 0]))
+        except Exception:
+            pass
+        packed = transfer / "linked-out.zip"
+        ctx.check("an output folder that is a link is never packed, so nothing elsewhere reaches the evidence",
+                  packed.is_file() and zipfile.ZipFile(packed).namelist() == [])
+
+    def evidence_run(run_id, check, *patches):
+        """drive() on a card whose ci/check.py is check, under patches; the names its evidence packed."""
+        own = {"ci/check.py": check, "ci/checks.json": files["ci/checks.json"]}
+        named = {name: hashlib.sha256(data).hexdigest() for name, data in own.items()}
+        record = {"files": named, "tree_sha256": hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()}
+        snapshot = transfer / (run_id + ".zip")
+        snapshot.write_bytes(zipped({**own, ".yuki-source.json": json.dumps(record).encode()}))
+        try:
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                stack.enter_context(mock.patch.object(budget.inventory, "default_probe", quiet_probe))
+                for patch in patches:
+                    stack.enter_context(patch)
+                windows.drive(dict(settings, run_id=run_id, snapshot=str(snapshot), card="CORE-060",
+                                   zip_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest()),
+                              roots=roots, policy=policy, measure=counter([10, 10, 10, 0]))
+        except Exception:
+            pass
+        packed = transfer / (run_id + "-out.zip")
+        return sorted(zipfile.ZipFile(packed).namelist()) if packed.is_file() else None
+    writes = (b"import json, pathlib, sys\n"
+              b"out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+              b"(out / 'FOLDER').mkdir(parents=True)\n"
+              b"(out / 'FOLDER' / 'note.txt').write_text('n')\n"
+              b"(out / 'manifest.json').write_text(json.dumps({'status': 'verified'}))\n")
+
+    # A junction inside the output, as Windows makes one: its folder is never walked into.
+    packed = evidence_run("junction", writes.replace(b"FOLDER", b"junction"), mock.patch.object(
+        windows.os.path, "isjunction", lambda path: os.path.basename(os.fspath(path)) == "junction"))
+    ctx.equal("a junction inside the output folder is never walked into, so nothing behind it is packed",
+              packed, ["manifest.json"])
+
+    # A folder of the output that cannot be read while it is packed: the run keeps its only copy.
+    scandir = os.scandir
+
+    def unreadable(path=".", *args):
+        if os.path.basename(os.fspath(path)) == "proof":
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return scandir(path, *args)
+    evidence_run("unreadable", writes.replace(b"FOLDER", b"proof"), mock.patch.object(os, "scandir", unreadable))
+    ctx.check("evidence that cannot be read while it is packed stays in the run, never deleted unpacked",
+              any(path.name == "note.txt" and path.parent.name == "proof" for path in controlled.rglob("note.txt")))
+
+    # The suite run directly, as hjw's Linux can, also finds an emptied cargo cache.
+    suite = load(root, "ci/suite.py", "suite_module")
+    host = fixture_roots_host(base, "suite-fetch")
+    cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+    (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)  # a switch empties it, keeps it
+    work_fn, measure = lasting(counter([0, 10, 10, 0]))
+    seen = []
+
+    def offline_misses(command, *args, **kwargs):
+        seen.append(tuple(map(str, command)))
+        return subprocess.CompletedProcess(command, 1 if "--offline" in command else 0, b"", b"")
+    saved = dict(os.environ)
+    try:
+        with mock.patch.object(budget, "host", return_value=cfg), \
+                mock.patch.object(budget, "observe_host", side_effect=lambda _, m=measure: m()), \
+                mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
+                mock.patch.object(budget, "execute", offline_misses), \
+                mock.patch.object(suite, "run", side_effect=lambda o, w=work_fn: (
+                    o.mkdir(parents=True, exist_ok=True), (o / "suite.json").write_text("{}"), w())[2] or 0):
+            code = suite.guarded(host / "out", "fixture")
+    except Exception as error:
+        code = repr(error)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    ctx.check("and so does the suite run directly, with the empty registry an emptied cache leaves",
+              code == 0 and [c[:4] for c in seen if c[0] == "cargo"] == [("cargo", "fetch", "--locked", "--offline"),
+                                                                         ("cargo", "fetch", "--locked")])
+    return {}
 
 
 def linkless_tests(ctx, budget, policy, base):
@@ -2752,6 +3236,9 @@ def review_tests(ctx, root, budget, policy, base):
             "measurement": measurement_tests(ctx, root, budget, inventory, policy, base),
             "driver": driver_tests(ctx, root, budget, policy, base),
             "runner": runner_tests(ctx, root, budget, policy, base),
+            "foreign": foreign_runner_tests(ctx, root, budget, policy, base),
+            "read_only": read_only_tests(ctx, budget, base),
+            "fetch": fetch_tests(ctx, root, budget, policy, base),
             "second_review": second_review_guard_tests(ctx, root, budget, policy, base),
             "third_review": third_review_guard_tests(ctx, root, budget, policy, base)}
 
@@ -3389,7 +3876,7 @@ def driver_source_tests(ctx, root, budget, policy, base):
 
     def sha(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
-    good = {"snapshot": str(snapshot), "zip_sha256": sha(snapshot), "roots_path": str(sent["roots"]),
+    good = {"snapshot": str(snapshot), "runner": "", "zip_sha256": sha(snapshot), "roots_path": str(sent["roots"]),
             "roots_sha256": sha(sent["roots"]), "policy_path": str(sent["policy"]), "policy_sha256": sha(sent["policy"])}
 
     def run_driver(settings):
@@ -3446,7 +3933,8 @@ def build_sites(root, case):
                 name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", None)
                 owner = function.value.id if isinstance(function, ast.Attribute) and isinstance(
                     function.value, ast.Name) else None
-                if name == "prepare" or (owner == "contract" and name in ("install", "build", "crate")):
+                if name in ("prepare", "fetch_crates") or (
+                        owner == "contract" and name in ("install", "build", "crate")):
                     yield (owner + "." if owner else "") + name, node.lineno
 
     found, seen, stack = {}, set(), [root / case]
@@ -4068,6 +4556,342 @@ def third_review_guard_tests(ctx, root, budget, policy, base):
 LONGEST_DATA_FOLDER = "profile-wire-anthropic-anthropic_messages"
 
 
+def inactive_tests(ctx, budget, policy, base):
+    """hjw's Windows and WSL share one slot and one H, and one platform's warm build output nearly
+    fills it. A building stage therefore switches the active platform once it has measured the host:
+    it empties what the host's other platforms can regenerate (taskbook K16: 先回收非活躍可重建, 再建本槽),
+    reaching them as its platform does, never their cargo configuration, anything protected or this
+    platform's own roots. Taking the slot alone, as clean.py does, empties nothing, and a host over H
+    at the handoff stays red though the switch then empties it."""
+    from unittest import mock
+    names = policy["controlled_env"]
+    h = policy["hard_limit_bytes"]
+    mine, other = budget.platform_name(), "other-platform"
+    host = base / "host"
+    roots = {platform: host / platform for platform in (mine, other)}
+
+    def fill(top):
+        for name in ("CARGO_TARGET_DIR", "TMPDIR", "YUKI_E2E_OUTPUT"):
+            (top / names[name] / "deep").mkdir(parents=True, exist_ok=True)
+            (top / names[name] / "deep" / "file.bin").write_bytes(b"x" * 64)
+        for cache in ("registry/cache", "git/db"):
+            (top / names["CARGO_HOME"] / cache).mkdir(parents=True, exist_ok=True)
+            (top / names["CARGO_HOME"] / cache / "crate.bin").write_bytes(b"c")
+        (top / names["CARGO_HOME"] / "config.toml").write_bytes(b"[net]\n")
+        (top / "runs" / ("f" * 32)).mkdir(parents=True, exist_ok=True)
+        (top / "runs" / ("f" * 32) / "left.txt").write_bytes(b"r")
+        (top / "keep").mkdir(exist_ok=True)
+        (top / "keep" / "original.json").write_bytes(b"{}")
+    for top in roots.values():
+        fill(top)
+    (host / "lock").mkdir()
+
+    def entry(other_root, protected=()):
+        return {"format": 1, "hosts": {"fixture": {
+            "platforms": {mine: {"controlled_root": str(roots[mine])}, other: other_root},
+            "repos": {}, "protected": [str(p) for p in protected], "toolchains": [],
+            "archive": str(host / "archive"), "lock": str(host / "lock")}}}
+
+    def regenerable(top):
+        home = top / names["CARGO_HOME"]
+        return [top / names[name] / "deep" / "file.bin" for name in ("CARGO_TARGET_DIR", "TMPDIR", "YUKI_E2E_OUTPUT")] + [
+            home / "registry/cache/crate.bin", home / "git/db/crate.bin", top / "runs" / ("f" * 32)]
+
+    def staged(cfg, values=(10, 10, 10, 10, 10), owner="core:inactive"):
+        """A switching stage on cfg's host measured by values: (record, whether taking the slot left
+        the other platform untouched)."""
+        lease = budget.Lease(cfg["lock"], owner, policy, cfg)
+        untouched = None
+        try:
+            lease.acquire(timeout=0)
+            untouched = all(p.exists() for p in regenerable(roots[other]))
+            record = budget.stage("fixture:switch", lambda: None, counter(list(values)), policy, lease=lease,
+                                  switch=lease.reclaim_inactive)
+        except Exception as error:
+            record = {"error": repr(error)}
+        finally:
+            if lease.held:
+                lease.release()
+        return record, untouched
+    cfg = budget.host(entry({"controlled_root": str(roots[other])}), "fixture")
+    record, untouched = staged(cfg)
+    labels = [o.get("at") for o in record.get("observations", [])]
+    ctx.check("taking the slot alone, as clean.py does, empties nothing on the other platform", untouched is True)
+    ctx.check("a stage switches the slot once it has measured the host",
+              labels[:2] == ["pre_stage", "pre_stage_after_switch"])
+    ctx.check("emptying the other platform's targets, temporaries, end-to-end output, cargo downloads and runs",
+              not any(p.exists() for p in regenerable(roots[other])))
+    ctx.check("but never its cargo configuration or anything else under its roots",
+              (roots[other] / names["CARGO_HOME"] / "config.toml").exists()
+              and (roots[other] / "keep" / "original.json").read_bytes() == b"{}")
+    ctx.check("while this platform's own build output stays for reuse",
+              all(p.exists() for p in regenerable(roots[mine])))
+    switched = record.get("switch") or {}
+    ctx.check("the stage record keeps what the switch emptied",
+              other in switched and switched[other].get("removed", 0) > 0 and not switched[other].get("skipped"))
+    fill(roots[other])
+    record, _ = staged(cfg, values=(h + 1, 10, 10, 10, 10))
+    ctx.check("a host over H at the handoff stays red though the switch then empties it",
+              record.get("status") == "fail" and record.get("over_h") is True
+              and record.get("observations", [{}])[0].get("bytes") == h + 1)
+
+    # Nothing protected and nothing of this platform's own is ever a target.
+    for label, spec, protected in (
+            ("a protected root", {"controlled_root": str(roots[other])}, [roots[other] / "runs"]),
+            # A Windows drive seen from WSL keeps Windows' case-blind names: /mnt/d/a is /mnt/d/A.
+            ("a protected root written in another case", {"controlled_root": str(roots[other])},
+             [str(roots[other] / "runs").swapcase()]),
+            ("a protected root written with a \".\" component", {"controlled_root": str(roots[other])},
+             [str(roots[other]) + os.sep + "." + os.sep + "runs"]),
+            # Windows drops a name's trailing dots and spaces; ".." can name another place through a link.
+            ("a protected root written with a trailing dot", {"controlled_root": str(roots[other])},
+             [str(roots[other] / "runs") + "."]),
+            ("a protected root written through \"..\"", {"controlled_root": str(roots[other])},
+             [str(roots[other]) + os.sep + "elsewhere" + os.sep + ".." + os.sep + "runs"]),
+            ("this platform's own root", {"controlled_root": str(roots[other]), "env_root": str(roots[mine])}, [])):
+        fill(roots[other])
+        record, _ = staged(budget.host(entry(spec, protected), "fixture"))
+        ctx.check(f"a switch whose targets meet {label} empties nothing there or here",
+                  all(p.exists() for p in regenerable(roots[other]) + regenerable(roots[mine]))
+                  and bool((record.get("switch") or {}).get(other, {}).get("skipped")))
+
+    # A root reached through a link is refused: nothing behind it goes.
+    fill(roots[other])
+    outside = base / "outside"
+    (outside / "deep").mkdir(parents=True)
+    (outside / "deep" / "file.bin").write_bytes(b"o")
+    linked = roots[other] / names["CARGO_TARGET_DIR"]
+    budget.inventory_remove(linked)
+    os.symlink(outside, linked, target_is_directory=True)
+    record, _ = staged(cfg, owner="core:inactive-link")
+    ctx.check("a linked directory of the other platform is skipped, never followed",
+              (outside / "deep" / "file.bin").exists()
+              and any(names["CARGO_TARGET_DIR"] in key for key in (record.get("switch") or {}).get(other, {}).get(
+                  "skipped", {})))
+
+    # A root only a WSL distribution can reach is emptied there, never from this side.
+    # Written as the other platform writes it, so this one reaches it only through its views.
+    written, views = (("/var/yuki-v41/elsewhere", {"/": "wsl://fixture-ci/"}) if os.name == "nt"
+                      else ("X:/yuki-v41/elsewhere", {"X:/": "wsl://fixture-ci/var/"}))
+    wsl = {"controlled_root": written, "wsl_exe": "wsl.exe", "wsl_distribution": "fixture-ci", "wsl_user": "ci"}
+    data = entry(wsl)
+    data["hosts"]["fixture"]["platforms"][mine]["views"] = views
+    data["hosts"]["fixture"]["lock"] = {mine: str(host / "lock"), other: "/mnt/x/yuki-v41/lock"}
+    cfg = budget.host(data, "fixture")
+    seen = []
+
+    def fake_wsl(cfg_, distribution, paths, *args):
+        seen.append((distribution, list(paths), args))
+        return {path: {"removed": 1} for path in paths}
+    lease = budget.Lease(cfg["lock"], "core:inactive-wsl", policy, cfg)
+    try:
+        with mock.patch.object(budget, "empty_in_wsl", side_effect=fake_wsl, create=True):
+            lease.acquire(timeout=0)
+            lease.reclaim_inactive()
+            with mock.patch.object(lease, "still_held", return_value=False):
+                lost = lease.reclaim_inactive()
+    except Exception as error:
+        seen.append(repr(error))
+        lost = None
+    finally:
+        if lease.held:
+            lease.release()
+    expected = sorted(["/var/yuki-v41/elsewhere/" + names[n] for n in ("CARGO_TARGET_DIR", "TMPDIR", "YUKI_E2E_OUTPUT")]
+                      + ["/var/yuki-v41/elsewhere/" + names["CARGO_HOME"] + "/" + cache for cache in ("registry", "git")]
+                      + ["/var/yuki-v41/elsewhere/runs"])
+    ctx.check("a root inside a WSL distribution is emptied by a run in that distribution, told the slot to keep",
+              len(seen) == 1 and isinstance(seen[0], tuple) and seen[0][0] == "fixture-ci"
+              and sorted(seen[0][1]) == expected and "/mnt/x/yuki-v41/lock" in seen[0][2])
+    ctx.check("a holder that lost the slot sends nothing to the distribution",
+              len(seen) == 1 and isinstance(lost, dict) and bool(lost.get(other, {}).get("skipped")))
+    if os.name != "nt":  # the script that runs in the distribution, here against a fixture /proc
+        import pwd
+        proc, lock = base / "proc", base / "lock"
+        script = getattr(budget, "EMPTY_SCRIPT", "")
+        script = script.replace('PROC = "/proc"', f"PROC = {str(proc)!r}")
+        me = pwd.getpwuid(os.getuid()).pw_name
+        target = base / "script"
+        (target / "full" / "deep").mkdir(parents=True)
+        (target / "full" / "deep" / "f").write_bytes(b"1")
+        (target / "full" / "pointer").symlink_to(outside)
+        (target / "linked").symlink_to(outside, target_is_directory=True)
+        for name in ("by-cwd", "by-fd", "by-exe", "by-map", "mounted"):
+            (target / name).mkdir()
+            (target / name / "work.bin").write_bytes(b"w")
+        (target / "home" / "registry").mkdir(parents=True)  # under a mount between the root and it
+        (target / "home" / "registry" / "crate.bin").write_bytes(b"c")
+        (base / "beside" / "inner").mkdir(parents=True)  # under no root the script was given
+        (base / "beside" / "inner" / "f").write_bytes(b"b")
+        proc.mkdir()
+        lock.mkdir()
+        token = "5" * 32
+
+        def lease(n, holder=token):
+            (lock / f"lease.{n}").write_text(json.dumps({"generation": n, "token": holder}), encoding="utf-8")
+        lease(5)
+
+        def process(pid, cwd="/", exe="/bin/sh", fds=(), maps=(), state="S (sleeping)"):
+            folder = proc / str(pid)
+            (folder / "fd").mkdir(parents=True)
+            (folder / "status").write_text(f"Name:\tfixture\nState:\t{state}\n", encoding="utf-8")
+            (folder / "cwd").symlink_to(cwd)
+            (folder / "exe").symlink_to(exe)
+            for n, held in enumerate(fds):
+                (folder / "fd" / str(n)).symlink_to(held)
+            (folder / "maps").write_text("".join(f"7f00-7f01 r-xp 0 08:01 9 {m}\n" for m in maps), encoding="utf-8")
+        process(11, cwd=target / "by-cwd")
+        process(12, fds=[target / "by-fd" / "work.bin"])
+        process(13, exe=target / "by-exe" / "work.bin")
+        process(14, maps=[target / "by-map" / "work.bin"])
+        process(15, cwd=target / "full", state="Z (zombie)")  # a zombie holds nothing
+        # The script itself, which holds each directory it empties open: /proc/self names it.
+        process(17, fds=[target / "full"])
+        (proc / "self").symlink_to("17")
+        (proc / "17" / "mountinfo").write_text("".join(
+            f"{36 + n} 35 98:0 / {str(point).replace(' ', chr(92) + '040')} rw - ext4 /dev/sdx rw\n"
+            for n, point in enumerate((target / "mounted" / "inner", target / "home"))), encoding="utf-8")
+
+        def run(user, *paths, generation=5, holder=token, lock_dir=lock):
+            try:
+                ran = subprocess.run([sys.executable, "-", user, str(lock_dir), str(generation), holder,
+                                      json.dumps([str(target)]), *map(str, paths)],
+                                     input=script.encode(), capture_output=True, timeout=60)
+                return json.loads(ran.stdout.decode().strip().splitlines()[-1]) if ran.returncode == 0 else {}
+            except (ValueError, IndexError, subprocess.TimeoutExpired):
+                return {}
+
+        def hooked(hook):  # the script with hook run where it begins its work
+            return script.replace("\nreport = {}\n", "\n" + hook + "\nreport = {}\n")
+
+        # A tree deeper than the script's recursion limit, lowered here so the tree stays within every
+        # platform's PATH_MAX for the K16 walk that may sample it meanwhile: made and, if a script left
+        # it, removed through one descriptor at a time.
+        (target / "deep-tree").mkdir()
+        level = os.open(target / "deep-tree", os.O_RDONLY)
+        for _ in range(120):
+            os.mkdir("d", dir_fd=level)
+            inner = os.open("d", os.O_RDONLY, dir_fd=level)
+            os.close(level)
+            level = inner
+        os.close(level)
+        saved, script = script, hooked("sys.setrecursionlimit(60)")
+        try:
+            report = run(me, target / "deep-tree")
+        finally:
+            script = saved
+        ctx.equal("it empties a tree deeper than its recursion limit", report.get(str(target / "deep-tree")),
+                  {"removed": 1})
+        level, depth = os.open(target / "deep-tree", os.O_RDONLY), 0
+        while True:
+            try:
+                inner = os.open("d", os.O_RDONLY, dir_fd=level)
+            except FileNotFoundError:
+                break
+            os.close(level)
+            level, depth = inner, depth + 1
+        while depth:
+            up = os.open("..", os.O_RDONLY, dir_fd=level)
+            os.close(level)
+            level, depth = up, depth - 1
+            os.rmdir("d", dir_fd=level)
+        os.close(level)
+        names = ["full", "linked", "by-cwd", "by-fd", "by-exe", "by-map", "mounted", "absent"]
+        report = run(me, *(target / name for name in names))
+        ctx.check("the distribution's emptying script empties a directory without following its links",
+                  report.get(str(target / "full"), {}).get("removed") == 2 and not any((target / "full").iterdir())
+                  and (outside / "deep" / "file.bin").exists())
+        ctx.check("and skips a linked root, and a directory a process works in, holds, runs or maps",
+                  all("skipped" in report.get(str(target / name), {}) for name in names[1:6])
+                  and all((target / name / "work.bin").exists() for name in names[2:6]))
+        ctx.check("and a directory something is mounted below",
+                  "skipped" in report.get(str(target / "mounted"), {}) and (target / "mounted" / "work.bin").exists())
+        ctx.equal("and treats a missing directory as empty", report.get(str(target / "absent")), {"removed": 0})
+        report = run(me, target / "home" / "registry", base / "beside" / "inner")
+        ctx.check("and one below a mount between the root it was given and itself",
+                  "skipped" in report.get(str(target / "home" / "registry"), {})
+                  and (target / "home" / "registry" / "crate.bin").exists())
+        ctx.check("and one under no root it was given",
+                  "skipped" in report.get(str(base / "beside" / "inner"), {}) and (base / "beside" / "inner" / "f").exists())
+
+
+        # A newer generation takes the slot right after the script's first removal: from then on,
+        # nothing the new holder reaches by its own paths goes.
+        (target / "swap").mkdir()
+        for name in ("a", "b", "c"):
+            (target / "swap" / name).mkdir()
+            (target / "swap" / name / "f").write_bytes(b"s")
+        saved, script = script, hooked(
+            "def _newer(real):\n"
+            "    def call(*args, **kwargs):\n"
+            "        result = real(*args, **kwargs)\n"
+            "        with open(os.path.join(lock, 'lease.6'), 'w') as handle:\n"
+            "            handle.write('{}')\n"
+            "        return result\n"
+            "    return call\n"
+            "os.unlink, os.rmdir, os.rename = _newer(os.unlink), _newer(os.rmdir), _newer(os.rename)")
+        try:
+            report = run(me, target / "swap")
+        finally:
+            script = saved
+            (lock / "lease.6").unlink(missing_ok=True)
+        ctx.check("a newer generation that takes the slot mid-way finds what it reaches by name untouched",
+                  sum((target / "swap" / name / "f").exists() for name in ("a", "b", "c")) >= 2
+                  and "skipped" in report.get(str(target / "swap"), {}))
+
+        # Something is mounted below the directory after the script first read the mounts.
+        (target / "late" / "inner").mkdir(parents=True)
+        (target / "late" / "inner" / "note.txt").write_bytes(b"n")
+        saved, script = script, hooked(
+            "_read, _calls = mounts, [0]\n"
+            "def mounts():\n"
+            "    _calls[0] += 1\n"
+            "    found = _read()\n"
+            f"    return found if found is None or _calls[0] == 1 else found + [{str(target / 'late' / 'inner')!r}]")
+        try:
+            report = run(me, target / "late")
+        finally:
+            script = saved
+        ctx.check("a mount that appears while the script empties a directory is never entered",
+                  any(path.name == "note.txt" for path in (target / "late").rglob("*"))
+                  and "skipped" in report.get(str(target / "late"), {}))
+        (target / "other").mkdir()
+        (target / "other" / "f").write_bytes(b"1")
+        stranger = next((p.pw_name for p in pwd.getpwall() if p.pw_uid != os.getuid()), None)
+        report = run(stranger, target / "other")
+        ctx.check("it empties only a directory the CI user owns",
+                  stranger is not None and "skipped" in report.get(str(target / "other"), {})
+                  and (target / "other" / "f").exists())
+        lease(6, "6" * 32)
+        report = run(me, target / "other")
+        ctx.check("and nothing once a newer generation took the slot",
+                  "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
+        (lock / "lease.5").unlink()  # pruned, as later generations prune ended ones
+        (lock / "lease.6").unlink()
+        lease(7, "7" * 32)
+        lease(8, "8" * 32)
+        report = run(me, target / "other")
+        ctx.check("and nothing once its generation was pruned and later ones hold the slot",
+                  "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
+        for n in (7, 8):
+            (lock / f"lease.{n}").unlink()
+        lease(5)
+        report = run(me, target / "other", holder="4" * 32)
+        ctx.check("and nothing when the generation's lease names another holder",
+                  "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
+        report = run(me, target / "other", lock_dir=base / "no-lock")
+        ctx.check("and nothing when the slot's lock cannot be read",
+                  "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
+        if os.getuid() != 0:  # root reads every process; anyone else can be shut out of one
+            process(16)
+            (proc / "16" / "fd").chmod(0)
+            try:
+                report = run(me, target / "other")
+            finally:
+                (proc / "16" / "fd").chmod(0o700)
+            ctx.check("and nothing while any process cannot be inspected",
+                      "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
+
+
 def merge_gate_tests(ctx, budget, policy, base):
     """What the first full suites on PR #158's merge commit hit, each on a path no single card took."""
     from unittest import mock
@@ -4165,6 +4989,7 @@ def merge_gate_tests(ctx, budget, policy, base):
     try:
         os.environ.pop("CARGO_BUILD_JOBS", None)
         with mock.patch.object(budget, "host", return_value=cfg), \
+                mock.patch.object(budget, "fetch_crates", lambda cwd, env: None), \
                 mock.patch.object(budget, "observe_host", side_effect=lambda _: measure()), \
                 mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
                 mock.patch.object(suite, "run", side_effect=suite_run):
@@ -4197,6 +5022,7 @@ def merge_gate_tests(ctx, budget, policy, base):
         saved = dict(os.environ)
         try:
             with mock.patch.object(budget, "host", return_value=cfg), \
+                    mock.patch.object(budget, "fetch_crates", lambda cwd, env: None), \
                     mock.patch.object(budget, "observe_host", side_effect=lambda _: measure()), \
                     mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
                     mock.patch.object(suite, "run", side_effect=fake_run):
@@ -4297,6 +5123,7 @@ def run(ctx):
     clean = load(ctx.root, "ci/v4/clean.py", "clean")
     policy, protected = policy_tests(ctx, ctx.root, budget)
     merge_gate_tests(ctx, budget, policy, resolved(ctx.working / "merge-gate"))
+    inactive_tests(ctx, budget, policy, resolved(ctx.working / "inactive"))
     environment_tests(ctx, ctx.root)
     env_root_tests(ctx, budget, policy, resolved(ctx.working / "env-roots"))
     roots_source_tests(ctx, budget, inventory)
