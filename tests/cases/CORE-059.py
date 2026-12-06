@@ -1097,7 +1097,9 @@ def held_identity_tests(ctx, inventory, base):
     """The open-file probe matches what a process holds to a target by device and inode, never by the name a
     tool prints. A file held open below a directory named in CJK is held whatever the caller's locale; a
     descriptor or mapping that names the file by another path is held too; and a held file whose device or
-    inode the probe cannot read leaves the probe incomplete."""
+    inode the probe cannot read leaves the probe incomplete. macOS's lsof prints a FIFO with its inode and
+    no device: such a FIFO is held when its name or its inode is that of an entry below a target, and a
+    user's app holding one elsewhere leaves the probe complete."""
     top = base / "探針"
     folder = top / "開著的目錄"
     folder.mkdir(parents=True)
@@ -1130,10 +1132,21 @@ def held_identity_tests(ctx, inventory, base):
                                                                  "/renamed/elsewhere.txt"]))
     escaped = str(target).encode("utf-8").decode("ascii", "backslashreplace")
     parent = os.getppid()
-    for label, record, held, complete in (
+    unused = 1 + max(os.lstat(os.path.join(at, name)).st_ino
+                     for at, dirs, files in os.walk(top) for name in [".", *dirs, *files])
+    pipe = folder / "build.pipe"  # named only: the record says what lsof printed, no FIFO is made
+    for label, record, verdict, held, complete in (
             ("a name the C locale escaped, by its device and inode",
-             f"f3\ntREG\nD{info.st_dev:#x}\ni{info.st_ino}\nn{escaped}\n", True, True),
-            ("a regular file with no device or inode", f"f3\ntREG\nn{target}\n", False, False)):
+             f"f3\ntREG\nD{info.st_dev:#x}\ni{info.st_ino}\nn{escaped}\n", "held", True, True),
+            ("a regular file with no device or inode", f"f3\ntREG\nn{target}\n", "a gap", False, False),
+            ("a FIFO it prints with an inode and no device, outside every target",
+             f"f3\ntFIFO\ni{unused}\nn{base / 'elsewhere.pipe'}\n", "not held, and the probe complete",
+             False, True),
+            ("a FIFO it prints with no device, named below the target",
+             f"f3\ntFIFO\ni{unused}\nn{pipe}\n", "held", True, True),
+            ("a FIFO it prints with no device under another name, whose inode is an entry below the target",
+             f"f3\ntFIFO\ni{info.st_ino}\nn/renamed/elsewhere.pipe\n", "held", True, True),
+            ("a FIFO with neither device nor inode", f"f3\ntFIFO\nn{pipe}\n", "a gap", False, False)):
         def listing(command, **kwargs):
             if command[0] == "ps":
                 return subprocess.CompletedProcess(command, 0, f"{parent} {me} Ss /usr/bin/tee\n", "")
@@ -1141,7 +1154,7 @@ def held_identity_tests(ctx, inventory, base):
         with mock.patch.object(inventory.sys, "platform", "darwin"), \
                 mock.patch.object(inventory.subprocess, "run", listing):
             darwin = inventory.posix_probe([str(top)])
-        ctx.equal(f"on the Mac lsof's record of {label} is {'held' if held else 'a gap'}",
+        ctx.equal(f"on the Mac lsof's record of {label} is {verdict}",
                   (str(top) in darwin["held"], darwin["complete"]), (held, complete))
 
 
