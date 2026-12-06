@@ -2528,33 +2528,42 @@ def driver_tests(ctx, root, budget, policy, base):
             (("waited", waited), ("reclaimed", reclaimed), ("over_h", over), ("card_fails", failed))}
 
 
-def booted_launch(launch):
-    """Run the Linux launch script as a distribution that just booted: systemd answers at once,
-    the system bus only from its third probe. Reports how many bus probes systemd-run waited for."""
+def booted_launch(launch, ready):
+    """Run the Linux launch script with /bin/sh as a distribution that just booted: systemd answers
+    on its private socket at once, and on the system bus only from probe `ready` (None: never).
+    Reports how many bus probes came before systemd-run, whether they addressed systemd itself,
+    whether systemd-run ran and the launch's exit status."""
     with tempfile.TemporaryDirectory(prefix="yuki-boot-") as work:
-        return booted_in(Path(work), launch)
+        work = Path(work)
+        bin_dir = work / "bin"
+        bin_dir.mkdir()
+        state, calls = work / "bus-calls", work / "bus-args"
+        state.write_text("0")
+        succeed = f'[ $n -ge {ready} ]' if ready else "false"
+        tools = {
+            "systemctl": "exit 0",
+            "sleep": "exit 0",
+            "busctl": f'n=$(($(cat "{state}") + 1)); echo $n > "{state}"; echo "$*" >> "{calls}"; {succeed}',
+            "systemd-run": f'cat "{state}" > "{work}/ran"',
+        }
+        for name, body in tools.items():
+            (bin_dir / name).write_text("#!/bin/sh\n" + body + "\n")
+            (bin_dir / name).chmod(0o755)
+        script = work / "launch.sh"
+        script.write_text(launch)
+        done = subprocess.run(["/bin/sh", str(script)], env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+                              capture_output=True, timeout=60)
+        ran = work / "ran"
+        probes = calls.read_text().splitlines() if calls.exists() else []
+        return {"probes": int(ran.read_text()) if ran.exists() else len(probes),
+                "systemd_pinged": bool(probes) and all("org.freedesktop.systemd1" in a for a in probes),
+                "ran": ran.exists(), "exit": done.returncode}
 
 
-def booted_in(work, launch):
-    bin_dir = work / "bin"
-    bin_dir.mkdir()
-    state = bin_dir.parent / "bus-calls"
-    state.write_text("0")
-    tools = {
-        "systemctl": "exit 0",
-        "sleep": "exit 0",
-        "busctl": f'n=$(($(cat "{state}") + 1)); echo $n > "{state}"; [ $n -ge 3 ]',
-        "systemd-run": f'echo "$(cat "{state}")" > "{bin_dir.parent}/ran"',
-    }
-    for name, body in tools.items():
-        (bin_dir / name).write_text("#!/bin/sh\n" + body + "\n")
-        (bin_dir / name).chmod(0o755)
-    script = bin_dir.parent / "launch.sh"
-    script.write_text(launch)
-    subprocess.run(["/bin/sh", str(script)], env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
-                   capture_output=True, timeout=60)
-    ran = bin_dir.parent / "ran"
-    return {"bus_calls_before_run": int(ran.read_text()) if ran.exists() else 0, "ran": ran.exists()}
+def unit_bytes(text):
+    """A systemd memory size such as 2G or 2560M, in bytes."""
+    units = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+    return int(text[:-1]) * units[text[-1]] if text[-1] in units else int(text)
 
 
 def runner_tests(ctx, root, budget, policy, base):
@@ -2672,8 +2681,22 @@ def runner_tests(ctx, root, budget, policy, base):
               "-p OOMPolicy=continue" in launch)
     # PR #158's CORE-048 on hjw: the run cold-booted the distribution, systemd answered on its private
     # socket before dbus was up, and systemd-run failed with "Failed to connect to bus".
-    ctx.equal("systemd-run starts only once the system bus answers, after a cold boot",
-              booted_launch(launch), {"bus_calls_before_run": 3, "ran": True})
+    if os.name == "nt":  # no /bin/sh to run the launcher in; check what it was given instead
+        ctx.check("the launcher pings systemd on the system bus and dispatches nothing without it",
+                  "org.freedesktop.systemd1" in launch and "exit 75" in launch)
+    else:
+        ctx.equal("systemd-run starts only once systemd answers on the system bus, after a cold boot",
+                  booted_launch(launch, 3), {"probes": 3, "systemd_pinged": True, "ran": True, "exit": 0})
+        ctx.equal("a system bus that never answers dispatches nothing and fails the launch",
+                  booted_launch(launch, None), {"probes": 120, "systemd_pinged": True, "ran": False, "exit": 75})
+    # PR #158's CORE-039 on hjw: the unit's 2G ceiling OOM-killed the release rustc at 2,132,160,512
+    # bytes of anonymous memory. The VM is shared with the production bot, so the CI unit is the
+    # kernel's first victim should the VM itself run short.
+    hjw_linux = budget.load_roots()["hosts"]["hjw"]["platforms"]["linux"]
+    ctx.check("the Linux unit's ceiling holds the release rustc 2G killed, with a quarter to spare",
+              unit_bytes(hjw_linux["memory_max"]) >= 2132160512 * 5 // 4)
+    ctx.check("the Linux unit is the kernel's first OOM victim, ahead of the production bot",
+              "-p OOMScoreAdjust=1000" in launch)
     fetched = [i for i, c in enumerate(calls) if c[0] == "scp" and c[-1].startswith(str(local))]
     ctx.check("both evidence files are fetched and verified before the remote copy is deleted",
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])

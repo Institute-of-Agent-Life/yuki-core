@@ -4,54 +4,104 @@ import copy
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from tests.peers.base.consumer_matrix import replay
 from tests.harness.cargo_target import cargo_binary
 
 
-def handler(directory, name, *lines):
-    """A binfmt_misc entry as the kernel lists it."""
+def handler(directory, name, *lines, status="enabled"):
+    """A binfmt_misc directory as the kernel lists it: its global status and one entry."""
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (directory / "status").write_text(status + "\n", encoding="utf-8")
+    if name:
+        (directory / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return directory
 
 
-def targets(ctx, lock, consumer_target):
+GUEST = """import sys
+version, missing = sys.argv[1], sys.argv[2]
+if sys.argv[3] == "--version":
+    if version == "fail":
+        sys.exit(1)
+    print(f"ld.so (Ubuntu GLIBC {version}-0ubuntu8.12) stable release version {version}.")
+else:
+    print("\\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6")
+    if missing != "-":
+        print(f"\\t{missing} => not found")
+"""
+
+
+def targets(ctx, consumer_target, check_runtime, guest_runtime):
     """The published platform each host runs the original consumers on: its own when the lock
-    publishes it, else on Linux a published Linux one a registered emulator runs, else none."""
+    publishes it, else on Linux a published Linux one an enabled, fixed emulator runs; and under
+    emulation the guest's own loader, never the host's glibc, decides whether they can run."""
+    three = {"platforms": dict.fromkeys(["darwin-arm64", "linux-arm64", "windows-x86_64"], {}),
+             "linux_runtime": {"minimum_glibc": "2.39"}}
+    four = {**three, "platforms": {**three["platforms"], "linux-x86_64": {}}}
     enabled = ["enabled", "interpreter /usr/libexec/qemu-binfmt/aarch64-binfmt-P", "flags: POF"]
-    none = ctx.working / "binfmt-none"
-    none.mkdir()
+    none = handler(ctx.working / "binfmt-none", None)
     qemu = handler(ctx.working / "binfmt-qemu", "qemu-aarch64", *enabled)
     for native in (("darwin", "arm64"), ("windows", "x86_64"), ("linux", "arm64")):
         ctx.equal(
             "-".join(native) + " runs its own published consumers",
-            consumer_target(lock, native, none),
+            consumer_target(three, native, none),
             (native, None),
         )
     ctx.equal(
+        "a host whose own target is published runs it natively even with an emulator",
+        consumer_target(four, ("linux", "x86_64"), qemu),
+        (("linux", "x86_64"), None),
+    )
+    ctx.equal(
         "linux-x86_64 runs the published linux-arm64 consumers through an enabled emulator",
-        consumer_target(lock, ("linux", "x86_64"), qemu),
+        consumer_target(three, ("linux", "x86_64"), qemu),
         (("linux", "arm64"), {"host": "linux-x86_64", "emulator": "qemu-aarch64"}),
     )
     refused = {
-        "without an emulator": (("linux", "x86_64"), none),
-        "with a disabled emulator": (
-            ("linux", "x86_64"),
-            handler(ctx.working / "binfmt-off", "qemu-aarch64", "disabled", *enabled[1:]),
-        ),
-        "with an emulator the kernel did not open at registration": (
-            ("linux", "x86_64"),
-            handler(ctx.working / "binfmt-path", "qemu-aarch64", *enabled[:2], "flags: PO"),
-        ),
-        "on another system": (("darwin", "x86_64"), qemu),
+        "without an emulator": none,
+        "with a disabled emulator": handler(
+            ctx.working / "binfmt-off", "qemu-aarch64", "disabled", *enabled[1:]),
+        "with binfmt_misc disabled for every format": handler(
+            ctx.working / "binfmt-global", "qemu-aarch64", *enabled, status="disabled"),
+        "with an emulator the kernel did not open at registration": handler(
+            ctx.working / "binfmt-path", "qemu-aarch64", *enabled[:2], "flags: PO"),
     }
-    for case, (native, handlers) in refused.items():
+    for case, handlers in refused.items():
         ctx.rejects(
-            "-".join(native) + " has no published consumer " + case,
+            "linux-x86_64 has no published consumer " + case,
             ValueError,
-            lambda native=native, handlers=handlers: consumer_target(lock, native, handlers),
+            lambda handlers=handlers: consumer_target(three, ("linux", "x86_64"), handlers),
         )
+    ctx.rejects(
+        "darwin-x86_64 has no published consumer on another system, emulator or not",
+        ValueError,
+        lambda: consumer_target(three, ("darwin", "x86_64"), qemu),
+    )
+    loader = ctx.working / "guest-loader.py"
+    loader.write_text(GUEST, encoding="utf-8")
+    binaries = [ctx.working / "yuki-base", ctx.working / "yuki-telegram"]
+
+    def guest(version, missing="-"):
+        return guest_runtime(three, ("linux", "arm64"), binaries,
+                             [sys.executable, str(loader), version, missing])
+
+    ctx.equal("the guest loader reports the guest's glibc and resolves every binary",
+              guest("2.39"), "2.39")
+    for case, call in {
+        "a guest glibc older than the lock's minimum": lambda: guest("2.36"),
+        "a library the guest cannot resolve": lambda: guest("2.39", "libstdc++.so.6"),
+        "a guest loader that does not answer": lambda: guest("fail"),
+    }.items():
+        ctx.rejects("emulated consumers are refused with " + case, ValueError, call)
+    with mock.patch("compat_matrix.native_target", return_value=("linux", "x86_64")), \
+            mock.patch("compat_matrix.platform.libc_ver", return_value=("glibc", "2.36")), \
+            mock.patch("compat_matrix.shutil.which", return_value="/usr/bin/curl"):
+        emulation = {"host": "linux-x86_64", "emulator": "qemu-aarch64"}
+        ctx.equal("under emulation the host's own glibc does not decide",
+                  check_runtime(three, emulation)["glibc"], None)
+        ctx.rejects("natively the host's glibc still decides", ValueError,
+                    lambda: check_runtime(three))
 
 
 def run(ctx):
@@ -67,7 +117,8 @@ def run(ctx):
     )
     from source import source_identity
 
-    targets(ctx, load(ctx.root), getattr(compat_matrix, "consumer_target", None))
+    targets(ctx, *(getattr(compat_matrix, name, None)
+                   for name in ("consumer_target", "check_runtime", "guest_runtime")))
     lock, selected, stable_host, consumers, target = original_assets(ctx.root, ctx.working)
     changed = copy.deepcopy(selected["stable"])
     changed["sha256"] = "0" * 64
