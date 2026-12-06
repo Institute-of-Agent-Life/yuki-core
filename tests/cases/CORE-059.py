@@ -1223,6 +1223,120 @@ def unseen_record_tests(ctx, inventory, base):
               probe(held, chasing)[:2], (False, False))
 
 
+def probe_error_and_swap_tests(ctx, inventory, base):
+    """Apple's lsof reports a table or region it could not read as a record of its own: "FD info error",
+    "FILEPORT info error", "cwd|rtd info error", "region info error" and "thread info error", or a
+    descriptor of a type it does not know. What that process holds is then unknown, so it is a gap,
+    unless the error is that the process is gone. A process lsof reports on that started after ps listed
+    every process is a gap too when lsof could not query it. A walk sees every entry under the name it
+    had when listed; two entries swapped under their names after one was read make the second read the
+    first's identity, so the walk checks each name's identity again. A target that cannot be walked, or
+    that changed, is incomplete on its own: the other targets of the same probe stay as they are."""
+    if os.name == "nt":
+        return  # the POSIX probe never runs on Windows
+    top = base / "probe-errors"
+    (top / "a").mkdir(parents=True)
+    (top / "a" / "x.bin").write_bytes(b"x\n")
+    me, parent = os.getuid(), os.getppid()
+    benign = "f3\ntCHR\nD0x2\ni9\nn/dev/null\n"
+
+    def probe(records, paths, listed=None, listdir=None, lstat=None):
+        listed = listed if listed is not None else f"{parent} {me} Ss /usr/bin/tee\n"
+
+        def run(command, **kwargs):
+            if command[0] == "ps":
+                return subprocess.CompletedProcess(command, 0, listed, "")
+            return subprocess.CompletedProcess(command, 0, records.encode(), b"")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(inventory.sys, "platform", "darwin"))
+            stack.enter_context(mock.patch.object(inventory.subprocess, "run", run))
+            for name, replacement in (("listdir", listdir), ("lstat", lstat)):
+                if replacement:
+                    stack.enter_context(mock.patch.object(inventory.os, name, replacement))
+            return inventory.posix_probe([str(p) for p in paths])
+
+    for label, record, gap in (
+            ("its descriptor table", "ferr\nnFD info error: Operation not permitted\n", True),
+            ("its fileport table", "ferr\nnFILEPORT info error: Operation not permitted\n", True),
+            ("its working directory", "fcwd\nncwd|rtd info error: Permission denied\n", True),
+            ("its mapped regions", "ftxt\nnregion info error: Operation not permitted\n", True),
+            ("its threads' directories", "ftwd\nnthread info error: Operation not permitted\n", True),
+            ("a descriptor of a type lsof does not know", "f5\nnunknown file type: 99\n", True),
+            ("its descriptor table, the process gone", "ferr\nnFD info error: No such process\n", False)):
+        found = probe(f"p{parent}\n{benign}{record}", [top])
+        ctx.equal(f"when lsof could not read {label}, the process is {'a gap' if gap else 'no gap'}",
+                  (parent in {g["pid"] for g in found["gaps"]}, found["complete"]), (gap, not gap))
+
+    late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        found = probe(f"p{parent}\n{benign}p{late.pid}\nf3\nnno more information\n", [top])
+    finally:
+        late.kill()
+        late.wait()
+    ctx.equal("a process that started after ps, whose vnode lsof could not query, is a gap",
+              (late.pid in {g["pid"] for g in found["gaps"]}, found["complete"]), (True, False))
+
+    swap = base / "probe-swap"
+    for name in ("a", "b"):
+        (swap / name).mkdir(parents=True, exist_ok=True)
+    first, second = swap / "a" / "one.bin", swap / "a" / "two.bin"
+    first.write_bytes(b"one\n")
+    second.write_bytes(b"two\n")
+    info = os.stat(first)
+    real_lstat, swapped = os.lstat, []
+
+    def swapping(path, *args, **kwargs):  # once the first of the two is read, they trade names
+        result = real_lstat(path, *args, **kwargs)
+        if not swapped and Path(path) in (first, second):
+            swapped.append(path)
+            os.rename(first, swap / "trading.bin")
+            os.rename(second, first)
+            os.rename(swap / "trading.bin", second)
+        return result
+    found = probe(f"p{parent}\nf3\ntREG\nD{info.st_dev:#x}\ni{info.st_ino}\nn/renamed/one.bin\n",
+                  [swap], lstat=swapping)
+    ctx.equal("two entries that trade names while the probe walks the target leave it incomplete",
+              found["complete"], False)
+
+    changing, still = base / "probe-changing", base / "probe-still"
+    for directory in (changing, still):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "kept.bin").write_bytes(b"kept\n")
+    real_listdir, touched = os.listdir, []
+
+    def appearing(path):  # once the changing target is listed, a .DS_Store appears in it
+        names = real_listdir(path)
+        if Path(path) == changing and not touched:
+            touched.append(path)
+            (changing / ".DS_Store").write_bytes(b"\0")
+        return names
+    units = [{"path": str(path), "classification": "reclaimable", "reasons": []} for path in (changing, still)]
+    seen = []
+    inventory.mark_open(units, lambda paths: seen.append(probe(f"p{parent}\n{benign}", paths, listdir=appearing))
+                        or seen[-1])
+    ctx.equal("a target that changed during the walk needs review, and the other target of the probe does not",
+              [u["classification"] for u in units], ["needs_review", "reclaimable"])
+    ctx.equal("the probe names the target that changed, and why, and fails nothing else",
+              (seen[0].get("incomplete_paths"), seen[0]["failures"], seen[0].get("incomplete_reasons")),
+              ([str(changing)], [], {str(changing): f"entries below {changing} changed while the probe walked it"}))
+
+    unreadable = base / "probe-unreadable"
+    (unreadable / "locked").mkdir(parents=True, exist_ok=True)
+
+    def refusing(path):
+        if Path(path) == unreadable / "locked":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_listdir(path)
+    units = [{"path": str(path), "classification": "reclaimable", "reasons": []} for path in (unreadable, still)]
+    inventory.mark_open(units, lambda paths: probe(f"p{parent}\n{benign}", paths, listdir=refusing))
+    ctx.equal("a target the probe cannot walk needs review, and the other target of the probe does not",
+              [u["classification"] for u in units], ["needs_review", "reclaimable"])
+    found = probe(f"p{parent}\n{benign}", [unreadable, still], listdir=refusing)
+    ctx.equal("the probe names the target it could not walk, and why, and fails nothing else",
+              (found.get("incomplete_paths"), found["failures"], found.get("incomplete_reasons")),
+              ([str(unreadable)], [], {str(unreadable): f"cannot read every entry below {unreadable}"}))
+
+
 def reclassified_group_tests(ctx, inventory, base):
     """A loose group is built from its members as they were classified: a member that changed by the time
     the group is measured is classified again, and the group goes to review."""
@@ -1495,6 +1609,7 @@ def run(ctx):
     special_file_tests(ctx, inventory, ctx.working / "fixture")
     held_identity_tests(ctx, inventory, ctx.working / "fixture")
     unseen_record_tests(ctx, inventory, ctx.working / "fixture")
+    probe_error_and_swap_tests(ctx, inventory, ctx.working / "fixture")
     reclassified_group_tests(ctx, inventory, ctx.working / "fixture")
     latest_package_tests(ctx, inventory, ctx.working / "fixture")
     empty_inode_tests(ctx, inventory, ctx.working / "fixture")
