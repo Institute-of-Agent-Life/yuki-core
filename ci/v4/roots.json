@@ -55,7 +55,7 @@
           "wsl_exe": "C:\\Program Files\\WSL\\wsl.exe",
           "wsl_distribution": "yuki-v41-ci",
           "wsl_user": "ci",
-          "memory_max": "2G",
+          "memory_max": "3G",
           "toolchain_env": {
             "RUSTUP_HOME": "/opt/yuki-v41/rustup",
             "CARGO_BUILD_JOBS": "1"

@@ -40,6 +40,10 @@ class Busy(Exception):
     """Another build holds this host's slot."""
 
 
+class ForeignSlot(Exception):
+    """The host's env root names another slot than this lock's: this lock does not guard it."""
+
+
 class Refused(Exception):
     """precheck() refused a stage before it began; record is the failing stage record."""
 
@@ -472,6 +476,8 @@ def write_json(path, value):
 
 GENERATION = re.compile(r"lease\.(\d+)")
 LEGACY = "lease.json"  # the single lease before generations; read once, as generation 0
+SLOT = "slot-id"  # in a lock directory its slot's identity; in an env root, the slot that may empty it
+SLOT_ID = re.compile(rb"[0-9a-f]{32}")
 HELD = []  # the leases this process holds, newest last; execute() starts children in the newest
 
 
@@ -536,22 +542,29 @@ class Lease:
                 "job": job_name(self.token) if os.name == "nt" else None}
 
     def _publish(self, target, content):
-        """Create target with content, or return False when it exists. Where the volume has hard
-        links, target is never seen empty. Without them (exFAT) it is created exclusively, then
-        written, and a reader takes it as live while it is half written."""
-        temporary = self.directory / f"{target.name}.{self.token}.tmp"
-        temporary.write_bytes(content)
-        try:
-            os.link(temporary, target)
-            return True
-        except FileExistsError:
-            return False
-        except OSError as error:
-            if error.errno not in LINKLESS:
-                raise
-        finally:
-            temporary.unlink(missing_ok=True)
-        return exclusive(target, content)
+        return publish(target, content, self.token)
+
+    def bind(self):
+        """Refuse this lock unless it is the slot that guards the host's env root. A checkout outside
+        the workspace expands {workspace} elsewhere and finds a lock of its own there, while the env
+        root under {home} is the one every checkout shares; so the env root names the one slot that
+        may empty it, and an env root that names none is bound here to this lock's slot. A refused
+        lock is never made. A slot may guard several env roots, one for each platform."""
+        if self.host is None:
+            return
+        named, own = Path(self.host["env_root"]) / SLOT, self.directory / SLOT
+        if slot_identity(named) is None:
+            make_real_dir(self.directory)
+            publish(own, uuid.uuid4().hex.encode(), self.token)
+            make_real_dir(named.parent)
+            publish(named, slot_identity(own), self.token)
+        bound, slot = slot_identity(named), slot_identity(own)
+        if bound != slot:
+            raise ForeignSlot(
+                f"{named} binds this env root to slot {(bound or b'none').decode()}, but {own} holds "
+                f"{slot.decode() if slot else 'no slot identity'}: this lock does not guard the env root. "
+                "A checkout outside the workspace finds a lock of its own there; run from one inside it. "
+                f"Only if {self.directory} is the env root's slot: stop every holder of both, then remove {named}.")
 
     def _generations(self):
         names = os.listdir(self.directory)
@@ -644,6 +657,7 @@ class Lease:
 
     def acquire(self, timeout=0):
         """Take the slot, waiting up to timeout seconds. Returns the recovery record, or None."""
+        self.bind()
         make_real_dir(self.directory)
         deadline = time.monotonic() + timeout
         while True:
@@ -1147,6 +1161,37 @@ def settle(operation, *args):
             if attempt == 39:
                 raise
             time.sleep(0.05)
+
+
+def slot_identity(path):
+    """The slot identity in path, or None when there is none. Without hard links an identity is
+    created, then written, so one found empty or cut short is read again for a few seconds; one that
+    stays so was left by a writer that died, and no lock may take that slot until it is removed."""
+    for attempt in range(50):
+        data = read(path)
+        if data is None or SLOT_ID.fullmatch(data):
+            return data
+        time.sleep(0.1)
+    raise ForeignSlot(f"{path} holds no complete slot identity: stop every holder of the slot, then remove it")
+
+
+def publish(target, content, tag):
+    """Create target with content, or return False when it exists. Where the volume has hard links,
+    target is never seen empty. Without them (exFAT) it is created exclusively, then written, and a
+    reader takes it as live while it is half written. tag names the temporary beside it."""
+    temporary = target.with_name(f"{target.name}.{tag}.tmp")
+    temporary.write_bytes(content)
+    try:
+        os.link(temporary, target)
+        return True
+    except FileExistsError:
+        return False
+    except OSError as error:
+        if error.errno not in LINKLESS:
+            raise
+    finally:
+        temporary.unlink(missing_ok=True)
+    return exclusive(target, content)
 
 
 def exclusive(target, content):
