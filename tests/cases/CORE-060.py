@@ -4554,9 +4554,7 @@ def inactive_tests(ctx, budget, policy, base):
         for name in ("by-cwd", "by-fd", "by-exe", "by-map", "mounted"):
             (target / name).mkdir()
             (target / name / "work.bin").write_bytes(b"w")
-        (proc / "self").mkdir(parents=True)
-        mount = str(target / "mounted" / "inner").replace(" ", "\\040")
-        (proc / "self" / "mountinfo").write_text(f"36 35 98:0 / {mount} rw - ext4 /dev/sdx rw\n", encoding="utf-8")
+        proc.mkdir()
         lock.mkdir()
         (lock / "lease.5").write_bytes(b"{}")
 
@@ -4574,6 +4572,11 @@ def inactive_tests(ctx, budget, policy, base):
         process(13, exe=target / "by-exe" / "work.bin")
         process(14, maps=[target / "by-map" / "work.bin"])
         process(15, cwd=target / "full", state="Z (zombie)")  # a zombie holds nothing
+        # The script itself, which holds each directory it empties open: /proc/self names it.
+        process(17, fds=[target / "full"])
+        (proc / "self").symlink_to("17")
+        mount = str(target / "mounted" / "inner").replace(" ", "\\040")
+        (proc / "17" / "mountinfo").write_text(f"36 35 98:0 / {mount} rw - ext4 /dev/sdx rw\n", encoding="utf-8")
 
         def run(user, *paths, generation=5):
             try:
