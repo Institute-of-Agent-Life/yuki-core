@@ -52,6 +52,7 @@ DEBUG_PATHS = {
     "tests/harness/control_sdk.py": "an external SDK consumer crate's own dev build",
     "tests/harness/handshake.py": "the installed SDK peer crate's own dev build",
     "ci/consume-ext015.py": "a witness pinned to a snapshot whose harness reads that folder",
+    "ci/assertions.json": "the names of required checks, one saying where the EXT-031 witness's harness looks",
 }
 
 # A stand-in for cargo and rustc that answers as they do, writes what a build would leave in
