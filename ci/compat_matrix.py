@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import subprocess
 import tempfile
 import tomllib
 from urllib.parse import urlsplit
@@ -31,22 +32,54 @@ def load(root):
     return lock
 
 
-def check_runtime(lock):
+def older(version, required):
+    return tuple(map(int, version.split("."))) < tuple(map(int, required.split(".")))
+
+
+def check_runtime(lock, emulation=None):
+    """The host's runtime for the original Linux packages. Under emulation the packages run on
+    the guest's glibc, which guest_runtime() checks once they are unpacked; the host's says nothing."""
     target = "-".join(native_target())
     if not target.startswith("linux-"):
         return {"target": target}
-    name, version = platform.libc_ver()
-    required = lock["linux_runtime"]["minimum_glibc"]
-    if name != "glibc" or tuple(map(int, version.split("."))) < tuple(
-        map(int, required.split("."))
-    ):
-        raise ValueError(
-            f"original Telegram Linux packages require glibc {required}; found {name} {version}"
-        )
+    version = None
+    if emulation is None:
+        name, version = platform.libc_ver()
+        required = lock["linux_runtime"]["minimum_glibc"]
+        if name != "glibc" or older(version, required):
+            raise ValueError(
+                f"original Telegram Linux packages require glibc {required}; found {name} {version}"
+            )
     curl = shutil.which("curl")
     if curl is None:
         raise ValueError("original Telegram Linux packages require curl on PATH")
     return {"target": target, "glibc": version, "curl": curl}
+
+
+GUEST_LOADERS = {"arm64": "/lib/ld-linux-aarch64.so.1"}
+
+
+def guest_runtime(lock, target, binaries, loader=None):
+    """Under emulation, ask the guest's own loader, through the emulator, for its glibc, and have it
+    resolve every verified binary: the glibc must reach the lock's minimum and no library may be
+    missing. Returns the guest's glibc version."""
+    command = loader or [GUEST_LOADERS[target[1]]]
+    required = lock["linux_runtime"]["minimum_glibc"]
+    try:
+        answer = subprocess.run([*command, "--version"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f"the {'-'.join(target)} guest loader did not run: {error}") from None
+    found = re.search(r"release version (\d+(?:\.\d+)+)", answer.stdout)
+    if answer.returncode or not found:
+        raise ValueError(f"the {'-'.join(target)} guest loader did not report its glibc")
+    if older(found.group(1), required):
+        raise ValueError(f"original packages require glibc {required}; the guest has {found.group(1)}")
+    for binary in binaries:
+        listed = subprocess.run([*command, "--list", str(binary)], capture_output=True, text=True,
+                                timeout=120)
+        if listed.returncode or "not found" in listed.stdout + listed.stderr:
+            raise ValueError(f"the {'-'.join(target)} guest cannot resolve {Path(binary).name}")
+    return found.group(1)
 
 
 def asset_path(root, asset):
@@ -107,11 +140,20 @@ BINFMT = Path("/proc/sys/fs/binfmt_misc")
 QEMU = {"arm64": "aarch64"}  # published arch name -> qemu's
 
 
+def globally_enabled(handlers):
+    """binfmt_misc runs no handler at all while its global status is disabled."""
+    try:
+        return (Path(handlers) / "status").read_text(encoding="utf-8").split() == ["enabled"]
+    except OSError:
+        return False
+
+
 def consumer_target(lock, native=None, handlers=BINFMT):
     """The published (system, arch) whose original consumers this host runs, and how: (target,
     None) when the lock publishes the host's own target. Otherwise, on Linux only, a published Linux
-    target whose qemu binfmt handler is registered, enabled and fixed (F), so the kernel opened the
-    emulator at registration and runs it in every mount namespace; the second value then names it.
+    target whose qemu binfmt handler is registered, enabled and fixed (F) while binfmt_misc itself is
+    enabled, so the kernel opened the emulator at registration and runs it in every mount namespace;
+    the second value then names it.
     Plugin Base 1.0.0 and Telegram 0.1.0 were published for linux-arm64, not linux-x86_64."""
     system, arch = native or native_target()
     if f"{system}-{arch}" in lock["platforms"]:
@@ -124,7 +166,8 @@ def consumer_target(lock, native=None, handlers=BINFMT):
         except OSError:
             continue
         flags = [line.split(":", 1)[1] for line in lines if line.startswith("flags:")]
-        if published == system and lines[:1] == ["enabled"] and len(flags) == 1 and "F" in flags[0]:
+        if (published == system and lines[:1] == ["enabled"] and len(flags) == 1 and "F" in flags[0]
+                and globally_enabled(handlers)):
             return (published, other), {"host": f"{system}-{arch}", "emulator": entry.name}
     raise ValueError(f"no published consumer for {system}-{arch}, and no enabled fixed emulator "
                      f"for a published {system} target")
@@ -132,8 +175,8 @@ def consumer_target(lock, native=None, handlers=BINFMT):
 
 def prepare(root=ROOT):
     lock = load(root)
-    check_runtime(lock)
-    target, _ = consumer_target(lock)
+    target, emulation = consumer_target(lock)
+    check_runtime(lock, emulation)
     selected = lock["platforms"]["-".join(target)]
     assets = [
         lock["signer"],
@@ -146,8 +189,8 @@ def prepare(root=ROOT):
 
 def original_assets(root, work):
     lock = load(root)
-    check_runtime(lock)
     target, emulation = consumer_target(lock)
+    check_runtime(lock, emulation)
     platform = "-".join(target)
     selected = lock["platforms"][platform]
     key = verify_asset(asset_path(root, lock["signer"]), lock["signer"])
@@ -196,7 +239,10 @@ def original_assets(root, work):
             )
             binary.chmod(0o755)
         packages[variant] = {"binary": binary, "manifest": package, "asset": asset}
-    return lock, selected, host, packages, {"target": platform, "emulation": emulation}
+    guest = None
+    if emulation is not None:
+        guest = guest_runtime(lock, target, [host, *(p["binary"] for p in packages.values())])
+    return lock, selected, host, packages, {"target": platform, "emulation": emulation, "guest_glibc": guest}
 
 
 if __name__ == "__main__":

@@ -131,6 +131,7 @@ def run(ctx):
         cargo_binary(ctx.root, profile="release")
     )
     current = source_identity(ctx.root)
+    native = check_runtime(lock, target["emulation"])["target"]
     cells = {}
     for host_version, host in [("stable", stable_host), ("candidate", candidate)]:
         for consumer_version, consumer in consumers.items():
@@ -172,6 +173,8 @@ def run(ctx):
                         else current["commit"]
                     ),
                     "sha256": sha(host),
+                    "target": target["target"] if host_version == "stable" else native,
+                    "emulated": host_version == "stable" and target["emulation"] is not None,
                 },
                 "consumer": {
                     "source": lock[consumer_version + "_commit"],
@@ -179,6 +182,8 @@ def run(ctx):
                     "sdk": lock[consumer_version + "_sdk"],
                     "asset": consumer["asset"],
                     "binary_sha256": sha(consumer["binary"]),
+                    "target": target["target"],
+                    "emulated": target["emulation"] is not None,
                 },
                 "cases": results,
             }
@@ -188,7 +193,7 @@ def run(ctx):
         "cells": cells,
         "minimum_protocol_version": lock["minimum_protocol_version"],
         "lock_sha256": sha(ctx.root / "ci/compat-lock.json"),
-        "runtime": check_runtime(lock),
+        "runtime": check_runtime(lock, target["emulation"]),
         "consumer_target": target,
         "published_stable_consumer": lock["stable_commit"],
         "candidate_published": False,
