@@ -216,6 +216,6 @@ pub fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
 
 /// Operator compatibility also accepts cursors issued before the original v4 API was restored.
 pub fn operator_schema() -> Value {
-    json!({"oneOf":[super::registry::builtin("read_tool_artifact").unwrap().schema,
+    json!({"oneOf":[{"type": "object", "properties": {"handle": {"type": "string"}, "operation": {"type": "string", "enum": ["inspect", "get", "search", "text", "image"]}, "path": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1}, "query": {"type": "string"}}, "required": ["handle"], "additionalProperties": false},
         {"type":"object","properties":{"handle":{"type":"string"},"version":{"type":"string"},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":8000}},"required":["handle","version"],"additionalProperties":false}]})
 }

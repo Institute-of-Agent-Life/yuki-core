@@ -1,31 +1,8 @@
 use super::scope;
-use crate::{Result, tools::registry::Tool};
+use crate::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::sync::LazyLock;
-
-static DEFINITIONS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../fixtures/contacts/v4-declarations.json"
-    ))
-    .expect("original contact definitions")
-});
-pub(crate) fn declaration(name: &str) -> Option<Tool> {
-    let d = DEFINITIONS["tools"]
-        .as_array()?
-        .iter()
-        .find(|d| d["name"] == name)?;
-    Some(Tool {
-        name: name.into(),
-        description: d["description"].as_str()?.into(),
-        schema: d["parameters"].clone(),
-        parallel_read: true,
-        cacheable: false,
-        code_direct: false,
-        provider: None,
-    })
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Source {

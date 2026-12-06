@@ -225,13 +225,13 @@ pub async fn prepare(
             work["private_inbox"] = json!(inbox);
         }
         material.context.push(work);
-        let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
+        let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
         let slots =
             crate::tools::transient::live(conn, exec, crate::tools::transient::now()?).await?;
         if !slots.is_empty() {
             material.context.push(json!({"short_state":slots}));
         }
-        let layout = assemble::body(cfg, soul, &material, history, manifest.declarations(code));
+        let layout = assemble::body(cfg, soul, &material, history, manifest.declarations());
         body = cfg
             .protocol
             .request(layout, cfg, material.structured.as_ref())?;

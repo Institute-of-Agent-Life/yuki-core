@@ -2,7 +2,6 @@ mod activity;
 mod aux_model;
 pub(crate) mod calls;
 mod commands;
-pub(crate) mod composition;
 pub(crate) mod configuration;
 mod control;
 pub(crate) mod domain;
@@ -63,7 +62,6 @@ pub enum Change {
     Call(calls::Change),
     FetchDispatch(Box<gateway_media::Gate>, String, String),
     ActivityDispatch(activity::Gate, String, String),
-    Composition(Box<composition::Change>),
     CommandDone(i64, String),
     Reported(i64, String),
 }
@@ -331,19 +329,7 @@ impl Hub {
             }
             pending = others;
         }
-        for (id, slot) in pending {
-            if slot.spec.composition.is_some() {
-                // A discovered or disabled Code plugin must not block the owner from
-                // starting its control plane and holding the original paid execution.
-                let started = hub.reconcile(store, &id, false).await;
-                if store.main.as_ref().is_some_and(|cfg| {
-                    cfg.code_tool.as_deref()
-                        == slot.spec.composition.as_ref().map(|c| c.tool.as_str())
-                }) {
-                    started?;
-                }
-                continue;
-            }
+        for (id, _) in pending {
             let (h, s, id) = (hub.clone(), store.clone(), id.clone());
             tokio::spawn(async move {
                 let _ = h.restart(&s, &id).await;
@@ -469,13 +455,18 @@ impl Hub {
             .to_owned();
         let slot = self.slot(&r.plugin)?;
         let session = slot.session.lock().await.clone();
-        let (method,params,generation)=if opened["send"] == true {
-            (r.method.clone(),opened["params"].clone(),opened["generation"].as_str().ok_or("missing original generation")?.to_owned())
-        } else if opened["state"]=="unknown" && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM code_parents WHERE handle=? AND NOT closed AND snapshot IS NOT NULL)").bind(&handle).fetch_one(store.readers()).await? {
-            let generation=session.as_ref().ok_or("original Code runtime offline")?.generation.clone();
-            let params=write(store,Change::Composition(Box::new(composition::Change::Rebind(handle.clone(),generation.clone())))).await?;
-            ("code.resume".into(),params,generation)
-        } else { return Ok(opened); };
+        let (method, params, generation) = if opened["send"] == true {
+            (
+                r.method.clone(),
+                opened["params"].clone(),
+                opened["generation"]
+                    .as_str()
+                    .ok_or("missing original generation")?
+                    .to_owned(),
+            )
+        } else {
+            return Ok(opened);
+        };
         let Some(session) = session.filter(|s| s.generation == generation) else {
             write(
                 store,
@@ -542,9 +533,9 @@ impl Hub {
         let frozen:Option<String>=sqlx::query_scalar("SELECT m.body FROM tool_manifests m JOIN execution_tool_views v USING(revision) WHERE v.execution=?").bind(exec).fetch_optional(store.readers()).await?;
         let Some(provider) = frozen
             .as_deref()
-            .map(serde_json::from_str::<crate::tools::registry::Manifest>)
+            .map(crate::tools::registry::frozen)
             .transpose()?
-            .and_then(|m| m.0.get(name).and_then(|t| t.provider.clone()))
+            .and_then(|m| m.get(name).and_then(|t| t.provider.clone()))
         else {
             return Ok(None);
         };

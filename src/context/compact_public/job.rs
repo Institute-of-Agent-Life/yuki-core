@@ -334,12 +334,12 @@ pub async fn consider(
     let id = new_id(conn).await?;
     let logical = format!("compact:{id}");
     let activation = format!("P:{id}");
-    let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
+    let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
     let mut compact_messages = leading;
     compact_messages.extend_from_slice(&items[..cut]);
     compact_messages.push(json!({"role":"user","content":if focus.is_empty(){INSTRUCTION.into()}else{format!("{INSTRUCTION}\n整理重点：{focus}")}}));
     let mut layout = json!({"model":cfg.model,"messages":compact_messages,"max_tokens":cfg.max_output,"stream":false});
-    chat::configure(&mut layout, None, manifest.declarations(code));
+    chat::configure(&mut layout, None, manifest.declarations());
     let mut wire = cfg.protocol.request(layout, cfg, None)?;
     if cfg.protocol.is_messages() {
         crate::model::messages::cache_last(&mut wire)?;

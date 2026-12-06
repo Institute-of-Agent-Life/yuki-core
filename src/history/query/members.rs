@@ -1,5 +1,5 @@
 //! Observed account directory; reading it never acquires a sending route or calls QQ.
-use crate::{Result, runtime::effects, tools::registry::Tool};
+use crate::{Result, runtime::effects};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -20,21 +20,6 @@ fn display_name(value: &str) -> String {
         .to_owned()
 }
 
-pub(crate) fn declaration() -> Tool {
-    let source: Value =
-        serde_json::from_str(include_str!("../../../fixtures/social/v4-members.json"))
-            .expect("fixed original member declaration");
-    let d = &source["declarations"][0];
-    Tool {
-        name: "get_group_members".into(),
-        description: d["description"].as_str().unwrap().into(),
-        schema: d["parameters"].clone(),
-        parallel_read: true,
-        cacheable: false,
-        code_direct: false,
-        provider: None,
-    }
-}
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Request {

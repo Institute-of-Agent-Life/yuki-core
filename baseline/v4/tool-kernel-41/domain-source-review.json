@@ -24,7 +24,7 @@
      "claim": "copy_file is a byte copy whose content never passes through the model; the source is exactly one of path (with an optional device), artifact_id, or event_id with attachment; any other combination is choose_one_source",
      "producer": "src/yuki/workspace/tools.py file_source, src/yuki/workspace/service.py",
      "consumer": "copy_file, view_file and send(file) share the one source selector",
-     "core": "src/tools/copy.rs CopyRequest::parse refuses every other combination as choose_one_source before any dispatch",
+     "core": "src/tools/copy.rs source(), called by contract::precheck at decode, refuses every other combination as choose_one_source before any dispatch; request() hands the provider {source, destination}",
      "status": "verified",
      "evidence": "file_source and the copy_file declaration read at A1 (baseline/v4/tool-kernel-41/sources)"
     },
@@ -57,7 +57,7 @@
      "claim": "sandbox Manager RPC method names are separate from model tool names; MODEL_TOOL_RPC_METHODS maps run_command, read_command, control_command, get_environment, computer and browser to terminal_exec, terminal_read, terminal_control, environment_status, computer_action and browser_action",
      "producer": "src/yuki/sandbox/client.py",
      "consumer": "sandbox tools",
-     "core": "src/tools/sandbox.rs maps each model tool to its method and translates device to device_id, id to run_id and the cursor string to an integer; a plugin tool named after a method is a binding, never a declaration",
+     "core": "src/tools/contract.rs Builtin::method maps each model tool to its method and src/tools/lower.rs translates device to device_id, id to run_id and the cursor string to an integer; registry::Manifest::declarations never offers a plugin tool named after a method, which only backs the built-in",
      "status": "verified",
      "evidence": "sandbox/client.py and environment_tools.py read at A1"
     },
@@ -65,9 +65,9 @@
      "claim": "historical receipts are read through the read-only RECORDED_TOOL_NAMES map (23 names); an old name is never an alias and never re-dispatched",
      "producer": "src/yuki/runtime/effect_outcomes.py",
      "consumer": "Client API work projection, effect evidence",
-     "core": "src/tools/contract.rs RECORDED maps the same 23 names for reading only; a call by any of them is undeclared_tool",
-     "status": "verified",
-     "evidence": "effect_outcomes.py read at A1"
+     "core": "a call by any of the 23 names is undeclared_tool and never dispatched (CORE-063 live assertions); old operations keep the target they were recorded with",
+     "status": "pending",
+     "reason": "the core has no reader that projects a historical receipt under its successor name, so no RECORDED map was added; the Client API work projection that needs it is not in this card"
     }
    ]
   },
@@ -181,7 +181,7 @@
      "claim": "Code Mode is deleted: the codemode package, its config, the execute_code and lookup_tools tools and the VM worker",
      "producer": "src/yuki/codemode/*, src/yuki/config.py, src/yuki/services/main_agent_contract.py",
      "consumer": "Main contract",
-     "core": "src/host/composition*, the code_tool and code_projection settings, code_direct and the lookup view are removed",
+     "core": "the composition module (src/host/composition*) is no longer compiled; the code_tool setting, the plugin composition runtime, code_direct and the lookup view are removed, and a config naming code_tool is refused",
      "status": "verified",
      "evidence": "PR file list (src/yuki/codemode/* removed) and A1 MainAgentContract without Code"
     },

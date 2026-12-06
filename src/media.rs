@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub(crate) use tools::{append_image, declaration, native_image as append_native_image, perform};
+pub(crate) use tools::{append_image, native_image as append_native_image, perform};
 
 #[derive(Default, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -504,8 +504,8 @@ pub(crate) async fn prepare_host_delivery(
     actor: &str,
     args: &str,
 ) -> Result<()> {
-    let message: Value = serde_json::from_str(args)?;
-    let Some(id) = message["artifact_id"].as_str() else {
+    let message = crate::social::content::Message::parse(args)?;
+    let Some(id) = message.artifact().map(String::as_str) else {
         return Ok(());
     };
     let mut tx = store.readers().begin().await?;

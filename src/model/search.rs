@@ -4,7 +4,6 @@ use crate::{
     Result,
     runtime::main::Config as Profile,
     store::{Mutation, Store},
-    tools::registry::Tool,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -177,21 +176,6 @@ impl Query {
             fields.join(", ")
         );
         p.protocol.request(json!({"model":p.model,"max_tokens":p.max_output,"messages":[{"role":"user","content":prompt}],"stream":false}),p,None)
-    }
-}
-pub fn declaration() -> Tool {
-    static ORIGINAL: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("search/v4-declaration.json"))
-            .expect("pinned v4 search declaration")
-    });
-    Tool {
-        name: "web_search".into(),
-        description: ORIGINAL["description"].as_str().unwrap().into(),
-        schema: ORIGINAL["parameters"].clone(),
-        parallel_read: false,
-        cacheable: false,
-        code_direct: false,
-        provider: None,
     }
 }
 #[derive(clap::Args, Serialize, Deserialize)]

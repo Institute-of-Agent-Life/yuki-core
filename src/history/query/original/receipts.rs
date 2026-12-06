@@ -50,9 +50,20 @@ pub(crate) async fn anchor(
     .fetch_optional(&mut *db)
     .await?
     {
-        let parsed = Request::parse(old.get("payload"))?;
+        // A model call is read_chat in contract-41 shape; an operator query records its own request.
+        let parsed = match old.get::<&str, _>("target") {
+            "read_chat" => Request::parse(
+                &crate::tools::lower::stored("read_chat", old.get("payload"))?
+                    .args
+                    .to_string(),
+            )?,
+            _ => Request::parse(old.get("payload"))?,
+        };
         if old.get::<&str, _>("action") != "external"
-            || old.get::<&str, _>("target") != "query_chat_history"
+            || !matches!(
+                old.get::<&str, _>("target"),
+                "read_chat" | "query_chat_history"
+            )
             || old.get::<&str, _>("state") != "intent"
             || serde_json::to_string(&parsed)? != args
         {

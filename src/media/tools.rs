@@ -5,44 +5,11 @@ use crate::{
     model::wire::Protocol,
     runtime::{effects, main::Config as Profile},
     store::Store,
-    tools::registry::Tool,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::sync::LazyLock;
 
-static ORIGINAL: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../fixtures/media/v4-index.json"))
-        .expect("original media declarations")
-});
-pub fn declaration(name: &str) -> Option<Tool> {
-    if !matches!(
-        name,
-        "inspect_conversation_attachment" | "workspace_inspect"
-    ) {
-        return None;
-    }
-    let item = &ORIGINAL["tools"][name];
-    let mut schema = item["parameters"].clone();
-    if name == "workspace_inspect" {
-        schema["properties"].as_object_mut()?.remove("device_id");
-    }
-    let description = if name == "workspace_inspect" {
-        "按授权核心输入根的相对路径或本次执行的不可变 artifact_id 检查原件；图片只交给具备原生视觉能力的当前模型。"
-    } else {
-        item["description"].as_str()?
-    };
-    Some(Tool {
-        name: name.into(),
-        description: description.into(),
-        schema,
-        provider: None,
-        cacheable: false,
-        parallel_read: false,
-        code_direct: false,
-    })
-}
 fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
     if content_type == "text/plain" {
         let text = std::str::from_utf8(&data.data).expect("verified text");
@@ -209,7 +176,7 @@ pub async fn perform(
     if row.get::<String, _>("state") != "intent" {
         return Ok(());
     }
-    let args: Value = serde_json::from_str(row.get("payload"))?;
+    let lowered = crate::tools::lower::stored(row.get("target"), row.get("payload"))?;
     let (value, proof, success) = match inspect(
         store,
         &Call {
@@ -219,8 +186,8 @@ pub async fn perform(
             actor,
             op,
         },
-        row.get("target"),
-        &args,
+        lowered.verb,
+        &lowered.args,
     )
     .await
     {

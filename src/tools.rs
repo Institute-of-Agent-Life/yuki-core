@@ -1,7 +1,8 @@
 pub mod batch;
 pub(crate) mod budget;
-mod original_views;
-pub(crate) mod permissions;
+pub mod contract;
+pub mod copy;
+pub mod lower;
 pub mod registry;
 pub mod results;
 pub mod transient;
@@ -17,7 +18,7 @@ pub struct Change {
     exec: String,
     actor: String,
     op: String,
-    prepared: std::result::Result<Value, String>,
+    prepared: std::result::Result<Value, Value>,
     artifact_version: Option<String>,
 }
 
@@ -33,11 +34,46 @@ pub(crate) async fn settle(
             exec: exec.into(),
             actor: actor.into(),
             op: op.into(),
-            prepared: value.map_err(|e| e.to_string()),
+            prepared: value.map_err(|e| failure(&*e)),
             artifact_version: None,
         })))
         .await?;
     Ok(())
+}
+/// A refusal keeps its code and sentence; any other error is its text.
+fn failure(error: &(dyn std::error::Error + 'static)) -> Value {
+    match error.downcast_ref::<contract::Refusal>() {
+        Some(refusal) => refusal.result(),
+        None => json!({"error":error.to_string()}),
+    }
+}
+/// Record a refusal decided before dispatch: the intent fails, nothing ran.
+pub(crate) async fn refuse(
+    store: &Store,
+    exec: &str,
+    actor: &str,
+    op: &str,
+    refusal: &contract::Refusal,
+) -> Result<()> {
+    refuse_receipt(store, exec, actor, op, refusal).await?;
+    Ok(())
+}
+pub(crate) async fn refuse_receipt(
+    store: &Store,
+    exec: &str,
+    actor: &str,
+    op: &str,
+    refusal: &contract::Refusal,
+) -> Result<Value> {
+    store
+        .write(Mutation::Tool(Box::new(Change {
+            exec: exec.into(),
+            op: op.into(),
+            actor: actor.into(),
+            prepared: Err(refusal.result()),
+            artifact_version: None,
+        })))
+        .await
 }
 pub async fn reject(
     store: &Store,
@@ -63,7 +99,7 @@ pub(crate) async fn reject_receipt(
             exec: exec.into(),
             op: op.into(),
             actor: actor.into(),
-            prepared: Err(reason),
+            prepared: Err(json!({"error":reason})),
             artifact_version: None,
         })))
         .await
@@ -83,14 +119,18 @@ pub async fn perform(
     if initial["state"] != "intent" {
         return Ok(());
     }
-    let cfg=sqlx::query("SELECT v.timezone,v.page_budget,v.code_projection,m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?")
+    let cfg=sqlx::query("SELECT v.page_budget,m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?")
         .bind(exec).fetch_one(&mut *tx).await?;
-    let manifest: registry::Manifest = serde_json::from_str(cfg.try_get("body")?)?;
+    let manifest = registry::frozen(cfg.try_get("body")?)?;
+    let target: String =
+        sqlx::query_scalar("SELECT target FROM operations WHERE namespace=? AND operation_id=?")
+            .bind(exec)
+            .bind(op)
+            .fetch_one(&mut *tx)
+            .await?;
     let tool = manifest
-        .0
-        .get(name)
+        .get(&target)
         .ok_or("tool absent from original execution")?;
-    let timezone: String = cfg.try_get("timezone")?;
     let budget = usize::try_from(cfg.try_get::<i64, _>("page_budget")?)?;
     let cached = if tool.cacheable {
         sqlx::query_scalar::<_,String>("SELECT first.result FROM operations first JOIN operations current ON current.namespace=first.namespace AND current.operation_id=? WHERE first.namespace=? AND first.target=current.target AND first.payload=current.payload AND first.state='confirmed' AND first.rowid<current.rowid ORDER BY first.rowid LIMIT 1")
@@ -103,18 +143,14 @@ pub async fn perform(
         Ok(serde_json::from_str(&original)?)
     } else {
         match name {
-            "get_my_capabilities" => permissions::read(&mut tx, exec, actor, &args).await,
-            "lookup_tools" => manifest.model_lookup(&args, cfg.try_get("code_projection")?),
-            "time_get_current" => transient::clock(transient::now()?, &timezone),
-            "update_short_state" => Ok(Value::Null),
-            "history_directory" => history::query::directory(&mut tx, exec, actor).await,
-            "get_group_members" => {
+            "set_short_note" => Ok(Value::Null),
+            "get_members" => {
                 history::query::members::read(&mut tx, exec, actor, &args, false).await
             }
             "find_contacts" | "find_conversations" => {
                 history::query::contacts::read(&mut tx, exec, actor, name, &args).await
             }
-            "read_tool_artifact" => {
+            "read_result" => {
                 // Release the SQLite reader before CPU-heavy JSON decoding. Publication
                 // resolves the original handle and both readers again after this await.
                 let input = results::load(&mut tx, exec, actor, &args).await;
@@ -141,7 +177,7 @@ pub async fn perform(
             exec: exec.into(),
             op: op.into(),
             actor: actor.into(),
-            prepared: result.map_err(|e| e.to_string()),
+            prepared: result.map_err(|e| failure(&*e)),
             artifact_version,
         })))
         .await?;
@@ -172,7 +208,7 @@ pub(crate) async fn finish_guarded(
     exec: &str,
     actor: &str,
     op: &str,
-    prepared: std::result::Result<Value, String>,
+    prepared: std::result::Result<Value, Value>,
     artifact_version: Option<&str>,
 ) -> Result<Value> {
     effects::authorize(conn, exec, actor, true).await?;
@@ -180,43 +216,35 @@ pub(crate) async fn finish_guarded(
     if row.try_get::<String, _>("state")? != "intent" {
         return effects::receipt(conn, exec, op).await;
     }
-    let name: String = row.try_get("target")?;
-    let args: Value = serde_json::from_str(row.try_get("payload")?)?;
+    let target: String = row.try_get("target")?;
     let mut output = prepared;
-    if output.is_ok() {
-        match name.as_str() {
-            "get_my_capabilities" => {
-                output = permissions::read(conn, exec, actor, &args)
-                    .await
-                    .map_err(|e| e.to_string());
-            }
+    if let Ok(read) = output.clone() {
+        let lowered = lower::stored(&target, row.try_get("payload")?)?;
+        let args = lowered.args;
+        let text = |e: Box<dyn std::error::Error + Send + Sync>| json!({"error":e.to_string()});
+        match lowered.verb {
             "search_memory" => {
-                output = crate::memory::search_tool::confirm(conn, exec, actor, &args, &output?)
+                output = crate::memory::search_tool::confirm(conn, exec, actor, &args, &read)
                     .await
-                    .map_err(|e| e.to_string());
+                    .map_err(text);
             }
-            "update_short_state" => {
+            "set_short_note" => {
                 output = Ok(transient::update(conn, exec, &args, transient::now()?).await?);
             }
-            "get_group_members" => {
+            "get_members" => {
                 output = history::query::members::read(conn, exec, actor, &args, true)
                     .await
-                    .map_err(|e| e.to_string());
+                    .map_err(text);
             }
-            "find_contacts" | "find_conversations" => {
-                output = history::query::contacts::read(conn, exec, actor, &name, &args)
+            verb @ ("find_contacts" | "find_conversations") => {
+                output = history::query::contacts::read(conn, exec, actor, verb, &args)
                     .await
-                    .map_err(|e| e.to_string());
+                    .map_err(text);
                 if let Ok(value) = &output {
                     history::query::contacts::bind_sources(conn, exec, actor, value).await?;
                 }
             }
-            "history_directory" => {
-                output = history::query::directory(conn, exec, actor)
-                    .await
-                    .map_err(|e| e.to_string());
-            }
-            "read_tool_artifact" => {
+            "read_result" => {
                 match results::authorize(
                     conn,
                     exec,
@@ -228,28 +256,18 @@ pub(crate) async fn finish_guarded(
                 )
                 .await
                 {
-                    Err(_) => output = Err("artifact unavailable".into()),
+                    Err(_) => output = Err(json!({"error":"artifact unavailable"})),
                     Ok(producer) => {
                         sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,id FROM events WHERE id IN (SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(exec).bind(producer).execute(&mut *conn).await?;
                     }
                 }
             }
-            "lookup_tools" => {
-                // The manifest is immutable. Only this read can represent a later equal call.
-                if let Some((representative,raw))=sqlx::query_as::<_,(String,String)>("SELECT first.operation_id,first.result FROM operations first JOIN operations current ON current.namespace=first.namespace AND current.operation_id=? WHERE first.namespace=? AND first.target=current.target AND first.payload=current.payload AND first.state='confirmed' AND first.rowid<current.rowid ORDER BY first.rowid LIMIT 1")
-                    .bind(op).bind(exec).fetch_optional(&mut *conn).await?{
-                    sqlx::query("INSERT INTO tool_aliases VALUES(?,?,?)").bind(exec).bind(op).bind(representative).execute(&mut *conn).await?;
-                    output=Ok(serde_json::from_str(&raw)?);
-                }
-            }
-            "time_get_current" => {}
             _ => return Err("unknown native tool".into()),
         }
     }
     let (state, result) = match output {
-        Ok(v) if name == "lookup_tools" && v["ok"] == false => ("failed", v),
         Ok(v) => ("confirmed", v),
-        Err(e) => ("failed", json!({"error":e})),
+        Err(v) => ("failed", v),
     };
     sqlx::query("UPDATE operations SET state=?,result=? WHERE namespace=? AND operation_id=?")
         .bind(state)
@@ -279,11 +297,9 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
         Action::Views { execution, actor } => {
             let mut tx = store.readers().begin().await?;
             effects::authorize(&mut tx, &execution, &actor, false).await?;
-            let (body,code,revision):(String,bool,String)=sqlx::query_as("SELECT m.body,v.code_projection,v.revision FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE execution=?").bind(&execution).fetch_one(&mut *tx).await?;
-            let m: registry::Manifest = serde_json::from_str(&body)?;
-            Ok(
-                json!({"revision":revision,"executable":m,"direct":m.declarations(code),"directory":m.lookup(&json!({}),code)?,"code_projection":code}),
-            )
+            let (body,revision):(String,String)=sqlx::query_as("SELECT m.body,v.revision FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE execution=?").bind(&execution).fetch_one(&mut *tx).await?;
+            let m = registry::frozen(&body)?;
+            Ok(json!({"revision":revision,"executable":m,"direct":m.declarations()}))
         }
         Action::ReadArtifact {
             execution,

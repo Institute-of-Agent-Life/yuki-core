@@ -23,7 +23,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
-pub(crate) use transport::{dispatch_child, physical as physical_request};
+pub(crate) use transport::physical as physical_request;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,10 +58,6 @@ pub struct Config {
     pub bridge_search: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge_search_limit: Option<usize>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub code_projection: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_page_budget: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,7 +145,7 @@ impl Config {
         }
         if self.tool_choice.as_deref().is_some_and(|v| {
             !matches!(v, "auto" | "none" | "required")
-                && crate::tools::registry::builtin(v).is_none()
+                && crate::tools::contract::Builtin::from_name(v).is_none()
         }) {
             return Err("unknown provider tool selection".into());
         }
@@ -489,15 +485,13 @@ impl Runner {
                 if let Err(error) =
                     transport::run(&store, &cfg, &client, &data, &id, rx, &hub).await
                 {
-                    let reason = error
-                        .downcast_ref::<crate::host::composition::Unavailable>()
-                        .map(|e| e.0)
-                        .or_else(|| {
-                            error
-                                .is::<crate::social::model_receipt::SourceChanged>()
-                                .then_some(crate::social::model_receipt::CHANGED)
-                        })
-                        .unwrap_or("runner_failed");
+                    let reason = if error.is::<crate::tools::registry::Retired>() {
+                        "tool_contract_retired"
+                    } else if error.is::<crate::social::model_receipt::SourceChanged>() {
+                        crate::social::model_receipt::CHANGED
+                    } else {
+                        "runner_failed"
+                    };
                     let _ = write(&store, &cfg, Change::Hold(id.clone(), reason.into())).await;
                 }
                 id

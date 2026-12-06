@@ -3,7 +3,9 @@
 use crate::{Result, media::handles, store::Store};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-const TOOL: &str = "inspect_conversation_attachment";
+const TOOL: &str = "view_file";
+// The processor protocol keeps naming the attachment inspection it was frozen with.
+const PROCESSOR_NAME: &str = "inspect_conversation_attachment";
 pub(crate) async fn pin(db: &mut SqliteConnection, exec: &str, name: Option<&str>) -> Result<()> {
     if let Some(name) = name {
         sqlx::query("INSERT INTO main_processor_bindings SELECT ?1,i.plugin,i.revision,json_extract(a.value,'$.deployment') FROM host_installations i JOIN core_meta a ON a.key='plugin-approval:'||i.plugin WHERE i.plugin=?2 AND i.enabled AND EXISTS(SELECT 1 FROM json_each(i.grants) WHERE value='media.process') AND EXISTS(SELECT 1 FROM json_each(i.grants) WHERE value='media.open')").bind(exec).bind(name).execute(db).await?;
@@ -33,7 +35,7 @@ fn position(media: &Value) -> Result<(i64, i64)> {
     ))
 }
 pub(super) fn selected(r: &super::calls::Request) -> bool {
-    r.method == "media.process" && r.name == TOOL
+    r.method == "media.process" && r.name == PROCESSOR_NAME
 }
 pub(super) async fn original_payload(
     db: &mut SqliteConnection,
@@ -44,8 +46,7 @@ pub(super) async fn original_payload(
         return Err("selected processor deployment changed".into());
     }
     let row=sqlx::query("SELECT payload,parent,ordinal FROM operations WHERE namespace=? AND operation_id=? AND target=? AND action='external'").bind(&r.execution).bind(&r.operation).bind(TOOL).fetch_one(db).await?;
-    let raw: String = row.get("payload");
-    let model: Value = serde_json::from_str(&raw)?;
+    let model = crate::tools::lower::stored(TOOL, row.get("payload"))?.args;
     let (event, slot) = position(&r.args["media"])?;
     if model["event_id"] != event
         || model["attachment_index"] != slot
@@ -54,7 +55,7 @@ pub(super) async fn original_payload(
     {
         return Err("processor source differs from original tool call".into());
     }
-    Ok(raw)
+    Ok(model.to_string())
 }
 pub(super) async fn record(
     db: &mut SqliteConnection,
@@ -123,7 +124,7 @@ pub(crate) async fn process(
                 execution: exec.into(),
                 operation: op.into(),
                 method: "media.process".into(),
-                name: TOOL.into(),
+                name: PROCESSOR_NAME.into(),
                 args: json!({"media":{"event":source.0,"slot":source.1},"purpose":purpose}),
                 parent,
                 ordinal,

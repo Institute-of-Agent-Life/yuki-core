@@ -11,8 +11,7 @@ pub struct Emoji {
     #[serde(default)]
     pub emotion: String,
 }
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A resolved destination: the subject and, when the model chose one, the exact entry or binding.
 pub struct Canonical {
     pub kind: String,
     pub target_id: String,
@@ -21,45 +20,68 @@ pub struct Canonical {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Legacy {
-    pub kind: String,
-    pub id: String,
+pub struct File {
+    pub path: Option<String>,
+    pub artifact_id: Option<String>,
+    pub device: Option<String>,
+    pub name: Option<String>,
 }
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Target {
-    Canonical(Canonical),
-    Legacy(Legacy),
-}
+/// The contract-41 send call, as the operation stores it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
-    pub target: Option<Target>,
+    pub target: Option<Value>,
     #[serde(default)]
     pub text: String,
-    pub emoji: Option<Emoji>,
-    pub artifact_id: Option<String>,
-    pub attachment_kind: Option<String>,
-    pub name: Option<String>,
-    pub reply_to_event_id: Option<i64>,
+    pub file: Option<File>,
+    #[serde(default)]
+    pub as_file: bool,
+    pub sticker: Option<Emoji>,
+    pub reply_to: Option<i64>,
 }
 impl Message {
+    pub fn parse(payload: &str) -> Result<Self> {
+        let msg: Self = serde_json::from_str(payload)?;
+        msg.validate()?;
+        Ok(msg)
+    }
     pub fn validate(&self) -> Result<()> {
+        if let Some(file) = &self.file
+            && (file.path.is_some() || file.device.is_some())
+        {
+            // Sending a workspace or device path needs the file bridge (CORE-072).
+            return Err(crate::tools::contract::Refusal::new(
+                "not_supported",
+                "按路径发送文件在本部署尚不可用，未发送",
+            )
+            .into());
+        }
+        let artifact = self.file.as_ref().and_then(|f| f.artifact_id.as_ref());
         if self
-            .name
+            .file
             .as_ref()
+            .and_then(|f| f.name.as_ref())
             .is_some_and(|n| n.is_empty() || n.contains(['/', '\\', '\0']))
             || self
-                .emoji
+                .sticker
                 .as_ref()
                 .is_some_and(|m| m.goal.trim().is_empty())
-            || self.artifact_id.is_some() != self.attachment_kind.is_some()
-            || self.emoji.is_some() && self.artifact_id.is_some()
-            || self.text.trim().is_empty() && self.artifact_id.is_none() && self.emoji.is_none()
+            || self.sticker.is_some() && artifact.is_some()
+            || self.text.trim().is_empty() && artifact.is_none() && self.sticker.is_none()
         {
             return Err("invalid social message".into());
         }
         Ok(())
+    }
+    pub fn artifact(&self) -> Option<&String> {
+        self.file.as_ref().and_then(|f| f.artifact_id.as_ref())
+    }
+    pub fn name(&self) -> Option<&String> {
+        self.file.as_ref().and_then(|f| f.name.as_ref())
+    }
+    /// An image goes out as a chat picture unless the call asked for the original file.
+    pub fn kind<'a>(&self, stored: &'a str) -> &'a str {
+        if self.as_file { "file" } else { stored }
     }
 }
 pub fn outbound_text(raw: &str) -> String {
@@ -78,15 +100,6 @@ pub fn outbound_text(raw: &str) -> String {
         .join("\n")
         .trim()
         .into()
-}
-
-pub fn schema() -> Value {
-    let original: Value =
-        serde_json::from_str(include_str!("../../fixtures/social/v4-send-target.json"))
-            .expect("fixed V4 send target declaration");
-    json!({"type":"object","properties":{"target":original["target_schema"],"text":{"type":"string"},"emoji":{"type":"object","properties":{"goal":{"type":"string","minLength":1},"emotion":{"type":"string"}},"required":["goal"],"additionalProperties":false},
-        "artifact_id":{"type":"string"},"attachment_kind":{"enum":["image","file"]},"name":{"type":"string"},"reply_to_event_id":{"type":"integer"}},
-        "anyOf":[{"required":["text"]},{"required":["emoji"]},{"required":["artifact_id","attachment_kind"]}],"additionalProperties":false})
 }
 
 struct Candidate {
@@ -293,13 +306,11 @@ pub async fn plan(
     }
     let mut parts = Vec::new();
     let mut first_image = None;
-    if let Some(asset) = &msg.artifact_id {
+    if let Some(asset) = msg.artifact() {
         let row=sqlx::query("SELECT b.kind,b.filename,b.peer_reference FROM social_media_bindings b JOIN media_version_readers r ON r.version=b.id AND r.producer=b.execution WHERE b.id=? AND r.reader=?")
             .bind(asset).bind(exec).fetch_optional(&mut *conn).await?.ok_or(UnavailableVersion)?;
-        let kind: String = row.try_get("kind")?;
-        if Some(&kind) != msg.attachment_kind.as_ref() {
-            return Err("attachment kind differs from authorized binding".into());
-        }
+        let stored: String = row.try_get("kind")?;
+        let kind = msg.kind(&stored).to_owned();
         let reference: String = row.try_get("peer_reference")?;
         if kind == "image" {
             if bodies.is_empty() {
@@ -309,7 +320,7 @@ pub async fn plan(
             bodies[0].push(json!({"type":"image","data":{"file":reference}}));
         } else {
             parts.push(Part{version:Some(asset.clone()), action:if group{"upload_group_file"}else{"upload_private_file"}.into(),
-                params:json!({dest:target,"file":reference,"name":msg.name.as_ref().unwrap_or(&row.try_get("filename")?)})});
+                params:json!({dest:target,"file":reference,"name":msg.name().unwrap_or(&row.try_get("filename")?)})});
         }
     }
     for body in bodies {

@@ -1,9 +1,9 @@
 //! Resolve a canonical target before a QQ part acquires dispatch rights.
 use super::{
-    content::{Canonical, Target},
+    content::Canonical,
     send::{self, Route},
 };
-use crate::{Result, history::query};
+use crate::{Result, history::query, tools::contract::Target};
 use sqlx::{Row, SqliteConnection};
 
 #[derive(Debug)]
@@ -30,6 +30,54 @@ impl Canonical {
 
     /// Resolve both the requested subject and the entry through the current identity graph.
     /// A conversation selector takes precedence over the optional binding, as in V4.
+    /// The subject a one-key target names; a conversation or binding also pins that route.
+    pub(crate) async fn resolve(db: &mut SqliteConnection, target: Target) -> Result<Self> {
+        let pinned = |kind: &str, id: String| Canonical {
+            kind: kind.into(),
+            target_id: id,
+            conversation_id: None,
+            binding_id: None,
+        };
+        Ok(match target {
+            Target::Person(id) => pinned("person", id),
+            Target::Space(id) => pinned("space", id),
+            Target::Conversation(id) => {
+                let row: Option<(String, Option<String>)> = sqlx::query_as(
+                    "SELECT d.scope,CASE d.scope WHEN 'private' THEN a.original_person ELSE s.id END FROM entries d
+                     LEFT JOIN assignments a ON a.id=d.actor_stage LEFT JOIN contact_spaces s ON s.space_key=d.space OR s.id=lower(d.space)
+                     WHERE d.id=lower(?) LIMIT 1",
+                )
+                .bind(&id)
+                .fetch_optional(&mut *db)
+                .await?;
+                let Some((scope, Some(subject))) = row else {
+                    return Err(Refused("target_entry_mismatch").into());
+                };
+                let mut c = pinned(if scope == "group" { "space" } else { "person" }, subject);
+                c.conversation_id = Some(id);
+                c
+            }
+            Target::Binding(id) => {
+                let row: Option<(String, String)> = sqlx::query_as(
+                    "SELECT 'person',original_person FROM assignments WHERE id=lower(?1) AND kind='person'
+                     UNION ALL SELECT 'space',subject FROM contact_space_bindings WHERE id=lower(?1) LIMIT 1",
+                )
+                .bind(&id)
+                .fetch_optional(&mut *db)
+                .await?;
+                let Some((kind, subject)) = row else {
+                    return Err(Refused("target_entry_mismatch").into());
+                };
+                let mut c = pinned(&kind, subject);
+                c.binding_id = Some(id);
+                c
+            }
+            Target::Operation(_) | Target::Myself => {
+                return Err(Refused("invalid canonical send target").into());
+            }
+        })
+    }
+
     pub(crate) async fn matches(&self, db: &mut SqliteConnection, entry: &str) -> Result<bool> {
         self.validate()?;
         if self
@@ -76,18 +124,10 @@ pub(super) async fn select(
     let Some(raw) = raw else {
         return Ok((home, None));
     };
-    let target: Target = serde_json::from_str(&raw)?;
-    let target = match target {
-        Target::Legacy(v) => {
-            if (home.group && v.kind == "space" && v.id == home.entry)
-                || (!home.group && v.kind == "person" && v.id == home.person)
-            {
-                return Ok((home, None));
-            }
-            return Err("target differs from original conversation".into());
-        }
-        Target::Canonical(v) => v,
+    let Some(target) = Target::parse(&serde_json::from_str(&raw)?)? else {
+        return Ok((home, None));
     };
+    let target = Canonical::resolve(db, target).await?;
     if target.matches(db, &home.entry).await? {
         return Ok((home, None));
     }

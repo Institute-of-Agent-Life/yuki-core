@@ -6,7 +6,6 @@ use crate::{
     Result,
     history::Change,
     store::{Mutation, Store},
-    tools::registry::Tool,
 };
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -151,21 +150,6 @@ impl Request {
             exclude: self.exclude.clone(),
             ..Query::default()
         })
-    }
-}
-pub(crate) fn declaration() -> Tool {
-    let d: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/history/v4-query-declaration.json"
-    ))
-    .expect("fixed history declaration");
-    Tool {
-        name: "query_chat_history".into(),
-        description: d["tool"]["description"].as_str().unwrap().into(),
-        schema: d["tool"]["parameters"].clone(),
-        parallel_read: true,
-        cacheable: false,
-        code_direct: false,
-        provider: None,
     }
 }
 

@@ -2,39 +2,10 @@ use super::clock::Trigger;
 use crate::{
     Result,
     runtime::main::Config,
-    tools::registry::Tool,
     work::tree::{Scope, tick},
 };
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::sync::LazyLock;
-
-static GOLD: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../fixtures/schedule/v4-clock-tools.json"
-    ))
-    .expect("original automation definitions")
-});
-
-pub fn declaration(name: &str) -> Option<Tool> {
-    let def = GOLD["tools"].get(name)?;
-    let mut schema = def["parameters"].clone();
-    if name == "automation_manage" {
-        schema["properties"]["task"]["properties"]["trigger"]["oneOf"].as_array_mut()?.push(json!({
-            "type":"object","additionalProperties":false,"required":["type","expression"],"properties":{
-                "type":{"const":"cron"},"expression":{"type":"string","minLength":1},"timezone":{"type":["string","null"]}}
-        }));
-    }
-    Some(Tool {
-        name: name.into(),
-        description: def["description"].as_str()?.into(),
-        schema,
-        parallel_read: false,
-        cacheable: false,
-        code_direct: false,
-        provider: None,
-    })
-}
 
 async fn authorize(conn: &mut SqliteConnection, caller: &Scope, id: i64) -> Result<()> {
     let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM schedules s LEFT JOIN persons owner ON owner.id=s.owner

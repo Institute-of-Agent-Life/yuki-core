@@ -5,7 +5,6 @@ use sqlx::{Row, SqliteConnection};
 
 pub struct Route {
     pub entry: String,
-    pub person: String,
     pub stage: String,
     pub target: i64,
     pub private_stage: Option<String>,
@@ -66,7 +65,6 @@ pub async fn route(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Resu
     };
     Ok(Route {
         entry: r.try_get("entry_id")?,
-        person: r.try_get("raw_actor")?,
         stage,
         target,
         private_stage: if group {
@@ -103,10 +101,10 @@ async fn prepare(
     if op.try_get::<String, _>("state")? != "intent" {
         return Err("original operation already has a dispatch owner".into());
     }
-    let mut msg: content::Message = serde_json::from_str(op.try_get("payload")?)?;
+    let mut msg = content::Message::parse(op.try_get("payload")?)?;
     msg.text = content::outbound_text(&msg.text);
     let mut parts = content::plan(conn, exec, r, &msg, limits).await?;
-    if let Some(source) = msg.reply_to_event_id {
+    if let Some(source) = msg.reply_to {
         let locator:String=sqlx::query_scalar("SELECT l.native_id FROM event_locators l JOIN events e ON e.id=l.event_id WHERE e.id=? AND l.receiver=? AND e.entry_id=?
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(source).bind(&r.stage).bind(&r.entry).fetch_one(&mut *conn).await?;
         let first = parts
@@ -135,10 +133,10 @@ async fn prepare(
         }
     }
     let selected:Option<(String,String)>=sqlx::query_as("SELECT s.owner,s.digest FROM social_image_selection s JOIN source_owners o ON o.id=s.owner AND o.enabled WHERE s.singleton=1").fetch_optional(&mut *conn).await?;
-    if msg.emoji.is_some() && selected.is_none() && parts.is_empty() {
+    if msg.sticker.is_some() && selected.is_none() && parts.is_empty() {
         return Err("no selected image owner".into());
     }
-    if let (Some(img), Some((owner, digest))) = (msg.emoji, selected) {
+    if let (Some(img), Some((owner, digest))) = (msg.sticker, selected) {
         let child = crate::identity::new_id(conn).await?;
         sqlx::query("INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state) VALUES(?,?,'external','selected_image',?,?,?,'intent')")
             .bind(exec).bind(&child).bind(serde_json::to_string(&img)?).bind(id).bind(parts.len() as i64).execute(&mut *conn).await?;

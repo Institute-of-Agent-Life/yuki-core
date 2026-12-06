@@ -12,33 +12,10 @@ use crate::{
     Result,
     runtime::{effects, main::Config},
     store::{Mutation, Store},
-    tools::registry::Tool,
 };
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::sync::LazyLock;
 
-static DECLARATIONS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("work/v4-declarations.json"))
-        .expect("original Work tool declarations")
-});
-pub fn declaration(name: &str) -> Option<Tool> {
-    let spec = DECLARATIONS["tools"]
-        .as_array()?
-        .iter()
-        .find(|v| v["name"] == name)?;
-    let schema = spec["schema"].clone();
-    let description = spec["description"].as_str()?.to_owned();
-    Some(Tool {
-        name: name.into(),
-        description,
-        schema,
-        cacheable: false,
-        parallel_read: false,
-        code_direct: true,
-        provider: None,
-    })
-}
 pub struct Call {
     cfg: Config,
     exec: String,
@@ -69,11 +46,11 @@ pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
         return effects::receipt(conn, exec, op).await;
     }
     let scope = tree::scope(conn, exec, actor, true).await?;
-    let args = serde_json::from_str(row.try_get("payload")?)?;
+    let lowered = crate::tools::lower::stored(row.try_get("target")?, row.try_get("payload")?)?;
+    let (name, args) = (lowered.verb, lowered.args);
     sqlx::query("SAVEPOINT work_action")
         .execute(&mut *conn)
         .await?;
-    let name: &str = row.try_get("target")?;
     let result = match name {
         "automation_query" | "automation_manage" => {
             schedule::action(conn, cfg, &scope, exec, name, &args).await

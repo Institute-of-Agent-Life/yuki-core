@@ -1,0 +1,343 @@
+//! Tool contract 41: the 27 built-in model tools, their one-key targets, the pre-dispatch rules the
+//! schema cannot express, and the shape a model reads back. The declarations are the upstream A1
+//! definitions extracted by ci/v4/tool_contract.py; nothing here restates a schema.
+use super::registry::Tool;
+use serde_json::{Map, Value, json};
+use std::sync::LazyLock;
+
+static CONTRACT: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("contract-41.json")).expect("pinned tool contract 41")
+});
+
+macro_rules! builtins {
+    ($($variant:ident => $name:literal),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Builtin { $($variant),* }
+        impl Builtin {
+            pub const ALL: [Builtin; 27] = [$(Builtin::$variant),*];
+            pub fn name(self) -> &'static str {
+                match self { $(Builtin::$variant => $name),* }
+            }
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name { $($name => Some(Builtin::$variant),)* _ => None }
+            }
+        }
+    };
+}
+builtins! {
+    Send => "send", RecallMessage => "recall_message", ReadChat => "read_chat",
+    FindContacts => "find_contacts", GetMembers => "get_members",
+    SearchMemory => "search_memory", SaveMemory => "save_memory", EditMemory => "edit_memory",
+    SetShortNote => "set_short_note", WebSearch => "web_search", ReadWebpage => "read_webpage",
+    ViewFile => "view_file", CopyFile => "copy_file", ReadResult => "read_result",
+    RunCommand => "run_command", ReadCommand => "read_command", ControlCommand => "control_command",
+    GetEnvironment => "get_environment", Computer => "computer", Browser => "browser",
+    GetTasks => "get_tasks", ManageTask => "manage_task", StartSubtask => "start_subtask",
+    MessageTask => "message_task", Wait => "wait", GetSchedules => "get_schedules",
+    ManageSchedule => "manage_schedule",
+}
+
+impl Builtin {
+    /// Web tools are declared only where the deployment configures web; the rest always are.
+    pub fn web(self) -> bool {
+        matches!(self, Builtin::WebSearch | Builtin::ReadWebpage)
+    }
+    /// The Manager RPC method a sandbox tool runs as (upstream MODEL_TOOL_RPC_METHODS).
+    pub fn method(self) -> Option<&'static str> {
+        Some(match self {
+            Builtin::RunCommand => "terminal_exec",
+            Builtin::ReadCommand => "terminal_read",
+            Builtin::ControlCommand => "terminal_control",
+            Builtin::GetEnvironment => "environment_status",
+            Builtin::Computer => "computer_action",
+            Builtin::Browser => "browser_action",
+            _ => return None,
+        })
+    }
+    fn spec(self) -> &'static Value {
+        CONTRACT["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|t| t["name"] == self.name()))
+            .expect("every built-in is in the pinned contract")
+    }
+    pub fn declaration(self) -> Tool {
+        let spec = self.spec();
+        Tool {
+            name: self.name().into(),
+            description: spec["description"].as_str().unwrap_or_default().into(),
+            schema: spec["parameters"].clone(),
+            // Only reads may share a batch; every effect keeps its call order.
+            parallel_read: matches!(
+                spec["effect"].as_str(),
+                Some("read_state" | "external_read")
+            ),
+            cacheable: spec["result_cacheable"] == true,
+            provider: None,
+        }
+    }
+}
+
+/// A plugin method that a sandbox tool runs as is a binding, never a declaration of its own.
+pub fn is_method(name: &str) -> bool {
+    Builtin::ALL.iter().any(|b| b.method() == Some(name))
+}
+
+/// A refusal decided before dispatch: nothing ran, so nothing may have taken effect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub error: String,
+    pub message: String,
+}
+impl Refusal {
+    pub fn new(error: &str, message: impl Into<String>) -> Self {
+        Self {
+            error: error.into(),
+            message: message.into(),
+        }
+    }
+    pub fn result(&self) -> Value {
+        json!({"error":self.error,"message":self.message,"executed":false,"dispatched":false})
+    }
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.error)
+    }
+}
+impl std::error::Error for Refusal {}
+
+/// The one key a target object carries; the schema has already bounded it to exactly one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Person(String),
+    Space(String),
+    Conversation(String),
+    Binding(String),
+    Operation(String),
+    Myself,
+}
+impl Target {
+    pub fn parse(value: &Value) -> Result<Option<Self>, Refusal> {
+        let Some(map) = value.as_object() else {
+            return if value.is_null() {
+                Ok(None)
+            } else {
+                Err(Refusal::new(
+                    "tool_input_validation_failed",
+                    "参数 target：须且只能给出一个键",
+                ))
+            };
+        };
+        let [(key, id)] = map.iter().collect::<Vec<_>>()[..] else {
+            return Err(Refusal::new(
+                "tool_input_validation_failed",
+                "参数 target：须且只能给出一个键",
+            ));
+        };
+        let text = || {
+            id.as_str()
+                .map(str::to_owned)
+                .filter(|s| !s.trim().is_empty())
+        };
+        Ok(Some(match (key.as_str(), text()) {
+            ("self", _) if id == &Value::Bool(true) => Target::Myself,
+            ("person_id", Some(v)) => Target::Person(v),
+            ("space_id", Some(v)) => Target::Space(v),
+            ("conversation_id", Some(v)) => Target::Conversation(v),
+            ("binding_id", Some(v)) => Target::Binding(v),
+            ("operation_id", Some(v)) => Target::Operation(v),
+            _ => {
+                return Err(Refusal::new(
+                    "tool_input_validation_failed",
+                    format!("参数 target：不接受参数 {key}"),
+                ));
+            }
+        }))
+    }
+}
+
+/// Rules the frozen schema cannot state: times carry a zone, a sandbox cursor is the string a
+/// result returned, and a file has exactly one source.
+pub fn precheck(name: &str, args: &Value) -> Option<Refusal> {
+    let tool = Builtin::from_name(name)?;
+    for key in ["since", "until", "deadline"] {
+        if let Some(text) = args.get(key).and_then(Value::as_str)
+            && chrono::DateTime::parse_from_rfc3339(text).is_err()
+        {
+            return Some(Refusal::new(
+                "time_requires_timezone",
+                format!("参数 {key}：须为带时区的 ISO-8601 时间"),
+            ));
+        }
+    }
+    if let (Some(since), Some(until)) = (args["since"].as_str(), args["until"].as_str())
+        && let (Ok(a), Ok(b)) = (
+            chrono::DateTime::parse_from_rfc3339(since),
+            chrono::DateTime::parse_from_rfc3339(until),
+        )
+        && b <= a
+    {
+        return Some(Refusal::new(
+            "invalid_time_range",
+            "参数 until：须晚于 since（until 不含）",
+        ));
+    }
+    if tool.method().is_some()
+        && let Some(cursor) = args.get("cursor")
+        && !cursor
+            .as_str()
+            .is_some_and(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Some(Refusal::new(
+            "invalid_cursor",
+            format!("{} 使用上一次结果返回的 next_cursor 原值", "cursor"),
+        ));
+    }
+    match tool {
+        Builtin::CopyFile | Builtin::ViewFile => super::copy::source(args).err(),
+        Builtin::Send => args
+            .get("file")
+            .and_then(|file| super::copy::source(file).err()),
+        _ => None,
+    }
+}
+
+/// What the model reads back: business data on success; one failure shape, with
+/// status unknown where an effect may already have happened. Execution facts stay in the receipt.
+pub fn model_payload(receipt: &Value) -> Value {
+    let result = &receipt["result"];
+    match receipt["state"].as_str() {
+        Some("confirmed") => match result {
+            Value::Object(map) => {
+                let data: Map<String, Value> = map
+                    .iter()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if data.is_empty() {
+                    json!({"ok":true})
+                } else {
+                    Value::Object(data)
+                }
+            }
+            Value::Null => json!({"ok":true}),
+            Value::String(s) if s.is_empty() => json!({"ok":true}),
+            other => json!({"result":other}),
+        },
+        Some("failed") => failure(result, false),
+        Some("unknown") => failure(result, true),
+        _ => receipt.clone(),
+    }
+}
+fn failure(result: &Value, unknown: bool) -> Value {
+    let raw = result["error"].as_str().unwrap_or("");
+    let coded = !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b == b'_' || b.is_ascii_lowercase() || b.is_ascii_digit());
+    let error = if coded {
+        raw
+    } else if unknown {
+        "effect_unknown"
+    } else {
+        "tool_failed"
+    };
+    let message = result["message"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| (!coded && !raw.is_empty()).then(|| raw.to_owned()))
+        .unwrap_or_else(|| {
+            if unknown {
+                "结果未知，可能已经生效；不要重复执行，先核对。".into()
+            } else {
+                "工具执行失败".into()
+            }
+        });
+    let mut out = json!({"ok":false,"error":error,"message":message});
+    if unknown {
+        out["status"] = json!("unknown");
+    }
+    if let Some(map) = result.as_object() {
+        for (key, value) in map {
+            if !value.is_null()
+                && !matches!(
+                    key.as_str(),
+                    "error" | "message" | "executed" | "dispatched"
+                )
+                && out.get(key).is_none()
+            {
+                out[key] = value.clone();
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pinned_contract_declares_27_distinct_tools() {
+        let names: Vec<_> = CONTRACT["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 27);
+        for b in Builtin::ALL {
+            assert_eq!(Builtin::from_name(b.name()), Some(b));
+            assert!(names.contains(&b.name()));
+        }
+        assert_eq!(CONTRACT["version"], 41);
+        for old in [
+            "execute_code",
+            "lookup_tools",
+            "task_control",
+            "use_coding_agent",
+        ] {
+            assert_eq!(Builtin::from_name(old), None);
+        }
+    }
+
+    #[test]
+    fn targets_carry_one_key_and_failures_one_shape() {
+        assert_eq!(
+            Target::parse(&json!({"space_id":"s"})).unwrap(),
+            Some(Target::Space("s".into()))
+        );
+        assert_eq!(
+            Target::parse(&json!({"self":true})).unwrap(),
+            Some(Target::Myself)
+        );
+        assert!(Target::parse(&json!({"person_id":"p","space_id":"s"})).is_err());
+        assert_eq!(
+            model_payload(
+                &json!({"state":"failed","result":{"error":"choose_one_source","message":"m","dispatched":false}})
+            ),
+            json!({"ok":false,"error":"choose_one_source","message":"m"})
+        );
+        assert_eq!(
+            model_payload(&json!({"state":"unknown","result":null}))["status"],
+            "unknown"
+        );
+        assert_eq!(
+            model_payload(&json!({"state":"confirmed","result":{"a":1,"b":null}})),
+            json!({"a":1})
+        );
+        assert_eq!(
+            precheck("read_chat", &json!({"since":"2026-11-01T00:00:00"}))
+                .unwrap()
+                .error,
+            "time_requires_timezone"
+        );
+        assert_eq!(
+            precheck("read_command", &json!({"id":"r","cursor":"next"}))
+                .unwrap()
+                .error,
+            "invalid_cursor"
+        );
+    }
+}

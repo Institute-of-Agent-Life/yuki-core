@@ -200,7 +200,9 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
             .execute(&mut *db)
             .await?;
         crate::media::bind_version_sources(db, &execution, &item.id).await?;
-        messages.push(json!({"artifact_id":item.id,"attachment_kind":item.kind}));
+        messages.push(
+            json!({"file":{"artifact_id":item.id},"as_file":item.kind.as_deref() == Some("file")}),
+        );
     }
     if !text(&manifest, "text")?.trim().is_empty() {
         messages.push(json!({"text":manifest["text"]}));
