@@ -2227,6 +2227,7 @@ def suite_tests(ctx, root, budget, policy, base):
             out = host / "out"
             work_fn, measure = lasting(counter(values))  # the suite runs until it is sampled once
             with mock.patch.object(budget, "host", return_value=cfg), \
+                    mock.patch.object(budget, "fetch_crates", lambda cwd, env: None), \
                     mock.patch.object(budget, "observe_host", side_effect=lambda _, m=measure: m()), \
                     mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
                     mock.patch.object(suite, "run", side_effect=lambda o, w=work_fn, e=suite_exit: (
@@ -4840,6 +4841,7 @@ def merge_gate_tests(ctx, budget, policy, base):
     try:
         os.environ.pop("CARGO_BUILD_JOBS", None)
         with mock.patch.object(budget, "host", return_value=cfg), \
+                mock.patch.object(budget, "fetch_crates", lambda cwd, env: None), \
                 mock.patch.object(budget, "observe_host", side_effect=lambda _: measure()), \
                 mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
                 mock.patch.object(suite, "run", side_effect=suite_run):
@@ -4872,6 +4874,7 @@ def merge_gate_tests(ctx, budget, policy, base):
         saved = dict(os.environ)
         try:
             with mock.patch.object(budget, "host", return_value=cfg), \
+                    mock.patch.object(budget, "fetch_crates", lambda cwd, env: None), \
                     mock.patch.object(budget, "observe_host", side_effect=lambda _: measure()), \
                     mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
                     mock.patch.object(suite, "run", side_effect=fake_run):
