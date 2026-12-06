@@ -1209,12 +1209,13 @@ def unseen_record_tests(ctx, inventory, base):
                   f"{'complete' if expected[1] else 'incomplete'}"
                   f"{', the process a gap' if expected[2] else ''}", probe(record), expected)
 
-    real, where = os.listdir, [moving.parent]
+    real, where, seen = os.listdir, [moving.parent], set()
 
-    def chasing(path):  # after each directory below the target is listed, the held file moves into it
+    def chasing(path):  # the first time each directory of the target is listed, the held file moves into it
         names = real(path)
         listed = Path(path)
-        if listed != where[0] and (listed == top or top in listed.parents):
+        if listed not in seen and listed != where[0] and (listed == top or top in listed.parents):
+            seen.add(listed)
             os.rename(where[0] / moving.name, listed / moving.name)
             where[0] = listed
         return names
