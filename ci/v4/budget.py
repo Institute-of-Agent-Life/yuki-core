@@ -1492,37 +1492,57 @@ def walk_in_wsl(cfg, distribution, paths):
     return json.loads(done.stdout.decode("utf-8").strip().splitlines()[-1])
 
 
-# Runs in a WSL distribution with that distribution's Python: empties each directory given, reached
-# without links, never following one inside, unless a process there has a file or its working
-# directory under it. It sees processes through /proc, the WSL user's own; with no /proc it removes
-# nothing.
+# Runs as root in a WSL distribution with its Python, the first argument naming the distribution's CI
+# user: empties each other argument, a directory the CI user owns reached without links, never
+# following a link inside, unless a process works in it, holds a file under it, runs or maps one.
+# Root sees every process; while any process cannot be inspected, it removes nothing.
 EMPTY_SCRIPT = r'''
-import json, os, shutil, sys
+import json, os, pwd, shutil, sys
+
+PROC = os.environ.get("YUKI_V4_PROC", "/proc")
 
 
-def holder(top):
-    top = os.path.realpath(top)
-    for pid in filter(str.isdigit, os.listdir("/proc")):
+def places():
+    """Every path a live process works in, holds, runs or maps, or None if one cannot be read."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir(PROC)):
+        folder = os.path.join(PROC, pid)
         try:
-            places = [os.readlink(f"/proc/{pid}/cwd")]
-            places += [os.readlink(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")]
+            with open(os.path.join(folder, "status"), encoding="utf-8", errors="replace") as status:
+                if any(line.startswith("State:") and line.split()[1:2] == ["Z"] for line in status):
+                    continue
+            links = [os.path.join(folder, name) for name in ("cwd", "exe")]
+            links += [os.path.join(folder, "fd", fd) for fd in os.listdir(os.path.join(folder, "fd"))]
+            with open(os.path.join(folder, "maps"), encoding="utf-8", errors="replace") as maps:
+                found += [line.split(None, 5)[5].strip() for line in maps if len(line.split(None, 5)) == 6]
+        except FileNotFoundError:
+            continue  # it exited
         except OSError:
-            continue
-        if any(place == top or place.startswith(top + os.sep) for place in places):
-            return pid
-    return None
+            return None
+        for link in links:
+            try:
+                found.append(os.readlink(link))
+            except FileNotFoundError:
+                continue  # a descriptor closed meanwhile
+            except OSError:
+                return None
+    return found
 
 
-report = {}
-for top in sys.argv[1:]:
+owner = pwd.getpwnam(sys.argv[1]).pw_uid
+report, seen = {}, places()
+for top in sys.argv[2:]:
+    real = os.path.realpath(top)
     if not os.path.lexists(top):
         report[top] = {"removed": 0}
-    elif os.path.islink(top) or not os.path.isdir(top) or os.path.realpath(top) != os.path.abspath(top):
+    elif os.path.islink(top) or not os.path.isdir(top) or real != os.path.abspath(top):
         report[top] = {"skipped": "not a directory reached without links"}
-    elif not os.path.isdir("/proc"):
-        report[top] = {"skipped": "processes cannot be seen here"}
-    elif holder(top):
-        report[top] = {"skipped": f"process {holder(top)} works in it"}
+    elif os.stat(top).st_uid != owner:
+        report[top] = {"skipped": "not owned by the CI user"}
+    elif seen is None:
+        report[top] = {"skipped": "a process could not be inspected"}
+    elif any(place == real or place.startswith(real + os.sep) for place in seen):
+        report[top] = {"skipped": "a process works in it or holds, runs or maps a file under it"}
     else:
         removed = 0
         try:
@@ -1541,10 +1561,11 @@ print(json.dumps(report))
 
 
 def empty_in_wsl(cfg, distribution, paths):
-    """EMPTY_SCRIPT run inside a WSL distribution of this host, for roots Windows cannot reach."""
+    """EMPTY_SCRIPT run as root inside a WSL distribution of this host, for roots Windows cannot reach."""
     spec = next(s for s in cfg["platforms"].values() if s.get("wsl_distribution") == distribution)
-    done = subprocess.run([spec["wsl_exe"], "--distribution", distribution, "--user", spec["wsl_user"], "--exec",
-                           "python3.12", "-", *paths], input=EMPTY_SCRIPT.encode(), capture_output=True, timeout=900)
+    done = subprocess.run([spec["wsl_exe"], "--distribution", distribution, "--user", "root", "--exec",
+                           "python3.12", "-", spec["wsl_user"], *paths], input=EMPTY_SCRIPT.encode(),
+                          capture_output=True, timeout=900)
     if done.returncode:
         raise OSError(f"cannot empty {paths} in {distribution}: "
                       + done.stderr.decode("utf-8", errors="replace").strip()[-300:])
