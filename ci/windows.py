@@ -42,16 +42,34 @@ HOST_CANDIDATES = {"CORE-026", "CORE-013", "CORE-015", "CORE-014", "CORE-032", "
 # The repositories whose cards this runner carries, by card prefix: the name their slot takes, the
 # wrapper a card runs from the root of their unpacked checkout, and the manifest status that passes.
 # Another repository's manifest also names its card and the snapshot it ran from, in its own shape.
-REPOS = {"CORE": {"slot": "core", "wrapper": "ci/check.py", "passes": "verified", "binds": None},
-         "EXT": {"slot": "extensions", "wrapper": "ci/check.py", "passes": "PASS",
+# Each manifest also declares its evidence files and their SHA-256, under "declares".
+REPOS = {"CORE": {"slot": "core", "wrapper": "ci/check.py", "passes": "verified", "binds": None,
+                  "declares": "artifacts"},
+         "EXT": {"slot": "extensions", "wrapper": "ci/check.py", "passes": "PASS", "declares": "files",
                  "binds": lambda card, snapshot, m: m.get("task") == card and m.get("phase") == "acceptance"
                  and m.get("source_snapshot_sha256") == snapshot},
          "DESK": {"slot": "desktop", "wrapper": "build-tools/check-v41.mjs", "passes": "verified",
+                  "declares": "artifacts",
                   "binds": lambda card, snapshot, m: m.get("card") == card
                   and (m.get("source") or {}).get("snapshot_sha256") == snapshot}}
 CORE = ROOT  # the yuki-core checkout whose git objects hold the files another repository's lock pins
 RUNNER, TOOLS = ".yuki-runner/", ".yuki-core-tools"  # where another repository's snapshot carries them
 RESERVED = (RUNNER.rstrip("/"), TOOLS, ".yuki-source.json")  # never a name of that repository's own
+
+
+def plain(name):
+    """A name as Windows unpacks it, for comparison: trailing dots and spaces dropped, case folded."""
+    return name.rstrip(" .").casefold()
+
+
+def undelivered(out, declared):
+    """The evidence files a manifest declares that are not in out, a regular file inside it, with the
+    SHA-256 it states."""
+    if not isinstance(declared, dict):
+        return ["its evidence list"]
+    return [name for name, expected in declared.items()
+            if not (out / name).resolve().is_relative_to(out.resolve()) or (out / name).is_symlink()
+            or not (out / name).is_file() or digest((out / name).read_bytes()) != expected]
 RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inventory.py")  # drive()'s imports
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
@@ -164,9 +182,7 @@ def drive(S, roots, policy, measure=None):
             # the offline cache cannot give is fetched before the run, which then builds offline.
             cards = json.loads((run / "ci/checks.json").read_bytes())["cards"] if kind is REPOS["CORE"] else {}
             if S["mode"] == "suite" or cards.get(S["card"], {}).get("rust"):
-                if budget.execute(["cargo", "fetch", "--locked", "--offline"], cwd=run, env=env).returncode:
-                    fetch = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
-                    budget.execute(["cargo", "fetch", "--locked"], cwd=run, env=fetch, check=True)
+                budget.fetch_crates(run, env)
             if S["mode"] == "suite":
                 command = [sys.executable, "ci/suite.py", "--out", str(out)]
             elif kind is not REPOS["CORE"]:
@@ -187,7 +203,11 @@ def drive(S, roots, policy, measure=None):
 
         def pack():  # the run's own files only: a link is never followed, into a folder or to a file
             with zipfile.ZipFile(evidence["out"], "w", zipfile.ZIP_DEFLATED) as bundle:
-                for folder, _, files in sorted(os.walk(out, followlinks=False)) if out.exists() else []:
+                if not out.is_dir() or out.is_symlink() or os.path.isjunction(out):
+                    return  # an output folder that is a link names files elsewhere: nothing is packed
+                for folder, folders, files in sorted(os.walk(out, followlinks=False)):
+                    folders[:] = [f for f in folders if not os.path.islink(os.path.join(folder, f))
+                                  and not os.path.isjunction(os.path.join(folder, f))]
                     for name in sorted(files):
                         file = Path(folder) / name
                         if not file.is_symlink() and file.is_file():
@@ -287,9 +307,11 @@ def main():
         parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
     local = budget.host(roots, "mac")["controlled_root"] / "transfer"
     local.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(repo / RESERVED[2]):  # a checkout is read by git, never by a record it carries
+        parser.exit(2, f"{repo} carries a source record of its own; run from a plain checkout\n")
     source = source_identity(repo)
     taken = [name for name in source["files"] if foreign and (
-        name.lower() == RESERVED[2] or name.split("/")[0].lower() in RESERVED[:2])]
+        plain(name) == RESERVED[2] or plain(name.split("/")[0]) in RESERVED[:2])]
     if taken:
         parser.exit(2, f"{repo} uses the names the runner adds to its snapshot: {', '.join(taken)}\n")
     run_id = uuid.uuid4().hex
@@ -385,6 +407,9 @@ def main():
         problems.append(f"the K16 record is of stage {record.get('stage')}, not {platform}:{args.card}")
     if kind["binds"] and not kind["binds"](args.card, values["zip_sha256"], summary):
         status = "not this run's: " + str(status)  # another card's, another phase's or another snapshot's
+    missing = undelivered(out, summary.get(kind["declares"], {})) if args.card != "suite" else []
+    if missing:
+        status = "evidence it declares did not arrive whole: " + ", ".join(missing)
     passed = (status == ("verified" if args.card == "suite" else kind["passes"]) and record["status"] == "pass"
               and not problems and report.get("exit_code") == 0)
     print(json.dumps({"out": str(out), "platform": platform, "status": status if passed else "failed",

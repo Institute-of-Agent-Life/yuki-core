@@ -37,11 +37,8 @@ def verify_k16(directory, platform, rules, suite_raw):
             and record.get('warning_bytes') == policy['warning_bytes'] and record.get('suite_sha256') == digest(suite_raw)
             and record.get('policy_sha256') == rules['policy_sha256']
             and record.get('roots_sha256') == rules['roots_sha256'], f'{platform}: the K16 stage record is not this run\'s')
-    # The host after the platform switch, when the stage made one, else as the stage found it.
-    seen = {o.get('at'): o.get('bytes') for o in reversed(record.get('observations') or []) if isinstance(o, dict)}
-    first = seen.get('pre_stage_after_switch', seen.get('pre_stage'))
-    require(isinstance(first, int) and isinstance(seen.get('pre_stage'), int)
-            and (first <= policy['warning_bytes'] or record.get('reclaimed') is True),  # as budget.stage decides
+    first = budget.opening(record)  # after the platform switch when the stage made one; validate() checks it
+    require(isinstance(first, int) and (first <= policy['warning_bytes'] or record.get('reclaimed') is True),
             f'{platform}: the K16 stage began over the warning line without a reclaim')
     require(record.get('status') == 'pass' and record.get('exit_code') == 0 and record.get('over_h') is False
             and type(record.get('peak_observed')) is int
