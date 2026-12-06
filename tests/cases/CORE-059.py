@@ -1337,6 +1337,136 @@ def probe_error_and_swap_tests(ctx, inventory, base):
               ([str(unreadable)], [], {str(unreadable): f"cannot read every entry below {unreadable}"}))
 
 
+def cross_target_and_stub_tests(ctx, inventory, base):
+    """A held file that moves from one target into another while the probe runs must not leave the first
+    target looking free, so every target is walked before any is checked again. Incompleteness only stops
+    one target when the probe names it: a result that is incomplete for no stated reason, or whose
+    Windows count disagrees with the paths it names, stops every target. An empty file on a volume that
+    makes up its inode number is the same file under a new number, not a change, and lsof's number for it
+    still finds it. ps listing a late process as a zombie, or failing to run again, never costs the probe
+    what it already saw. Paths compare as text, whether a caller gives str or Path."""
+    if os.name == "nt":
+        return  # the POSIX probe never runs on Windows
+    me, parent = os.getuid(), os.getppid()
+    benign = "f3\ntCHR\nD0x2\ni9\nn/dev/null\n"
+
+    def probe(records, paths, listdir=None, lstat=None, again=None):
+        def run(command, **kwargs):
+            if command[0] == "ps" and "-p" in command:
+                if isinstance(again, BaseException):
+                    raise again
+                return subprocess.CompletedProcess(command, 0, again or "", "")
+            if command[0] == "ps":
+                return subprocess.CompletedProcess(command, 0, f"{parent} {me} Ss /usr/bin/tee\n", "")
+            return subprocess.CompletedProcess(command, 0, records.encode(), b"")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(inventory.sys, "platform", "darwin"))
+            stack.enter_context(mock.patch.object(inventory.subprocess, "run", run))
+            for name, replacement in (("listdir", listdir), ("lstat", lstat)):
+                if replacement:
+                    stack.enter_context(mock.patch.object(inventory.os, name, replacement))
+            return inventory.posix_probe([str(path) for path in paths])
+
+    real_listdir, real_lstat = os.listdir, os.lstat
+    for when in ("after", "before"):
+        first, second = base / f"probe-cross-{when}" / "first", base / f"probe-cross-{when}" / "second"
+        first.mkdir(parents=True)
+        second.mkdir(parents=True)
+        held = second / "held.bin"
+        held.write_bytes(b"held\n")
+        info = os.stat(held)
+        moved = []
+
+        def move():
+            if not moved:
+                moved.append(True)
+                os.rename(held, first / held.name)
+
+        def listing(path, second=second, move=move, when=when):
+            names = real_listdir(path)
+            if Path(path) == second and when == "after":
+                move()
+            return names
+
+        def reading(path, *args, second=second, move=move, when=when, **kwargs):
+            if Path(path) == second and when == "before":
+                move()
+            return real_lstat(path, *args, **kwargs)
+        record = f"p{parent}\nf3\ntREG\nD{info.st_dev:#x}\ni{info.st_ino}\nn/elsewhere/held.bin\n"
+        units = [{"path": str(path), "classification": "reclaimable", "reasons": []} for path in (first, second)]
+        inventory.mark_open(units, lambda paths, record=record, listing=listing, reading=reading:
+                            probe(record, paths, listdir=listing, lstat=reading))
+        ctx.check(f"a held file moved into the first target {when} the second target's listing never leaves "
+                  "the first target free", units[0]["classification"] != "reclaimable")
+
+    target = base / "probe-stub"
+    target.mkdir(parents=True, exist_ok=True)
+    for label, result, stopped in (
+            ("incomplete with no reason", {"held": {}, "complete": False, "gaps": []}, True),
+            ("a Windows count that disagrees with the paths named",
+             {"held": {}, "complete": False, "gaps": 1, "incomplete_paths": []}, True),
+            ("a Windows count that matches the paths named",
+             {"held": {}, "complete": False, "gaps": 1, "incomplete_paths": [str(target)]}, False),
+            ("a POSIX result naming the path",
+             {"held": {}, "complete": False, "gaps": [], "failures": [], "incomplete_paths": [str(target)]}, False)):
+        units = [{"path": str(target), "classification": "reclaimable", "reasons": []}]
+        inventory.mark_open(units, lambda paths, result=result: result)
+        ctx.equal(f"a probe result {label} {'stops every target' if stopped else 'stops the named target alone'}",
+                  (bool(inventory.unaccepted(result, None)), units[0]["classification"]), (stopped, "needs_review"))
+
+    empty_top = base / "probe-empty"
+    empty_top.mkdir(parents=True, exist_ok=True)
+    empty = empty_top / "empty.bin"
+    empty.write_bytes(b"")
+    reads = []
+
+    def renumbering(path, *args, **kwargs):  # exFAT gives an empty file a new number on a later read
+        info = real_lstat(path, *args, **kwargs)
+        if Path(path) != empty:
+            return info
+        reads.append(path)
+        fields = list(info[:10])
+        fields[1] = info.st_ino + len(reads) - 1
+        return os.stat_result(fields)
+    with mock.patch.object(inventory, "made_up_inodes", lambda device, path: True):
+        renumbered = os.stat(empty).st_ino + 1
+        found = probe(f"p{parent}\nf3\ntREG\nD{os.stat(empty).st_dev:#x}\ni{renumbered}\nn/elsewhere/empty.bin\n",
+                      [empty_top], lstat=renumbering)
+    ctx.equal("an empty file renumbered by its volume is no change, and lsof's later number still holds it",
+              (found["complete"], str(empty_top) in found["held"]), (True, True))
+
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    for _ in range(100):  # until it has exited, unreaped: a zombie
+        time.sleep(0.05)
+        if subprocess.run(["ps", "-o", "stat=", "-p", str(child.pid)], capture_output=True, text=True).stdout.startswith("Z"):
+            break
+    try:
+        late = f"p{parent}\n{benign}p{child.pid}\nf5\nnno more information\n"
+        zombie = probe(late, [target], again=f"{child.pid} {me} Z /usr/bin/child\n")
+        failed = probe(f"p{parent}\nf3\ntREG\nD{os.stat(target).st_dev:#x}\ni{os.stat(target).st_ino}\n"
+                       f"n/elsewhere/target\np{child.pid}\nf5\nnno more information\n",
+                       [target], again=BlockingIOError(35, "Resource temporarily unavailable"))
+    finally:
+        child.wait()
+    ctx.equal("a late process ps now lists as a zombie is no gap",
+              ([g["pid"] for g in zombie["gaps"]], zombie["complete"]), ([], True))
+    ctx.equal("a second ps that cannot run keeps what the probe saw, and the late process is a gap",
+              (str(target) in failed["held"], [(g["pid"], g["uid"]) for g in failed["gaps"]], failed["failures"]),
+              (True, [(child.pid, None)], []))
+
+    locked = base / "probe-path-types"
+    (locked / "inner").mkdir(parents=True, exist_ok=True)
+
+    def refusing(path):
+        if Path(path) == locked / "inner":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_listdir(path)
+    units = [{"path": locked, "classification": "reclaimable", "reasons": []}]
+    inventory.mark_open(units, lambda paths: probe(f"p{parent}\n{benign}", paths, listdir=refusing))
+    ctx.equal("a unit whose path is a Path is stopped by the probe's text path", units[0]["classification"],
+              "needs_review")
+
+
 def reclassified_group_tests(ctx, inventory, base):
     """A loose group is built from its members as they were classified: a member that changed by the time
     the group is measured is classified again, and the group goes to review."""
@@ -1610,6 +1740,7 @@ def run(ctx):
     held_identity_tests(ctx, inventory, ctx.working / "fixture")
     unseen_record_tests(ctx, inventory, ctx.working / "fixture")
     probe_error_and_swap_tests(ctx, inventory, ctx.working / "fixture")
+    cross_target_and_stub_tests(ctx, inventory, ctx.working / "fixture")
     reclassified_group_tests(ctx, inventory, ctx.working / "fixture")
     latest_package_tests(ctx, inventory, ctx.working / "fixture")
     empty_inode_tests(ctx, inventory, ctx.working / "fixture")
