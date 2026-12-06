@@ -96,11 +96,13 @@ def schema():
 
 def cargo_configs(environment):
     """Each cargo configuration file cargo, run from ROOT in environment, reads, highest precedence
-    first, as (label, bytes, table): .cargo/config and .cargo/config.toml in ROOT and in every
-    directory above it, then config and config.toml in CARGO_HOME. A label names a file by where it
-    sits relative to the checkout or the cargo home, never by this machine's paths. One that
-    includes other files, or moves cargo's build or target directory, is refused: the key would not
-    follow what it reads, and the cleaner and the footprint would not see what it writes."""
+    first, as (label, bytes, table, base): .cargo/config or .cargo/config.toml in ROOT and in every
+    directory above it, then config or config.toml in CARGO_HOME; where both sit in one directory,
+    cargo reads config alone, and so does this. base is the directory a relative path the file gives
+    is relative to: the one holding its .cargo directory. A label names a file by where it sits
+    relative to the checkout or the cargo home, never by this machine's paths. One that includes other
+    files, or moves cargo's build or target directory, is refused: the key would not follow what it
+    reads, and the cleaner and the footprint would not see what it writes."""
     home = Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
     places = [("checkout" + "/.." * depth + "/.cargo", folder / ".cargo")
               for depth, folder in enumerate([ROOT, *ROOT.parents])] + [("CARGO_HOME", home)]
@@ -111,6 +113,8 @@ def cargo_configs(environment):
             if not path.is_file() or path.resolve() in seen:
                 continue
             seen.add(path.resolve())
+            if name == "config.toml" and (folder / "config").is_file():
+                continue  # cargo reads config alone where both are
             data = path.read_bytes()
             try:
                 table = tomllib.loads(data.decode("utf-8"))
@@ -123,19 +127,24 @@ def cargo_configs(environment):
                 raise RuntimeError(f"cargo configuration {label}/{name} sets {', '.join(moved)}, which CI refuses: "
                                    "the build key cannot follow an included file, and a moved build or target "
                                    "directory leaves the controlled CARGO_TARGET_DIR")
-            found.append((label + "/" + name, data, table))
+            found.append((label + "/" + name, data, table, folder.parent))
     return found
 
 
 def configured(configs, *keys):
     """The value the highest-precedence configuration gives at keys, or None."""
-    for _, _, table in configs:
+    return next((value for value, _ in settings(configs, *keys)), None)
+
+
+def settings(configs, *keys):
+    """Each value a configuration gives at keys, highest precedence first, with the directory a relative
+    path in it is relative to."""
+    for _, _, table, base in configs:
         value = table
         for key in keys:
             value = value.get(key) if isinstance(value, dict) else None
         if value is not None:
-            return value
-    return None
+            yield value, base
 
 
 def named(environment, names):
@@ -145,35 +154,99 @@ def named(environment, names):
     return {name: values[fold(name)] for name in names if fold(name) in values}
 
 
-def identify(program, environment):
-    """A native tool as a build in environment runs it: the program named, the file it resolves to on
-    the build's PATH (portable), that file's SHA-256, and the first line its --version prints; path
-    and digest None when it is not found."""
+def identify(program, environment, setting=None, base=None):
+    """A native tool as a build in environment runs it: the program named, the setting that named it
+    (None for a platform default), the file it resolves to (portable), that file's SHA-256, and the
+    first line its --version prints. A name without a directory is found on the build's PATH; a
+    relative path a cargo configuration gives is relative to base. Path and digest are None when it is
+    not found, which is refused, with RuntimeError, for a tool a setting names: the build runs it, and
+    the key could not tell it from another."""
     import budget
-    path = shutil.which(program, path=named(environment, ["PATH"]).get("PATH", ""))
+    given = Path(program)
+    if base is not None and (os.sep in program or "/" in program) and not given.is_absolute():
+        given = Path(base) / given
+    if os.sep in program or "/" in program:
+        path = str(given) if given.is_file() else None
+    else:
+        path = shutil.which(program, path=named(environment, ["PATH"]).get("PATH", ""))
     if not path:
-        return {"program": program, "path": None, "sha256": None, "version": None}
+        if setting:
+            raise RuntimeError(f"the native tool {budget.portable(program)} that {setting} names cannot be found, so "
+                               "the build key cannot identify a tool the build runs")
+        return {"program": program, "setting": None, "path": None, "sha256": None, "version": None}
     try:
         said = subprocess.run([path, "--version"], cwd=ROOT, env=environment, capture_output=True, timeout=60)
         lines = [line.strip() for line in (said.stdout + said.stderr).decode("utf-8", "replace").splitlines()]
         version = next((line for line in lines if line), None)
     except (OSError, subprocess.SubprocessError):
         version = None
-    return {"program": program, "path": budget.portable(str(Path(path).absolute())),
+    return {"program": program, "setting": setting, "path": budget.portable(str(Path(path).absolute())),
             "sha256": digest(Path(path).read_bytes()), "version": version}
 
 
-def native_tools(environment, triple):
-    """The native tools a build for triple runs: the C compiler, C++ compiler and archiver the cc crate
-    picks (CC, CXX and AR when set, else its default for the target) and the linker rustc runs
-    (CARGO_TARGET_<TRIPLE>_LINKER when set, else its default), each identified as identify() does."""
+def build_environment(environment, configs):
+    """environment as cargo hands it to build scripts: each [env] variable of the cargo configurations
+    added, the highest-precedence one's, unless environment already sets it and the entry does not
+    force it; a relative one made absolute against its configuration's base. Returns the variables,
+    and where each [env] one came from."""
+    found, origin = dict(environment), {}
+    present = {name.upper() if os.name == "nt" else name for name in environment}
+    for label, _, table, base in reversed(configs):  # the highest precedence applied last
+        for name, entry in (table.get("env") or {}).items():
+            spec = entry if isinstance(entry, dict) else {"value": entry}
+            if not isinstance(spec.get("value"), str):
+                continue
+            if (name.upper() if os.name == "nt" else name) in present and not spec.get("force"):
+                continue
+            found[name] = str(Path(base) / spec["value"]) if spec.get("relative") else spec["value"]
+            origin[name] = f"[env] {name} in {label}"
+    return found, origin
+
+
+def native_tools(environment, triple, configs, host):
+    """The native tools a build for triple runs, each identified as identify() does, by the setting that
+    names it: the C compiler, C++ compiler and archiver the cc crate picks, from the variables build
+    scripts get ([env] included; CC_<triple>, CC_<triple_with_underscores>, TARGET_CC or HOST_CC, then
+    CC, and the same for CXX and AR), else its default for the target; the linker rustc runs
+    (CARGO_TARGET_<TRIPLE>_LINKER, else target.<triple>.linker), else its default; target.<triple>.ar
+    as TARGET_AR when set, which cargo 1.96 no longer runs; and RUSTC_WRAPPER and
+    RUSTC_WORKSPACE_WRAPPER (or build.rustc-wrapper and build.rustc-workspace-wrapper) when set, which
+    run every rustc. A tool a setting names that cannot be found is refused."""
     msvc, mingw = triple.endswith("-windows-msvc"), triple.endswith("-windows-gnu")
-    linker = "CARGO_TARGET_" + triple.upper().replace("-", "_").replace(".", "_") + "_LINKER"
-    given = named(environment, ["CC", "CXX", "AR", linker])
+    underscored = triple.replace("-", "_")
+    variables, origin = build_environment(environment, configs)
     defaults = {"CC": "cl" if msvc else "gcc" if mingw else "cc", "CXX": "cl" if msvc else "g++" if mingw else "c++",
-                "AR": "lib" if msvc else "ar", "LINKER": "link" if msvc else "gcc" if mingw else "cc"}
-    return {role: identify(given.get(linker if role == "LINKER" else role) or default, environment)
-            for role, default in defaults.items()}
+                "AR": "lib" if msvc else "ar"}
+    kind = "HOST" if triple == host else "TARGET"
+    tools = {}
+    for role, default in defaults.items():
+        names = [f"{role}_{triple}", f"{role}_{underscored}", f"{kind}_{role}", role]
+        given = named(variables, names)
+        name = next((n for n in names if given.get(n)), None)
+        tools[role] = identify(given[name], variables, origin.get(name, name)) if name else identify(default, variables)
+    linker = "CARGO_TARGET_" + underscored.upper().replace(".", "_") + "_LINKER"
+    configured_linker = next(settings(configs, "target", triple, "linker"), None)
+    if named(environment, [linker]).get(linker):
+        tools["LINKER"] = identify(named(environment, [linker])[linker], environment, linker)
+    elif configured_linker:
+        tools["LINKER"] = identify(configured_linker[0], environment, f"target.{triple}.linker", configured_linker[1])
+    else:
+        tools["LINKER"] = identify("link" if msvc else "gcc" if mingw else "cc", environment)
+    archiver = next(settings(configs, "target", triple, "ar"), None)
+    if archiver:
+        try:
+            tools["TARGET_AR"] = identify(archiver[0], environment, f"target.{triple}.ar", archiver[1])
+        except RuntimeError:  # cargo does not run it, so not finding it refuses nothing
+            tools["TARGET_AR"] = {"program": archiver[0], "setting": f"target.{triple}.ar", "path": None,
+                                  "sha256": None, "version": None}
+    for role, key in (("RUSTC_WRAPPER", "rustc-wrapper"), ("RUSTC_WORKSPACE_WRAPPER", "rustc-workspace-wrapper")):
+        from_environment = named(environment, [role]).get(role)
+        from_config = next(settings(configs, "build", key), None)
+        if from_environment:
+            tools[role] = identify(from_environment, environment, role)
+        elif from_config and from_config[0]:
+            tools[role] = identify(from_config[0], environment, f"build.{key}", from_config[1])
+    return tools
 
 
 def build_key(source, environment, features):
@@ -215,14 +288,14 @@ def build_key(source, environment, features):
         "target": {"triple": triple, "explicit": explicit},
         "features": sorted(features), "profile": layout["profile"],
         "rustflags": {"environment": named(environment, layout["rustflags"]),
-                      "configuration": {label: flags for label, _, table in configs if (flags := rustflags(table))}},
+                      "configuration": {label: flags for label, _, table, _ in configs if (flags := rustflags(table))}},
         "build_script_inputs_sha256": digest(json.dumps({"files": tree(inputs["paths"]), "environment": {
             name: environment.get(name) for name in inputs["environment"]}}, sort_keys=True).encode()),
         "sdk_source_sha256": tree(layout["sdk_source"]),
         "native_toolchain_sha256": digest(json.dumps(toolchain, sort_keys=True).encode()),
-        "cargo_config_sha256": digest(json.dumps({label: digest(data) for label, data, _ in configs},
+        "cargo_config_sha256": digest(json.dumps({label: digest(data) for label, data, _, _ in configs},
                                                  sort_keys=True).encode()),
-        "native_tools": native_tools(environment, triple),
+        "native_tools": native_tools(environment, triple, configs, host),
     }
     if sorted(key) != sorted(layout["fields"]):
         raise RuntimeError("the build key's fields are not ci/v4/build-key.json's")
@@ -1117,7 +1190,7 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
         manifest["cargo_lock_sha256"] = digest((ROOT / "Cargo.lock").read_bytes())
         key = build_key(manifest["source"], environment, spec.get("features", []))
         manifest.update(build_key=key, build_key_sha256=key_digest(key), stages=[],
-                        cargo_configs=[label for label, _, _ in cargo_configs(environment)])
+                        cargo_configs=[label for label, _, _, _ in cargo_configs(environment)])
         target = target_root(target_dir(environment), make=True)  # reached without links, before anything
         # A card that records its footprint prepares twice, in every run: cold, once every generation
         # has been emptied, then warm. It never reuses a build, so it never verifies unmeasured.
