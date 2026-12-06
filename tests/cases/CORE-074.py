@@ -125,6 +125,27 @@ def other_key(ctx):
     return key
 
 
+def forger_signs(ctx, sc, root, release):
+    """Sign release again as a forger holding a key the check is told to trust: its receipt and signer.pub name
+    that key and SHA256SUMS carries its signature. What the check then finds, so each rule past the signature
+    answers for itself."""
+    key = other_key(ctx)
+    public = key.with_suffix(".pub").read_bytes()
+    if (root / COMPAT / release / "release-receipt.json").is_file():
+        receipt = read(root / COMPAT / release / "release-receipt.json")
+        receipt["signer"]["pubkey_sha256"] = sha(public)
+        forge(root, release, "release-receipt.json", dump(receipt))
+    forge(root, release, "signer.pub", public)
+    resign(root, release, key)
+    version = release.removeprefix("plugin-base-v")
+    saved = sc.SIGNERS[version]
+    sc.SIGNERS[version] = sha(public)
+    try:
+        return sc.check(root)
+    finally:
+        sc.SIGNERS[version] = saved
+
+
 def checkout_bytes(root, paths, autocrlf):
     """Each path's bytes as a checkout with core.autocrlf set to autocrlf writes them, from the index."""
     return {path: subprocess.run(["git", "-c", "core.autocrlf=" + autocrlf, "cat-file", "--filters", ":" + path],
@@ -270,7 +291,7 @@ def run(ctx):
     planted = planter.copy()
     forge(planted, "plugin-base-v1.4.0", "manifest.json", (root / "protocol/plugin/method-index.json").read_bytes())
     ctx.equal("the root method index forged in as the 1.4 manifest, every digest rewritten, turns the check red as "
-              "a preview", rules(sc.check(planted)), {"preview-index"})
+              "a preview", rules(forger_signs(ctx, sc, planted, "plugin-base-v1.4.0")), {"preview-index"})
     planted = planter.copy()
     shutil.copyfile(root / "protocol/plugin/method-index.json", planted / COMPAT / "plugin-base-v1.4.0/manifest.json")
     ctx.equal("the root method index copied over the 1.4 manifest turns the check red on its bytes",
@@ -284,12 +305,13 @@ def run(ctx):
     alpha["sdk_versions"] = development
     forge(planted, "plugin-base-v1.4.0", "release-receipt.json", dump(alpha))
     ctx.equal("a 1.4 receipt forged to name main's development SDKs is refused as the stable package",
-              rules(sc.check(planted)), {"development-sdk"})
+              rules(forger_signs(ctx, sc, planted, "plugin-base-v1.4.0")), {"development-sdk"})
     planted = planter.copy()
     edit_json(planted / COMPAT / "plugin-base-v1.2.0/manifest.json", lambda v: v.update(parent_stable_digest="0" * 64))
     forge(planted, "plugin-base-v1.2.0", "manifest.json",
           (planted / COMPAT / "plugin-base-v1.2.0/manifest.json").read_bytes())
-    ctx.equal("a minor forged to extend another parent breaks the chain", rules(sc.check(planted)), {"chain"})
+    ctx.equal("a minor forged to extend another parent breaks the chain",
+              rules(forger_signs(ctx, sc, planted, "plugin-base-v1.2.0")), {"chain"})
     for label, change in (("drop a 1.3 method", lambda methods: methods.pop("participation.feedback")),
                           ("change a 1.3 method's grant",
                            lambda methods: methods["participation.feedback"].update(grant="participation.promote"))):
@@ -302,7 +324,7 @@ def run(ctx):
         receipt.update(surface_sha256=one["surface_sha256"], methods=sorted(["initialize", *one["surface"]["methods"]]))
         forge(planted, "plugin-base-v1.4.0", "release-receipt.json", dump(receipt))
         forge(planted, "plugin-base-v1.4.0", "manifest.json", dump(one))
-        problems = sc.check(planted)
+        problems = forger_signs(ctx, sc, planted, "plugin-base-v1.4.0")
         ctx.check(f"a 1.4 manifest forged to {label}, its digests rewritten, is refused as no additive minor",
                   rules(problems) == {"chain"} and "is not additive" in problems[0][1])
 
@@ -343,19 +365,10 @@ def run(ctx):
     ctx.equal("a release signed again by another key, its signer.pub and every digest rewritten, is refused: the key is "
               "not the one pinned for it", rules(sc.check(planted)), {"signer"})
     planted = planter.copy()
-    other = sha(key.with_suffix(".pub").read_bytes())
     forged_receipt = read(planted / COMPAT / "plugin-base-v1.4.0/release-receipt.json")
     forged_receipt["assets"][main] = "0" * 64
-    forged_receipt["signer"]["pubkey_sha256"] = other
     forge(planted, "plugin-base-v1.4.0", "release-receipt.json", dump(forged_receipt))
-    forge(planted, "plugin-base-v1.4.0", "signer.pub", key.with_suffix(".pub").read_bytes())
-    resign(planted, "plugin-base-v1.4.0", key)
-    original_signers = dict(sc.SIGNERS)
-    sc.SIGNERS["1.4.0"] = other
-    try:
-        problems = sc.check(planted)
-    finally:
-        sc.SIGNERS.update(original_signers)
+    problems = forger_signs(ctx, sc, planted, "plugin-base-v1.4.0")
     ctx.equal("a 1.4 receipt naming another main package than its signed SHA256SUMS is refused, even under a trusted key",
               rules(problems), {"receipt"})
     planted = planter.copy()
@@ -376,8 +389,10 @@ def run(ctx):
                    if n not in ("SHA256SUMS", "SHA256SUMS.sig")} for v in sc.STABLE})
     ctx.equal("the 1.4 main package digest the lock holds is the one its release signed",
               stable["packages"]["yuki-plugin-base-1.4.0.zip"]["sha256"], signed["1.4.0"]["signed"]["yuki-plugin-base-1.4.0.zip"])
-    tracked = subprocess.run(["git", "ls-files", "-z", "--", *INPUTS], cwd=root, check=True, capture_output=True,
-                             timeout=60).stdout.decode().split("\0")[:-1]
+    # Every input but the Markdown beside the IDL, which the contract never reads.
+    tracked = [p for p in subprocess.run(["git", "ls-files", "-z", "--", *INPUTS], cwd=root, check=True,
+                                         capture_output=True, timeout=60).stdout.decode().split("\0")[:-1]
+               if not p.endswith(".md")]
     windows, committed = checkout_bytes(root, tracked, "true"), checkout_bytes(root, tracked, "false")
     ctx.equal("a Windows checkout (core.autocrlf=true) writes every file the contract reads with its committed bytes",
               (len(tracked) > 50, sorted(p for p in tracked if windows[p] != committed[p])), (True, []))

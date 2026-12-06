@@ -32,3 +32,5 @@ tests/fixtures/CORE-062/** -text
 # Plugin Base release records and pinned extension files, byte for byte as GitHub serves them: their digests are their identity.
 release/compat/plugin-base-*/** -text
 release/compat/extensions/** -text
+# The extensions preview lock the contract hashes, byte for byte in every checkout.
+docs/taskbook/v4.1/audit/source/yuki-extensions-current/contracts.lock -text
