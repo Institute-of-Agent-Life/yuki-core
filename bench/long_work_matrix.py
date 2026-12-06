@@ -35,14 +35,14 @@ def semantics(requests):
 
 def rust(out):
     from bench.core_long import run
-    from ci.source import source_identity
     from tests.harness import Context
-    from tests.harness.cargo_target import cargo_binary
+    from tests.harness.cargo_target import cargo_binary, verified_build
     from tests.harness.network import install
 
-    cargo_binary(ROOT)  # refused before any work without this run's build record
-
-    source = source_identity(ROOT)
+    # Refused before any work without a verified build record built from this checkout; the
+    # source the run reports is the record's.
+    source = verified_build(ROOT)["source"]
+    cargo_binary(ROOT)
     lock = read(ROOT / "ci/checks.json")
     install()
     results = []

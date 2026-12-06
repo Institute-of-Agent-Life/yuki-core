@@ -9,6 +9,10 @@ from contextlib import contextmanager
 from tests.harness.cargo_target import cargo_binary
 
 class Service:
+    """An owner process on binary: the one cargo reported for profile in this run's build, unless a
+    caller sets another. argv[0] may name a copy, under any name, but it runs only while its bytes are
+    the binary's, checked before each command and each start."""
+
     def __init__(self, ctx, data, profile="ci"):
         self.ctx = ctx
         self.data = data
@@ -16,8 +20,23 @@ class Service:
         self.binary = cargo_binary(ctx.root, profile=profile)
         self.argv = [str(self.binary), "--data", str(data)]
 
+    @property
+    def binary(self):
+        return self._binary
+
+    @binary.setter
+    def binary(self, path):
+        self._binary, self._sha256 = path, _sha256(path)
+
+    def checked_argv(self):
+        """argv, once argv[0] is found to have the bytes of the binary this owner was given."""
+        if _sha256(self.argv[0]) != self._sha256:
+            raise RuntimeError(f"{os.path.basename(str(self.argv[0]))} does not have the bytes of the binary "
+                               f"this owner was given, {os.path.basename(str(self._binary))}; it was not run")
+        return list(self.argv)
+
     def command(self, *args, accepted=True):
-        result = subprocess.run([*self.argv, *args], capture_output=True, text=True, timeout=20)
+        result = subprocess.run([*self.checked_argv(), *args], capture_output=True, text=True, timeout=20)
         if accepted and result.returncode:
             self.ctx.write("failed-command.json", {"args":args,"stderr":result.stderr,"exit_code":result.returncode})
         self.ctx.equal("command " + " ".join(args) + (" succeeds" if accepted else " rejects"),
@@ -26,8 +45,7 @@ class Service:
 
     @contextmanager
     def running(self, *, environment=None):
-        cargo_binary(self.ctx.root, profile=self.profile)  # the owner starts only the bytes cargo reported
-        server = subprocess.Popen([*self.argv, "run"], stdout=subprocess.PIPE, text=True, env=environment)
+        server = subprocess.Popen([*self.checked_argv(), "run"], stdout=subprocess.PIPE, text=True, env=environment)
         try:
             boot = json.loads(server.stdout.readline())
             self.ctx.equal("owner listening", boot["status"], "ready")
@@ -40,6 +58,19 @@ class Service:
                 server.kill()
                 server.wait(timeout=10)
             server.stdout.close()
+
+
+_DIGESTS = {}
+
+
+def _sha256(path):
+    """The SHA-256 of the file at path, hashed again whenever its size, times or file id change."""
+    info = os.stat(path)
+    key = (os.path.abspath(str(path)), info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_dev)
+    if key not in _DIGESTS:
+        with open(path, "rb") as stream:
+            _DIGESTS[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return _DIGESTS[key]
 
 
 def previous_schema(ctx, data, version):

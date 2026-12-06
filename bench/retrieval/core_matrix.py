@@ -141,23 +141,20 @@ def populate(o, db, size, persons, execs, profile):
     return time.perf_counter() - t
 
 
-def measure(out, original, sizes, binary, backends):
+def measure(out, original, sizes, binary, backends, build):
+    """Time retrieval on binary, the release binary of build, the verified build record it came from."""
     rows = []
     selected_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
+    source = build["source"]
     (out / "build.json").write_text(
         json.dumps(
             {
                 "binary_sha256": selected_hash,
                 "binary": str(binary),
-                "rustc": subprocess.check_output(["rustc", "-vV"], text=True),
-                "source_commit": subprocess.check_output(
-                    ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
-                ).strip(),
-                "source_dirty": bool(
-                    subprocess.check_output(
-                        ["git", "-C", str(ROOT), "status", "--porcelain"]
-                    )
-                ),
+                "rustc": (build.get("build_key") or {}).get("rustc"),
+                "source_commit": source["commit"],
+                "source_tree_sha256": source["tree_sha256"],
+                "source_dirty": source["dirty"],
             },
             indent=2,
         )
@@ -169,9 +166,8 @@ def measure(out, original, sizes, binary, backends):
     )
     (out / "data-root.txt").write_text(str(data_root) + "\n")
     for size in sizes:
-        o = Owner(Evidence(data_root / f"n-{size}"), "core", 22)
-        o.svc.binary = binary
-        o.svc.argv = [str(binary), "--data", str(o.svc.data)]
+        # The release binary from the owner's first command: its init, migrations and every start.
+        o = Owner(Evidence(data_root / f"n-{size}"), "core", 22, profile="release")
         people = [str(uuid.uuid4()) for _ in range(3)]
         execs = stage(o, people)
         with Recorder("/v1/embeddings") as peer:
@@ -236,7 +232,7 @@ def measure(out, original, sizes, binary, backends):
                             physical = 0
                             for repeat in range(4):
                                 cmd = [
-                                    *o.svc.argv,
+                                    *o.svc.checked_argv(),
                                     "operator",
                                     "memory",
                                     "retrieve",
@@ -350,7 +346,7 @@ def measure(out, original, sizes, binary, backends):
     return rows
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--vec1-report", type=Path, required=True)
@@ -364,15 +360,15 @@ if __name__ == "__main__":
     parser.add_argument(
         "--backends", nargs="+", choices=["vec1", "exact"], default=["vec1", "exact"]
     )
-    args = parser.parse_args()
-    args.out.mkdir(exist_ok=False, parents=True)
+    args = parser.parse_args(argv)
     os.environ["YUKI_RUST_BUILD"] = str(args.build.resolve())
-    from tests.harness.cargo_target import cargo_binary
+    from tests.harness.cargo_target import cargo_binary, verified_build
 
-    measure(
-        args.out,
-        args.vec1_report,
-        args.sizes,
-        cargo_binary(ROOT, profile="release").resolve(),
-        args.backends,
-    )
+    build = verified_build(ROOT)  # refused before any work unless it was built from this checkout
+    binary = cargo_binary(ROOT, profile="release").resolve()
+    args.out.mkdir(exist_ok=False, parents=True)
+    measure(args.out, args.vec1_report, args.sizes, binary, args.backends, build)
+
+
+if __name__ == "__main__":
+    main()
