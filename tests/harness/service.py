@@ -8,6 +8,8 @@ import subprocess
 from contextlib import contextmanager
 from tests.harness.cargo_target import cargo_binary
 
+WINDOWS = os.name == "nt"
+
 class Service:
     """An owner process on binary: the one cargo reported for profile in this run's build, unless a
     caller sets another. argv[0] may name a copy, under any name, but it runs only while its bytes are
@@ -64,12 +66,22 @@ _DIGESTS = {}
 
 
 def _sha256(path):
-    """The SHA-256 of the file at path, hashed again whenever its size, times or file id change."""
+    """The SHA-256 of the file at path, hashed again whenever its size, times or file id change. On
+    Windows st_ctime_ns is the file's creation time, which a rewrite of the same length that keeps the
+    mtime leaves as it was, so there NTFS's ChangeTime, which every write moves, takes its place; a file
+    whose ChangeTime cannot be read is hashed every time."""
     info = os.stat(path)
-    key = (os.path.abspath(str(path)), info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_dev)
-    if key not in _DIGESTS:
+    changed = info.st_ctime_ns
+    if WINDOWS:
+        from ci.v4 import inventory
+        changed = inventory.windows_change_time(path)
+    key = (os.path.abspath(str(path)), info.st_size, info.st_mtime_ns, changed, info.st_ino, info.st_dev)
+    if changed is None or key not in _DIGESTS:
         with open(path, "rb") as stream:
-            _DIGESTS[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+            found = hashlib.file_digest(stream, "sha256").hexdigest()
+        if changed is None:
+            return found
+        _DIGESTS[key] = found
     return _DIGESTS[key]
 
 

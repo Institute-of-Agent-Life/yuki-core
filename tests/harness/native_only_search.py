@@ -199,7 +199,7 @@ def exercise(ctx, profile="ci"):
         previous = len(model.header_shapes)
 
         failed = subprocess.run(
-            [*owner.svc.argv, "run"],
+            [*owner.svc.checked_argv(), "run"],
             env=env,
             capture_output=True,
             text=True,

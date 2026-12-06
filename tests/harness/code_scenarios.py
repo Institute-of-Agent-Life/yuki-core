@@ -107,7 +107,7 @@ def unknown(ctx,sdk,install):
             release.wait(timeout=15)
         model.before_binding_reply=hold
         install(ctx,o,folder,sdk,model)
-        process=subprocess.Popen([*o.svc.argv,'run'],stdout=subprocess.PIPE,text=True)
+        process=subprocess.Popen([*o.svc.checked_argv(),'run'],stdout=subprocess.PIPE,text=True)
         try:
             ctx.equal('physical-cut native owner starts',json.loads(process.stdout.readline())['status'],'ready')
             _,q=o.wire(model)
