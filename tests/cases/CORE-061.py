@@ -1724,7 +1724,9 @@ def docker_tests(ctx, base, evidence):
               and refused_before("a daemon too old for the pinned API", "1.44"))
     ctx.check("the context query and the build both run the docker program the child's PATH holds: this fixture",
               observed["calls"][:1] == [["context", "inspect"]] and compiled("observed")
-              and (observed["docker"] or {}).get("program") == check_portable(str(program)))
+              # Windows names one file in any case: on_path spells the extension as PATHEXT does (.CMD).
+              and os.path.normcase((observed["docker"] or {}).get("program") or "")
+              == os.path.normcase(check_portable(str(program))))
 
 
 def npipe_tests(ctx, evidence):
