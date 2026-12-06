@@ -690,7 +690,7 @@ def uncovered_ignored(path, preserve):
     covers; None when git cannot list them."""
     files = [norm(Path(r["source"])) for r in preserve if r.get("state") in ("verified", "present") and r.get("source")]
     dirs = [norm(Path(r["source"])) for r in preserve if r.get("state") == "dir" and r.get("source")]
-    entries = status_entries(Path(path), "--ignored=traditional")
+    entries = status_entries(Path(path), "--ignored=traditional", "--untracked-files=normal")
     if entries is None:
         return None
     unopened = [Path(path) / rel.rstrip("/") for code, rel in entries if code == "!?"]

@@ -699,7 +699,7 @@ def collect(action, sources, base, name, staging):
         if action["action"] == "extract-unrecognized-then-delete":
             files = list(inventory.unrecognized_files(place))
         elif action["action"] == "archive-worktree-then-remove":  # git keeps the rest of a worktree
-            entries = inventory.status_entries(place, "--ignored=traditional")
+            entries = inventory.status_entries(place, "--ignored=traditional", "--untracked-files=normal")
             if entries is None:
                 raise Refused("git cannot list the worktree's ignored files")
             files = [f for code, rel in entries if code == "!!"
