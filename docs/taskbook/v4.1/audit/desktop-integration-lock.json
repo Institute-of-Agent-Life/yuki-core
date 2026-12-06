@@ -14,7 +14,27 @@
     "desktop": {
       "repository": "Institute-of-Agent-Life/Yuki-Desktop",
       "branch": "main",
-      "commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+      "commit": "ec1502e9367c150ff7798f3b30e49711f79b2afb",
+      "baseline_commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+      "drift": [
+        {
+          "sha": "ec1502e9367c150ff7798f3b30e49711f79b2afb",
+          "parent": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+          "committed_at": "2026-12-06T11:50:27Z",
+          "title": "液態玻璃拆成獨立套件 meniscus-glass（v0.1.1） (#103)",
+          "pr": 103,
+          "files_changed": 42,
+          "insertions": 131,
+          "deletions": 2656,
+          "summary": "液態玻璃的材質、動效與開關／分段控制／滑塊移到獨立套件 meniscus-glass，本倉只留角色對應表、自訂背景與內容霜面；package.json 與 package-lock.json 新增 Git 依賴 github:YuanYeYouTao/meniscus-glass#v0.1.1（AGPL-3.0-only），安裝時跑它的 prepare（tsc 建置）；濾鏡 id 改為 meniscus-glass-*、meniscus-seal，E2E 一併改名。",
+          "cards": [
+            "DESK-001",
+            "DESK-004",
+            "DESK-005"
+          ],
+          "disposition": "對齊 pin 前移到此提交；卡文、desktop_source_pin 與 Desktop 證據仍記 8db78d3。DESK-001：冷 npm ci 要連 GitHub 取這個 Git 依賴（lock 的 resolved 是 git+ssh 位址）並跑其 prepare，會另裝它的 devDependencies，B 段冷暖量測照常計入 H。DESK-005：打包產物與 trirepo-source-package-lock 會帶上 meniscus-glass。DESK-004：src/main/app.ts 只改一行註解，不改行為。"
+        }
+      ],
       "version": "1.0.0-beta.9",
       "license": "AGPL-3.0-only"
     }

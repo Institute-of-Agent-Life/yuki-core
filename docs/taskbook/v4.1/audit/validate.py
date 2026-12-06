@@ -471,6 +471,13 @@ def self_tests(base: dict) -> list[dict]:
         ('desktop_local_scan_fabricated',lambda m:m['desktop_observations']['local_user_report'].__setitem__('verified_in_this_runtime',True),'desktop_observation_boundary'),
         ('desktop_missing_EXT016_dependency',lambda m:dep(m,'EXT-046',['EXT-048','EXT-049','EXT-050']),'desktop_requires_client_history_sse'),
         ('stale_ts_backend_prose',lambda m:m['cards']['EXT-046'].__setitem__('impl',m['cards']['EXT-046']['impl']+' 薄TS router'),'no_stale_ts_backend_prose')]
+    def desk(m):return m['desktop_lock']['repositories']['desktop']
+    tests += [
+        ('desktop_pin_advanced_without_drift',lambda m:desk(m)['drift'].clear(),'desktop_repository_pin'),
+        ('desktop_drift_chain_broken',lambda m:desk(m)['drift'][0].__setitem__('parent','0'*40),'desktop_drift_chain'),
+        ('desktop_drift_entry_missing_field',lambda m:desk(m)['drift'][0].pop('cards'),'desktop_drift_shape'),
+        ('desktop_pin_not_at_drift_end',lambda m:desk(m).__setitem__('commit',desk(m)['baseline_commit']),'desktop_repository_pin'),
+        ('desktop_baseline_moved',lambda m:desk(m).__setitem__('baseline_commit',desk(m)['commit']),'desktop_baseline_pin')]
     results=[]
     for name,mutation,code in tests:
         m=copy.deepcopy(base);mutation(m)
@@ -526,6 +533,9 @@ def positive_tests(base: dict) -> list[dict]:
     add('brace_parser_rejects_malformed_expressions',all(rejected))
     add('transitive_reduction_preserves_edited_graph_reachability',all(ancestors(base['reduction']['before_reduction'],n)==ancestors(base['dag']['edges'],n) for n in base['cards']))
     add('trirepo_handoffs_and_pins',not desktop_errors(base))
+    m=copy.deepcopy(base);d=m['desktop_lock']['repositories']['desktop']
+    d['drift'].append(dict(d['drift'][-1],sha='1'*40,parent=d['commit'],pr=None,cards=[]));d['commit']='1'*40
+    add('desktop_pin_moved_again_with_drift',not desktop_errors(m))
     add('electron_client_allowed_without_node_backend',all(base['cards'][f'DESK-{n:03}']['runtime_role']=='desktop_client_and_build_tooling' for n in range(1,6)))
     add('desktop_phase0_does_not_wait_consumer_packaging',base['dag']['edges']['DESK-001']==['CORE-060'] and base['budget']['calibration']['packaging_revalidation_owner']=='DESK-005')
     add('admin_revision_not_invented','apiRevision' not in base['desktop_lock']['baseline_contracts']['admin'])
