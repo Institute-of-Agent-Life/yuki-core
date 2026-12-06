@@ -609,6 +609,18 @@ def matrix_tests(ctx, build, evidence):
                            "under one profile"})
 
 
+def service_tests(ctx, build):
+    """Cases run the service binary the prepare made, found in the ci profile's directory, and it
+    starts as the owner. Its SQLite build is the record check.py requires of a Rust card."""
+    from tests.harness.service import Service
+    owner = Service(ctx, ctx.working / "owner")
+    ctx.equal("cases run the service binary the prepare made, by its bytes",
+              hashlib.sha256(owner.binary.read_bytes()).hexdigest(), build["binaries"]["service"]["sha256"])
+    owner.command("init", "--memory-mode", "lexical-only")
+    with owner.running():
+        ctx.write("sqlite-build.json", owner.command("operator", "database-info"))
+
+
 def footprint_tests(ctx, policy, build, footprint):
     """A standalone run measures its prepare cold, after every build generation is cleared, then
     warm on what cold left, each stage between its own K16 observations."""
@@ -654,6 +666,7 @@ def run(ctx):
         keys["current_sha256"] = build["build_key_sha256"]
         ctx.equal("this run's build key has exactly the schema's fields", sorted(build["build_key"]),
                   sorted(keys["schema"]["fields"]))
+        service_tests(ctx, build)
         if build["card"] == "CORE-061":
             footprint = json.loads(footprint_path.read_text(encoding="utf-8"))
             footprint_tests(ctx, policy, build, footprint)
