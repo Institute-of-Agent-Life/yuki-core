@@ -8,6 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def idl_paths(root=ROOT):
+    """The wire IDL: the gateway's host preview, then every group's methods.json in name order. ci/surface.py's
+    canonical() reads this same list, so a group never reaches the contract and misses the SDKs."""
+    plugin = root / "protocol/plugin"
+    return [plugin / "gateway/host-preview.json", *sorted(plugin.glob("*/methods.json"))]
+
+
 def rust_type(field):
     if "$ref" in field:
         return field["$ref"].split("/")[-1]
@@ -148,9 +155,10 @@ def generate(root=ROOT, host_schema=None):
     }
     host = host_schema
     if host is None:
-        host = json.loads((root / "protocol/plugin/gateway/host-preview.json").read_bytes())
-        for group in ("personal", "media", "composition", "aux-model", "participation", "maintenance", "sessions", "notifications", "control"):
-            extension = json.loads((root / f"protocol/plugin/{group}/methods.json").read_bytes())
+        first, *groups = idl_paths(root)
+        host = json.loads(first.read_bytes())
+        for path in groups:
+            extension = json.loads(path.read_bytes())
             if host["methods"].keys() & extension["methods"].keys():
                 raise ValueError("duplicate host methods")
             host["methods"].update(extension["methods"])

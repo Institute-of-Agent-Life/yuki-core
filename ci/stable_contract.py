@@ -477,10 +477,8 @@ def build_lock(root):
     release = index["core"]["releases"][tag(LATEST)]
     handshake = json.loads(kit["sdk/handshake.schema.json"])
     meta = handshake["x-yuki"]
-    bare = copy.deepcopy(handshake)
-    for name in ("status", "sdk_versions"):
-        bare["x-yuki"].pop(name, None)
-    require(sha(encoded(bare)) == latest["handshake_sha256"], "support", "the 1.4 kit's initialize schema is not the released one")
+    require(sha(encoded(bare(handshake))) == latest["handshake_sha256"], "support",
+            "the 1.4 kit's initialize schema is not the released one")
     require(sha(kit["sdk/host-schema.json"]) == latest["surface_sha256"], "support",
             "the 1.4 kit's host schema is not the released surface")
     kit_manifest = json.loads(kit["sdk/support-manifest.json"])
@@ -509,6 +507,7 @@ def build_lock(root):
             since[row["name"]] = link["version"]
         for field in step["fields"]:
             fields_since.setdefault(field["method"], {})[".".join(field["path"])] = link["version"]
+        # No minor adds a feature: chain() holds each to its parent's initialize contract by digest.
         steps.append({"from": previous["version"], "to": link["version"], **step, "features": [],
                       "consumers": link["manifest"]["new_consumers"],
                       "sdk": link["receipt"]["sdk_versions"]})
@@ -586,28 +585,69 @@ def generated_diff(root):
     return rows
 
 
-def classify(stable, idl, retired=()):
-    """A candidate IDL against the released stable surface: each stable method kept as released, extended
-    only by optional fields, or broken (removed, changed in kind, or retired to a permanent refusal); and the
-    methods no release made stable, which a candidate may drop freely."""
-    kept, extended, breaking = [], [], []
-    for name, spec in sorted(stable["methods"].items()):
-        current = idl["methods"].get(name)
+def bare(handshake):
+    """An initialize schema as a release's handshake_sha256 covers it: without its status and SDK versions."""
+    value = copy.deepcopy(handshake)
+    for name in ("status", "sdk_versions"):
+        value["x-yuki"].pop(name, None)
+    return value
+
+
+def released_contract(root):
+    """The released 1.4 contract a candidate is classified against: its surface and its initialize schema."""
+    _, links, kit = released(root)
+    return {"surface": links[-1]["manifest"]["surface"], "handshake": bare(json.loads(kit["sdk/handshake.schema.json"]))}
+
+
+def checkout_contract(root):
+    """The checkout's contract: the canonical IDL and its initialize schema."""
+    return {"surface": canonical(root)[0], "handshake": bare(read(root / "protocol/plugin/handshake.schema.json"))}
+
+
+# What every SDK negotiates by before any method: a minor keeps each as released.
+FIXED = ("wire", "schema_revision", "handshake_schema_revision")
+
+
+def classify(released, candidate, retired=()):
+    """A candidate contract against the released one, each {"surface", "handshake"}. Breaking: another wire or
+    schema revision, a released initialize feature removed, the initialize schema changed beyond the features it
+    offers, and a stable method removed, changed in kind or retired to a permanent refusal. Additive: features
+    offered beyond the released ones, and stable methods extended only by optional fields. Methods no release
+    made stable may be dropped freely."""
+    old, new = released["surface"], candidate["surface"]
+    breaking = [{"part": "surface", "name": key, "change": f"{old.get(key)!r} became {new.get(key)!r}"}
+                for key in FIXED if old.get(key) != new.get(key)]
+    offered = {side: set(contract["handshake"]["x-yuki"]["features"])
+               for side, contract in (("released", released), ("candidate", candidate))}
+    breaking += [{"part": "feature", "name": name, "change": "removed"}
+                 for name in sorted(offered["released"] - offered["candidate"])]
+    if without_features(released["handshake"]) != without_features(candidate["handshake"]):
+        breaking.append({"part": "handshake", "name": "initialize", "change": "changed beyond the features it offers"})
+    kept, extended = [], []
+    for name, spec in sorted(old["methods"].items()):
+        current = new["methods"].get(name)
         if current is None:
-            breaking.append({"method": name, "change": "removed"})
+            breaking.append({"part": "method", "name": name, "change": "removed"})
         elif name in retired:
-            breaking.append({"method": name, "change": "permanently refused"})
+            breaking.append({"part": "method", "name": name, "change": "permanently refused"})
         else:
             try:
                 additive(spec, current)
             except ValueError as error:
-                breaking.append({"method": name, "change": str(error)})
+                breaking.append({"part": "method", "name": name, "change": str(error)})
                 continue
             (kept if current == spec else extended).append(name)
-    candidate_only = sorted(set(idl["methods"]) - set(stable["methods"]))
+    candidate_only = sorted(set(new["methods"]) - set(old["methods"]))
     return {"kept": kept, "extended": extended, "breaking": breaking, "candidate_only": candidate_only,
             "retired_candidate_only": sorted(set(retired) & set(candidate_only)),
+            "features": sorted(offered["candidate"] - offered["released"]),
             "verdict": "breaking-major" if breaking else "additive-minor"}
+
+
+def without_features(handshake):
+    value = copy.deepcopy(handshake)
+    value["x-yuki"].pop("features", None)
+    return value
 
 
 def development(root):
@@ -635,9 +675,9 @@ def check(root):
     for row in generated_diff(root):
         if not row["equal"]:
             problems.append(("sdk-stale", f"{row['path']} is not what protocol/plugin/generate.py makes of the IDL"))
-    for item in classify(links[-1]["manifest"]["surface"], canonical(root)[0])["breaking"]:
-        problems.append(("breaking", f"{item['method']} is stable in {LATEST} and the IDL breaks it ({item['change']}); "
-                                     "that needs an explicit major or deployment profile, never a minor"))
+    for item in classify(released_contract(root), checkout_contract(root))["breaking"]:
+        problems.append(("breaking", f"{item['part']} {item['name']} is stable in {LATEST} and the checkout breaks it "
+                                     f"({item['change']}); that needs an explicit major or deployment profile, never a minor"))
     return problems
 
 
@@ -852,28 +892,28 @@ def handoff(root, work, selection, retired=()):
     stay pending until the card that owns the capability supplies them."""
     index, links, _ = released(root)
     latest = links[-1]
+    contract = checkout_contract(root)
     idl, files = canonical(root)
     try:
         # In key order, as a plan file holds it: the SDKs' projection bytes are then the surface's digest.
         surface = json.loads(encoded(project(latest["manifest"]["surface"], idl, selection)))
     except ValueError as error:
         raise Refused("selection", str(error)) from error
-    verdict = classify(latest["manifest"]["surface"], idl, retired)
+    verdict = classify(released_contract(root), contract, retired)
     generated = stage(root, work / "candidate", surface)
     rust, python = (generated["sdk/rust/src/host-preview.json"], generated["sdk/python/yuki_plugin_sdk/host-preview.json"])
     step = increment(latest["manifest"]["surface"], surface)
     pending = "pending: the card that owns this capability supplies it; this record only hands the candidate over"
-    identity = source_identity(root)
     record = {
         "format": 1, "kind": "incremental-host-sdk-handoff",
         "parent": {"version": LATEST, "tag": tag(LATEST), "source_commit": index["core"]["releases"][tag(LATEST)]["commit"],
                    "manifest_sha256": latest["digest"], "surface_sha256": latest["manifest"]["surface_sha256"]},
-        # A dirty tree is no commit's IDL: the record then names none rather than HEAD.
-        "candidate": {"source_commit": None if identity["dirty"] else identity["commit"],
+        "candidate": {"source_commit": candidate_commit(root),
                       "next_version": next_version(LATEST, verdict["verdict"]), "selection": selection,
                       "retired": sorted(retired),
-                      "idl_files": files, "surface_sha256": sha(encoded(surface))},
-        "increment": {**step, "features": []},
+                      "idl_files": files, "surface_sha256": sha(encoded(surface)),
+                      "handshake_sha256": sha(encoded(contract["handshake"]))},
+        "increment": {**step, "features": verdict["features"]},
         "classification": verdict["verdict"], "breaking": verdict["breaking"],
         "sdks": {"rust": {"host_projection_sha256": sha(rust),
                           "generated": {p: sha(d) for p, d in sorted(generated.items()) if p.startswith("sdk/rust/")}},
@@ -887,6 +927,15 @@ def handoff(root, work, selection, retired=()):
     if verdict["breaking"]:
         record["deployment_profile"] = None
     return record, surface, generated
+
+
+def candidate_commit(root):
+    """The commit whose IDL root holds, or None: a dirty tree or a copy outside git is no commit's IDL."""
+    try:
+        identity = source_identity(root)
+    except subprocess.CalledProcessError:
+        return None
+    return None if identity["dirty"] else identity["commit"]
 
 
 def next_version(parent, verdict):

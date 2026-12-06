@@ -24,7 +24,7 @@
     },
     "candidate": {
       "type": "object",
-      "required": ["source_commit", "next_version", "selection", "retired", "idl_files", "surface_sha256"],
+      "required": ["source_commit", "next_version", "selection", "retired", "idl_files", "surface_sha256", "handshake_sha256"],
       "additionalProperties": false,
       "properties": {
         "source_commit": {"anyOf": [{"$ref": "#/$defs/commit"}, {"type": "null"}]},
@@ -42,7 +42,8 @@
         },
         "retired": {"description": "Methods the candidate refuses permanently. A stable one among them makes the handoff breaking.", "type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "idl_files": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/sha256"}},
-        "surface_sha256": {"$ref": "#/$defs/sha256"}
+        "surface_sha256": {"$ref": "#/$defs/sha256"},
+        "handshake_sha256": {"description": "The candidate's initialize schema, as a release's handshake_sha256 covers it.", "$ref": "#/$defs/sha256"}
       }
     },
     "increment": {
@@ -76,13 +77,14 @@
           }
         },
         "grants": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
-        "features": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+        "features": {"description": "Initialize features the candidate offers beyond its parent's.", "type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
       }
     },
     "classification": {"enum": ["additive-minor", "breaking-major"]},
     "breaking": {
       "type": "array",
-      "items": {"type": "object", "required": ["method", "change"], "additionalProperties": false, "properties": {"method": {"type": "string"}, "change": {"type": "string"}}}
+      "description": "What the candidate breaks in its parent: the surface's wire or a schema revision, a released initialize feature, the initialize schema, or a stable method.",
+      "items": {"type": "object", "required": ["part", "name", "change"], "additionalProperties": false, "properties": {"part": {"enum": ["surface", "feature", "handshake", "method"]}, "name": {"type": "string", "minLength": 1}, "change": {"type": "string", "minLength": 1}}}
     },
     "deployment_profile": {"description": "For a breaking handoff: the explicit major or deployment profile it ships as; null until one is named.", "anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
     "sdks": {
