@@ -29,3 +29,5 @@ docs/taskbook/v4.1/audit/source/upstream-yuki-delta/tool-kernel.md -text
 docs/taskbook/v4.1/audit/source/upstream-yuki-delta/connector-pyproject.toml -text
 # A frozen complete copy of the 0171 oracle, byte for byte, that CORE-062 plants counterexamples in.
 tests/fixtures/CORE-062/** -text
+# Upstream source bytes tool contract 41 is read from (baseline/v4/tool-kernel-41/sources.lock.json).
+baseline/v4/tool-kernel-41/sources/** -text

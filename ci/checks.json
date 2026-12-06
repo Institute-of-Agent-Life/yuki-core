@@ -391,6 +391,14 @@
       "timeout_seconds": 600,
       "builds": false,
       "capabilities": ["upstream-0171-lock", "retired-oracle-rejection", "pending-provider-recordings", "compare-coverage-check"]
+    },
+    "CORE-063": {
+      "case": "tests/cases/CORE-063.py",
+      "artifact": "tool-contract-41.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["pinned-contract-41-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
     }
   }
 }

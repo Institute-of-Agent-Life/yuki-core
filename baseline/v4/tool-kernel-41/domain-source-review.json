@@ -1,0 +1,210 @@
+{
+ "format": 1,
+ "card": "CORE-063",
+ "about": "Source review of the tool-kernel domain at the oracle's pins, from the upstream PRs and migration the card's source_ref names. Read through gh api at A1; pending items say why.",
+ "repository": "YuanYeYouTao/Yuki",
+ "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+ "documents": [
+  {
+   "path": "docs/architecture/tool-kernel.md",
+   "blob_sha": "c28871bc76f1340b67d1b0404a673651792c06a3",
+   "copy": "docs/taskbook/v4.1/audit/source/upstream-yuki-delta/tool-kernel.md",
+   "status": "verified"
+  }
+ ],
+ "pull_requests": [
+  {
+   "number": 576,
+   "merge_commit": "ce518d9966e561e506871dda90383888348e6e97",
+   "merged_at": "2026-11-08T01:58:44Z",
+   "changed_files": 28,
+   "title": "文件复制后端（copy_file 服务层，工具名暂不变）与运行资料当前绝对时间（#566）",
+   "findings": [
+    {
+     "claim": "copy_file is a byte copy whose content never passes through the model; the source is exactly one of path (with an optional device), artifact_id, or event_id with attachment; any other combination is choose_one_source",
+     "producer": "src/yuki/workspace/tools.py file_source, src/yuki/workspace/service.py",
+     "consumer": "copy_file, view_file and send(file) share the one source selector",
+     "core": "src/tools/copy.rs CopyRequest::parse refuses every other combination as choose_one_source before any dispatch",
+     "status": "verified",
+     "evidence": "file_source and the copy_file declaration read at A1 (baseline/v4/tool-kernel-41/sources)"
+    },
+    {
+     "claim": "the copy backend writes into the Yuki environment through the sandbox client",
+     "producer": "src/yuki/sandbox/client.py, src/yuki/workspace/store.py",
+     "consumer": "copy_file",
+     "core": "no sandbox file bridge exists in the core plugin protocol; copy_file hands the typed request to the configured effect provider and otherwise answers environment_unavailable",
+     "status": "pending",
+     "reason": "the Plugin Base surface for a sandbox file bridge is decided by CORE-074; the core has no environment to write into"
+    },
+    {
+     "claim": "run profile carries the current absolute time (#566), replacing the time_get_current tool",
+     "producer": "src/yuki/time/formatting.py, src/yuki/services/turn_execution.py",
+     "consumer": "main prompt",
+     "core": "time_get_current leaves the model surface; the core's runtime context already states the time",
+     "status": "pending",
+     "reason": "the A1 wording of the runtime time line was not compared with the core's runtime context text"
+    }
+   ]
+  },
+  {
+   "number": 579,
+   "merge_commit": "f61092c461e052a61d4d11b1b9760a191a3d6063",
+   "merged_at": "2026-11-08T02:56:29Z",
+   "changed_files": 10,
+   "title": "工具面切换准备：沙箱 RPC 方法名与模型工具名分开，历史回执经只读映射读取",
+   "findings": [
+    {
+     "claim": "sandbox Manager RPC method names are separate from model tool names; MODEL_TOOL_RPC_METHODS maps run_command, read_command, control_command, get_environment, computer and browser to terminal_exec, terminal_read, terminal_control, environment_status, computer_action and browser_action",
+     "producer": "src/yuki/sandbox/client.py",
+     "consumer": "sandbox tools",
+     "core": "src/tools/sandbox.rs maps each model tool to its method and translates device to device_id, id to run_id and the cursor string to an integer; a plugin tool named after a method is a binding, never a declaration",
+     "status": "verified",
+     "evidence": "sandbox/client.py and environment_tools.py read at A1"
+    },
+    {
+     "claim": "historical receipts are read through the read-only RECORDED_TOOL_NAMES map (23 names); an old name is never an alias and never re-dispatched",
+     "producer": "src/yuki/runtime/effect_outcomes.py",
+     "consumer": "Client API work projection, effect evidence",
+     "core": "src/tools/contract.rs RECORDED maps the same 23 names for reading only; a call by any of them is undeclared_tool",
+     "status": "verified",
+     "evidence": "effect_outcomes.py read at A1"
+    }
+   ]
+  },
+  {
+   "number": 580,
+   "merge_commit": "1979cdf8defd27bfc5ef0d63890ac132034c365d",
+   "merged_at": "2026-11-08T07:42:59Z",
+   "changed_files": 14,
+   "title": "refactor(tools): internal reads use typed outcomes; Host stops calling model tool names (tool-surface prep 2)",
+   "findings": [
+    {
+     "claim": "internal reads use typed outcomes; the Host stops calling model tool names",
+     "producer": "src/yuki/runtime/work_control.py, src/yuki/plugin_host/facades.py, src/yuki/social/service.py",
+     "consumer": "Host facades, self-reflection",
+     "core": "the dispatcher matches the typed Builtin and lowers each call to its domain request; Host-side reads (group members, history) call domain functions, not tool names",
+     "status": "verified",
+     "evidence": "PR file list and tool-kernel.md (A1) read; the diff bodies were not read line by line"
+    },
+    {
+     "claim": "every Host caller of a model tool name is gone",
+     "producer": "src/yuki/plugin_host/main_turn.py, src/yuki/services/durable_invocations.py",
+     "consumer": "plugin host",
+     "core": "",
+     "status": "pending",
+     "reason": "the PR diff was not read line by line; the core side is covered by the removal of name-keyed calls in src/tools.rs"
+    }
+   ]
+  },
+  {
+   "number": 583,
+   "merge_commit": "79146391746afddab8fd9cdcdb63cc87b088143a",
+   "merged_at": "2026-11-08T17:36:06Z",
+   "changed_files": 259,
+   "title": "工具面一次切换：27 个工具、单键 target、业务数据结果（任务书 §6）",
+   "findings": [
+    {
+     "claim": "the model surface switches at once: declarations carry namespace and effect, results are business data, failures are {ok:false,error,message} plus status unknown when an effect is possible",
+     "producer": "src/yuki/capabilities/results.py model_payload, src/yuki/capabilities/validation.py",
+     "consumer": "every tool result the model reads",
+     "core": "src/tools/contract.rs model_payload projects every receipt of a contract-41 execution",
+     "status": "verified",
+     "evidence": "results.py and validation.py read at A1"
+    },
+    {
+     "claim": "target is a one-key object; since and until carry a time zone and until is exclusive; cursor is an opaque string; device is the source computer and to_device the destination",
+     "producer": "src/yuki/social/tools.py target_schema, docs/architecture/tool-kernel.md",
+     "consumer": "send, read_chat, find_contacts, get_members, search_memory, save_memory, copy_file",
+     "core": "src/tools/contract.rs Target and the pre-dispatch time rule",
+     "status": "verified",
+     "evidence": "declarations extracted from A1 by ci/v4/tool_contract.py"
+    },
+    {
+     "claim": "undeclared names, including renamed old ones, are refused without a historical mapping",
+     "producer": "src/yuki/capabilities/validation.py UNDECLARED_TOOL",
+     "consumer": "model calls",
+     "core": "undeclared_tool with the A1 message; tool-kernel.md names it tool_not_declared, the pinned code says undeclared_tool, and the core follows the pinned code",
+     "status": "verified",
+     "evidence": "validation.py at A1"
+    },
+    {
+     "claim": "#583 shipped contract 35 with get_coding_agents and use_coding_agent among its 27; by A1 contract 41 replaces them with computer and browser and folds coding agents into start_subtask and get_tasks",
+     "producer": "src/yuki/services/main_agent_contract.py",
+     "consumer": "MainAgentContract.definitions",
+     "core": "the core follows A1 contract 41",
+     "status": "pending",
+     "reason": "the intermediate contract versions 36 to 40 and the PRs between #583 and A1 that changed them were not reviewed one by one; A1 itself is verified"
+    },
+    {
+     "claim": "upstream end-to-end cutover test covers the frozen 27-tool list, old-name refusal, result shape and history projection",
+     "producer": "tests/integration/test_tool_surface_cutover_e2e.py",
+     "consumer": "",
+     "core": "tests/cases/CORE-063.py covers the same four points against the Rust binary",
+     "status": "pending",
+     "reason": "the upstream test was fetched and read for its scenarios, not mapped assertion by assertion"
+    }
+   ]
+  },
+  {
+   "number": 600,
+   "merge_commit": "ed0c8772764780f016eee0a8b8f17a42927582ab",
+   "merged_at": "2026-11-10T17:54:46Z",
+   "changed_files": 13,
+   "title": "File copy phase 2: artifact and owner's computer into the Yuki environment (F08)",
+   "findings": [
+    {
+     "claim": "copy_file phase 2: an artifact and the owner's computer can be copied into the Yuki environment; device names the source computer, to_device the destination",
+     "producer": "src/yuki/workspace/service.py, src/yuki/external_agents/local_device.py, src/yuki/sandbox/persistent.py",
+     "consumer": "copy_file",
+     "core": "CopyRequest keeps device on the source and to_device on the destination",
+     "status": "verified",
+     "evidence": "the copy_file declaration and file_source at A1"
+    },
+    {
+     "claim": "the local-device bridge moves the bytes between the owner's computer and the environment",
+     "producer": "src/yuki/external_agents/local_device.py",
+     "consumer": "copy_file",
+     "core": "",
+     "status": "pending",
+     "reason": "the local-device bridge belongs to the Host and connector surface (CORE-074 and the Desktop cards); the core only fixes the direction"
+    }
+   ]
+  },
+  {
+   "number": 717,
+   "merge_commit": "aac187ec81a4fbc7f8c3a0ae860e00d5c8171865",
+   "merged_at": "2026-11-23T15:44:59Z",
+   "changed_files": 142,
+   "title": "refactor(codemode): 删除 Code Mode（#573）",
+   "findings": [
+    {
+     "claim": "Code Mode is deleted: the codemode package, its config, the execute_code and lookup_tools tools and the VM worker",
+     "producer": "src/yuki/codemode/*, src/yuki/config.py, src/yuki/services/main_agent_contract.py",
+     "consumer": "Main contract",
+     "core": "src/host/composition*, the code_tool and code_projection settings, code_direct and the lookup view are removed",
+     "status": "verified",
+     "evidence": "PR file list (src/yuki/codemode/* removed) and A1 MainAgentContract without Code"
+    },
+    {
+     "claim": "existing Code receipts stay as original facts and are never re-run",
+     "producer": "src/yuki/runtime/effect_outcomes.py, migrations/versions/0167",
+     "consumer": "history readers",
+     "core": "migration 0064 keeps every Code row and the privacy trigger; no dispatcher path reads Code tables",
+     "status": "verified",
+     "evidence": "0167 at A1 (baseline/v4/delta-oracles/migrations)"
+    }
+   ]
+  }
+ ],
+ "migrations": [
+  {
+   "version": "0167",
+   "path": "migrations/versions/0167_retire_code_composition_indexes.py",
+   "blob_sha": "48df87c405c4c0f6315da190fe994b4a98e1a2ee",
+   "copy": "baseline/v4/delta-oracles/migrations/0167_retire_code_composition_indexes.py",
+   "claim": "drops ix_runtime_effects_parent, ux_runtime_effects_child_ordinal and ux_runtime_effects_engine_call, which only Code composition children used; receipts stay unchanged",
+   "core": "migrations/0064_retire_code_composition_indexes.sql drops the core's Code-only uniqueness on code_children (child ordinal per parent, engine call per feed, one child per operation) and keeps every row, the generic operations parent/ordinal and erase_code_sources",
+   "status": "verified"
+  }
+ ]
+}
