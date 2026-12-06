@@ -1,14 +1,17 @@
 """Tool contract 41 on the real Rust owner: the 27 pinned tools on the paid wire, old names and
-shapes refused before dispatch, two equal calls kept as two effects, the copy direction, and
-retired Code history that stays readable and never runs."""
+shapes refused before dispatch, two equal calls kept as two effects, legal calls that reach their
+backends and feed the next call, built-ins an installed Manager backs, reserved names, and retired
+Code history that stays readable and never runs."""
 
 import hashlib
 import importlib.util
 import json
 import os
+import queue
 import select
 import shutil
 import sqlite3
+import sys
 from contextlib import closing
 
 from tests.harness.compact import Owner, call, reply
@@ -93,15 +96,24 @@ def contract(ctx):
     return pinned
 
 
-def qq_config(owner, model, *, web):
-    owner.config(model, binding=False)
+OTHER_SPACE = "00000000-0000-4000-8000-0000000000ff"
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                    "1f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4"
+                    "000000000049454e44ae426082")
+
+
+def card(ctx, name):
+    spec = importlib.util.spec_from_file_location(name, ctx.root / "tests/cases" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def qq_config(owner, model, bridge, search):
+    owner.config(model, "result_page_budget=1200\n", binding=False)
     extra = ('\n[qq]\nnamespace="compact"\ndesignated_ingress="100"\n[qq.groups]\n"700"="open"\n'
              f'[[qq.bots]]\nself_id="100"\nstage={json.dumps(owner.bot["assignment"])}\ntoken_env="CORE063_QQ"\n')
-    if web:
-        extra += ('\n[search]\nmode="native"\nstrategy="bridge"\nconnection_id="separate-model"\n'
-                  'credential_namespace="search"\nmax_results=5\n[search.connection]\nprotocol="openai_responses"\n'
-                  f'endpoint="{model.url.removesuffix("/v1/chat/completions")}/v1/responses"\nmodel="fixture"\n'
-                  'name="Native"\nmerge_ms=0\nroot_slots=8\nmax_input_units=400000\nmax_output=1024\nnative_web_search=true\n')
+    extra += search.cfg(bridge, "openai_responses")
     with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
         cfg.write(extra)
 
@@ -116,31 +128,51 @@ def quiet(qq, seconds=0.4):
     return select.select([qq.socket], [], [], seconds)[0] == []
 
 
+def wire_names(wire):
+    """Every declared name as the wire lists it: a duplicate entry stays a second entry."""
+    return [t["function"]["name"] for t in wire["tools"]]
+
+
 def wire_tools(wire):
     return {t["function"]["name"]: t["function"] for t in wire["tools"]}
 
 
+def calm(owner, model, text):
+    """One ordinary group message that the model answers without a tool, so history has neighbours."""
+    event = owner.human(text, group=GROUP)
+    _, answer = owner.wire(model)
+    reply(answer, "")
+    owner.finished(event)
+    return event
+
+
 def live(ctx, pinned):
-    """QQ owner with web configured: the wire, two equal sends, and every refused shape."""
+    """QQ owner with web configured: the wire, two equal sends, every refused shape, and the results
+    of contract-41 calls that feed the next call."""
     owner = Owner(ctx, "kernel", 63)
+    search = card(ctx, "CORE-024")
     expected = {t["name"]: {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}
                 for t in pinned["tools"]}
     evidence = {}
-    with Recorder() as model:
-        qq_config(owner, model, web=True)
-        with owner.svc.running(environment={**os.environ, "CORE063_QQ": "kernel-fixture"}):
+    with Recorder() as model, Recorder("/v1/responses") as bridge:
+        qq_config(owner, model, bridge, search)
+        environment = {**os.environ, "CORE063_QQ": "kernel-fixture", "YUKI_FIXTURE_SEARCH": "fixture-search"}
+        with owner.svc.running(environment=environment):
             qq = Peer(owner.svc.address, "100", "kernel-fixture")
             owner.until(lambda: owner.op("qq", "status", "100")["online"])
+            first = calm(owner, model, "早上好")
+            calm(owner, model, "今天喝什么茶")
             event = owner.human("看一下工具", group=GROUP)
             wire, answer = owner.wire(model)
+            names = wire_names(wire)
+            ctx.equal("the paid wire declares exactly the pinned 27 tools", sorted(names), sorted(expected))
             declared = wire_tools(wire)
-            ctx.equal("the paid wire declares exactly the pinned 27 tools", sorted(declared), sorted(expected))
             for name in sorted(expected):
                 ctx.equal("the wire declaration of " + name + " is the pinned name, description and parameters",
-                          declared[name], expected[name])
+                          declared.get(name), expected[name])
             for name in ["execute_code", "lookup_tools", "use_coding_agent", "get_coding_agents", "external_agent"]:
-                ctx.check("the wire never declares " + name, name not in declared)
-            evidence["wire"] = {"names": sorted(declared), "equal_to_pinned": True}
+                ctx.check("the wire never declares " + name, name not in names)
+            evidence["wire"] = {"names": names, "equal_to_pinned": True}
 
             # Two calls with the same arguments are two operations and two deliveries, paired in order.
             same = {"text": "同一句话"}
@@ -179,9 +211,9 @@ def live(ctx, pinned):
                         call("opaque-cursor", "read_chat", {"limit": 5, "cursor": 7})]
             reply(answer, calls=refused)
             wire, answer = owner.wire(model)
-            ids = {c["id"] for c in refused}
-            seen, order = results(wire, ids)
-            ctx.equal("every refused call is paired in call order", order, [c["id"] for c in refused])
+            ids = [c["id"] for c in refused]
+            seen, order = results(wire, set(ids))
+            ctx.equal("every refused call is paired in call order", order, ids)
             retired = []
             for name, args in OLD_CALLS:
                 ctx.equal("old name " + name + " is an undeclared tool", seen["old-" + name], UNDECLARED)
@@ -195,123 +227,292 @@ def live(ctx, pinned):
                       (seen["naive-since"]["ok"], seen["naive-since"]["error"]), (False, "time_requires_timezone"))
             ctx.equal("a cursor must be the opaque string a result returned",
                       (seen["opaque-cursor"]["ok"], seen["opaque-cursor"]["error"]), (False, "tool_input_validation_failed"))
-            states = owner.rows("SELECT o.state,json_extract(o.result,'$.dispatched') FROM model_tool_intents i JOIN operations o"
-                                " ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE i.call_id IN (%s)"
-                                % ",".join("?" * len(ids)), *sorted(ids))
-            ctx.equal("no refused call was dispatched", sorted(set(states)), [("failed", 0)])
+            states = dict(owner.rows("SELECT i.call_id,o.state||':'||coalesce(json_extract(o.result,'$.dispatched'),'absent')"
+                                     " FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution"
+                                     " AND o.operation_id=i.operation_id WHERE i.call_id IN (%s)" % ",".join("?" * len(ids)), *ids))
+            ctx.equal("no refused call was dispatched", [states.get(i) for i in ids], ["failed:0"] * len(ids))
             ctx.check("no refused call reached QQ, under an old name or a successor", quiet(qq))
-            reply(answer, "done")
-            owner.finished(event)
             evidence["refused_shapes"] = {key: seen[key] for key, _, _, _ in shapes}
             evidence["time_and_cursor"] = {"naive-since": seen["naive-since"], "opaque-cursor": seen["opaque-cursor"]}
+
+            evidence["chain"] = chain(ctx, owner, model, bridge, search, answer, first, space, qq)
+            owner.finished(event)
             qq.close()
     return evidence, retired
 
 
-COPY_CASES = [
-    ("copy-yuki", {"path": "notes/a.txt", "destination": "/workspace/b.txt"},
-     {"source": {"path": "notes/a.txt"}, "destination": {"path": "/workspace/b.txt"}}),
-    ("copy-from-device", {"path": "C:/Users/owner/a.txt", "device": "dev-1", "destination": "/workspace/a.txt"},
-     {"source": {"path": "C:/Users/owner/a.txt", "device": "dev-1"}, "destination": {"path": "/workspace/a.txt"}}),
-    ("copy-to-device", {"path": "/workspace/a.txt", "destination": "D:/inbox/a.txt", "to_device": "dev-2"},
-     {"source": {"path": "/workspace/a.txt"}, "destination": {"path": "D:/inbox/a.txt", "device": "dev-2"}}),
-    ("copy-device-to-device", {"path": "/tmp/a", "device": "dev-1", "destination": "/tmp/b", "to_device": "dev-2"},
-     {"source": {"path": "/tmp/a", "device": "dev-1"}, "destination": {"path": "/tmp/b", "device": "dev-2"}}),
-    ("copy-artifact", {"artifact_id": "art-1", "destination": "/workspace/x", "to_device": "dev-2"},
-     {"source": {"artifact_id": "art-1"}, "destination": {"path": "/workspace/x", "device": "dev-2"}}),
-    ("copy-attachment", {"event_id": 3, "attachment": 0, "destination": "/workspace/y"},
-     {"source": {"event_id": 3, "attachment": 0}, "destination": {"path": "/workspace/y"}}),
-]
-COPY_REFUSED = [
-    ("two-sources", {"path": "a", "artifact_id": "art-1", "destination": "b"}, "choose_one_source"),
-    ("event-without-attachment", {"event_id": 3, "destination": "b"}, "choose_one_source"),
-    ("attachment-without-event", {"attachment": 0, "destination": "b"}, "choose_one_source"),
-    ("device-without-path", {"artifact_id": "art-1", "device": "dev-1", "destination": "b"}, "choose_one_source"),
-    ("no-source", {"destination": "b"}, "choose_one_source"),
-    ("old-destination-device", {"path": "a", "destination": "b", "destination_device": "dev-2"}, "tool_input_validation_failed"),
-]
-SANDBOX_CASES = [
-    ("run-on-device", "run_command", {"command": "ls -la", "device": "dev-1", "tty": True},
-     "terminal_exec", {"command": "ls -la", "device_id": "dev-1", "tty": True}),
-    ("read-run", "read_command", {"id": "run-7", "cursor": "12", "wait_seconds": 1},
-     "terminal_read", {"run_id": "run-7", "cursor": 12, "wait_seconds": 1}),
-]
+def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
+    """Legal contract-41 calls reach their backends, and each result feeds the next call."""
+    calls = [
+        call("page-1", "read_chat", {"limit": 1}),
+        call("around", "read_chat", {"around": first, "context": 1}),
+        call("long", "read_chat", {"limit": 20}),
+        call("memory-speaker", "save_memory", {"content": "喜欢乌龙茶", "target": {"person_id": owner.actor}}),
+        call("memory-group", "save_memory", {"content": "这个群每周五一起喝茶", "target": {"space_id": space}}),
+        call("memory-elsewhere", "save_memory", {"content": "别处的群约定", "target": {"space_id": OTHER_SPACE}}),
+        call("memory-list", "search_memory", {}),
+        call("dated-search", "web_search", {"query": "tea", "since": "2026-11-01T18:00:00Z",
+                                            "until": "2026-11-03T00:00:00+08:00"}),
+        call("read-page", "read_webpage", {"url": "https://example.com/original", "question": "价格"}),
+        call("schedule", "manage_schedule", {"action": "create", "goal": "每天九点提醒大家喝水",
+                                             "trigger": {"type": "daily", "hour": 9, "minute": 0}}),
+        call("schedules", "get_schedules", {}),
+        call("task", "manage_task", {"action": "start", "goal": "整理茶单"}),
+        call("resume-neutral", "manage_task", {"action": "resume"}),
+    ]
+    reply(answer, calls=calls)
+    searched = []
+    # web_search and read_webpage each reach the provider once; a call that never arrives is a red below.
+    for wait in (12, 4):
+        try:
+            raw, response = bridge.receive(timeout=wait)
+        except queue.Empty:
+            break
+        searched.append(raw)
+        response.put((search.source("openai_responses"), 0))
+    wire, answer = owner.wire(model)
+    seen, _ = results(wire, {c["id"] for c in calls})
+    page = seen["page-1"]
+    ctx.check("a read_chat page returns its next_cursor as the string the next call takes",
+              isinstance(page.get("next_cursor"), str) and page["next_cursor"] != "")
+    around = seen["around"]
+    ctx.check("around with context returns the anchor's neighbours", around.get("after", 0) + around.get("before", 0) >= 1)
+    facts = owner.rows("SELECT f.kind,f.person,f.space,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id ORDER BY f.number")
+    ctx.check("save_memory about the speaker succeeds", seen["memory-speaker"].get("ok") is not False)
+    ctx.check("save_memory about the speaker writes a person fact for that person",
+              ("person", owner.actor, None, "喜欢乌龙茶") in facts)
+    ctx.check("save_memory about this group writes a group fact", seen["memory-group"].get("ok") is not False
+              and any(f[0] == "group" and f[3] == "这个群每周五一起喝茶" for f in facts))
+    ctx.equal("save_memory naming another group is refused, never written to this one",
+              (seen["memory-elsewhere"].get("ok"), [f for f in facts if f[3] == "别处的群约定"]), (False, []))
+    ctx.check("search_memory with no arguments lists memories", seen["memory-list"].get("ok") is not False)
+    dated = next((raw for raw in searched if "tea" in raw and "example.com" not in raw), "")
+    ctx.equal("web_search sends since and until as UTC+8 days with until exclusive",
+              ["2026-11-01" in dated, "2026-11-02" in dated, "2026-11-03" in dated], [False, True, False])
+    ctx.check("read_webpage reaches the configured web provider with its URL",
+              any("https://example.com/original" in raw for raw in searched))
+    ctx.check("read_webpage returns the provider's sources", seen["read-page"].get("ok") is not False
+              and bool(seen["read-page"].get("sources")))
+    created = seen["schedule"]
+    ctx.equal("manage_schedule create confirms a persisted id",
+              (created.get("confirmation"), isinstance(created.get("id"), int)), ("persisted", True))
+    listed = seen["schedules"]
+    ctx.check("get_schedules lists schedules, the created one among them",
+              isinstance(listed.get("schedules"), list) and any(s.get("id") == created.get("id") for s in listed["schedules"]))
+    task = seen["task"]
+    ctx.check("manage_task start registers the task", task.get("ok") is not False)
+    ctx.equal("resume without an id is refused while a task is current",
+              (seen["resume-neutral"].get("ok"), seen["resume-neutral"].get("error")),
+              (False, "resume_requires_neutral_foreground"))
+    long = seen["long"]
+    ctx.check("a truncated result offers read_more", long.get("truncated") is True and isinstance(long.get("read_more"), dict))
+    read_more = long.get("read_more") or {}
+    ctx.check("read_more holds only read_result parameters",
+              set(read_more) <= {"handle", "path", "cursor"} and "handle" in read_more)
+    second = [call("page-2", "read_chat", {"limit": 1, "cursor": page.get("next_cursor")}),
+              call("more", "read_result", read_more)]
+    reply(answer, calls=second)
+    wire, answer = owner.wire(model)
+    more, _ = results(wire, {"page-2", "more"})
+    ctx.check("the next read_chat page continues from the cursor", more["page-2"].get("ok") is not False
+              and more["page-2"].get("items") != page.get("items"))
+    ctx.check("read_result reads what read_more named", more["more"].get("ok") is not False)
+    following = more["more"].get("next_cursor")
+    if following is not None:
+        ctx.check("read_result returns its next_cursor as a string", isinstance(following, str))
+        reply(answer, calls=[call("more-2", "read_result", {**read_more, "cursor": following})])
+        wire, answer = owner.wire(model)
+        last, _ = results(wire, {"more-2"})
+        ctx.check("read_result continues from its own next_cursor", last["more-2"].get("ok") is not False)
+    reply(answer, "done")
+    return {"results": seen, "next": more, "search_requests": len(searched)}
 
 
-def effects(ctx):
-    """An owner without web and with the synthetic effect peer: the copy direction and RPC methods."""
-    owner = Owner(ctx, "effects", 63)
+def plugin_tool(name):
+    return (f'[[plugins.tools]]\nname="{name}"\ndescription="Manager {name}"\ncacheable=false\n'
+            'parallel_read=false\nschema={type="object"}\n')
+
+
+class Manager:
+    """A Manager plugin the test answers: each Host tool.call lands as call-<handle>.json."""
+
+    def __init__(self, owner, folder):
+        self.owner, self.folder, self.seen, self.seq = owner, folder, set(), 100
+        folder.mkdir()
+
+    def config(self, ctx, tools, grants='["tool.call","forget.owner"]'):
+        argv = json.dumps([str(ctx.root / "tests/peers/terminal/consumer.py"), str(self.folder),
+                           str(ctx.root / "sdk/python")])
+        return (f'\n[[plugins]]\nid="manager"\nnamespace="manager"\nprogram={json.dumps(sys.executable)}\n'
+                f'args={argv}\ngrants={grants}\n' + "".join(plugin_tool(t) for t in tools))
+
+    def take(self):
+        def new():
+            return next((f for f in sorted(self.folder.glob("call-*.json")) if f.name not in self.seen), None)
+        found = self.owner.until(new)
+        self.seen.add(found.name)
+        return json.loads(found.read_bytes())
+
+    def answer(self, frame, data):
+        self.seq += 1
+        out = self.folder / ("cmd-" + str(self.seq) + ".json")
+        out.with_suffix(".tmp").write_text(json.dumps({"id": frame["id"], "reply": {"ok": True, "data": data}}))
+        out.with_suffix(".tmp").replace(out)
+
+
+def manager(ctx):
+    """Built-in tools whose backend is an installed Manager: the operation keeps the model's call, the
+    Host call carries the RPC method, and copy_file copies bytes."""
+    owner = Owner(ctx, "manager", 63)
+    peer = Manager(owner, ctx.working / "manager-peer")
+    env = ctx.working / "manager-environment"
+    (env / "notes").mkdir(parents=True)
+    source = "原始茶单\n".encode() * 64 + PNG
+    (env / "notes/a.txt").write_bytes(source)
     with Recorder() as model:
-        owner.config(model)
+        owner.config(model, binding=False)
+        with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
+            cfg.write(peer.config(ctx, ["environment_status", "computer_action", "workspace_copy"]))
         with owner.svc.running():
-            event = owner.human("复制文件")
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            event = owner.human("用一下电脑")
             wire, answer = owner.wire(model)
-            names = sorted(wire_tools(wire))
-            pinned = [t["name"] for t in json.loads((ctx.root / "src/tools/contract-41.json").read_bytes())["tools"]]
-            ctx.equal("without web the wire declares the other 25", names,
-                      sorted(n for n in pinned if n not in ("web_search", "read_webpage")))
-            calls = [call(key, "copy_file", args) for key, args, _ in COPY_CASES]
-            calls += [call(key, "copy_file", args) for key, args, _ in COPY_REFUSED]
-            calls += [call(key, name, args) for key, name, args, _, _ in SANDBOX_CASES]
-            calls.append(call("bad-cursor", "read_command", {"id": "run-7", "cursor": "next"}))
+            names = wire_names(wire)
+            ctx.equal("a Manager's RPC methods back built-ins and are never declared themselves",
+                      [n for n in names if n in ("environment_status", "computer_action", "workspace_copy")], [])
+            ctx.equal("with a Manager installed the wire still declares the other 25", len(names), 25)
+            calls = [
+                call("environment", "get_environment", {}),
+                call("screen", "computer", {"action": "screenshot"}),
+                call("copy", "copy_file", {"path": "notes/a.txt", "destination": "/workspace/b.txt"}),
+                call("device-run", "run_command", {"command": "ls", "device": "dev-1"}),
+                call("device-copy", "copy_file", {"path": "C:/a.txt", "device": "dev-1", "destination": "b.txt"}),
+                call("to-device", "copy_file", {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": "dev-2"}),
+                call("artifact-copy", "copy_file", {"artifact_id": "art-1", "destination": "b.txt"}),
+                call("device-view", "view_file", {"path": "C:/a.txt", "device": "dev-1"}),
+            ]
             reply(answer, calls=calls)
+            received = {}
+            for key, method, data in [
+                ("environment", "environment_status", {"sandbox": "ready", "devices": []}),
+                ("screen", "computer_action", {"windows": [], "width": 1, "height": 1}),
+                ("copy", "workspace_copy", None),
+            ]:
+                frame = peer.take()
+                received[key] = frame["params"]
+                ctx.equal(key + " reaches the Manager as its RPC method " + method, frame["params"]["name"], method)
+                if data is None:
+                    args = frame["params"]["arguments"]
+                    origin = env / args["path"].lstrip("/")
+                    target = env / args["destination"].lstrip("/")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(origin.read_bytes())
+                    copied = target.read_bytes()
+                    data = {"path": args["destination"], "size": len(copied), "sha256": hashlib.sha256(copied).hexdigest()}
+                peer.answer(frame, data)
             wire, answer = owner.wire(model)
             seen, _ = results(wire, {c["id"] for c in calls})
-            delivered = {d["operation"]: d for d in model.deliveries}
-            operation = dict(owner.rows("SELECT i.call_id,i.operation_id FROM model_tool_intents i WHERE i.call_id IN (%s)"
-                                        % ",".join("?" * len(calls)), *[c["id"] for c in calls]))
-            cases = []
-            for key, args, typed in COPY_CASES:
-                sent = delivered.get(operation[key])
-                ctx.equal(key + " reaches the effect provider as copy_file", sent and sent["tool"], "copy_file")
-                ctx.equal(key + " keeps device on the source and to_device on the destination", sent["arguments"], typed)
-                ctx.check(key + " result is business data", seen[key].get("ok") is not False)
-                cases.append({"case": key, "arguments": args, "typed_request": sent["arguments"], "result": seen[key]})
-            for key, args, error in COPY_REFUSED:
-                ctx.equal(key + " is refused as " + error, (seen[key]["ok"], seen[key]["error"]), (False, error))
-                ctx.check(key + " never reaches the effect provider", operation[key] not in delivered)
-                cases.append({"case": key, "arguments": args, "result": seen[key]})
-            methods = []
-            for key, name, args, method, wire_args in SANDBOX_CASES:
-                sent = delivered.get(operation[key])
-                ctx.equal(name + " runs as the Manager method " + method, sent and sent["tool"], method)
-                ctx.equal(name + " translates its arguments to the method's wire", sent["arguments"], wire_args)
-                methods.append({"tool": name, "method": method, "arguments": args, "wire_arguments": sent["arguments"]})
-            ctx.equal("a cursor that is not a returned one is refused",
-                      (seen["bad-cursor"]["ok"], seen["bad-cursor"]["error"]), (False, "invalid_cursor"))
-            ctx.check("a refused cursor never reaches the provider", operation["bad-cursor"] not in delivered)
+            ctx.equal("copy_file sends the Manager the source path and the destination",
+                      {k: received["copy"]["arguments"].get(k) for k in ("path", "destination")},
+                      {"path": "notes/a.txt", "destination": "/workspace/b.txt"})
+            copied = (env / "workspace/b.txt").read_bytes()
+            ctx.equal("copy_file copies the bytes", copied, source)
+            ctx.equal("copy_file returns the size and sha256 of the copied file",
+                      (seen["copy"].get("size"), seen["copy"].get("sha256")), (len(source), hashlib.sha256(source).hexdigest()))
+            for key in ("environment", "screen"):
+                ctx.check(key + " returns the Manager's business data", seen[key].get("ok") is not False)
+            ops = {r[0]: (r[1], json.loads(r[2]), r[3]) for r in owner.rows(
+                "SELECT i.call_id,o.target,o.payload,o.state FROM model_tool_intents i JOIN operations o"
+                " ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE i.call_id IN ('environment','screen','copy')")}
+            ctx.equal("each operation keeps the model's tool name and arguments",
+                      {k: v[:2] for k, v in ops.items()},
+                      {"environment": ("get_environment", {}), "screen": ("computer", {"action": "screenshot"}),
+                       "copy": ("copy_file", {"path": "notes/a.txt", "destination": "/workspace/b.txt"})})
+            ctx.equal("each Manager call is confirmed under its original operation",
+                      sorted(v[2] for v in ops.values()), ["confirmed"] * 3)
+            hosted = owner.rows("SELECT o.target,c.method FROM host_calls c JOIN operations o ON o.namespace=c.execution"
+                                " AND o.operation_id=c.operation ORDER BY o.target")
+            ctx.equal("the Host call records the RPC under the model's operation",
+                      hosted, [("computer", "tool.call"), ("copy_file", "tool.call"), ("get_environment", "tool.call")])
+            for key in ("device-run", "device-copy", "to-device", "artifact-copy", "device-view"):
+                ctx.equal(key + " is refused before dispatch as not supported",
+                          (seen[key].get("ok"), seen[key].get("error")), (False, "not_supported"))
+            ctx.equal("no refused file or device call reached the Manager",
+                      len(list(peer.folder.glob("call-*.json"))), 3)
             reply(answer, "done")
             owner.finished(event)
-    return cases, methods
+    return {"received": received, "results": seen, "copied_sha256": hashlib.sha256(copied).hexdigest()}
+
+
+def registration(ctx):
+    """Retired names stay reserved at plugin registration; old non-Code settings still load."""
+    svc = Service(ctx, ctx.working / "registration")
+    previous_schema(ctx, svc.data, 63)
+    (svc.data / "SOUL.md").write_text("Fixed public character.", encoding="utf-8")
+    base = (svc.data / "yuki.toml").read_text(encoding="utf-8")
+    argv = json.dumps([str(ctx.root / "tests/peers/terminal/consumer.py"), str(ctx.working / "unused"), str(ctx.root / "sdk/python")])
+    plugin = (f'\n[[plugins]]\nid="tools"\nnamespace="tools"\nprogram={json.dumps(sys.executable)}\nargs={argv}\n'
+              'grants=["tool.call","forget.owner"]\n')
+    refused = {}
+    for name in ["execute_code", "lookup_tools", "use_coding_agent", "external_agent", "send_message", "read_webpage"]:
+        (svc.data / "yuki.toml").write_text(base + plugin + plugin_tool(name), encoding="utf-8")
+        refused[name] = svc.command("migrate", accepted=False)
+        ctx.check("a plugin cannot register the reserved tool name " + name, "reserved" in refused[name])
+    legacy = plugin_tool("tavily_search").replace("parallel_read=false\n", "parallel_read=false\ncode_direct=false\n")
+    (svc.data / "yuki.toml").write_text(base + plugin + legacy, encoding="utf-8")
+    loaded = svc.command("migrate")
+    ctx.check("a plugin tool saved with code_direct=false still loads", loaded["schema_version"] >= 64)
+    main = '\n[main]\nendpoint="http://127.0.0.1:9/v1/chat/completions"\nmodel="fixture"\nname="Yuki"\nmax_output=128\nroot_slots=8\nmax_input_units=4000000\nmerge_ms=2\n'
+    (svc.data / "yuki.toml").write_text(base + main + "code_projection=false\n", encoding="utf-8")
+    ctx.check("a Main profile saved with code_projection=false still loads", svc.command("migrate")["schema_version"] >= 64)
+    (svc.data / "yuki.toml").write_text(base + main + "code_projection=true\n", encoding="utf-8")
+    projected = svc.command("migrate", accepted=False)
+    ctx.check("a Main profile asking for Code projection is refused", "code_projection" in projected)
+    return {"reserved": refused, "code_projection": projected}
+
+
+SEED = """
+    INSERT INTO persons(id) VALUES('00000000-0000-4000-8000-000000000088');
+    INSERT INTO accounts VALUES('a','qq','history','1'),('b','qq','history','2');
+    INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed)
+      VALUES('human','a','00000000-0000-4000-8000-000000000088','person','active',1),('self','b',NULL,'self','active',1);
+    INSERT INTO entries(id,scope,actor_stage,bot_stage) VALUES('private','private','human','self');
+    INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+      VALUES(1,'scope','key','private','a','00000000-0000-4000-8000-000000000088','human','self',1,'{"kind":"message","text":"历史"}','[]');
+    INSERT INTO accepted_sources VALUES(1);
+    INSERT INTO host_installations(plugin,namespace,revision,grants,tools,enabled) VALUES('code_a','code','r1','[]','[]',0);
+    INSERT INTO executions(id,source,original_actor,state) VALUES('x-code',1,'00000000-0000-4000-8000-000000000088','held');
+    INSERT INTO operations(namespace,operation_id,action,target,payload,state,result)
+      VALUES('x-code','op-parent','external','execute_code','{"code":"send(text=\\"历史\\")"}','unknown',NULL);
+    INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state,result)
+      VALUES('x-code','op-child-0','external','send','{"text":"历史子调用"}','op-parent',0,'confirmed','{"state":"confirmed"}');
+    INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state,result)
+      VALUES('x-code','op-child-1','external','send','{"text":"未进入的历史子调用"}','op-parent',1,'intent',NULL);
+    INSERT INTO host_calls(handle,plugin,revision,generation,execution,operation,method,args,state)
+      VALUES('h-code','code_a','r1','g1','x-code','op-parent','code.run','{}','unknown');
+    INSERT INTO code_parents(handle,execution,operation,contract,checkpoint,next_ordinal,feed_index,snapshot)
+      VALUES('h-code','x-code','op-parent','opaque-conformance-v1',1,2,0,'snap-1');
+    INSERT INTO code_snapshots(handle,id,sha256,size,codec,complete,bytes) VALUES('h-code','snap-1','00',2,'opaque',1,x'0102');
+    INSERT INTO code_children(handle,ordinal,execution,operation,feed_index,engine_call_id,snapshot,checkpoint,admitted_at,receipt)
+      VALUES('h-code',0,'x-code','op-child-0',0,'engine-0','snap-1',1,1,'{"state":"confirmed"}');
+    INSERT INTO code_children(handle,ordinal,execution,operation,feed_index,engine_call_id,snapshot,checkpoint,admitted_at,receipt)
+      VALUES('h-code',1,'x-code','op-child-1',0,'engine-1','snap-1',1,2,NULL);
+"""
+HISTORIC_ACTOR = "00000000-0000-4000-8000-000000000088"
 
 
 def code_history(ctx):
-    """A reader-63 store holding Code composition state upgrades without losing a fact, and never runs it."""
+    """A reader-63 store holding Code composition state upgrades without losing a fact; its receipts
+    stay readable by their owner and never run, before and after a restart."""
     svc = Service(ctx, ctx.working / "code-history")
     previous_schema(ctx, svc.data, 63)
     (svc.data / "SOUL.md").write_text("Fixed public character.", encoding="utf-8")
     store = svc.data / "core.sqlite"
     with closing(sqlite3.connect(store)) as db:
-        db.executescript("""
-            INSERT INTO executions(id,source,original_actor,state) VALUES('x-code',9001,'p-code','held');
-            INSERT INTO operations(namespace,operation_id,action,target,payload,state,result)
-              VALUES('x-code','op-parent','external','execute_code','{"code":"send(text=\\"历史\\")"}','unknown',NULL);
-            INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state,result)
-              VALUES('x-code','op-child-0','external','send','{"text":"历史子调用"}','op-parent',0,'confirmed','{"state":"confirmed"}');
-            INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state,result)
-              VALUES('x-code','op-child-1','external','send','{"text":"未进入的历史子调用"}','op-parent',1,'intent',NULL);
-            INSERT INTO host_calls(handle,plugin,revision,generation,execution,operation,method,args,state)
-              VALUES('h-code','code_a','r1','g1','x-code','op-parent','code.run','{}','unknown');
-            INSERT INTO code_parents(handle,execution,operation,contract,checkpoint,next_ordinal,feed_index,snapshot)
-              VALUES('h-code','x-code','op-parent','opaque-conformance-v1',1,2,0,'snap-1');
-            INSERT INTO code_snapshots(handle,id,sha256,size,codec,complete,bytes)
-              VALUES('h-code','snap-1','00',2,'opaque',1,x'0102');
-            INSERT INTO code_children(handle,ordinal,execution,operation,feed_index,engine_call_id,snapshot,checkpoint,admitted_at,receipt)
-              VALUES('h-code',0,'x-code','op-child-0',0,'engine-0','snap-1',1,1,'{"state":"confirmed"}');
-            INSERT INTO code_children(handle,ordinal,execution,operation,feed_index,engine_call_id,snapshot,checkpoint,admitted_at,receipt)
-              VALUES('h-code',1,'x-code','op-child-1',0,'engine-1','snap-1',1,2,NULL);
-        """)
-        db.commit()
+        db.execute("PRAGMA foreign_keys=ON")
+        db.executescript("BEGIN;" + SEED + "COMMIT;")
+        violations = db.execute("PRAGMA foreign_key_check").fetchall()
+    ctx.equal("the reader-63 Code fixture has no foreign key violation", violations, [])
 
     def facts():
         with closing(sqlite3.connect(store.as_uri() + "?mode=ro", uri=True)) as db:
@@ -325,32 +526,52 @@ def code_history(ctx):
         indexes = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='code_children' ORDER BY name")]
         trigger = db.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='erase_code_sources'").fetchone()[0]
         generic = db.execute("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='sqlite_autoindex_operations_2'").fetchone()[0]
+        violations = db.execute("PRAGMA foreign_key_check").fetchall()
     ctx.equal("the Code-only child ordinal, engine call and operation uniqueness are dropped",
               [i for i in CODE_INDEXES if i in indexes], [])
     ctx.equal("the generic operation parent and ordinal uniqueness stays", generic, 1)
+    ctx.equal("the upgrade leaves no foreign key violation", violations, [])
     ctx.equal("every historical Code fact survives the upgrade unchanged", facts(), before)
     ctx.equal("the Code privacy reader stays", trigger, 1)
+
+    def read_all():
+        return {op: svc.command("operator", "effect", "read", "x-code", op, HISTORIC_ACTOR)
+                for op in ("op-parent", "op-child-0", "op-child-1")}
+
+    reads = []
     with Recorder() as model:
         with (svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
             cfg.write(f'\n[main]\nendpoint="{model.url}"\nbinding_endpoint="{model.url.removesuffix("/v1/chat/completions")}/binding"\n'
                       'model="fixture"\nname="Yuki"\nmax_output=128\nroot_slots=8\nmax_input_units=4000000\nmerge_ms=2\n')
-        with svc.running():
-            health = svc.command("operator", "database-info")
-            ctx.check("the upgraded store opens for service", health["schema_version"] == migrated["schema_version"])
+        for _ in range(2):
+            with svc.running():
+                health = svc.command("operator", "database-info")
+                ctx.check("the upgraded store opens for service", health["schema_version"] == migrated["schema_version"])
+                reads.append(read_all())
         ctx.equal("a running owner never dispatches a historical Code child", model.deliveries, [])
+        ctx.check("a running owner never asks the model to continue a Code execution", model.wires.empty())
+    receipts = reads[0]
+    ctx.equal("the historical Code parent reads back as unknown", receipts["op-parent"]["state"], "unknown")
+    ctx.equal("the confirmed Code child reads back with its original receipt",
+              (receipts["op-child-0"]["state"], receipts["op-child-0"]["result"]), ("confirmed", {"state": "confirmed"}))
+    ctx.equal("the Code child that never ran reads back as never dispatched", receipts["op-child-1"]["state"], "intent")
+    ctx.equal("the receipts read the same after a restart", reads[1], reads[0])
     ctx.equal("historical Code operations keep their unknown and pending states after service", facts(), before)
     code = svc.data / "yuki.toml"
     code.write_text(code.read_text(encoding="utf-8").replace('merge_ms=2\n', 'merge_ms=2\ncode_tool="code_a"\n'), encoding="utf-8")
     refused = svc.command("migrate", accepted=False)
     ctx.check("a Code runtime can no longer be configured", "code_tool" in refused)
     with closing(sqlite3.connect(store)) as db:
-        db.execute("INSERT INTO invalidated_sources(source,subject,watermark) VALUES(9001,'p-code',1)")
+        db.execute("PRAGMA foreign_keys=ON")
+        watermark = db.execute("INSERT INTO source_erasure_requests(erase_key,subject,sources) VALUES('code-history',?,'[1]')"
+                               " RETURNING watermark", (HISTORIC_ACTOR,)).fetchone()[0]
+        db.execute("INSERT INTO invalidated_sources(source,subject,watermark) VALUES(1,?,?)", (HISTORIC_ACTOR, watermark))
         db.commit()
         erased = (db.execute("SELECT bytes FROM code_snapshots").fetchall(), db.execute("SELECT receipt FROM code_children ORDER BY ordinal").fetchall())
     ctx.equal("erasing the source still clears retained Code snapshots and receipts", erased, ([(None,)], [(None,), (None,)]))
     return {"reader": migrated["schema_version"], "retained": {k: len(v) for k, v in before.items()},
             "dropped_indexes": CODE_INDEXES, "remaining_indexes": indexes, "dispatched": model.deliveries,
-            "states": [r[7] for r in before["operations"]], "code_tool_refusal": refused}
+            "receipts": receipts, "code_tool_refusal": refused}
 
 
 def review(ctx):
@@ -370,10 +591,12 @@ def review(ctx):
     return body
 
 
+
 def run(ctx):
     pinned = contract(ctx)
     evidence, retired = live(ctx, pinned)
-    copies, methods = effects(ctx)
+    hosted = manager(ctx)
+    names = registration(ctx)
     history = code_history(ctx)
     source = review(ctx)
     ctx.write("tool-contract-41.json", {
@@ -381,7 +604,10 @@ def run(ctx):
         "sha256": hashlib.sha256(json.dumps(pinned, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
         "tools": [{k: t[k] for k in ("name", "namespace", "effect", "result_cacheable")} for t in pinned["tools"]],
         "observed": evidence})
-    ctx.write("tool-name-retirement.json", {"undeclared": retired, "manager_methods": methods,
-                                             "retired_code_history": history})
-    ctx.write("copy-direction-cases.json", {"cases": copies})
+    ctx.write("tool-name-retirement.json", {"undeclared": retired, "reserved_at_registration": names,
+                                             "manager_methods": hosted["received"], "retired_code_history": history})
+    ctx.write("copy-direction-cases.json", {"copied": {"request": hosted["received"]["copy"], "result": hosted["results"]["copy"],
+                                                       "destination_sha256": hosted["copied_sha256"]},
+                                            "refused": {k: hosted["results"][k] for k in
+                                                        ("device-copy", "to-device", "artifact-copy")}})
     ctx.write("domain-source-review.json", source)
