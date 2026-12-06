@@ -2528,23 +2528,27 @@ def driver_tests(ctx, root, budget, policy, base):
             (("waited", waited), ("reclaimed", reclaimed), ("over_h", over), ("card_fails", failed))}
 
 
-def booted_launch(launch, ready):
-    """Run the Linux launch script with /bin/sh as a distribution that just booted: systemd answers
-    on its private socket at once, and on the system bus only from probe `ready` (None: never).
-    Reports how many bus probes came before systemd-run, whether they addressed systemd itself,
-    whether systemd-run ran and the launch's exit status."""
+def booted_launch(launch, answers_at):
+    """Run the Linux launch script with /bin/sh as a distribution that just booted, on a clock of its
+    own: systemd answers on its private socket at once, and on the system bus only from second
+    answers_at (None: never). A probe the bus does not answer waits out its --timeout, busctl's 25
+    seconds when it gives none. Reports whether every probe addressed systemd itself, whether
+    systemd-run ran, the launch's exit status, and the second at which it dispatched or gave up."""
     with tempfile.TemporaryDirectory(prefix="yuki-boot-") as work:
         work = Path(work)
         bin_dir = work / "bin"
         bin_dir.mkdir()
-        state, calls = work / "bus-calls", work / "bus-args"
-        state.write_text("0")
-        succeed = f'[ $n -ge {ready} ]' if ready else "false"
+        clock, calls = work / "clock", work / "bus-args"
+        clock.write_text("1000")
+        answers = f'[ $t -ge {1000 + answers_at} ] && exit 0\n' if answers_at is not None else ""
         tools = {
             "systemctl": "exit 0",
-            "sleep": "exit 0",
-            "busctl": f'n=$(($(cat "{state}") + 1)); echo $n > "{state}"; echo "$*" >> "{calls}"; {succeed}',
-            "systemd-run": f'cat "{state}" > "{work}/ran"',
+            "date": f'cat "{clock}"',
+            "sleep": f'echo $(($(cat "{clock}") + $1)) > "{clock}"',
+            "busctl": (f'echo "$*" >> "{calls}"; t=$(cat "{clock}")\n' + answers
+                       + 'w=25; for a in "$@"; do case $a in --timeout=*) w=${a#--timeout=}; w=${w%s};; esac; done\n'
+                       + f'echo $((t + w)) > "{clock}"; exit 1'),
+            "systemd-run": f'cat "{clock}" > "{work}/ran"',
         }
         for name, body in tools.items():
             (bin_dir / name).write_text("#!/bin/sh\n" + body + "\n")
@@ -2555,9 +2559,46 @@ def booted_launch(launch, ready):
                               capture_output=True, timeout=60)
         ran = work / "ran"
         probes = calls.read_text().splitlines() if calls.exists() else []
-        return {"probes": int(ran.read_text()) if ran.exists() else len(probes),
-                "systemd_pinged": bool(probes) and all("org.freedesktop.systemd1" in a for a in probes),
-                "ran": ran.exists(), "exit": done.returncode}
+        return {"systemd_pinged": bool(probes) and all("org.freedesktop.systemd1" in a for a in probes),
+                "ran": ran.exists(), "exit": done.returncode,
+                "at": int((ran if ran.exists() else clock).read_text()) - 1000}
+
+
+def slot_binding_tests(ctx, budget, policy, base):
+    """A checkout outside the workspace expands {workspace} somewhere else and finds a lock of its
+    own there, while the env root, under {home}, is the one every checkout shares: such a lock once
+    emptied the TMPDIR of a suite running under the real slot. The env root names the one slot that
+    may empty it, so a lock it does not name never takes a slot, makes no lock and empties nothing,
+    also while the slot is free. One slot still guards each platform's env root."""
+    env = base / "binding-env"
+    workspace, outside = base / "binding-workspace", base / "binding-outside"
+    foreign = getattr(budget, "ForeignSlot", type("NotRaised", (Exception,), {}))
+
+    def lease(root, owner, env_root=env):
+        return budget.Lease(root / "lock", owner, policy, {"controlled_root": root, "env_root": env_root})
+
+    def take(held):
+        held.acquire(timeout=0)
+        held.release()
+        return "taken"
+
+    holder = lease(workspace, "core:suite")
+    holder.acquire(timeout=0)
+    try:
+        running = env / "tmp" / "yc-running" / "barrier.ready"
+        running.parent.mkdir(parents=True)
+        running.write_bytes(b"r")
+        ctx.rejects("a lock the env root does not name never takes a slot over it, while its own slot is held",
+                    foreign, lambda: take(lease(outside, "check:outside")))
+        ctx.check("the refused lock is never made", not (outside / "lock").exists())
+        ctx.check("the running stage's temporaries survive the refused lock", running.exists())
+    finally:
+        holder.release()
+    ctx.rejects("a lock the env root does not name is refused while its own slot is free",
+                foreign, lambda: take(lease(outside, "check:outside")))
+    ctx.equal("the env root's own slot is taken again", take(lease(workspace, "core:suite")), "taken")
+    ctx.equal("the same slot guards another platform's env root",
+              take(lease(workspace, "linux", base / "binding-env-linux")), "taken")
 
 
 def unit_bytes(text):
@@ -2681,14 +2722,20 @@ def runner_tests(ctx, root, budget, policy, base):
               "-p OOMPolicy=continue" in launch)
     # PR #158's CORE-048 on hjw: the run cold-booted the distribution, systemd answered on its private
     # socket before dbus was up, and systemd-run failed with "Failed to connect to bus".
+    # Each probe that goes unanswered waits out busctl's timeout, so only a deadline on the clock
+    # bounds the wait (Astra, second review of this thread: the dispatch came at 131 s).
     if os.name == "nt":  # no /bin/sh to run the launcher in; check what it was given instead
-        ctx.check("the launcher pings systemd on the system bus and dispatches nothing without it",
-                  "org.freedesktop.systemd1" in launch and "exit 75" in launch)
+        ctx.check("the launcher pings systemd on the system bus, against a deadline, and dispatches nothing without it",
+                  "org.freedesktop.systemd1" in launch and "exit 75" in launch
+                  and "--timeout=" in launch and "date +%s" in launch)
     else:
-        ctx.equal("systemd-run starts only once systemd answers on the system bus, after a cold boot",
-                  booted_launch(launch, 3), {"probes": 3, "systemd_pinged": True, "ran": True, "exit": 0})
-        ctx.equal("a system bus that never answers dispatches nothing and fails the launch",
-                  booted_launch(launch, None), {"probes": 120, "systemd_pinged": True, "ran": False, "exit": 75})
+        booted = booted_launch(launch, 4)
+        ctx.check("systemd-run starts once systemd answers on the system bus, after a cold boot",
+                  booted["systemd_pinged"] and booted["ran"] and booted["exit"] == 0)
+        for case, answers_at in (("never answers", None), ("answers only after two minutes", 130)):
+            silent = booted_launch(launch, answers_at)
+            ctx.equal(f"a system bus that {case} dispatches nothing and fails the launch within two minutes",
+                      (silent["ran"], silent["exit"], silent["at"] <= 125), (False, 75, True))
     # PR #158's CORE-039 on hjw: the unit's 2G ceiling OOM-killed the release rustc at 2,132,160,512
     # bytes of anonymous memory. The VM is shared with the production bot, so the CI unit is the
     # kernel's first victim should the VM itself run short.
@@ -5188,6 +5235,7 @@ def run(ctx):
     guards = guard_tests(ctx, budget, policy, base)
     guards.update(review_tests(ctx, ctx.root, budget, policy, base))
     transitions = lease_tests(ctx, ctx.root, budget, policy, base)
+    slot_binding_tests(ctx, budget, policy, base)
     cleanup = cleanup_tests(ctx, ctx.root, inventory, clean, base)
     decision_tests(ctx, inventory, clean, base / "decisions")
     freed_tests(ctx, inventory, clean, base / "freed")
