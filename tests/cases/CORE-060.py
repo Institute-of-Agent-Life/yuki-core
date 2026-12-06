@@ -2547,13 +2547,15 @@ def runner_tests(ctx, root, budget, policy, base):
     work_fn, measure = lasting(counter([10, 10, 10, 0]))
     passing = budget.stage("fixture", work_fn, measure, policy, cleanup=lambda: None)
     over_h = budget.stage("over", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy)
-    manifest = zipped({"manifest.json": json.dumps({"status": "verified"}).encode()})
+    result = b"{}"  # every passing manifest declares its evidence, as ci/check.py's always does
+    manifest = zipped({"manifest.json": json.dumps({"status": "verified", "artifacts": {
+        "case-result.json": hashlib.sha256(result).hexdigest()}}).encode(), "case-result.json": result})
     local = work / "mac/transfer"
     real = subprocess.run
     uploaded, published_at_delete = {}, []
 
     def scenario(card, fetch, linux=False, record=passing, wsl_transfer="/mnt/d/yuki-v41-fixture/transfer",
-                 unpack_fails=False, noise=False):
+                 unpack_fails=False, noise=False, evidence=manifest):
         hjw["platforms"]["linux"]["transfer"] = wsl_transfer
         (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
         calls = []
@@ -2570,7 +2572,7 @@ def runner_tests(ctx, root, budget, policy, base):
             if command[0] == "ssh" and "del " in text and "-k16.json" in text:
                 published_at_delete.append((out / "manifest.json").is_file() and (out / "k16-stage.json").is_file())
             if command[0] == "ssh" and ("driver.py" in text or "launch.sh" in text):
-                digests = {"out": hashlib.sha256(manifest).hexdigest(), "k16": hashlib.sha256(k16).hexdigest()}
+                digests = {"out": hashlib.sha256(evidence).hexdigest(), "k16": hashlib.sha256(k16).hexdigest()}
                 run_id = re.search(r"([0-9a-f]{32})-(driver\.py|launch\.sh)", text).group(1)
                 line = "YUKI-V4-RUN " + json.dumps({"run_id": run_id, "exit_code": 0, "k16": record["status"],
                                                     "evidence": digests})
@@ -2581,7 +2583,7 @@ def runner_tests(ctx, root, budget, policy, base):
                 return subprocess.CompletedProcess(command, 0, stdout="driver output\n" + line + "\n", stderr="")
             if command[0] == "scp" and str(command[-1]).startswith(str(local)) and fetch:
                 run_id = re.search(r"([0-9a-f]{32})-out\.zip", text).group(1)
-                (local / (run_id + "-out.zip")).write_bytes(manifest)
+                (local / (run_id + "-out.zip")).write_bytes(evidence)
                 (local / (run_id + "-k16.json")).write_bytes(k16 if fetch == "ok" else k16 + b" ")
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
@@ -2646,6 +2648,9 @@ def runner_tests(ctx, root, budget, policy, base):
     code, calls, left = scenario("CORE-060", "ok", noise=True)
     ctx.check("a driver whose output is not UTF-8, as a Windows tool's localized message is, still reports its run",
               code == 0)
+    code, calls, left = scenario("CORE-060", "ok", evidence=zipped({"manifest.json": json.dumps(
+        {"status": "verified"}).encode()}))
+    ctx.check("a verified manifest that declares no evidence never passes the card", code not in (0, None))
     for fetch, label in ((None, "a failed fetch"), ("changed", "a fetched file that differs from the driver's digest")):
         code, calls, left = scenario("CORE-060", fetch)
         ctx.check(label + " keeps the remote evidence and fails the run",
@@ -2762,7 +2767,10 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
         work_fn, measure = lasting(counter([10, 10, 10, 0]))
         return json.dumps(budget.stage(name, work_fn, measure, policy, cleanup=lambda: None)).encode()
 
-    def launch(*argv, verdict="PASS", fields=None, stage="windows:EXT-071", answer_for=None, extra=None):
+    proof = {"files": {"proof.json": hashlib.sha256(b"proof").hexdigest()}}
+
+    def launch(*argv, verdict="PASS", fields=None, stage="windows:EXT-071", answer_for=None, extra=None,
+               drop=()):
         """windows.main() with argv, as (exit code, ssh and scp calls, files left here, uploads). The
         fake driver answers for this run, or for answer_for, with a K16 record of stage and a manifest
         of the card's own shape for the snapshot sent, changed by fields."""
@@ -2779,9 +2787,12 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
                 run_id = re.search(r"([0-9a-f]{32})-driver\.py", text).group(1)
                 sent = hashlib.sha256(uploaded.get(run_id + ".zip", b"")).hexdigest()
                 card = next(a for a in argv if "-" in a and not a.startswith("-"))
-                answer.update(manifest=zipped({"manifest.json": json.dumps(dict(
-                    {"task": card, "status": verdict, "phase": "acceptance", "source_snapshot_sha256": sent},
-                    **(fields or {}))).encode(), **(extra or {})}), k16=k16(stage))
+                stated = dict({"task": card, "status": verdict, "phase": "acceptance",
+                               "source_snapshot_sha256": sent, **proof}, **(fields or {}))
+                for key in drop:
+                    stated.pop(key)
+                answer.update(manifest=zipped({"manifest.json": json.dumps(stated).encode(), "proof.json": b"proof",
+                                               **(extra or {})}), k16=k16(stage))
                 digests = {"out": hashlib.sha256(answer["manifest"]).hexdigest(),
                            "k16": hashlib.sha256(answer["k16"]).hexdigest()}
                 line = "YUKI-V4-RUN " + json.dumps({"run_id": answer_for or run_id, "exit_code": 0, "k16": "pass",
@@ -2833,18 +2844,18 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
                            ("a K16 record of another stage", {"stage": "fixture"}),
                            ("evidence the driver reports for another run", {"answer_for": "e" * 32}),
                            ("a manifest whose declared evidence is missing",
-                            {"fields": {"files": {"proof.json": hashlib.sha256(b"proof").hexdigest()}}}),
+                            {"fields": {"files": {"absent.json": hashlib.sha256(b"proof").hexdigest()}}}),
                            ("a manifest whose declared evidence has other bytes",
-                            {"fields": {"files": {"proof.json": hashlib.sha256(b"proof").hexdigest()}},
-                             "extra": {"proof.json": b"other"}}),
+                            {"extra": {"proof.json": b"other"}}),
                            ("a manifest declaring evidence outside its output",
-                            {"fields": {"files": {"../proof.json": hashlib.sha256(b"proof").hexdigest()}}})):
+                            {"fields": {"files": {"../proof.json": hashlib.sha256(b"proof").hexdigest()}}}),
+                           ("a manifest declaring no evidence", {"fields": {"files": {}}}),
+                           ("a manifest without its evidence list", {"drop": ("files",)})):
         code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext), **options)
         ctx.check(label + " never passes the card", code not in (0, None))
         for name in left:
             (local / name).unlink()
-    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext), extra={"proof.json": b"proof"},
-                                         fields={"files": {"proof.json": hashlib.sha256(b"proof").hexdigest()}})
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
     ctx.check("a manifest whose declared evidence arrived whole passes the card", code == 0)
     for name in left:
         (local / name).unlink()
@@ -2867,8 +2878,10 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
     ctx.check("a checkout that carries a source record is refused before any file or command",
               code not in (0, None) and calls == [] and left == [])
     (ext / ".yuki-source.json").unlink()
-    # Windows drops a name's trailing dots and spaces: ".yuki-runner./x" unpacks as ".yuki-runner/x".
-    aliases = (".yuki-runner./ci/windows.py",) if os.name != "nt" else ()
+    # Windows drops a name's trailing dots and spaces, and takes "\\" as a separator: ".yuki-runner./x"
+    # and ".yuki-runner\\x" unpack as ".yuki-runner/x", ".yuki-source.json./x" as a folder of the record's name.
+    aliases = (".yuki-runner./ci/windows.py", ".yuki-runner\\notes.txt", ".yuki-source.json./note.txt") \
+        if os.name != "nt" else ()
     for name in (".yuki-runner/ci/windows.py", ".Yuki-Core-Tools/ci/v4/tool.py", ".YUKI-SOURCE.json", *aliases):
         planted = ext / name
         planted.parent.mkdir(parents=True, exist_ok=True)
@@ -3021,6 +3034,49 @@ def fetch_tests(ctx, root, budget, policy, base):
         packed = transfer / "linked-out.zip"
         ctx.check("an output folder that is a link is never packed, so nothing elsewhere reaches the evidence",
                   packed.is_file() and zipfile.ZipFile(packed).namelist() == [])
+
+    def evidence_run(run_id, check, *patches):
+        """drive() on a card whose ci/check.py is check, under patches; the names its evidence packed."""
+        own = {"ci/check.py": check, "ci/checks.json": files["ci/checks.json"]}
+        named = {name: hashlib.sha256(data).hexdigest() for name, data in own.items()}
+        record = {"files": named, "tree_sha256": hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()}
+        snapshot = transfer / (run_id + ".zip")
+        snapshot.write_bytes(zipped({**own, ".yuki-source.json": json.dumps(record).encode()}))
+        try:
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                stack.enter_context(mock.patch.object(budget.inventory, "default_probe", quiet_probe))
+                for patch in patches:
+                    stack.enter_context(patch)
+                windows.drive(dict(settings, run_id=run_id, snapshot=str(snapshot), card="CORE-060",
+                                   zip_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest()),
+                              roots=roots, policy=policy, measure=counter([10, 10, 10, 0]))
+        except Exception:
+            pass
+        packed = transfer / (run_id + "-out.zip")
+        return sorted(zipfile.ZipFile(packed).namelist()) if packed.is_file() else None
+    writes = (b"import json, pathlib, sys\n"
+              b"out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+              b"(out / 'FOLDER').mkdir(parents=True)\n"
+              b"(out / 'FOLDER' / 'note.txt').write_text('n')\n"
+              b"(out / 'manifest.json').write_text(json.dumps({'status': 'verified'}))\n")
+
+    # A junction inside the output, as Windows makes one: its folder is never walked into.
+    packed = evidence_run("junction", writes.replace(b"FOLDER", b"junction"), mock.patch.object(
+        windows.os.path, "isjunction", lambda path: os.path.basename(os.fspath(path)) == "junction"))
+    ctx.equal("a junction inside the output folder is never walked into, so nothing behind it is packed",
+              packed, ["manifest.json"])
+
+    # A folder of the output that cannot be read while it is packed: the run keeps its only copy.
+    scandir = os.scandir
+
+    def unreadable(path=".", *args):
+        if os.path.basename(os.fspath(path)) == "proof":
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return scandir(path, *args)
+    evidence_run("unreadable", writes.replace(b"FOLDER", b"proof"), mock.patch.object(os, "scandir", unreadable))
+    ctx.check("evidence that cannot be read while it is packed stays in the run, never deleted unpacked",
+              any(path.name == "note.txt" and path.parent.name == "proof" for path in controlled.rglob("note.txt")))
 
     # The suite run directly, as hjw's Linux can, also finds an emptied cargo cache.
     suite = load(root, "ci/suite.py", "suite_module")
@@ -4585,6 +4641,13 @@ def inactive_tests(ctx, budget, policy, base):
             # A Windows drive seen from WSL keeps Windows' case-blind names: /mnt/d/a is /mnt/d/A.
             ("a protected root written in another case", {"controlled_root": str(roots[other])},
              [str(roots[other] / "runs").swapcase()]),
+            ("a protected root written with a \".\" component", {"controlled_root": str(roots[other])},
+             [str(roots[other]) + os.sep + "." + os.sep + "runs"]),
+            # Windows drops a name's trailing dots and spaces; ".." can name another place through a link.
+            ("a protected root written with a trailing dot", {"controlled_root": str(roots[other])},
+             [str(roots[other] / "runs") + "."]),
+            ("a protected root written through \"..\"", {"controlled_root": str(roots[other])},
+             [str(roots[other]) + os.sep + "elsewhere" + os.sep + ".." + os.sep + "runs"]),
             ("this platform's own root", {"controlled_root": str(roots[other]), "env_root": str(roots[mine])}, [])):
         fill(roots[other])
         record, _ = staged(budget.host(entry(spec, protected), "fixture"))
@@ -4696,6 +4759,33 @@ def inactive_tests(ctx, budget, policy, base):
                 return json.loads(ran.stdout.decode().strip().splitlines()[-1]) if ran.returncode == 0 else {}
             except (ValueError, IndexError, subprocess.TimeoutExpired):
                 return {}
+        # A tree deeper than Python's recursion limit, and than PATH_MAX allows by name: made and, if a
+        # script left it, removed through one descriptor at a time.
+        (target / "deep-tree").mkdir()
+        level = os.open(target / "deep-tree", os.O_RDONLY)
+        for _ in range(1200):
+            os.mkdir("d", dir_fd=level)
+            inner = os.open("d", os.O_RDONLY, dir_fd=level)
+            os.close(level)
+            level = inner
+        os.close(level)
+        report = run(me, target / "deep-tree")
+        ctx.equal("it empties a tree deeper than any recursion would reach", report.get(str(target / "deep-tree")),
+                  {"removed": 1})
+        level, depth = os.open(target / "deep-tree", os.O_RDONLY), 0
+        while True:
+            try:
+                inner = os.open("d", os.O_RDONLY, dir_fd=level)
+            except FileNotFoundError:
+                break
+            os.close(level)
+            level, depth = inner, depth + 1
+        while depth:
+            up = os.open("..", os.O_RDONLY, dir_fd=level)
+            os.close(level)
+            level, depth = up, depth - 1
+            os.rmdir("d", dir_fd=level)
+        os.close(level)
         names = ["full", "linked", "by-cwd", "by-fd", "by-exe", "by-map", "mounted", "absent"]
         report = run(me, *(target / name for name in names))
         ctx.check("the distribution's emptying script empties a directory without following its links",
@@ -4713,6 +4803,50 @@ def inactive_tests(ctx, budget, policy, base):
                   and (target / "home" / "registry" / "crate.bin").exists())
         ctx.check("and one under no root it was given",
                   "skipped" in report.get(str(base / "beside" / "inner"), {}) and (base / "beside" / "inner" / "f").exists())
+
+        def hooked(hook):  # the script with hook run where it begins its work
+            return script.replace("\nreport = {}\n", "\n" + hook + "\nreport = {}\n")
+
+        # A newer generation takes the slot right after the script's first removal: from then on,
+        # nothing the new holder reaches by its own paths goes.
+        (target / "swap").mkdir()
+        for name in ("a", "b", "c"):
+            (target / "swap" / name).mkdir()
+            (target / "swap" / name / "f").write_bytes(b"s")
+        saved, script = script, hooked(
+            "def _newer(real):\n"
+            "    def call(*args, **kwargs):\n"
+            "        result = real(*args, **kwargs)\n"
+            "        with open(os.path.join(lock, 'lease.6'), 'w') as handle:\n"
+            "            handle.write('{}')\n"
+            "        return result\n"
+            "    return call\n"
+            "os.unlink, os.rmdir, os.rename = _newer(os.unlink), _newer(os.rmdir), _newer(os.rename)")
+        try:
+            report = run(me, target / "swap")
+        finally:
+            script = saved
+            (lock / "lease.6").unlink(missing_ok=True)
+        ctx.check("a newer generation that takes the slot mid-way finds what it reaches by name untouched",
+                  sum((target / "swap" / name / "f").exists() for name in ("a", "b", "c")) >= 2
+                  and "skipped" in report.get(str(target / "swap"), {}))
+
+        # Something is mounted below the directory after the script first read the mounts.
+        (target / "late" / "inner").mkdir(parents=True)
+        (target / "late" / "inner" / "note.txt").write_bytes(b"n")
+        saved, script = script, hooked(
+            "_read, _calls = mounts, [0]\n"
+            "def mounts():\n"
+            "    _calls[0] += 1\n"
+            "    found = _read()\n"
+            f"    return found if found is None or _calls[0] == 1 else found + [{str(target / 'late' / 'inner')!r}]")
+        try:
+            report = run(me, target / "late")
+        finally:
+            script = saved
+        ctx.check("a mount that appears while the script empties a directory is never entered",
+                  any(path.name == "note.txt" for path in (target / "late").rglob("*"))
+                  and "skipped" in report.get(str(target / "late"), {}))
         (target / "other").mkdir()
         (target / "other" / "f").write_bytes(b"1")
         stranger = next((p.pw_name for p in pwd.getpwall() if p.pw_uid != os.getuid()), None)

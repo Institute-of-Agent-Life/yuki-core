@@ -38,6 +38,20 @@ def twice_switched(record):
     return dict(record, pre_stage=second['bytes'], peak_observed=max(record['peak_observed'], second['bytes']))
 
 
+def reclaimed(record, after):
+    """record whose stage reclaimed right after its opening measurement, leaving the host at after."""
+    at = 2 if record['observations'][1]['at'] == 'pre_stage_after_switch' else 1
+    record['observations'].insert(at, {'at': 'pre_stage_after_reclaim', 'bytes': after, 'start': 0.3, 'end': 0.4})
+    return dict(record, reclaim={'removed': 1}, reclaimed=True, pre_stage=after)
+
+
+def measured_last(record):
+    """record with its measurement after the reclaim moved to the end, after the work."""
+    after = next(o for o in record['observations'] if o['at'] == 'pre_stage_after_reclaim')
+    record['observations'] = [o for o in record['observations'] if o is not after] + [dict(after, start=3.5, end=3.6)]
+    return record
+
+
 class LocalMatrix(unittest.TestCase):
     def test_hosted_windows_receipt_requires_the_successful_run_for_this_merge(self):
         url = f"https://github.com/{local_matrix.REPO}/actions/runs/42"
@@ -125,12 +139,19 @@ class LocalMatrix(unittest.TestCase):
                                   ('a measurement after a switch that never ran',
                                    k16_record('linux:suite', suite, switched=10, switch={})),
                                   ('two measurements after the switch, the last over W',
-                                   twice_switched(k16_record('linux:suite', suite, switched=10)))]:
+                                   twice_switched(k16_record('linux:suite', suite, switched=10))),
+                                  ('a reclaim stated over W without its result or the host measured after it',
+                                   k16_record('linux:suite', suite, first=2684354561, reclaimed=True)),
+                                  ('a reclaim measured only after the work began',
+                                   measured_last(reclaimed(k16_record('linux:suite', suite, first=2684354561), 10)))]:
                 stage.write_text(json.dumps(record))
                 with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'K16'):
                     verify_suite(root, 'linux', source, registry, RULES)
             # The stage reclaims only above the warning line, so a start exactly on it needs none.
             stage.write_text(json.dumps(k16_record('linux:suite', suite, first=POLICY['warning_bytes'])))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
+            # A stage that began over the warning line reclaims first, and measures the host right after.
+            stage.write_text(json.dumps(reclaimed(k16_record('linux:suite', suite, first=2900000000), 10)))
             self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
             # The platform switch empties the host's other platform first; the own reclaim follows what is left.
             stage.write_text(json.dumps(k16_record('linux:suite', suite, first=2900000000, switched=10)))
