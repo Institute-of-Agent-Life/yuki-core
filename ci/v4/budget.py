@@ -943,9 +943,11 @@ class Lease:
         probe (inventory.default_probe) on the entries it would remove. A directory with one held
         open, or one the probe could not fully check, is kept and recorded, unless the operator
         accepted the probe's gaps in the call or in budget-policy.json (reclaim.accepted_gaps).
-        It removes only the entries the probe inspected, never one made since, and asks again
-        before each whether it still holds the slot. Both roots must be reached without links.
-        Directories are named by root and relative path."""
+        It removes only the entries the probe inspected, each while it is still the file the probe
+        was asked about (remove_seen), never one made or replaced since, and asks whether it still
+        holds the slot right before every single deletion, at every depth: once it does not, it
+        stops and keeps the rest. Both roots must be reached without links. Directories are named by
+        root and relative path."""
         for root in (self.host["controlled_root"], self.host["env_root"]):
             if os.path.lexists(root):
                 real_dir(root)
@@ -980,16 +982,18 @@ class Lease:
             paths = [directory / name for name in sorted(os.listdir(directory)) if name not in names]
             if not paths:
                 continue
-            seen = set().union(*(entries(path) for path in paths))  # what the probe is asked about
+            seen = {}  # what the probe is asked about, each entry as it is now
+            for path in paths:
+                seen.update(entries(path))
             why = self._in_use(probe, paths, accepted)
             if why:
                 result["skipped"][label] = why
                 continue
-            for path in paths:  # what the probe inspected, nothing made since, each while the slot is held
+            for path in paths:  # what the probe inspected, nothing made or replaced since, while the slot is held
                 if not self.still_held():
                     result["skipped"][label] = "the build slot was lost"
                     break
-                result["removed"] += remove_seen(path, seen)
+                result["removed"] += remove_seen(path, seen, self.still_held)
         self.record("reclaimed", **result)
         return result
 
@@ -1399,25 +1403,50 @@ def inventory_remove(path):
 
 
 def entries(path):
-    """path and every entry under it, as text, without following a link."""
-    found = {str(path)}
+    """path and every entry under it, without following a link, each as text with its identity now
+    (entry_identity)."""
+    found = {str(path): entry_identity(path)}
     if not inventory.is_link(path) and os.path.isdir(path):
         for top, folders, files in os.walk(path, followlinks=False):
-            found.update(os.path.join(top, name) for name in folders + files)
+            for name in folders + files:
+                found[os.path.join(top, name)] = entry_identity(os.path.join(top, name))
     return found
 
 
-def remove_seen(path, seen):
-    """Delete path as inventory_remove() does, but only the entries seen holds, so an entry made since
-    stays, and so do the directories above it. Returns whether path went."""
+def entry_identity(path):
+    """What makes path the entry it is: (device, inode, file type) of the entry itself, never of what a
+    link names; None when nothing is there."""
+    try:
+        facts = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return facts.st_dev, facts.st_ino, stat.S_IFMT(facts.st_mode)
+
+
+def remove_seen(path, seen, held):
+    """Delete path as inventory_remove() does, but only the entries seen holds, each only while it is
+    still the entry seen recorded (entry_identity), and each right after held() says the slot is still
+    held. An entry made or replaced since stays, and so do the directories above it; once held() is
+    false nothing more is deleted, at any depth. Returns whether path went."""
     path = Path(path)
-    if str(path) not in seen or not os.path.lexists(path):
+    want = seen.get(str(path))
+    if want is None or entry_identity(path) != want:
         return False
-    if inventory.is_link(path) or not path.is_dir():
+    if inventory.is_link(path) or not stat.S_ISDIR(want[2]):
+        if not held():
+            return False
         inventory_remove(path)
         return True
+    if not held():
+        return False
     writable(path, stat.S_IRWXU)
-    if [child for child in path.iterdir() if not remove_seen(child, seen)]:
+    kept = False
+    for child in list(path.iterdir()):
+        if not remove_seen(child, seen, held):
+            kept = True
+            if not held():
+                return False
+    if kept or not held():
         return False
     path.rmdir()
     return True
