@@ -13,14 +13,17 @@ POLICY = {'hard_limit_bytes': 3221225472, 'warning_bytes': 2684354560}
 RULES = {'policy': POLICY, 'policy_sha256': 'p' * 64, 'roots_sha256': 'r' * 64}  # the checkout's
 
 
-def k16_record(stage, suite_bytes, peak=10, h=3221225472, first=10, **bound):
+def k16_record(stage, suite_bytes, peak=10, h=3221225472, first=10, switched=None, **bound):
     """A passing K16 stage record of a suite run, bound to that run's suite.json and the checkout's
-    policy and roots."""
+    policy and roots; switched is the host after the stage emptied its other platforms."""
     seen = [('pre_stage', first, 0.0), ('during', peak, 1.0), ('post_stage', 10, 2.0), ('post_cleanup', 0, 3.0)]
+    if switched is not None:
+        seen.insert(1, ('pre_stage_after_switch', switched, 0.2))
     observations = [{'at': at, 'bytes': value, 'start': start, 'end': start + 0.1} for at, value, start in seen]
-    top = max(peak, first, 10)
+    top = max(peak, first, 10, switched or 0)
     return {'stage': stage, 'h_bytes': h, 'warning_bytes': POLICY['warning_bytes'], 'observations': observations,
-            'pre_stage': first, 'post_stage': 10, 'post_cleanup': 0, 'work': {'start': 0.5, 'end': 1.5},
+            'pre_stage': first if switched is None else switched, 'post_stage': 10, 'post_cleanup': 0,
+            'work': {'start': 0.5, 'end': 1.5},
             'peak_observed': top, 'over_h': top > h, 'problems': [], 'status': 'fail' if top > h else 'pass',
             'reclaimed': False, 'exit_code': 0, 'suite_sha256': digest(suite_bytes),
             'policy_sha256': RULES['policy_sha256'], 'roots_sha256': RULES['roots_sha256'], **bound}
@@ -105,12 +108,17 @@ class LocalMatrix(unittest.TestCase):
                                   ('over H', k16_record('linux:suite', suite, peak=3221225473)),
                                   ('another policy', k16_record('linux:suite', suite, policy_sha256='x' * 64)),
                                   ('other roots', k16_record('linux:suite', suite, roots_sha256='x' * 64)),
-                                  ('no reclaim over W', k16_record('linux:suite', suite, first=2684354561))]:
+                                  ('no reclaim over W', k16_record('linux:suite', suite, first=2684354561)),
+                                  ('no reclaim over W after the switch',
+                                   k16_record('linux:suite', suite, first=10, switched=2684354561))]:
                 stage.write_text(json.dumps(record))
                 with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'K16'):
                     verify_suite(root, 'linux', source, registry, RULES)
             # The stage reclaims only above the warning line, so a start exactly on it needs none.
             stage.write_text(json.dumps(k16_record('linux:suite', suite, first=POLICY['warning_bytes'])))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
+            # The platform switch empties the host's other platform first; the own reclaim follows what is left.
+            stage.write_text(json.dumps(k16_record('linux:suite', suite, first=2900000000, switched=10)))
             self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
             stage.write_text(json.dumps(k16_record('linux:suite', suite)))
             (folder / 'manifest.json').write_text(json.dumps(dict(manifest, assertions=[{'passed': True}] * 2)))
