@@ -11,6 +11,7 @@ import queue
 import select
 import shutil
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 
@@ -272,11 +273,11 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
         response.put((search.source("openai_responses"), 0))
     wire, answer = owner.wire(model)
     seen, _ = results(wire, {c["id"] for c in calls})
+    ctx.write("chain-results.json", {"results": seen, "search_requests": searched})
     page = seen["page-1"]
     ctx.check("a read_chat page returns its next_cursor as the string the next call takes",
               isinstance(page.get("next_cursor"), str) and page["next_cursor"] != "")
     around = seen["around"]
-    ctx.check("around with context returns the anchor's neighbours", around.get("after", 0) + around.get("before", 0) >= 1)
     facts = owner.rows("SELECT f.kind,f.person,f.space,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id ORDER BY f.number")
     ctx.check("save_memory about the speaker succeeds", seen["memory-speaker"].get("ok") is not False)
     ctx.check("save_memory about the speaker writes a person fact for that person",
@@ -311,11 +312,20 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
               set(read_more) <= {"handle", "path", "cursor"} and "handle" in read_more)
     second = [call("page-2", "read_chat", {"limit": 1, "cursor": page.get("next_cursor")}),
               call("more", "read_result", read_more)]
+    # Over the result budget, the around page is itself behind read_more: read its count there.
+    if around.get("truncated") is True:
+        second.append(call("around-after", "read_result", {"handle": (around.get("read_more") or {}).get("handle"),
+                                                            "path": ["after"]}))
     reply(answer, calls=second)
     wire, answer = owner.wire(model)
-    more, _ = results(wire, {"page-2", "more"})
+    more, _ = results(wire, {c["id"] for c in second})
+    after = more["around-after"].get("value") if "around-after" in more else around.get("after")
+    ctx.check("around with context returns the anchor's neighbours", isinstance(after, int) and after >= 1)
+    ctx.write("chain-next.json", more)
+    # Over the result budget a page shows only a preview; the cursor it hands on still moves.
     ctx.check("the next read_chat page continues from the cursor", more["page-2"].get("ok") is not False
-              and more["page-2"].get("items") != page.get("items"))
+              and (more["page-2"].get("next_cursor"), more["page-2"].get("preview"), more["page-2"].get("events"))
+              != (page.get("next_cursor"), page.get("preview"), page.get("events")))
     ctx.check("read_result reads what read_more named", more["more"].get("ok") is not False)
     following = more["more"].get("next_cursor")
     if following is not None:
@@ -412,13 +422,17 @@ def manager(ctx):
                 peer.answer(frame, data)
             wire, answer = owner.wire(model)
             seen, _ = results(wire, {c["id"] for c in calls})
+            ctx.write("manager-results.json", seen)
             ctx.equal("copy_file sends the Manager the source path and the destination",
                       {k: received["copy"]["arguments"].get(k) for k in ("path", "destination")},
                       {"path": "notes/a.txt", "destination": "/workspace/b.txt"})
             copied = (env / "workspace/b.txt").read_bytes()
             ctx.equal("copy_file copies the bytes", copied, source)
+            # The model reads the Manager's own result envelope, as it reads any plugin tool's.
+            copy = seen["copy"].get("data") or {}
             ctx.equal("copy_file returns the size and sha256 of the copied file",
-                      (seen["copy"].get("size"), seen["copy"].get("sha256")), (len(source), hashlib.sha256(source).hexdigest()))
+                      (seen["copy"].get("ok"), copy.get("size"), copy.get("sha256")),
+                      (True, len(source), hashlib.sha256(source).hexdigest()))
             for key in ("environment", "screen"):
                 ctx.check(key + " returns the Manager's business data", seen[key].get("ok") is not False)
             ops = {r[0]: (r[1], json.loads(r[2]), r[3]) for r in owner.rows(
@@ -453,11 +467,15 @@ def registration(ctx):
     argv = json.dumps([str(ctx.root / "tests/peers/terminal/consumer.py"), str(ctx.working / "unused"), str(ctx.root / "sdk/python")])
     plugin = (f'\n[[plugins]]\nid="tools"\nnamespace="tools"\nprogram={json.dumps(sys.executable)}\nargs={argv}\n'
               'grants=["tool.call","forget.owner"]\n')
+    svc.command("migrate")
     refused = {}
     for name in ["execute_code", "lookup_tools", "use_coding_agent", "external_agent", "send_message", "read_webpage"]:
         (svc.data / "yuki.toml").write_text(base + plugin + plugin_tool(name), encoding="utf-8")
-        refused[name] = svc.command("migrate", accepted=False)
-        ctx.check("a plugin cannot register the reserved tool name " + name, "reserved" in refused[name])
+        # The Host registers plugin tools when the owner starts; a reserved name must stop it there.
+        started = subprocess.run([*svc.checked_argv(), "run"], capture_output=True, text=True, timeout=20)
+        refused[name] = started.stderr.strip()
+        ctx.check("a plugin cannot register the reserved tool name " + name,
+                  started.returncode != 0 and "ready" not in started.stdout and "reserved" in refused[name])
     legacy = plugin_tool("tavily_search").replace("parallel_read=false\n", "parallel_read=false\ncode_direct=false\n")
     (svc.data / "yuki.toml").write_text(base + plugin + legacy, encoding="utf-8")
     loaded = svc.command("migrate")
