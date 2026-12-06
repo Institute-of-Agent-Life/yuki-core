@@ -3,6 +3,11 @@
 python ci/windows.py CORE-NNN --out OUT          # Windows, one card
 python ci/windows.py suite --out OUT             # Windows, every registered card
 python ci/windows.py suite --linux --out OUT     # Linux, in the host's WSL CI distribution on D:
+python ci/windows.py EXT-NNN --repo CHECKOUT --out OUT   # another repository's card, either platform
+
+Another repository's snapshot is its own checkout, with this runner under .yuki-runner/ and the
+yuki-core files its ci/v4/core-tools.lock.json pins under .yuki-core-tools/, read from the pinned
+commit's git objects here and checked against the lock. Its card runs in the same slot and K16 stage.
 
 Every remote path comes from ci/v4/roots.json. The hashed source snapshot travels through the
 host's transfer directory, never C:\\Users, under a fresh UUID. On the host the driver takes the
@@ -34,6 +39,14 @@ import budget  # noqa: E402
 HOST_CANDIDATES = {"CORE-026", "CORE-013", "CORE-015", "CORE-014", "CORE-032", "CORE-033", "CORE-034", "CORE-038",
                    "CORE-050", "CORE-036", "CORE-035", "CORE-051", "CORE-048", "CORE-058", "CORE-037", "CORE-055",
                    "CORE-057"}
+# The repositories whose cards this runner carries, by card prefix: the name their slot takes, the
+# wrapper a card runs from the root of their unpacked checkout, and the manifest status that passes.
+REPOS = {"CORE": {"slot": "core", "wrapper": "ci/check.py", "passes": "verified"},
+         "EXT": {"slot": "extensions", "wrapper": "ci/check.py", "passes": "PASS"},
+         "DESK": {"slot": "desktop", "wrapper": "build-tools/check-v41.mjs", "passes": "verified"}}
+CORE = ROOT  # the yuki-core checkout whose git objects hold the files another repository's lock pins
+RUNNER, TOOLS = ".yuki-runner/", ".yuki-core-tools"  # where another repository's snapshot carries them
+RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inventory.py")  # drive()'s imports
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
 # "--distribution" is not an option, and wsl.exe runs the whole line in the default distribution.
@@ -57,10 +70,39 @@ def sent(path, expected):
 
 sent(S["snapshot"], S["zip_sha256"])
 roots, policy = (json.loads(sent(S[name + "_path"], S[name + "_sha256"])) for name in ("roots", "policy"))
-sys.path[:0] = [S["snapshot"] + "/ci/v4", S["snapshot"] + "/ci"]
+sys.path[:0] = [S["snapshot"] + "/" + S["runner"] + "ci/v4", S["snapshot"] + "/" + S["runner"] + "ci"]
 import windows
 sys.exit(windows.drive(S, roots, policy))
 '''
+
+
+def repository(card):
+    """The REPOS entry a card belongs to by its prefix, or None; the suite is yuki-core's."""
+    return REPOS["CORE"] if card == "suite" else REPOS.get(card.split("-", 1)[0])
+
+
+def card_command(card, out):
+    """How another repository's card runs from the root of its unpacked checkout."""
+    wrapper = REPOS[card.split("-", 1)[0]]["wrapper"]
+    return [sys.executable if wrapper.endswith(".py") else "node", wrapper, card, "--out", str(out)]
+
+
+def core_tools(repo):
+    """{path: bytes} of every yuki-core file repo's lock pins, read from the pinned commit's git objects
+    in CORE, never from its working tree, each checked against the SHA-256 the lock states."""
+    lock = json.loads((repo / "ci/v4/core-tools.lock.json").read_bytes())
+    if not re.fullmatch(r"[0-9a-f]{40}", str(lock.get("commit"))) or not lock.get("files"):
+        raise ValueError("the lock does not pin a full yuki-core commit and its files")
+    files = {}
+    for path, expected in sorted(lock["files"].items()):
+        if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", path) or ".." in path.split("/"):
+            raise ValueError("the lock names a path outside yuki-core: " + path)
+        blob = subprocess.run(["git", "--no-optional-locks", "-C", str(CORE), "cat-file", "blob",
+                               lock["commit"] + ":" + path], capture_output=True)
+        if blob.returncode or digest(blob.stdout) != expected:
+            raise ValueError(f"yuki-core {lock['commit']} holds no {path} with the SHA-256 the lock pins")
+        files[path] = blob.stdout
+    return files
 
 
 def drive(S, roots, policy, measure=None):
@@ -75,7 +117,8 @@ def drive(S, roots, policy, measure=None):
     env_root = cfg["env_root"]
     transfer = cfg["platforms"][budget.platform_key(entry)]["transfer"]
     evidence = {"out": transfer / (S["run_id"] + "-out.zip"), "k16": transfer / (S["run_id"] + "-k16.json")}
-    lease = budget.Lease(cfg["lock"], "core:" + S["card"], policy, cfg)
+    kind = repository(S["card"])
+    lease = budget.Lease(cfg["lock"], kind["slot"] + ":" + S["card"], policy, cfg)
     result = {}
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
@@ -94,6 +137,9 @@ def drive(S, roots, policy, measure=None):
             env = dict(os.environ, **controlled, **budget.toolchain_env(cfg))
             env.update(YUKI_V4_HOST=S["host"], YUKI_V4_LEASE=lease.token, YUKI_V4_ROOTS_PATH=S["roots_path"],
                        YUKI_V4_POLICY_PATH=S["policy_path"])
+            if kind is not REPOS["CORE"]:  # the carried yuki-core files, checked again by the card's own loader
+                env.update(YUKI_CORE_TOOLS_DIR=str(run / TOOLS), YUKI_SOURCE_SNAPSHOT_SHA256=S["zip_sha256"],
+                           YUKI_V4_PYTHON=sys.executable)
             prepend = list(spec.get("path_prepend", []))
             if spec.get("tooling_profile"):
                 # The host's read-only Rust and MinGW installation; caches and targets stay in the controlled root.
@@ -109,6 +155,8 @@ def drive(S, roots, policy, measure=None):
                     fetch = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
                     budget.execute(["cargo", "fetch", "--locked"], cwd=run, env=fetch, check=True)
                 command = [sys.executable, "ci/suite.py", "--out", str(out)]
+            elif kind is not REPOS["CORE"]:
+                command = card_command(S["card"], out)
             else:
                 command = [sys.executable, "ci/check.py", S["card"], "--out", str(out)]
                 command += ["--fault", S["fault"]] if S["fault"] else []
@@ -187,9 +235,18 @@ def main():
     parser.add_argument("--release-candidate", action="store_true", help="package a clean verified CORE-039 release on HJW")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--fault", choices=["swap", "empty"])
+    parser.add_argument("--repo", type=Path, help="another repository's checkout, whose own card this is")
     args = parser.parse_args()
     out = args.out.resolve()
-    if args.card != "suite" and args.card not in json.loads((ROOT / "ci/checks.json").read_bytes())["cards"]:
+    kind = repository(args.card)
+    foreign = kind is not None and kind is not REPOS["CORE"]
+    if kind is None or foreign != (args.repo is not None):
+        parser.exit(2, "a yuki-core card runs from this checkout, another repository's card from its --repo\n")
+    repo = args.repo.resolve() if foreign else ROOT
+    if foreign and (args.fault or args.host_candidate or args.release_candidate
+                    or not re.fullmatch(r"[A-Z]+-[0-9]{3}", args.card) or not (repo / kind["wrapper"]).is_file()):
+        parser.exit(2, "not a card of " + str(repo) + ": " + args.card + "\n")
+    if not foreign and args.card != "suite" and args.card not in json.loads((ROOT / "ci/checks.json").read_bytes())["cards"]:
         parser.exit(2, "not a registered card: " + args.card + "\n")
     if args.release_candidate and (args.card != "CORE-039" or args.host_candidate):
         parser.error("release packaging requires CORE-039")
@@ -207,9 +264,13 @@ def main():
     here = spec["transfer"]  # and as the driver on the run's platform sees it
     if args.linux and not all(UNQUOTED.fullmatch(value) for value in (spec["wsl_distribution"], here)):
         parser.exit(2, "the WSL distribution and transfer path must be plain text wsl.exe takes unquoted\n")
+    try:
+        carried = core_tools(repo) if foreign else {}  # before any file: a lock that does not hold refuses here
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
     local = budget.host(roots, "mac")["controlled_root"] / "transfer"
     local.mkdir(parents=True, exist_ok=True)
-    source = source_identity(ROOT)
+    source = source_identity(repo)
     run_id = uuid.uuid4().hex
     launch = run_id + "-launch.sh"
     inputs = [run_id + ".zip", run_id + "-driver.py", run_id + "-roots.json", run_id + "-policy.json"]
@@ -222,12 +283,17 @@ def main():
             (local / f"{run_id}-{name}.json").write_bytes(sent[name])
         with zipfile.ZipFile(local / inputs[0], "w", zipfile.ZIP_DEFLATED) as bundle:
             for name in source["files"]:
-                bundle.write(ROOT / name, name)
+                bundle.write(repo / name, name)
             bundle.writestr(".yuki-source.json", json.dumps(source, ensure_ascii=False))
+            for name in RUNNER_FILES if foreign else ():
+                bundle.write(ROOT / name, RUNNER + name)
+            for name, data in carried.items():
+                bundle.writestr(TOOLS + "/" + name, data)
         values = {"run_id": run_id, "zip_sha256": digest((local / inputs[0]).read_bytes()), "host": args.host,
                   "platform": platform, "snapshot": here + "/" + inputs[0], "mode": "suite" if args.card == "suite" else "card",
                   "card": args.card, "fault": args.fault, "host_candidate": args.host_candidate,
                   "release_candidate": args.release_candidate, "dirty": source["dirty"],
+                  "runner": RUNNER if foreign else "",
                   **{f"{name}_path": f"{here}/{run_id}-{name}.json" for name in sent},
                   **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
         (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
@@ -293,7 +359,8 @@ def main():
     summary = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else {}
     status = ("verified" if summary.get("verified") else "failed") if args.card == "suite" else summary.get("status", "failed")
     problems = budget.validate(record, policy)
-    passed = status == "verified" and record["status"] == "pass" and not problems and report.get("exit_code") == 0
+    passed = (status == ("verified" if args.card == "suite" else kind["passes"]) and record["status"] == "pass"
+              and not problems and report.get("exit_code") == 0)
     print(json.dumps({"out": str(out), "platform": platform, "status": status if passed else "failed",
                       "card_status": status, "k16": record["status"], "k16_problems": record["problems"] + problems,
                       "peak_observed": record["peak_observed"], "source_commit": source["commit"],
