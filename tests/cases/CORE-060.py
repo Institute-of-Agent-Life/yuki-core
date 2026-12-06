@@ -3869,7 +3869,8 @@ def build_sites(root, case):
                 name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", None)
                 owner = function.value.id if isinstance(function, ast.Attribute) and isinstance(
                     function.value, ast.Name) else None
-                if name == "prepare" or (owner == "contract" and name in ("install", "build", "crate")):
+                if name in ("prepare", "fetch_crates") or (
+                        owner == "contract" and name in ("install", "build", "crate")):
                     yield (owner + "." if owner else "") + name, node.lineno
 
     found, seen, stack = {}, set(), [root / case]
@@ -4697,13 +4698,13 @@ def inactive_tests(ctx, budget, policy, base):
                   and all((target / name / "work.bin").exists() for name in names[2:6]))
         ctx.check("and a directory something is mounted below",
                   "skipped" in report.get(str(target / "mounted"), {}) and (target / "mounted" / "work.bin").exists())
+        ctx.equal("and treats a missing directory as empty", report.get(str(target / "absent")), {"removed": 0})
         report = run(me, target / "home" / "registry", base / "beside" / "inner")
         ctx.check("and one below a mount between the root it was given and itself",
                   "skipped" in report.get(str(target / "home" / "registry"), {})
                   and (target / "home" / "registry" / "crate.bin").exists())
         ctx.check("and one under no root it was given",
                   "skipped" in report.get(str(base / "beside" / "inner"), {}) and (base / "beside" / "inner" / "f").exists())
-        ctx.equal("and treats a missing directory as empty", report.get(str(target / "absent")), {"removed": 0})
         (target / "other").mkdir()
         (target / "other" / "f").write_bytes(b"1")
         stranger = next((p.pw_name for p in pwd.getpwall() if p.pw_uid != os.getuid()), None)
