@@ -142,14 +142,43 @@ def synthetic_receipt() -> dict:
         'os_quota_evidence':None,'sparseimages_clean':True,'desktop_accounted':True,'single_active_slot':True}
 
 
+def drift_problems(entry, cards: dict) -> list[str]:
+    """The fields of one Desktop drift entry that are missing, malformed or unknown."""
+    def sha(v):return isinstance(v,str) and re.fullmatch('[0-9a-f]{40}',v) is not None
+    def text(v):return isinstance(v,str) and bool(v.strip())
+    def count(v):return type(v) is int and v>=0
+    def when(v):
+        try:return isinstance(v,str) and datetime.fromisoformat(v.replace('Z','+00:00')).tzinfo is not None
+        except ValueError:return False
+    rules={'sha':sha,'parent':sha,'committed_at':when,'title':text,'pr':lambda v:v is None or (type(v) is int and v>0),
+        'files_changed':count,'insertions':count,'deletions':count,'summary':text,
+        'cards':lambda v:isinstance(v,list) and all(isinstance(x,str) and x in cards for x in v) and len(set(v))==len(v),
+        'disposition':text}
+    entry=entry if isinstance(entry,dict) else {}
+    return [k for k,ok in rules.items() if k not in entry or not ok(entry[k])]+sorted(set(entry)-set(rules))
+
+
 def desktop_errors(m: dict) -> list[str]:
     errors=[]
     def req(value,code,detail=''):
         if not value: errors.append(code+(': '+str(detail) if detail else ''))
     l=m['desktop_lock'];c=m['cards'];g=m['dag']['edges'];o=m['desktop_observations']
+    # The cards, their evidence and desktop_source_pin stay at the commit they were read at. The lock's Desktop
+    # commit is the aligned pin: the baseline, or the end of a drift chain that records each commit since.
     desktop='8db78d3bac1f7454b5227dfe3840e82a058c7a1e'
     oracle='930292c762b8746b8c80baa3be3af9691b406e25'
-    pins={'core':'c440e69af09a09baa2409f5a6f0b261593891d3a','extensions':'9388cc1599ff4d96cdb09950fc861b73fe4a8e2c','desktop':desktop}
+    d=l.get('repositories',{}).get('desktop',{});drift=d.get('drift')
+    req(d.get('baseline_commit')==desktop,'desktop_baseline_pin')
+    req(isinstance(drift,list),'desktop_drift_shape','drift')
+    tip,seen=desktop,{desktop}
+    for i,entry in enumerate(drift if isinstance(drift,list) else []):
+        bad=drift_problems(entry,c)
+        req(not bad,'desktop_drift_shape',f'{i}: {", ".join(bad)}')
+        entry=entry if isinstance(entry,dict) else {}
+        sha=entry.get('sha') if isinstance(entry.get('sha'),str) else None
+        req(entry.get('parent')==tip and sha not in seen,'desktop_drift_chain',str(i))
+        tip=sha;seen.add(sha)
+    pins={'core':'c440e69af09a09baa2409f5a6f0b261593891d3a','extensions':'9388cc1599ff4d96cdb09950fc861b73fe4a8e2c','desktop':tip}
     req(set(l.get('repositories',{}))==set(pins),'desktop_repository_set')
     for name,pin in pins.items():
         req(l.get('repositories',{}).get(name,{}).get('commit')==pin,'desktop_repository_pin',name)
@@ -370,7 +399,8 @@ def check(m: dict, check_sources: bool=True) -> tuple[list[str], dict]:
         'old_cards':len(old),'inherited_v40_new_cards':len(new),'execution_cards':len(cards),
         'core_execution_cards':sum(k.startswith('CORE') for k in cards),'extension_execution_cards':sum(k.startswith('EXT') for k in cards),
         'desktop_execution_cards':sum(k.startswith('DESK') for k in cards),
-        'desktop_source_commit':m['desktop_lock']['repositories']['desktop']['commit'],
+        'desktop_source_commit':m['desktop_lock']['repositories']['desktop'].get('baseline_commit'),
+        'desktop_aligned_pin':m['desktop_lock']['repositories']['desktop']['commit'],
         'desktop_contract_oracle':m['desktop_lock']['oracle']['desktop_contract_commit'],
         'desktop_handoffs_and_pins':'PASS' if not desktop_errors(m) else 'FAIL',
         'e2e_scenarios_planned_not_run':len(m['e2e']),

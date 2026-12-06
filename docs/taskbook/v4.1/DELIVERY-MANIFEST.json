@@ -50,7 +50,7 @@
   ],
   "validation": {
     "report": "audit/validation-report.json",
-    "sha256": "416c22f017901c16192edf970e181163885537ef3d7eb243ada07ceb30b6b225",
+    "sha256": "7f2dea605013e05c73ce0d9c6c65fb34485103843fef0c849e0310c0a155d414",
     "status": "PASS",
     "execution_cards": 90,
     "core_execution_cards": 25,
@@ -60,9 +60,9 @@
     "dependency_edges": 188,
     "dependency_waves": 18,
     "redundant_transitive_edges": 0,
-    "negative_self_tests": 68,
+    "negative_self_tests": 73,
     "retained_v40_negative_tests": 12,
-    "positive_self_tests": 14,
+    "positive_self_tests": 15,
     "original_files_verified": 35,
     "unchanged_v40_files_verified": 42
   },
@@ -91,7 +91,7 @@
     {
       "path": "audit/README.md",
       "bytes": 5821,
-      "sha256": "9022521ce7b4a21e190125f37d297dc40efade6c244ca8bb2fb6ce4afc579249"
+      "sha256": "f31a529a2dd5d43953affef69e675dd88f7065a07640d6486316bac91ec173fe"
     },
     {
       "path": "audit/archive/previous-two-repo-v41/previous-v41-revision-report.json",
@@ -150,8 +150,8 @@
     },
     {
       "path": "audit/desktop-integration-lock.json",
-      "bytes": 3866,
-      "sha256": "b0d137fbfad596c3f71e52a0ef866c2b8f77dae11b8e5bc6a4a6f9f0f33662c3"
+      "bytes": 5328,
+      "sha256": "4a452d00c5009008854a721f9d5612656659fd6d582f3ae0bcd9d47d43d33380"
     },
     {
       "path": "audit/desktop-paths.json",
@@ -440,13 +440,13 @@
     },
     {
       "path": "audit/validate.py",
-      "bytes": 45243,
-      "sha256": "7d6f946668a4de6146f53e7d1cf5d0a3818c433b326bcb2726b0a979424475b7"
+      "bytes": 48152,
+      "sha256": "0d6c62e8a10331600913819f8ada93b19a6f78d26ba8845126faa5a9d6f8ce58"
     },
     {
       "path": "audit/validation-report.json",
-      "bytes": 34773,
-      "sha256": "416c22f017901c16192edf970e181163885537ef3d7eb243ada07ceb30b6b225"
+      "bytes": 36534,
+      "sha256": "7f2dea605013e05c73ce0d9c6c65fb34485103843fef0c849e0310c0a155d414"
     },
     {
       "path": "上游差異與重構裁決表-v4.1.md",

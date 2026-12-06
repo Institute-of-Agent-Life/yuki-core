@@ -2,7 +2,7 @@
   "scope": "offline_document_coverage_dag_path_policy_and_validator_tests_only; no_product_builds_or_live_tests",
   "edition": "v4.1-three-repository-2026-12-05",
   "status": "PASS",
-  "generated_at": "2026-12-05T12:01:34.984915+00:00",
+  "generated_at": "2026-12-06T12:28:48.992231+00:00",
   "summary": {
     "primary_documents": 6,
     "commit_rows": 159,
@@ -14,6 +14,7 @@
     "extension_execution_cards": 60,
     "desktop_execution_cards": 5,
     "desktop_source_commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "desktop_aligned_pin": "ec1502e9367c150ff7798f3b30e49711f79b2afb",
     "desktop_contract_oracle": "930292c762b8746b8c80baa3be3af9691b406e25",
     "desktop_handoffs_and_pins": "PASS",
     "e2e_scenarios_planned_not_run": 24,
@@ -361,9 +362,9 @@
         "pass": true
       }
     ],
-    "negative_self_tests": 68,
+    "negative_self_tests": 73,
     "retained_v40_negative_tests": 12,
-    "positive_self_tests": 14
+    "positive_self_tests": 15
   },
   "errors": [],
   "adversarial_self_tests": [
@@ -908,6 +909,51 @@
       "sample_error": "no_stale_ts_backend_prose: EXT-046"
     },
     {
+      "name": "desktop_pin_advanced_without_drift",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_repository_pin",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_repository_pin: desktop"
+    },
+    {
+      "name": "desktop_drift_chain_broken",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_drift_chain",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_drift_chain: 0"
+    },
+    {
+      "name": "desktop_drift_entry_missing_field",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_drift_shape",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_drift_shape: 0: cards"
+    },
+    {
+      "name": "desktop_pin_not_at_drift_end",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_repository_pin",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_repository_pin: desktop"
+    },
+    {
+      "name": "desktop_baseline_moved",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_baseline_pin",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_baseline_pin"
+    },
+    {
       "name": "observed_total_H_plus_one_even_after_cleanup",
       "retained_from_v40": false,
       "invalid_fixture_rejected": true,
@@ -1041,6 +1087,11 @@
     },
     {
       "name": "trirepo_handoffs_and_pins",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "desktop_pin_moved_again_with_drift",
       "pass": true,
       "scope": "validator specification fixture, not product execution"
     },
