@@ -41,11 +41,17 @@ HOST_CANDIDATES = {"CORE-026", "CORE-013", "CORE-015", "CORE-014", "CORE-032", "
                    "CORE-057"}
 # The repositories whose cards this runner carries, by card prefix: the name their slot takes, the
 # wrapper a card runs from the root of their unpacked checkout, and the manifest status that passes.
-REPOS = {"CORE": {"slot": "core", "wrapper": "ci/check.py", "passes": "verified"},
-         "EXT": {"slot": "extensions", "wrapper": "ci/check.py", "passes": "PASS"},
-         "DESK": {"slot": "desktop", "wrapper": "build-tools/check-v41.mjs", "passes": "verified"}}
+# Another repository's manifest also names its card and the snapshot it ran from, in its own shape.
+REPOS = {"CORE": {"slot": "core", "wrapper": "ci/check.py", "passes": "verified", "binds": None},
+         "EXT": {"slot": "extensions", "wrapper": "ci/check.py", "passes": "PASS",
+                 "binds": lambda card, snapshot, m: m.get("task") == card and m.get("phase") == "acceptance"
+                 and m.get("source_snapshot_sha256") == snapshot},
+         "DESK": {"slot": "desktop", "wrapper": "build-tools/check-v41.mjs", "passes": "verified",
+                  "binds": lambda card, snapshot, m: m.get("card") == card
+                  and (m.get("source") or {}).get("snapshot_sha256") == snapshot}}
 CORE = ROOT  # the yuki-core checkout whose git objects hold the files another repository's lock pins
 RUNNER, TOOLS = ".yuki-runner/", ".yuki-core-tools"  # where another repository's snapshot carries them
+RESERVED = (RUNNER.rstrip("/"), TOOLS, ".yuki-source.json")  # never a name of that repository's own
 RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inventory.py")  # drive()'s imports
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
@@ -93,6 +99,10 @@ def core_tools(repo):
     lock = json.loads((repo / "ci/v4/core-tools.lock.json").read_bytes())
     if not re.fullmatch(r"[0-9a-f]{40}", str(lock.get("commit"))) or not lock.get("files"):
         raise ValueError("the lock does not pin a full yuki-core commit and its files")
+    kind = subprocess.run(["git", "--no-optional-locks", "-C", str(CORE), "cat-file", "-t", lock["commit"]],
+                          capture_output=True, text=True)
+    if kind.returncode or kind.stdout.strip() != "commit":
+        raise ValueError(f"yuki-core holds no commit {lock['commit']}")
     files = {}
     for path, expected in sorted(lock["files"].items()):
         if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", path) or ".." in path.split("/"):
@@ -150,10 +160,14 @@ def drive(S, roots, policy, measure=None):
             problems = budget.check_env(env, policy, root, env_root)
             if problems:
                 raise RuntimeError("; ".join(problems))
-            if S["mode"] == "suite":
-                if not (Path(env["CARGO_HOME"]) / "registry").exists():
+            # The switch may have emptied this platform's cargo downloads while another one built: what
+            # the offline cache cannot give is fetched before the run, which then builds offline.
+            cards = json.loads((run / "ci/checks.json").read_bytes())["cards"] if kind is REPOS["CORE"] else {}
+            if S["mode"] == "suite" or cards.get(S["card"], {}).get("rust"):
+                if budget.execute(["cargo", "fetch", "--locked", "--offline"], cwd=run, env=env).returncode:
                     fetch = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
                     budget.execute(["cargo", "fetch", "--locked"], cwd=run, env=fetch, check=True)
+            if S["mode"] == "suite":
                 command = [sys.executable, "ci/suite.py", "--out", str(out)]
             elif kind is not REPOS["CORE"]:
                 command = card_command(S["card"], out)
@@ -171,11 +185,13 @@ def drive(S, roots, policy, measure=None):
                 budget.execute([sys.executable, "ci/candidate_job.py", "native", "--manifest", str(out / "manifest.json"),
                                 "--out", str(out / "release-host")], cwd=run, env=env, check=True)
 
-        def pack():
+        def pack():  # the run's own files only: a link is never followed, into a folder or to a file
             with zipfile.ZipFile(evidence["out"], "w", zipfile.ZIP_DEFLATED) as bundle:
-                for file in sorted(out.rglob("*")) if out.exists() else []:
-                    if file.is_file():
-                        bundle.write(file, file.relative_to(out))
+                for folder, _, files in sorted(os.walk(out, followlinks=False)) if out.exists() else []:
+                    for name in sorted(files):
+                        file = Path(folder) / name
+                        if not file.is_symlink() and file.is_file():
+                            bundle.write(file, file.relative_to(out))
 
         def cleanup():
             if (out / "suite.json").is_file():  # the run directory goes; the record still names it
@@ -190,14 +206,15 @@ def drive(S, roots, policy, measure=None):
             if not evidence["out"].exists():
                 pack()  # the stage ran no cleanup: its slot was lost, so it deletes nothing
             summary = out / "suite.json"  # binds the record to this run for the merge gate
-            record.update(recovery=lease.recovery, inactive=lease.inactive, exit_code=result.get("exit_code"),
+            record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
                           suite_sha256=digest(summary.read_bytes()) if summary.is_file() else result.get("suite_sha256"),
                           policy_sha256=S["policy_sha256"], roots_sha256=S["roots_sha256"],
                           validation=budget.validate(record, policy))
             evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
 
         record = budget.stage(S["platform"] + ":" + S["card"], stage, measure or (lambda: budget.observe_host(cfg)),
-                              policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease, save=save)
+                              policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease, save=save,
+                              switch=lease.reclaim_inactive)
     finally:
         lease.release()
     passed = (record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
@@ -271,6 +288,10 @@ def main():
     local = budget.host(roots, "mac")["controlled_root"] / "transfer"
     local.mkdir(parents=True, exist_ok=True)
     source = source_identity(repo)
+    taken = [name for name in source["files"] if foreign and (
+        name.lower() == RESERVED[2] or name.split("/")[0].lower() in RESERVED[:2])]
+    if taken:
+        parser.exit(2, f"{repo} uses the names the runner adds to its snapshot: {', '.join(taken)}\n")
     run_id = uuid.uuid4().hex
     launch = run_id + "-launch.sh"
     inputs = [run_id + ".zip", run_id + "-driver.py", run_id + "-roots.json", run_id + "-policy.json"]
@@ -320,6 +341,7 @@ def main():
         print(ran.stderr or "", end="", file=sys.stderr, flush=True)
         marked = [line for line in (ran.stdout or "").splitlines() if line.startswith(MARK)]
         report = json.loads(marked[-1][len(MARK):]) if marked else None
+        report = report if isinstance(report, dict) and report.get("run_id") == run_id else None
         subprocess.run(["scp", "-q", *[args.host + ":" + shared + "/" + name for name in outputs], str(local) + "/"],
                        check=False)
         fetched = {"out": local / outputs[0], "k16": local / outputs[1]}
@@ -359,6 +381,10 @@ def main():
     summary = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else {}
     status = ("verified" if summary.get("verified") else "failed") if args.card == "suite" else summary.get("status", "failed")
     problems = budget.validate(record, policy)
+    if record.get("stage") != platform + ":" + args.card:
+        problems.append(f"the K16 record is of stage {record.get('stage')}, not {platform}:{args.card}")
+    if kind["binds"] and not kind["binds"](args.card, values["zip_sha256"], summary):
+        status = "not this run's: " + str(status)  # another card's, another phase's or another snapshot's
     passed = (status == ("verified" if args.card == "suite" else kind["passes"]) and record["status"] == "pass"
               and not problems and report.get("exit_code") == 0)
     print(json.dumps({"out": str(out), "platform": platform, "status": status if passed else "failed",

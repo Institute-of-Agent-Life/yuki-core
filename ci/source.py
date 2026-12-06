@@ -45,7 +45,7 @@ def source_identity(root):
     return {
         "commit": git(root, "rev-parse", "--verify", "HEAD"),
         "branch": git(root, "symbolic-ref", "--short", "HEAD"),
-        "dirty": bool(git(root, "status", "--porcelain")),
+        "dirty": bool(git(root, "status", "--porcelain", "--untracked-files=normal")),
         "tree_sha256": digest(json.dumps(files, sort_keys=True).encode()),
         "files": files,
     }

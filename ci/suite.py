@@ -122,7 +122,7 @@ def guarded(out, host_name):
             record['suite_sha256'] = hashlib.sha256(summary.read_bytes()).hexdigest()
         except OSError:
             record['suite_sha256'] = None
-        record.update(bound, inactive=lease.inactive)
+        record.update(bound)
         record['validation'] = budget.validate(record, policy)
         out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
         (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n',
@@ -134,7 +134,7 @@ def guarded(out, host_name):
                           YUKI_V4_HOST=cfg['name'], YUKI_V4_LEASE=lease.token)
         name = {'macos': 'mac'}.get(cfg['platform'], cfg['platform'])  # as the merge gate and windows.py name it
         record = budget.stage(name + ':suite', stage, lambda: budget.observe_host(cfg), policy,
-                              reclaim=lease.reclaim, lease=lease, save=save,
+                              reclaim=lease.reclaim, lease=lease, save=save, switch=lease.reclaim_inactive,
                               cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
     print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
                       'post_cleanup': record['post_cleanup'], 'problems': record['problems']}))
