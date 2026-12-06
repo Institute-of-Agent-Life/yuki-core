@@ -259,8 +259,9 @@ def windows_path(path):
 
 
 def ssh(host, command, capture=False):
+    # A Windows tool may print in the console's code page; the result line itself is ASCII JSON.
     return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, command],
-                          capture_output=capture, text=True)
+                          capture_output=capture, text=True, encoding="utf-8", errors="replace")
 
 
 def main():
