@@ -4161,36 +4161,67 @@ def inactive_tests(ctx, budget, policy, base):
     ctx.check("a root inside a WSL distribution is emptied by a run in that distribution",
               len(seen) == 1 and isinstance(seen[0], tuple) and seen[0][0] == "fixture-ci"
               and sorted(seen[0][1]) == expected)
-    if os.name != "nt":  # the script that runs in the distribution, here on this POSIX side
+    if os.name != "nt":  # the script that runs in the distribution, here against a fixture /proc
+        import pwd
         script = getattr(budget, "EMPTY_SCRIPT", "")
-        target = base / "script"
+        me = pwd.getpwuid(os.getuid()).pw_name
+        target, proc = base / "script", base / "proc"
         (target / "full" / "deep").mkdir(parents=True)
         (target / "full" / "deep" / "f").write_bytes(b"1")
         (target / "full" / "pointer").symlink_to(outside)
         (target / "linked").symlink_to(outside, target_is_directory=True)
-        (target / "held").mkdir()
-        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=target / "held")
-        try:
-            ran = subprocess.run([sys.executable, "-", str(target / "full"), str(target / "linked"),
-                                  str(target / "held"), str(target / "absent")],
-                                 input=script.encode(), capture_output=True, timeout=60)
-            report = json.loads(ran.stdout.decode().strip().splitlines()[-1]) if ran.returncode == 0 else {}
-        except (ValueError, IndexError, subprocess.TimeoutExpired):
-            report = {}
-        finally:
-            holder.kill()
-            holder.wait()
-        if sys.platform.startswith("linux"):  # where it runs: it sees processes through /proc
-            ctx.check("the distribution's emptying script empties a directory without following its links",
-                      report.get(str(target / "full"), {}).get("removed") == 2 and not any((target / "full").iterdir())
-                      and (outside / "deep" / "file.bin").exists())
-            ctx.check("and skips a linked root and a directory a process works in",
-                      "skipped" in report.get(str(target / "linked"), {})
-                      and "skipped" in report.get(str(target / "held"), {}) and (target / "held").is_dir())
-            ctx.equal("and treats a missing directory as empty", report.get(str(target / "absent")), {"removed": 0})
-        else:
-            ctx.check("where the emptying script cannot see processes it removes nothing",
-                      "skipped" in report.get(str(target / "full"), {}) and (target / "full" / "deep" / "f").exists())
+        for name in ("by-cwd", "by-fd", "by-exe", "by-map"):
+            (target / name).mkdir()
+            (target / name / "work.bin").write_bytes(b"w")
+
+        def process(pid, cwd="/", exe="/bin/sh", fds=(), maps=(), state="S (sleeping)"):
+            folder = proc / str(pid)
+            (folder / "fd").mkdir(parents=True)
+            (folder / "status").write_text(f"Name:\tfixture\nState:\t{state}\n", encoding="utf-8")
+            (folder / "cwd").symlink_to(cwd)
+            (folder / "exe").symlink_to(exe)
+            for n, held in enumerate(fds):
+                (folder / "fd" / str(n)).symlink_to(held)
+            (folder / "maps").write_text("".join(f"7f00-7f01 r-xp 0 08:01 9 {m}\n" for m in maps), encoding="utf-8")
+        process(11, cwd=target / "by-cwd")
+        process(12, fds=[target / "by-fd" / "work.bin"])
+        process(13, exe=target / "by-exe" / "work.bin")
+        process(14, maps=[target / "by-map" / "work.bin"])
+        process(15, cwd=target / "full", state="Z (zombie)")  # a zombie holds nothing
+
+        def run(*arguments, environ=None):
+            try:
+                ran = subprocess.run([sys.executable, "-", *map(str, arguments)], input=script.encode(),
+                                     capture_output=True, timeout=60,
+                                     env=dict(os.environ, YUKI_V4_PROC=str(proc), **(environ or {})))
+                return json.loads(ran.stdout.decode().strip().splitlines()[-1]) if ran.returncode == 0 else {}
+            except (ValueError, IndexError, subprocess.TimeoutExpired):
+                return {}
+        names = ["full", "linked", "by-cwd", "by-fd", "by-exe", "by-map", "absent"]
+        report = run(me, *(target / name for name in names))
+        ctx.check("the distribution's emptying script empties a directory without following its links",
+                  report.get(str(target / "full"), {}).get("removed") == 2 and not any((target / "full").iterdir())
+                  and (outside / "deep" / "file.bin").exists())
+        ctx.check("and skips a linked root, and a directory a process works in, holds, runs or maps",
+                  all("skipped" in report.get(str(target / name), {}) for name in names[1:6])
+                  and all((target / name / "work.bin").exists() for name in names[2:6]))
+        ctx.equal("and treats a missing directory as empty", report.get(str(target / "absent")), {"removed": 0})
+        (target / "other").mkdir()
+        (target / "other" / "f").write_bytes(b"1")
+        stranger = next((p.pw_name for p in pwd.getpwall() if p.pw_uid != os.getuid()), None)
+        report = run(stranger, target / "other")
+        ctx.check("it empties only a directory the CI user owns",
+                  stranger is not None and "skipped" in report.get(str(target / "other"), {})
+                  and (target / "other" / "f").exists())
+        if os.getuid() != 0:  # root reads every process; anyone else can be shut out of one
+            process(16)
+            (proc / "16" / "fd").chmod(0)
+            try:
+                report = run(me, target / "other")
+            finally:
+                (proc / "16" / "fd").chmod(0o700)
+            ctx.check("and nothing while any process cannot be inspected",
+                      "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
 
 
 def merge_gate_tests(ctx, budget, policy, base):
