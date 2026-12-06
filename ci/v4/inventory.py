@@ -1027,13 +1027,21 @@ def probe_gaps(processes, inspected):
 # lsof's types for a file in a filesystem, which has a device and an inode. macOS's lsof prints a named
 # FIFO with its inode and no device; that record is complete as it is.
 FILE_TYPES = {"REG", "DIR", "CHR", "BLK", "LINK", "FIFO"}
+# How Apple's lsof names a descriptor whose vnode it could not query (dialects/darwin/libproc/dfile.c):
+# "no more information" on EPERM, "vnode: <error>" otherwise. Its file is unknown, except where the
+# descriptor or the process is gone since lsof listed it. A revoked vnode is named "(revoked)".
+UNQUERIED = "no more information"
+VNODE_ERROR = "vnode: "
+VNODE_GONE = {"vnode: FD unavailable", "vnode: process unavailable"}
 
 
 def darwin_processes():
     """(pid, uid, executable) from ps, the pids lsof reported on, and what they hold: (name, (device,
     inode)). lsof runs under a UTF-8 locale so its names stay readable, but a name only labels a handle;
     its device and inode identify it. A FIFO lsof prints with an inode and no device is held as (name,
-    (None, inode)); any other file lsof reports without both is a failure of the probe."""
+    (None, inode)), its name None when lsof printed none; a FIFO without a readable inode, or with a
+    device it cannot read, and any other file lsof reports without both, is a failure of the probe. A
+    process with a descriptor lsof could not query is not reported on: the probe cannot see that file."""
     processes, inspected, opened, failures = [], set(), set(), []
     listing = subprocess.run(["ps", "-axo", "pid=,uid=,stat=,comm="], capture_output=True, text=True,
                              errors="surrogateescape")
@@ -1046,15 +1054,23 @@ def darwin_processes():
     result = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pftDin"], capture_output=True,
                             env={**os.environ, "LC_ALL": "en_US.UTF-8"})
     output = result.stdout.decode("utf-8", errors="surrogateescape")
-    pid, record = None, {}
+    pid, record, unseen = None, {}, set()
 
-    def held(record):  # one file set, whose name line ends it
+    def held(record):  # one file set, ended by the next descriptor or process
         name = record.get("n")
+        if name == UNQUERIED or (name or "").startswith(VNODE_ERROR) and name not in VNODE_GONE:
+            unseen.add(pid)
+            return
+        if record.get("t") == "FIFO":
+            try:
+                opened.add((name, (int(record["D"], 16) if "D" in record else None, int(record["i"]))))
+            except (KeyError, ValueError):
+                failures.append(f"lsof gave a FIFO of pid {pid} no readable inode or device")
+            return
         if name is None:
             return
         try:
-            device = None if record.get("t") == "FIFO" and "D" not in record else int(record["D"], 16)
-            opened.add((name, (device, int(record["i"]))))
+            opened.add((name, (int(record["D"], 16), int(record["i"]))))
         except (KeyError, ValueError):
             if record.get("t", "REG") in FILE_TYPES and name.startswith("/"):
                 failures.append(f"lsof gave a {record.get('t', 'file')} of pid {pid} no device or inode")
@@ -1084,7 +1100,7 @@ def darwin_processes():
         except PermissionError:
             pass
         return True
-    return [p for p in processes if alive(p[0])], inspected, opened, failures
+    return [p for p in processes if alive(p[0])], inspected - unseen, opened, failures
 
 
 def lsof_spellings(text):
@@ -1167,10 +1183,12 @@ def linux_processes(proc):
 
 def identities(paths):
     """(device, inode) of every entry at or below each of paths, links not followed, mapped to each such
-    path, as a file with several names may lie below several; and the paths whose walk failed."""
-    index, failed = {}, []
+    path, as a file with several names may lie below several; the paths whose walk failed; and the paths
+    whose directories list other names once the walk ends. An entry that moved between two directories
+    during the walk may have been in neither when each was listed."""
+    index, failed, changed = {}, [], []
     for top in paths:
-        stack = [os.fspath(top)]
+        stack, listed = [os.fspath(top)], {}
         while stack:
             current = stack.pop()
             try:
@@ -1179,13 +1197,21 @@ def identities(paths):
                 if top not in owners:
                     owners.append(top)
                 if stat.S_ISDIR(info.st_mode):
-                    stack.extend(os.path.join(current, name) for name in os.listdir(current))
+                    names = os.listdir(current)
+                    listed[current] = sorted(names)
+                    stack.extend(os.path.join(current, name) for name in names)
             except FileNotFoundError:
                 continue
             except OSError:
                 failed.append(top)
                 break
-    return index, failed
+        else:
+            try:
+                if any(sorted(os.listdir(directory)) != names for directory, names in listed.items()):
+                    changed.append(top)
+            except OSError:
+                changed.append(top)
+    return index, failed, changed
 
 
 def posix_probe(paths, proc="/proc"):
@@ -1209,16 +1235,17 @@ def posix_probe(paths, proc="/proc"):
     if sys.platform != "darwin" and me != 0 and processes and 1 not in {p[0] for p in processes}:
         failures.append("pid 1 is not visible: /proc hides other users' processes from this user")
     gaps = probe_gaps([p for p in processes if p[0] != os.getpid()], inspected)
-    index, unwalked = identities(paths)
+    index, unwalked, changed = identities(paths)
     failures += [f"cannot read every entry below {path}" for path in unwalked]
+    failures += [f"entries below {path} changed while the probe walked it" for path in changed]
     held, tops = {}, [(spelling, top) for top in paths for text in {os.fspath(top), os.path.realpath(top)}
                       for spelling in lsof_spellings(text)]
 
     def named(name):
         return {top for text, top in tops if name == text or name.startswith(text.rstrip(os.sep) + os.sep)}
-    by_inode = {}
-    if any(found[0] is None for _, found in opened):
-        for (_, inode), owners in index.items():
+    wanted, by_inode = {found[1] for _, found in opened if found[0] is None}, {}
+    for (_, inode), owners in (index.items() if wanted else ()):
+        if inode in wanted:
             by_inode.setdefault(inode, []).extend(owners)
     for name, found in opened:
         owners = list(dict.fromkeys(by_inode.get(found[1], ()))) if found[0] is None else list(index.get(found, ()))
