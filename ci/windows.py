@@ -308,7 +308,7 @@ def main():
         parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
     local = budget.host(roots, "mac")["controlled_root"] / "transfer"
     local.mkdir(parents=True, exist_ok=True)
-    if os.path.lexists(repo / RESERVED[2]):  # a checkout is read by git, never by a record it carries
+    if foreign and os.path.lexists(repo / RESERVED[2]):  # another repository is read by git, never by its own record
         parser.exit(2, f"{repo} carries a source record of its own; run from a plain checkout\n")
     source = source_identity(repo)
     taken = [name for name in source["files"] if foreign and (
