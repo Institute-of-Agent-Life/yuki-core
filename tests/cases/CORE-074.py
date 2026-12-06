@@ -1,0 +1,545 @@
+"""CORE-074: the released Plugin Base 1.4 as its records give it, never the initialize-only preview index; both
+SDKs generated from one IDL and stale the moment a schema changes without them; the released participation
+plugin's conversations replayed through the released 1.4 SDKs; and one candidate over 1.4 generated for both
+SDKs and handed over incrementally, its new capability refused wherever it is not declared.
+
+The checkout is asserted as it stands. Each counterexample is planted in a copy of the files the contract
+reads, so it runs whatever the checkout holds."""
+
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+FIXTURE = "tests/fixtures/CORE-074"
+COMPAT = "release/compat"
+# What a copy needs for the contract to judge it: the release records, the IDL and its generator, the SDKs,
+# and the two preview documents the taskbook pins.
+INPUTS = (COMPAT, "protocol/plugin", "sdk",
+          "docs/taskbook/v4.1/audit/source/yuki-core-current/protocol-method-index.json",
+          "docs/taskbook/v4.1/audit/source/yuki-extensions-current/contracts.lock")
+# The minimal increment the round trip hands over: one method and one optional field, both in the IDL and in
+# no release. Neither is promoted here: the card that owns each supplies its producer and consumer evidence.
+SELECTION = {"forget.ack": {"new_method": True},
+             "gateway.inbound": {"fields": [["params", "properties", "sender_profile"]]}}
+INBOUND = {"source": "fixture", "sender": "fixture-user", "kind": "message", "segments": [], "accept": True}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read(path):
+    return json.loads(Path(path).read_bytes())
+
+
+def dump(value):
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def load(root):
+    sys.path.insert(0, str(root / "ci"))
+    spec = importlib.util.spec_from_file_location("stable_contract", root / "ci/stable_contract.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def copy_inputs(root, target):
+    for relative in INPUTS:
+        source, destination = root / relative, target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, destination, ignore=shutil.ignore_patterns("target", "__pycache__", "._*"))
+        else:
+            shutil.copyfile(source, destination)
+    return target
+
+
+class Planter:
+    """Fresh copies of the checkout's contract inputs, one per counterexample. Each counterexample is judged
+    before the next is planted, so a new copy replaces the last one on disk."""
+
+    def __init__(self, ctx):
+        self.base = copy_inputs(ctx.root, ctx.working / "inputs")
+        self.count = 0
+        self.last = None
+
+    def copy(self):
+        if self.last:
+            shutil.rmtree(self.last)
+        self.count += 1
+        self.last = self.base.parent / f"planted-{self.count}"
+        shutil.copytree(self.base, self.last)
+        return self.last
+
+
+def rules(problems):
+    return {rule for rule, _ in problems}
+
+
+def forge(root, release, name, data):
+    """Write data as a released record and rewrite every digest that names it, as a forger would: the
+    release index, the release's SHA256SUMS, and for a manifest its receipt."""
+    folder = root / COMPAT / release
+    (folder / name).write_bytes(data)
+    if name == "manifest.json" and (folder / "release-receipt.json").is_file():
+        receipt = read(folder / "release-receipt.json")
+        entry = receipt["assets"]["manifest.json"]
+        receipt["assets"]["manifest.json"] = dict(entry, sha256=sha(data)) if isinstance(entry, dict) else sha(data)
+        forge(root, release, "release-receipt.json", dump(receipt))
+    sums = folder / "SHA256SUMS"
+    sums.write_bytes(b"".join((sha(data) + "  " + name).encode() + b"\n" if line.endswith(b"  " + name.encode())
+                              else line + b"\n" for line in sums.read_bytes().splitlines()))
+    index = read(root / COMPAT / "releases.json")
+    index["core"]["releases"][release]["assets"][name] = {"size": len(data), "sha256": sha(data)}
+    index["core"]["releases"][release]["assets"]["SHA256SUMS"] = {"size": sums.stat().st_size,
+                                                                  "sha256": sha(sums.read_bytes())}
+    (root / COMPAT / "releases.json").write_bytes(dump(index))
+
+
+def forge_extension(root, path, data):
+    index = read(root / COMPAT / "releases.json")
+    (root / COMPAT / "extensions" / path).write_bytes(data)
+    index["extensions"]["files"][path] = {"blob": hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(),
+                                          "sha256": sha(data)}
+    (root / COMPAT / "releases.json").write_bytes(dump(index))
+
+
+def edit_json(path, change):
+    value = read(path)
+    change(value)
+    path.write_bytes(dump(value))
+
+
+def portable(text):
+    return text.replace(str(Path.home()), "{home}")
+
+
+def rust_probe(ctx, crate, steps, label):
+    """Build probe.rs as an example of the Rust SDK at crate, offline in the controlled target, and put steps
+    to it: each decision it prints, in order."""
+    sys.path.insert(0, str(ctx.root / "ci"))
+    from contract import rust_env
+    (crate / "examples").mkdir(exist_ok=True)
+    shutil.copyfile(ctx.root / FIXTURE / "probe.rs", crate / "examples/probe.rs")
+    with (crate / "Cargo.toml").open("a", encoding="utf-8", newline="\n") as manifest:
+        manifest.write('\n[[example]]\nname = "probe"\npath = "examples/probe.rs"\n')
+    command = ["cargo", "build", "--locked", "--offline", "--manifest-path", str(crate / "Cargo.toml"),
+               "--example", "probe", "--message-format=json-render-diagnostics"]
+    built = subprocess.run(command, env=rust_env(), capture_output=True, timeout=1500)
+    (ctx.output / f"{label}-cargo.txt").write_text(portable(built.stderr.decode("utf-8", "replace")), encoding="utf-8")
+    ctx.equal(f"the {label} Rust SDK builds offline with the probe, its lock unchanged", built.returncode, 0)
+    executables = [message["executable"] for message in map(json.loads, built.stdout.decode().splitlines())
+                   if message.get("reason") == "compiler-artifact" and message["target"]["name"] == "probe"
+                   and message.get("executable")]
+    ran = subprocess.run([executables[-1]], input=json.dumps(steps).encode(), capture_output=True, timeout=300)
+    ctx.equal(f"the {label} Rust probe answers every step", ran.returncode, 0)
+    return [json.loads(line) for line in ran.stdout.splitlines()], {"command": [portable(part) for part in command],
+                                                                     "exit_code": built.returncode}
+
+
+def python_probe(ctx, sdk, steps, label):
+    """Put steps to the Python SDK whose yuki_plugin_sdk package sits in sdk: each decision, in order."""
+    environment = dict(os.environ, PYTHONPATH=str(sdk), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    ran = subprocess.run([sys.executable, "-P", str(ctx.root / FIXTURE / "probe.py")], input=json.dumps(steps).encode(),
+                         capture_output=True, env=environment, timeout=300)
+    ctx.equal(f"the {label} Python probe answers every step", ran.returncode, 0)
+    return [json.loads(line) for line in ran.stdout.splitlines()]
+
+
+def same_decisions(rust, python):
+    keep = ("ok", "kind", "method", "frame")
+    return len(rust) == len(python) and all({k: r.get(k) for k in keep} == {k: p.get(k) for k in keep}
+                                            for r, p in zip(rust, python))
+
+
+def capability_steps(initialized):
+    """The candidate's method put to an SDK: on a connection whose 1.4 Host never declared it, then on one whose
+    Host does; and a Host call to a stable method the connection never negotiated."""
+    candidate = copy.deepcopy(initialized)
+    candidate["method_revisions"].append({"name": "forget.ack", "revision": 1})
+    ack = {"key": "fixture-key", "watermark": 1, "proof": "fixture-proof"}
+    source = {"event": 1, "include_origin": True, "mention_cursor": 0}
+    return [
+        {"op": "negotiate", "initialized": initialized},
+        {"op": "request", "id": 9001, "method": "forget.ack", "params": ack},
+        {"op": "receive", "frame": {"jsonrpc": "2.0", "id": "host-1", "method": "gateway.inbound", "params": INBOUND}},
+        {"op": "request", "id": 9002, "method": "participation.source", "params": source},
+        {"op": "negotiate", "initialized": candidate},
+        {"op": "request", "id": 9003, "method": "forget.ack", "params": ack},
+        {"op": "request", "id": 9004, "method": "participation.source", "params": source},
+    ]
+
+
+def run(ctx):
+    root = ctx.root
+    ctx.check("ci/stable_contract.py, the 1.4 lock's builder and checker, is in the checkout",
+              (root / "ci/stable_contract.py").is_file())
+    sc = load(root)
+    ctx.equal("the checkout agrees with the released records: its lock, its generated SDKs, the released plugins' "
+              "grants and its IDL", sc.check(root), [])
+
+    # -- the released 1.4, never the preview --------------------------------------------------------------------
+    lock = sc.build_lock(root)
+    ctx.equal("the committed lock is the one the released records give", read(root / sc.LOCK), lock)
+    index = read(root / COMPAT / "releases.json")
+    receipt = read(root / COMPAT / "plugin-base-v1.4.0/release-receipt.json")
+    stable = lock["stable"]
+    ctx.equal("the lock's stable set is the 1.4.0 receipt's methods without initialize, 23 of them",
+              (sorted(stable["methods"]), len(stable["methods"])),
+              (sorted(set(receipt["methods"]) - {"initialize"}), 23))
+    release = index["core"]["releases"]["plugin-base-v1.4.0"]
+    ctx.equal("the lock's 1.4 is the commit, manifest and surface the plugin-base-v1.4.0 tag published",
+              (stable["source_commit"], stable["manifest_sha256"], stable["surface_sha256"]),
+              (release["commit"], release["assets"]["manifest.json"]["sha256"], receipt["surface_sha256"]))
+    ctx.equal("the chain runs from the 1.0 base to 1.4, each minor's parent the digest of the one before",
+              [(link["version"], link["parent_stable_digest"]) for link in lock["chain"]],
+              [(link["version"], previous and previous["stable_digest"])
+               for previous, link in zip([None, *lock["chain"]], lock["chain"])])
+    ctx.equal("the chain's tags are the five published stable releases, none a prerelease",
+              [link["tag"] for link in lock["chain"]],
+              sorted(n for n, r in index["core"]["releases"].items()
+                     if n.startswith("plugin-base-v") and not r["prerelease"] and not r["draft"]))
+    declared_steps = []
+    for step in lock["increments"]:
+        manifest = read(root / COMPAT / f"plugin-base-v{step['to']}/manifest.json")
+        news = sorted(n for n, c in manifest["selection"].items() if c == {"new_method": True})
+        fields = sorted([n, p] for n, c in manifest["selection"].items() for p in c.get("fields", []))
+        declared_steps.append(([m["name"] for m in step["methods"]], sorted([f["method"], f["path"]] for f in step["fields"]))
+                              == (news, fields))
+    ctx.check("each minor's method, field and grant increment is exactly the selection its manifest declares",
+              len(declared_steps) == 4 and all(declared_steps))
+    ctx.check("each increment row names the method's direction, grant, revision and schema digests",
+              all({"direction", "grant", "revision", "params_sha256", "result_sha256"} <= row.keys()
+                  for step in lock["increments"] for row in step["methods"]))
+    development = sc.development(root)
+    ctx.equal("the lock's stable SDK packages are the released 1.4.0 crate and wheel",
+              {k: stable["packages"][k] for k in ("rust-sdk", "python-sdk")},
+              {"rust-sdk": {"name": "yuki-plugin-sdk-1.4.0.crate", "version": "1.4.0",
+                            "sha256": read(root / COMPAT / "plugin-base-v1.4.0/manifest.json")["assets"]["rust-sdk"]["sha256"]},
+               "python-sdk": {"name": "yuki_plugin_sdk-1.4.0-py3-none-any.whl", "version": "1.4.0",
+                              "sha256": read(root / COMPAT / "plugin-base-v1.4.0/manifest.json")["assets"]["python-sdk"]["sha256"]}})
+    for kind in ("rust", "python"):
+        ctx.rejects(f"main's development {kind} SDK version is refused as the stable package", sc.Refused,
+                    lambda kind=kind: sc.stable_version(development[kind], kind))
+    preview = read(root / "protocol/plugin/method-index.json")
+    ctx.equal("the root method index is the initialize-only handshake preview",
+              (sorted(preview["methods"]), preview["status"].startswith("unpublished-")), (["initialize"], True))
+    kit = sc.support(root)
+    for name, document in (("protocol/plugin/method-index.json", preview),
+                           ("the audit's protocol-method-index.json", read(root / sc.PREVIEWS[1])),
+                           ("the 1.4 support kit's sdk/method-index.json", json.loads(kit["sdk/method-index.json"])),
+                           ("the 1.4 support kit's host schema", json.loads(kit["sdk/host-schema.json"]))):
+        ctx.rejects(f"{name} is refused as the 1.4 stable set", sc.Refused, lambda d=document, n=name: sc.stable_set(d, n))
+
+    planter = Planter(ctx)
+    planted = planter.copy()
+    forge(planted, "plugin-base-v1.4.0", "manifest.json", (root / "protocol/plugin/method-index.json").read_bytes())
+    ctx.equal("the root method index forged in as the 1.4 manifest, every digest rewritten, turns the check red as "
+              "a preview", rules(sc.check(planted)), {"preview-index"})
+    planted = planter.copy()
+    shutil.copyfile(root / "protocol/plugin/method-index.json", planted / COMPAT / "plugin-base-v1.4.0/manifest.json")
+    ctx.equal("the root method index copied over the 1.4 manifest turns the check red on its bytes",
+              rules(sc.check(planted)), {"release-bytes"})
+    planted = planter.copy()
+    edit_json(planted / sc.LOCK, lambda value: value["stable"].update(methods={}))
+    ctx.equal("a committed lock edited to the preview's empty business set turns the check red",
+              rules(sc.check(planted)), {"lock"})
+    planted = planter.copy()
+    alpha = read(planted / COMPAT / "plugin-base-v1.4.0/release-receipt.json")
+    alpha["sdk_versions"] = development
+    forge(planted, "plugin-base-v1.4.0", "release-receipt.json", dump(alpha))
+    ctx.equal("a 1.4 receipt forged to name main's development SDKs is refused as the stable package",
+              rules(sc.check(planted)), {"development-sdk"})
+    planted = planter.copy()
+    edit_json(planted / COMPAT / "plugin-base-v1.2.0/manifest.json", lambda v: v.update(parent_stable_digest="0" * 64))
+    forge(planted, "plugin-base-v1.2.0", "manifest.json",
+          (planted / COMPAT / "plugin-base-v1.2.0/manifest.json").read_bytes())
+    ctx.equal("a minor forged to extend another parent breaks the chain", rules(sc.check(planted)), {"chain"})
+    for label, change in (("drop a 1.3 method", lambda methods: methods.pop("participation.feedback")),
+                          ("change a 1.3 method's grant",
+                           lambda methods: methods["participation.feedback"].update(grant="participation.promote"))):
+        planted = planter.copy()
+        one = read(planted / COMPAT / "plugin-base-v1.4.0/manifest.json")
+        change(one["surface"]["methods"])
+        # A thorough forger: the surface digest and the method list rewritten wherever 1.4's records name them.
+        one["surface_sha256"] = hashlib.sha256(sc.encoded(one["surface"])).hexdigest()
+        receipt = read(planted / COMPAT / "plugin-base-v1.4.0/release-receipt.json")
+        receipt.update(surface_sha256=one["surface_sha256"], methods=sorted(["initialize", *one["surface"]["methods"]]))
+        forge(planted, "plugin-base-v1.4.0", "release-receipt.json", dump(receipt))
+        forge(planted, "plugin-base-v1.4.0", "manifest.json", dump(one))
+        problems = sc.check(planted)
+        ctx.check(f"a 1.4 manifest forged to {label}, its digests rewritten, is refused as no additive minor",
+                  rules(problems) == {"chain"} and "is not additive" in problems[0][1])
+
+    # -- old releases stay as published -------------------------------------------------------------------------
+    planted = planter.copy()
+    originals = sorted(p for p in (planted / COMPAT).rglob("*") if p.is_file()
+                       and p.name not in ("releases.json", "stable-1.4-contract-lock.json", "capability-handoff-schema.json"))
+    refused = []
+    for path in originals:
+        kept = path.read_bytes()
+        path.write_bytes(kept[:-1] + bytes([kept[-1] ^ 1]))
+        refused.append(rules(sc.check(planted)) == {"release-bytes"})
+        path.write_bytes(kept)
+    ctx.equal("a changed byte in any released record, core or extension, is refused on its bytes",
+              (len(refused), all(refused)), (len(index["extensions"]["files"]) + 15, True))
+
+    # -- both SDKs from one IDL -------------------------------------------------------------------------------
+    rows = sc.generated_diff(root)
+    ctx.check("every file protocol/plugin/generate.py makes is the checkout's copy, Rust and Python alike",
+              rows and all(row["equal"] for row in rows) and {row["sdk"] for row in rows} >= {"rust", "python"})
+    projections = {row["sdk"]: row["generated_sha256"] for row in rows if row["path"].endswith("host-preview.json")}
+    ctx.check("the Rust and Python SDKs carry one host projection, byte for byte",
+              set(projections) == {"rust", "python"} and len(set(projections.values())) == 1)
+    idl = sorted(sc.canonical(root)[1])
+    mutations = []
+    for relative in idl:
+        planted = planter.copy()
+
+        def plant(value, relative=relative):
+            if relative.endswith("handshake.schema.json"):
+                value["$defs"]["Declaration"]["properties"]["name"]["maxLength"] -= 1
+            else:
+                first = sorted(value["methods"])[0]
+                value["methods"][first]["params"].setdefault("properties", {})["planted_field"] = {"type": "string"}
+        edit_json(planted / relative, plant)
+        stale = [row["path"] for row in sc.generated_diff(planted) if not row["equal"]]
+        mutations.append({"file": relative, "stale": stale, "rules": sorted(rules(sc.check(planted)))})
+    ctx.check("changing any one IDL file without regenerating turns the check red, naming a stale Rust and a stale "
+              "Python file", len(mutations) == len(idl) >= 3 and all("sdk-stale" in m["rules"]
+                                                         and any(p.startswith("sdk/rust/") for p in m["stale"])
+                                                         and any(p.startswith("sdk/python/") for p in m["stale"])
+                                                         for m in mutations))
+    planted = planter.copy()
+    with (planted / "sdk/rust/src/generated.rs").open("a", encoding="utf-8") as generated:
+        generated.write("// hand edit\n")
+    ctx.equal("an SDK file edited without its IDL is stale too",
+              [row["path"] for row in sc.generated_diff(planted) if not row["equal"]], ["sdk/rust/src/generated.rs"])
+    planted = planter.copy()
+    edit_json(planted / "protocol/plugin/participation/methods.json",
+              lambda v: v["methods"]["participation.source"]["params"]["properties"].update(planted_field={"type": "string"}))
+    for path, data in sc.generator(planted).generate(planted).items():
+        if "sdk/rust/" in path.as_posix():
+            path.write_bytes(data)
+    ctx.equal("regenerating only the Rust SDK after an IDL change leaves the Python SDK stale, and the check names it",
+              sorted(row["path"] for row in sc.generated_diff(planted) if not row["equal"] and row["sdk"]),
+              ["sdk/python/yuki_plugin_sdk/host-preview.json"])
+
+    # -- what a retirement or a candidate may do to 1.4 ---------------------------------------------------------
+    links = sc.chain(root, sc.records(root))
+    released = links[-1]["manifest"]["surface"]
+    current = sc.canonical(root)[0]
+    verdict = sc.classify(released, current)
+    ctx.equal("the checkout's IDL keeps every 1.4 method, extending some only by optional fields",
+              (verdict["breaking"], sorted(verdict["kept"] + verdict["extended"])), ([], sorted(released["methods"])))
+    for label, change in (
+            ("removing a stable method", lambda v: v["methods"].pop("participation.feedback")),
+            ("changing a stable method's grant", lambda v: v["methods"]["participation.feedback"].update(grant="llm.complete")),
+            ("making a stable field required", lambda v: v["methods"]["participation.feedback"]["params"]["required"].append("allow_missing_proposal")),
+            ("changing a stable field's type", lambda v: v["methods"]["participation.feedback"]["params"]["properties"].update(allow_missing_proposal={"type": "string"}))):
+        planted = planter.copy()
+        edit_json(planted / "protocol/plugin/participation/methods.json", change)
+        ctx.check(f"{label} in the IDL is breaking, and the check says it needs a major",
+                  "breaking" in rules(sc.check(planted))
+                  and sc.classify(released, sc.canonical(planted)[0])["verdict"] == "breaking-major")
+    spare = next(n for n in verdict["candidate_only"] if n.startswith("code.")) if any(
+        n.startswith("code.") for n in verdict["candidate_only"]) else verdict["candidate_only"][0]
+    dropped = copy.deepcopy(current)
+    dropped["methods"].pop(spare)
+    ctx.equal("a method no release made stable, a Code one where any is left, drops from the candidate without "
+              "breaking 1.4", sc.classify(released, dropped)["breaking"], [])
+    retired = sc.classify(released, current, retired={"tool.call", spare})
+    ctx.equal("retiring a stable method to a permanent refusal is breaking; retiring a candidate-only one is not",
+              ([b["method"] for b in retired["breaking"]], retired["retired_candidate_only"]), (["tool.call"], [spare]))
+
+    # -- released plugins on the released 1.4 ----------------------------------------------------------------------
+    plugins = lock["consumers"]["released_plugins"]
+    ctx.equal("every released extension plugin is in the lock, declaring only grants 1.4 has",
+              (sorted(p["tag"] for p in plugins), [p["tag"] for p in plugins if p["outside_stable"]]),
+              (sorted(n for n, r in index["extensions"]["releases"].items() if n.startswith("plugin/") and not r["draft"]
+                      and not r["prerelease"]), []))
+    surfaces = {link["version"]: link["manifest"]["surface"]["methods"] for link in links}
+    unchanged = []
+    for plugin in plugins:
+        at = surfaces[plugin["stable_at_publication"]]
+        for name, spec in at.items():
+            if spec["grant"] in plugin["grants"]:
+                try:
+                    sc.additive(spec, released["methods"][name])
+                    unchanged.append(True)
+                except (ValueError, KeyError):
+                    unchanged.append(False)
+    ctx.check("each method a released plugin could call when it was published is in 1.4, unchanged or only extended",
+              unchanged and all(unchanged))
+    statuses = {p["tag"]: {platform: entry["status"] for platform, entry in p["on_latest"].items()} for p in plugins}
+    feishu = index["extensions"]["releases"]["plugin/feishu/v0.1.0"]["assets"]
+    matrix = read(root / COMPAT / "plugin-base-v1.4.0/manifest.json")["compatibility_matrix"]
+    ctx.equal("feishu 0.1.0's released bytes are the ones the 1.4 qualification ran on all three platforms",
+              sorted(e["sha256"] for n, e in feishu.items() if n.endswith(".zip")),
+              sorted(matrix[p]["feishu"]["consumer_sha256"] for p in ("linux", "macos", "windows")))
+    ctx.equal("the lock calls feishu 0.1.0 qualified and participation 0.1.0 replayed on the released 1.4, per platform",
+              (statuses["plugin/feishu/v0.1.0"], statuses["plugin/participation/v0.1.0"]),
+              ({p: "qualified" for p in ("linux", "macos", "windows")}, {p: "replayed" for p in ("linux", "macos", "windows")}))
+    ctx.check("a released plugin whose bytes no 1.4 record ran stays pending with its reason, never verified",
+              all(e["status"] in ("qualified", "replayed") or (e["status"] == "pending" and e["reason"])
+                  for p in plugins for e in p["on_latest"].values()))
+    planted = planter.copy()
+    toml = planted / COMPAT / "extensions/releases/web-fetch/0.1.0/plugin.toml"
+    forge_extension(planted, "releases/web-fetch/0.1.0/plugin.toml",
+                    toml.read_bytes().replace(b'grants = ["tool.call"]', b'grants = ["tool.call", "code.execute"]'))
+    ctx.check("a released plugin needing a grant 1.4 lacks turns the check red",
+              "released-plugin" in rules(sc.check(planted)))
+
+    # -- participation 0.1.0's recorded conversations, through the released 1.4 SDKs ----------------------------
+    wires = sc.wires(kit)
+    handshake = json.loads(kit["sdk/handshake.schema.json"])
+    frames = sum(len(rows) for rows in wires.values())
+    ctx.equal("every frame of participation 0.1.0's six recorded wires on the released 1.4 Host conforms to the lock",
+              (len(wires), frames > 0, {name: sc.frame_problems(rows, released["methods"], handshake)
+                                        for name, rows in wires.items()}),
+              (6, True, {name: [] for name in wires}))
+    business = {name: {n for n, row in enumerate(rows) if row["frame"].get("method") not in (None, "initialize")}
+                for name, rows in wires.items()}
+    refused_calls = {name: {n for n, why in sc.frame_problems(rows, {}, handshake) if why.endswith("is not in the contract")}
+                     for name, rows in wires.items()}
+    ctx.check("the same wires checked against the preview index's set have every business call refused by name",
+              all(business.values()) and refused_calls == business)
+    work = ctx.working / "sdks"
+    work.mkdir()
+    reproduction = sc.reproduce(root, work)
+    steps = [step for rows in wires.values() for step in sc.replay_steps(rows)]
+    first = next(s["initialized"] for s in sc.replay_steps(wires["macos/review-wire.jsonl"]) if s["op"] == "negotiate")
+    probe = capability_steps(first)
+    tail = len(steps)
+    # One build per SDK: the recorded steps, then the candidate capability's steps after them.
+    released_rust, rust_build = rust_probe(ctx, reproduction["crate"], steps + probe, "released 1.4")
+    released_python = python_probe(ctx, reproduction["wheel"], steps + probe, "released 1.4")
+    old_rust, old_python = released_rust[tail:], released_python[tail:]
+    released_rust, released_python = released_rust[:tail], released_python[:tail]
+    requests = [n for n, s in enumerate(steps) if s["op"] == "request"]
+    for label, decisions in (("Rust", released_rust), ("Python", released_python)):
+        ctx.check(f"the released 1.4 {label} SDK takes every step of participation 0.1.0's recorded conversations",
+                  len(decisions) == len(steps) and all(d["ok"] for d in decisions))
+        ctx.check(f"each call the released 1.4 {label} SDK makes is the frame the plugin sent",
+                  requests and all(decisions[n].get("frame") == steps[n]["recorded"] for n in requests))
+    ctx.check("the released Rust and Python SDKs decide every recorded step alike", same_decisions(released_rust, released_python))
+
+    # -- the round trip: 1.4 regenerated, a candidate over it, both SDKs ------------------------------------------
+    generated_rows = [r for r in reproduction["rows"] if r["kind"] == "generated"]
+    ctx.check("this checkout's generator reproduces the released 1.4 SDKs' generated sources byte for byte, Rust and Python",
+              len(generated_rows) == 5 and all(r["equal"] for r in generated_rows))
+    record, surface, candidate_files = sc.handoff(root, work, SELECTION)
+    ctx.equal("the candidate handoff conforms to capability-handoff-schema.json and extends the locked 1.4",
+              sc.handoff_problems(record, root), [])
+    ctx.equal("the candidate's increment is the selection and nothing more: one method, one field, no new grant or feature",
+              ([m["name"] for m in record["increment"]["methods"]], record["increment"]["fields"],
+               record["increment"]["grants"], record["increment"]["features"]),
+              (["forget.ack"], [{"method": "gateway.inbound", "path": ["params", "properties", "sender_profile"]}], [], []))
+    rust_projection = candidate_files["sdk/rust/src/host-preview.json"]
+    python_projection = candidate_files["sdk/python/yuki_plugin_sdk/host-preview.json"]
+    ctx.check("both SDKs generated for the candidate carry its one IDL, and reading either back gives its surface",
+              rust_projection == python_projection and sha(rust_projection) == record["candidate"]["surface_sha256"]
+              and json.loads(rust_projection) == surface)
+    ctx.equal("the candidate's host projection differs from the regenerated 1.4 one by exactly the increment",
+              sc.projection_diff(reproduction["generated"]["sdk/rust/src/host-preview.json"], rust_projection),
+              {k: record["increment"][k] for k in ("methods", "fields", "grants")})
+    ctx.equal("the candidate's Rust models are the 1.4 ones; only the projection carries the increment",
+              candidate_files["sdk/rust/src/generated.rs"], reproduction["generated"]["sdk/rust/src/generated.rs"])
+    ctx.check("the handoff stays a candidate: unpublished, its producer measurement and consumer witness pending, "
+              "consumers pinned to 1.4, its version only the next minor's slot",
+              record["status"] == "candidate" and record["published"] is False
+              and all(e["status"] == "pending" for e in record["promotion"].values())
+              and record["consumer_pin"] == {"pinned": "1.4.0", "moves_after": "qualified"}
+              and record["candidate"]["next_version"] == "1.5.0" and record["classification"] == "additive-minor")
+    for label, change, rule in (
+            ("published", lambda r: r.update(published=True), "schema"),
+            ("qualified with its evidence pending", lambda r: r.update(status="qualified"), "schema"),
+            ("additive with a broken stable method", lambda r: r["breaking"].append({"method": "tool.call", "change": "removed"}), "schema"),
+            ("breaking without a deployment profile", lambda r: r.update(classification="breaking-major"), "schema"),
+            ("extending 1.3 instead of the locked 1.4", lambda r: r["parent"].update(version="1.3.0", tag="plugin-base-v1.3.0"), "parent"),
+            ("whose Python SDK carries other IDL", lambda r: r["sdks"]["python"].update(host_projection_sha256="0" * 64), "idl-hash"),
+            ("moving consumers before it qualifies", lambda r: r["consumer_pin"].update(pinned="1.5.0"), "consumer-pin"),
+            ("claiming a later minor's slot", lambda r: r["candidate"].update(next_version="1.6.0"), "next-version")):
+        forged = copy.deepcopy(record)
+        change(forged)
+        ctx.check(f"a handoff {label} is refused", rule in rules(sc.handoff_problems(forged, root)))
+    for number, (label, selection) in enumerate((
+            ("making a stable method new again", {"participation.feedback": {"new_method": True}}),
+            ("adding a method the IDL lacks", {"fixture.absent": {"new_method": True}}),
+            ("adding a field 1.4 already has",
+             {"participation.feedback": {"fields": [["params", "properties", "allow_missing_proposal"]]}}))):
+        target = ctx.working / f"refused-{number}"
+        target.mkdir()
+        ctx.rejects(f"a candidate {label} is refused before any SDK is generated", sc.Refused,
+                    lambda s=selection, t=target: sc.handoff(root, t, s))
+        ctx.equal(f"the refused candidate {label} leaves no SDK behind", list(target.iterdir()), [])
+    target = ctx.working / "retiring"
+    target.mkdir()
+    breaking, _, _ = sc.handoff(root, target, SELECTION, retired=["tool.call"])
+    ctx.check("a candidate that retires a stable method is a breaking-major handoff, needing a deployment profile",
+              breaking["classification"] == "breaking-major" and breaking["candidate"]["next_version"] == "2.0.0"
+              and "deployment_profile" in breaking and sc.handoff_problems(breaking, root) == [])
+
+    # -- the candidate's new capability is refused wherever it is not declared --------------------------------------
+    candidate_rust, candidate_build = rust_probe(ctx, work / "candidate/sdk/rust", steps + probe, "candidate")
+    candidate_python = python_probe(ctx, work / "candidate/sdk/python", steps + probe, "candidate")
+    for label, decisions in (("Rust", candidate_rust), ("Python", candidate_python)):
+        ctx.check(f"the candidate {label} SDK still takes every recorded step of the released plugin",
+                  all(d["ok"] for d in decisions[:tail])
+                  and all(decisions[n].get("frame") == steps[n]["recorded"] for n in requests))
+    outcome = lambda decisions, offset: [d["ok"] for d in decisions[offset:]]  # noqa: E731
+    ctx.equal("the released 1.4 SDKs, Rust and Python, refuse to send the candidate's method whatever the Host "
+              "declares, and keep the stable ones", (outcome(old_rust, 0), outcome(old_python, 0)),
+              ([True, False, False, True, True, False, True],) * 2)
+    ctx.equal("the candidate SDKs refuse its method where the 1.4 Host did not declare it, and send it once a Host does",
+              (outcome(candidate_rust, tail), outcome(candidate_python, tail)),
+              ([True, False, False, True, True, True, True],) * 2)
+    ctx.check("the candidate's method, once declared, goes out as the frame the IDL describes",
+              candidate_python[tail + 5].get("frame") == {"jsonrpc": "2.0", "id": 9003, "method": "forget.ack",
+                                                          "params": probe[5]["params"]}
+              and candidate_rust[tail + 5].get("frame") == candidate_python[tail + 5]["frame"])
+    ctx.check("the candidate Rust and Python SDKs decide every step alike", same_decisions(candidate_rust, candidate_python))
+    ctx.equal("the 1.4 contract takes a plain inbound event", sc.schema_errors(INBOUND, released["methods"]["gateway.inbound"]["params"]), [])
+    ctx.equal("the 1.4 contract refuses an inbound event carrying the candidate's field, naming it, rather than dropping it",
+              sc.schema_errors(dict(INBOUND, sender_profile={"nickname": "n"}), released["methods"]["gateway.inbound"]["params"]),
+              ["$.sender_profile: is a field the contract does not declare"])
+    ctx.equal("the candidate's contract takes that field", sc.schema_errors(
+        dict(INBOUND, sender_profile={"nickname": "n"}), surface["methods"]["gateway.inbound"]["params"]), [])
+    ctx.equal("the 1.4 contract refuses the candidate's method by name",
+              sc.frame_problems([{"direction": "from_plugin", "frame": {"jsonrpc": "2.0", "id": 1, "method": "forget.ack",
+                                                                          "params": probe[1]["params"]}}],
+                                released["methods"], handshake), [(0, "forget.ack is not in the contract")])
+
+    schema = read(root / sc.HANDOFF_SCHEMA)
+    ctx.write("capability-handoff-schema.json", schema)
+    ctx.write("capability-handoff.json", record)
+    ctx.write("sdk-generated-diff.json", {
+        "checkout": rows,
+        "released_1.4_reproduction": reproduction["rows"],
+        "candidate": {
+            "selection": SELECTION, "surface_sha256": record["candidate"]["surface_sha256"],
+            "files": [{"path": path, "reproduced_1.4_sha256": sha(reproduction["generated"][path]),
+                       "candidate_sha256": sha(data), "equal": reproduction["generated"][path] == data}
+                      for path, data in sorted(candidate_files.items())],
+            "projection_increment": sc.projection_diff(reproduction["generated"]["sdk/rust/src/host-preview.json"],
+                                                      rust_projection),
+            "builds": {"released 1.4": rust_build, "candidate": candidate_build}},
+        "idl_mutations": mutations,
+        "development_versions": development,
+    })
+    ctx.write("released-replay.json", {
+        "wires": {name: {"frames": len(rows), "steps": len(sc.replay_steps(rows))} for name, rows in wires.items()},
+        "steps": len(steps), "requests": len(requests),
+        "refused": {"released 1.4 rust": sum(not d["ok"] for d in released_rust),
+                    "released 1.4 python": sum(not d["ok"] for d in released_python)},
+        "capability": {"steps": probe, "released 1.4 rust": old_rust, "released 1.4 python": old_python,
+                       "candidate rust": candidate_rust[tail:], "candidate python": candidate_python[tail:]},
+    })
+    return lock

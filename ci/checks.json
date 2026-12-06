@@ -391,6 +391,13 @@
       "timeout_seconds": 600,
       "builds": false,
       "capabilities": ["upstream-0171-lock", "retired-oracle-rejection", "pending-provider-recordings", "compare-coverage-check"]
+    },
+    "CORE-074": {
+      "case": "tests/cases/CORE-074.py",
+      "artifact": "stable-1.4-contract-lock.json",
+      "timeout_seconds": 1800,
+      "builds": true,
+      "capabilities": ["released-stable-1.4-lock", "preview-index-refusal", "one-idl-two-sdks", "released-plugin-replay", "incremental-host-sdk-handoff", "undeclared-capability-refusal"]
     }
   }
 }

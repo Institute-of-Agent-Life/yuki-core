@@ -1,0 +1,437 @@
+{
+  "core": {
+    "releases": {
+      "handshake-preview-dd694a0db605": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "7ff2d3765de109f647cfab337319748f115a0b2b4037ba77450c8d187a5820df",
+            "size": 180
+          },
+          "release-receipt.json": {
+            "sha256": "4771aa18d1105107929781925c349fe3552019527ae940c2293b2b49f11c79c5",
+            "size": 2290
+          },
+          "yuki-handshake-preview.zip": {
+            "sha256": "6e2ca1040f6d1eac2f70b0ff363887faf662782f72a7acd367d4a52a17b2caa2",
+            "size": 139462
+          }
+        },
+        "commit": "dd694a0db605bfe13b0d72663bef01599560230b",
+        "draft": false,
+        "prerelease": true,
+        "published_at": "2026-11-04T13:52:33Z"
+      },
+      "plugin-base-v1.0.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "8be3e720618e01dff0d9b869561e34698361d58260648ae09e67a267e428b5ef",
+            "size": 678
+          },
+          "SHA256SUMS.sig": {
+            "sha256": "2036625d046663373751c489ec6e118c63ae92e850a5e34f470e0e7dbdd8bdf5",
+            "size": 322
+          },
+          "base-1.0.0-consumer-replay.zip": {
+            "sha256": "115a70590e717a0b79463c0627f7bc8f860773c515e66fc48acf80a350eeda4d",
+            "size": 4862075
+          },
+          "base-release.json": {
+            "sha256": "a98fb1e4d36f895f02db8614b88638ed73339f21d03bd42c76719ab54274dabc",
+            "size": 2466
+          },
+          "signer.pub": {
+            "sha256": "b94f861a2d7a4a53ae689cea4990cbff6387ae9f019bba1780a1f832fadb8541",
+            "size": 104
+          },
+          "yuki-plugin-base-1.0.0-darwin-arm64.zip": {
+            "sha256": "ed0aef8a02d216133a21dc784c67d2c344f5bd667f168884ae5475ea1465e533",
+            "size": 13780295
+          },
+          "yuki-plugin-base-1.0.0-linux-arm64.zip": {
+            "sha256": "737d5d0ff9ec8e77adc898f5a6112f742c7785bc395730b65a1e4b13310eb69f",
+            "size": 14550465
+          },
+          "yuki-plugin-base-1.0.0-support.zip": {
+            "sha256": "f9ffec757b415a745a9bec5c45897c771f22237584e7f78a4513fd0ebd28e317",
+            "size": 76423
+          },
+          "yuki-plugin-base-1.0.0-windows-x86_64.zip": {
+            "sha256": "287167dae7b2b1222efd22fa5a0aa58e1c39f7129c7112e5b81cebb6278a7ecd",
+            "size": 17597555
+          }
+        },
+        "commit": "c6bd0c75e38717abc71373201d31a77982428d5b",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-06T21:30:07Z"
+      },
+      "plugin-base-v1.1.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "4fa4d145a52dd545a186349c270c9699b4cf6608c71586f59b302bcc356b1f98",
+            "size": 438
+          },
+          "SHA256SUMS.sig": {
+            "sha256": "e85c849bd13e615ab6510d64e664f0ee22b70d93a1b6a29adda89623f2c3c2cb",
+            "size": 322
+          },
+          "manifest.json": {
+            "sha256": "28e37974c394cc6ba9caca61175c8c41f7d8dc56f674970d10bab7d948cbcc86",
+            "size": 33059
+          },
+          "release-receipt.json": {
+            "sha256": "7260957118eb5f60df6a0178410a9c891629d7a9d6977a9da86dbdb2ccb1bde8",
+            "size": 3287
+          },
+          "signer.pub": {
+            "sha256": "650033c53aebcabfd7e5050a6d7557e0df9db092d942869b7953472ed8930647",
+            "size": 104
+          },
+          "yuki-plugin-base-1.1.0-support.zip": {
+            "sha256": "f44bd998e00f8889ca0c9723c60ccfa358173a7c9af02dc3434aecd5d94e768d",
+            "size": 77841
+          },
+          "yuki-plugin-base-1.1.0.zip": {
+            "sha256": "90933f039d2aaa19231f03b7ea12dabd0ebfb09cac282d05e8385a8d33738845",
+            "size": 128773471
+          }
+        },
+        "commit": "09bdd7382de41343767960c0aa0e279db2b618dc",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-13T10:05:28Z"
+      },
+      "plugin-base-v1.2.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "a558735d5d2ffee887336ef00fea222c6a060835bfcbf3c24ab87e05367d4ea5",
+            "size": 438
+          },
+          "SHA256SUMS.sig": {
+            "sha256": "015d777af9116c27026f9aa119fac9d9692ce114065579a937fa3927a84d5a33",
+            "size": 322
+          },
+          "manifest.json": {
+            "sha256": "3c0e3a9444a3bdeb14c3a2cba8a94870544dcbe40d9f0a1d0cc4a76e1dea35f3",
+            "size": 46576
+          },
+          "release-receipt.json": {
+            "sha256": "7e186d9fe7788b0cc1ca135a14d9e78bafcb9d8e9f18f73722da697bc031d740",
+            "size": 3160
+          },
+          "signer.pub": {
+            "sha256": "7c68fbe206dfc8b1d654a68c056f1bab0194023c0e16c5747ef1c564eb391f8e",
+            "size": 104
+          },
+          "yuki-plugin-base-1.2.0-support.zip": {
+            "sha256": "84b2a223d313e67778eddeb0c1f7a162850a9f194eb24cb18c3becd0b41e66dc",
+            "size": 82451
+          },
+          "yuki-plugin-base-1.2.0.zip": {
+            "sha256": "c7d4790b19827e9cbd9a2629fa605c417b42700255060cb7eeeb71f24b8df145",
+            "size": 131254554
+          }
+        },
+        "commit": "4ca980df2748591994df14cad40a17c551bfab30",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-14T08:43:13Z"
+      },
+      "plugin-base-v1.3.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "7516d986f26d6f74c47bdebecc301818e56815f8469cb888005ff6d0772a92eb",
+            "size": 438
+          },
+          "SHA256SUMS.sig": {
+            "sha256": "8123565bdd99d127ca0923ef799882add5fb696e6d9e5b29504b6ae0baa2a36d",
+            "size": 322
+          },
+          "manifest.json": {
+            "sha256": "f67d368955fb7ed7e5fce44572ac1f396acabb414e3d8d4af96cf2de33342cdf",
+            "size": 71511
+          },
+          "release-receipt.json": {
+            "sha256": "73bcb6f047615cd2207be7e6401525fa7168e8681d0f0b1f29c8c200e8adb8cd",
+            "size": 3152
+          },
+          "signer.pub": {
+            "sha256": "8cb4ca9aaa667ecd97a5a455ec6dcc43ecd969897a289a72da1d3dd4e48945cc",
+            "size": 100
+          },
+          "yuki-plugin-base-1.3.0-support.zip": {
+            "sha256": "7b6cc3241d27d213330457804dbef295595fadd1f3bb6b33f8361399959d3017",
+            "size": 77493
+          },
+          "yuki-plugin-base-1.3.0.zip": {
+            "sha256": "5bd115e374b41c6091dde698c3002a77d6687337b71f1eb8d6cf8bad0706d2d3",
+            "size": 129177648
+          }
+        },
+        "commit": "c7f7c92b0562000da4e482228e7676993ecf20d3",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-15T02:42:15Z"
+      },
+      "plugin-base-v1.4.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "d39251d740135bd7fd01aeb27034282fb1f44748b1b5a8b6c6c5dbec059b11e9",
+            "size": 438
+          },
+          "SHA256SUMS.sig": {
+            "sha256": "99915f455795a8c941d6bf1c7465640f2dd331567f286cd411b0e97b14ad9c32",
+            "size": 322
+          },
+          "manifest.json": {
+            "sha256": "8c1437658664cc6b236d9040ee338d1c80fbb40a88104128c837440ee5b3f922",
+            "size": 76326
+          },
+          "release-receipt.json": {
+            "sha256": "2fe0ffcdfb6d1c4664aa920acd6770228de8d4204fa1861a42531b1907873bf0",
+            "size": 3610
+          },
+          "signer.pub": {
+            "sha256": "42939591ee4ed58535a0e25a9128e3c8e34b0b94a2eff70f20163794d94b58ba",
+            "size": 100
+          },
+          "yuki-plugin-base-1.4.0-support.zip": {
+            "sha256": "2697d2d605a0ac1a6817b3ef86bfa429e7c4070e0e95151788c27fb2d8775968",
+            "size": 1415929
+          },
+          "yuki-plugin-base-1.4.0.zip": {
+            "sha256": "fbc6adad3700dac80e9e7a5898dd85605574b5b8eea8c7631462c9b38602bd83",
+            "size": 128359057
+          }
+        },
+        "commit": "3b68f6ee53ff9245bd37082dd0f8fbc07160aaac",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-15T06:58:31Z"
+      }
+    },
+    "repository": "Institute-of-Agent-Life/yuki-core"
+  },
+  "extensions": {
+    "files": {
+      "compat/stable-1.0/source.lock.json": {
+        "blob": "f07bdaf7788ac99198a07bd93af109d3954ae3b5",
+        "sha256": "3e40e71c7e7c66794591a79f7a3651220496b4c3a4101b3abb8a77c3e8688418"
+      },
+      "compat/stable-1.1/source.lock.json": {
+        "blob": "087c1b245fadf0d3aa974a3720045686edc6d59c",
+        "sha256": "1d41302c201b59e10ec409e3e90d05ef0740116fab379f40a5740424edb479c5"
+      },
+      "compat/stable-1.2/source.lock.json": {
+        "blob": "c433ab6c0accf0e2588061b858d11cbac1c8aac8",
+        "sha256": "4f42d195e62a298221af39b2a3ad9324c81323868b643caadf40158728c3ac79"
+      },
+      "compat/stable-1.3/source.lock.json": {
+        "blob": "3e172399986524f2729621cd9118fb1bbc3d8493",
+        "sha256": "cbe73185f3138e469a2502f7b25251f641d2a402097dd8b66b3d274c37b50775"
+      },
+      "compat/stable-1.4/source.lock.json": {
+        "blob": "c3e151fd19e25874528c35e1d501f06a3f931f1d",
+        "sha256": "6cee199f6a7db48131d7e679b09ed79af1707585be3de26b24c0f920a30fbe44"
+      },
+      "releases/feishu/0.1.0/plugin.toml": {
+        "blob": "813b1c1e4e7fa130c96d5857103965f9df8fdf27",
+        "sha256": "7e05b59c38098404792cc5f5065aa425a538262d768cf22ffca0a57dd37373e6"
+      },
+      "releases/memory-maintenance/0.1.0/plugin.toml": {
+        "blob": "b08c73f67ca396661da46bef7c76a370f0842e1d",
+        "sha256": "8b9f03d143ff9c0bc020a434a98b1cb24335e3e5349d18c068a20632874d0b45"
+      },
+      "releases/participation/0.1.0/plugin.toml": {
+        "blob": "b60531becb646b9c3adf9be213f3f0af0ae9f760",
+        "sha256": "8ed7011fd9bcfc5538246cafd4b06476bab43dfe2e0fc5f47246accffc1dbcd5"
+      },
+      "releases/participation/0.2.0/plugin.toml": {
+        "blob": "f5aaaf51576a8d8702dcbe474d493fb683b500bb",
+        "sha256": "e6602efd84111b0b0d1e5efb174c0bb08e87f3db4261c1b957cdbeee0ca82fb8"
+      },
+      "releases/telegram/0.1.0/plugin.toml": {
+        "blob": "278b15d3cb7b3cd1ca0883503dddff1058af48c2",
+        "sha256": "780ecff8d4681631655556ba6d8b1771a84b9a13ba7f2f97ef3a4c693a3d8499"
+      },
+      "releases/web-fetch/0.1.0/plugin.toml": {
+        "blob": "80522a8f780c507550aaa23ce8850eea779c1c7c",
+        "sha256": "f82c03b6fcef38bd9a40e7d8d3a5b9a6a8f8377a0d42f6a5963d777621280b22"
+      }
+    },
+    "pin": "9388cc1599ff4d96cdb09950fc861b73fe4a8e2c",
+    "releases": {
+      "plugin/feishu/v0.1.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "7bd0f74eb83b76d53b5f9583edf6150cf20b9c09af5b8262f5d8775c5e7b840e",
+            "size": 375
+          },
+          "release-preparation.json": {
+            "sha256": "9cf057865eb89269d29f004d1f9eb35bb8a46c164fe9a6fc9bc71fab5f4c4b6e",
+            "size": 1838
+          },
+          "yuki-feishu-0.1.0-linux.zip": {
+            "sha256": "2f39ee1cd95e5c75f71023932953be5aace039bd0e360cab7c445d9323c81cb4",
+            "size": 921077
+          },
+          "yuki-feishu-0.1.0-macos.zip": {
+            "sha256": "c275a019d646c8e81d3e1c1ea12257548d1d251d53448d3046cba4aac63c50f1",
+            "size": 858038
+          },
+          "yuki-feishu-0.1.0-windows.zip": {
+            "sha256": "97434ca71a779016ebbe3096fbc5979fccfa66e02e053b81cfd58affb7aa57af",
+            "size": 1479837
+          }
+        },
+        "commit": "66a593a47cb87b7fbaf00cf1cc6f0fc022f21572",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-13T12:25:17Z"
+      },
+      "plugin/memory-maintenance/v0.1.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "55a0c3ce6f1a35c5759e0ffbfc41f36cceaa2501a9d52e6600b6089add05c7e4",
+            "size": 411
+          },
+          "release-preparation.json": {
+            "sha256": "abf4ec4e90db0419c3670522c5e3aa399d6f944dfbd7514a2b91c42d53af4b78",
+            "size": 3678
+          },
+          "yuki-memory-maintenance-0.1.0-linux.zip": {
+            "sha256": "1d97ee140c88ae595f923d078b18158a2667b5945d275b77a131e49be33bc550",
+            "size": 960830
+          },
+          "yuki-memory-maintenance-0.1.0-macos.zip": {
+            "sha256": "494c171058faa26142a7b7d293819ac699ae18833ebc8bfd5df7bef239e43d9b",
+            "size": 861433
+          },
+          "yuki-memory-maintenance-0.1.0-windows.zip": {
+            "sha256": "bba870f56f0ef5823657e258201e4c92d98b36f948cface3d5cd9f1a6ac7ead3",
+            "size": 785744
+          }
+        },
+        "commit": "b5010e9bd5f62848c7a4fedd810afd284ba7b551",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-14T09:24:02Z"
+      },
+      "plugin/participation/v0.1.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "b1976361b7fb6774a7794e8898abc1e6a1e35e1b4c57607e08461bb344597be6",
+            "size": 396
+          },
+          "release-preparation.json": {
+            "sha256": "52174c11dbd56b91387a479d9d81055de1450aa96fa319aff1b3837f60de7925",
+            "size": 6371
+          },
+          "yuki-participation-0.1.0-linux.zip": {
+            "sha256": "af751c77ac155992042bdfdba6900661b667ab3bf7912cc7b3f8246d79e2252c",
+            "size": 468352
+          },
+          "yuki-participation-0.1.0-macos.zip": {
+            "sha256": "d9d357265e162f3c65375197379f487d0e94e22d0a6ba9b66e0280aba3a6c527",
+            "size": 440307
+          },
+          "yuki-participation-0.1.0-windows.zip": {
+            "sha256": "d1147fc19dc806890fe4a4739fe065a7221f91041bf79b7677cda4daeebb2ff7",
+            "size": 361175
+          }
+        },
+        "commit": "e03b6e660f5a6689241e4e7e875c0945d4a5cfa6",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-15T03:05:28Z"
+      },
+      "plugin/participation/v0.2.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "45ac9c50ca0b84f7aea76e61b0fcafa1185754799e9d410b6e67a02bed52cd0e",
+            "size": 412
+          },
+          "release-receipt.json": {
+            "sha256": "36c05d7f77bccdf043757f0e919e34b6fed5d0e7fde52c8b7ca9712faea73181",
+            "size": 3954
+          },
+          "yuki-participation-0.2.0-darwin-arm64.zip": {
+            "sha256": "369ad74e09ac1a6536b3649d2b3ebfa88d360828dad743642778f30bed06db24",
+            "size": 486150
+          },
+          "yuki-participation-0.2.0-linux-arm64.zip": {
+            "sha256": "629a155520bec8edc42a9fd54e14d59405ba89526c9208c9a21ba23664f5d230",
+            "size": 518565
+          },
+          "yuki-participation-0.2.0-windows-x86_64.zip": {
+            "sha256": "855f1fe01e1b2c1efe96e4420ed0d6b24b206c8cb5792d44ad2c9e1e5ead1100",
+            "size": 399974
+          }
+        },
+        "commit": "80183cf45a6a4b05cbb1f00876dce66a1c897f17",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-15T07:11:03Z"
+      },
+      "plugin/telegram/v0.1.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "a34290ed7a6e24a09df04984b9ed265061eaf39d4d1315e4daabf097102c84e0",
+            "size": 386
+          },
+          "release-preparation.json": {
+            "sha256": "2c159681c8b835508845e7224b542d631dba2b274cfd4f33c18abbcbac6113c7",
+            "size": 1499
+          },
+          "telegram-0.1.0-darwin-arm64.zip": {
+            "sha256": "0b8aaa1b53cfd3c61ea9d8a7af4eb941780587fa421c54b8b8f9f76e71098af3",
+            "size": 481778
+          },
+          "telegram-0.1.0-linux-arm64.zip": {
+            "sha256": "8d92721c543b4e78d2e9ff46ea02dfbdaef44b0ead2eaf90554f30db1dfdae73",
+            "size": 516894
+          },
+          "telegram-0.1.0-windows-x86_64.zip": {
+            "sha256": "15bb4f2c76d145c74b2ecc6b8c1631edff02bcd6826998ac4d1da823c1cec417",
+            "size": 1099355
+          }
+        },
+        "commit": "e9e012d761da06548ecdd7ae2f39deeaf2b4b33d",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-07T04:28:38Z"
+      },
+      "plugin/web-fetch/v0.1.0": {
+        "assets": {
+          "SHA256SUMS": {
+            "sha256": "03cb16ca76677b2143c134cedf8e92eb71bc25cc7b37c5d5ebc6f904b939b227",
+            "size": 400
+          },
+          "release-receipt.json": {
+            "sha256": "f78632ede908be0e159cdfdf97f45bbdf9bce72d15b36e86cca1df271bf67cf9",
+            "size": 3545
+          },
+          "yuki-web-fetch-0.1.0-darwin-arm64.zip": {
+            "sha256": "0ea0832127bb4da089b80bddc16183e043afcb6d7d9dcf58b907cd5cb4d78758",
+            "size": 651714
+          },
+          "yuki-web-fetch-0.1.0-linux-arm64.zip": {
+            "sha256": "ad00e6f26e09376aeea4d5672913795b8683e4df1a65a4b35d12aeb84c4ea3a3",
+            "size": 715962
+          },
+          "yuki-web-fetch-0.1.0-windows-x86_64.zip": {
+            "sha256": "3bd1a795288c243d4f5015ae7f0a82752b0de780a3b2230cfcf5ae2def58bd95",
+            "size": 583473
+          }
+        },
+        "commit": "2d74781a9b45cace1123a72fd918670207582153",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-15T07:21:48Z"
+      }
+    },
+    "repository": "Institute-of-Agent-Life/yuki-extensions"
+  },
+  "format": 1,
+  "rule": "read only, through gh; no release asset over 52428800 bytes is downloaded"
+}

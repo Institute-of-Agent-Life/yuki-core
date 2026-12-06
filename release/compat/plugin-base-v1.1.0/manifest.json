@@ -1,0 +1,1252 @@
+{
+  "assets": {
+    "host-linux": {
+      "path": "evidence/assets/linux/yuki-core",
+      "sha256": "76064c03525bfd889044fbfcab891c1257a76f679efd46f53fedf7d782587d81"
+    },
+    "host-macos": {
+      "path": "evidence/assets/macos/yuki-core",
+      "sha256": "7c6c09c223a5f767445f97efde289794a8499ecc5e35120eb9e078266e0ddfff"
+    },
+    "host-windows": {
+      "path": "evidence/assets/windows/yuki-core.exe",
+      "sha256": "e40296d67b2760a1a47f01a961779708ee97a88043155656bbadffa57cd703a8"
+    },
+    "python-sdk": {
+      "path": "evidence/assets/yuki_plugin_sdk-1.1.0-py3-none-any.whl",
+      "sha256": "b270387f0112e54844bb761ef9cca8c5d548d65adb01ec409fc9b8e0ed1d0013"
+    },
+    "rust-sdk": {
+      "path": "evidence/assets/yuki-plugin-sdk-1.1.0.crate",
+      "sha256": "6bd4ddeb46ed0e635013a33ab65e9ff5455ff3685d846920c666083d9db1ad14"
+    }
+  },
+  "candidate_source": "09bdd7382de41343767960c0aa0e279db2b618dc",
+  "compatibility_matrix": {
+    "linux": {
+      "feishu": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "c5949268a8e545d46f57a91a066cbc30b7897649dcfb63c8994cacefc3ffd9e0",
+        "consumer_source": "37fcab390f1155935c6b9bdd1fab875dba196948",
+        "host_sha256": "76064c03525bfd889044fbfcab891c1257a76f679efd46f53fedf7d782587d81",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      },
+      "telegram": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "3f24ed0f8f5eb598966bdec17bf1dcc874bff1395c2ef1481df1f9095f6fad48",
+        "consumer_source": "49f7b190406c59adb15b1a5fe70f442942addbb7",
+        "host_sha256": "76064c03525bfd889044fbfcab891c1257a76f679efd46f53fedf7d782587d81",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      },
+      "web-fetch": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "f3c275d8dd5a57961cd61b1747f7cb4becc9dca7a77e9b233b5e7aba5b4be00e",
+        "consumer_source": "49f7b190406c59adb15b1a5fe70f442942addbb7",
+        "host_sha256": "76064c03525bfd889044fbfcab891c1257a76f679efd46f53fedf7d782587d81",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      }
+    },
+    "macos": {
+      "feishu": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "62f4c5ff3f585ed2b7eb145a446561a561efe9d4f161aa92b667eb3dca89d0a8",
+        "consumer_source": "37fcab390f1155935c6b9bdd1fab875dba196948",
+        "host_sha256": "7c6c09c223a5f767445f97efde289794a8499ecc5e35120eb9e078266e0ddfff",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      },
+      "telegram": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "331251dde44fc6f615d6043d2f4aa07163c24d1a18b6c1af843ea5b5747e6d7f",
+        "consumer_source": "49f7b190406c59adb15b1a5fe70f442942addbb7",
+        "host_sha256": "7c6c09c223a5f767445f97efde289794a8499ecc5e35120eb9e078266e0ddfff",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      },
+      "web-fetch": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "c37b3f5e76cd0c299bc0d899be777d25eba5fc0dbc36f8004bd750ef306de31d",
+        "consumer_source": "49f7b190406c59adb15b1a5fe70f442942addbb7",
+        "host_sha256": "7c6c09c223a5f767445f97efde289794a8499ecc5e35120eb9e078266e0ddfff",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      }
+    },
+    "windows": {
+      "feishu": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "5c818cbd823ab2a8e82eaf989ee53151d4359ce3956f6eeb083e2df040fdce84",
+        "consumer_source": "37fcab390f1155935c6b9bdd1fab875dba196948",
+        "host_sha256": "e40296d67b2760a1a47f01a961779708ee97a88043155656bbadffa57cd703a8",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      },
+      "telegram": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "1c92873bade25954c4eab754bb2d0fcd5583a552e5505fef651201eec647390f",
+        "consumer_source": "49f7b190406c59adb15b1a5fe70f442942addbb7",
+        "host_sha256": "e40296d67b2760a1a47f01a961779708ee97a88043155656bbadffa57cd703a8",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      },
+      "web-fetch": {
+        "cases": [
+          "denied",
+          "normal",
+          "restart"
+        ],
+        "consumer_sha256": "aaf3de6eb0a32561d68d5a8405eec59ba7ee4cf7e4451ef7ec0f4989ae861c60",
+        "consumer_source": "49f7b190406c59adb15b1a5fe70f442942addbb7",
+        "host_sha256": "e40296d67b2760a1a47f01a961779708ee97a88043155656bbadffa57cd703a8",
+        "host_version": "1.1.0",
+        "sdk_version": "1.1.0",
+        "status": "verified"
+      }
+    }
+  },
+  "consumers": [
+    "feishu",
+    "telegram",
+    "web-fetch"
+  ],
+  "evidence_directory": "evidence",
+  "evidence_sha256": "71ff06833d2cd4a82dae89ac5972886da3c9b0fdcd8da42562b9e2174cb31d0e",
+  "format": 1,
+  "handshake_sha256": "8a4a1d2cd3619fcdc75ed0af3c71629320ac7c4924ccbdb01ae5ba772fe8648d",
+  "idl_files": {
+    "protocol/plugin/aux-model/methods.json": "0c8a29152940f5ea290e42c99c5f38baf379e5281e8877caffd9f236db427776",
+    "protocol/plugin/composition/methods.json": "e001485289af1561f9a6dfd9136fb8e15bb6fd6b47f03c6fcd152e1ece6dcd7d",
+    "protocol/plugin/control/methods.json": "ff3efce8020cbc6aff324c2aebfb6a90c863f3c60ea27b54df4af17d59a9c213",
+    "protocol/plugin/gateway/host-preview.json": "447c4e80e5ad79cb522f2440355c2b598afd81bc0dd9c2f9fe9ecee467b67026",
+    "protocol/plugin/handshake.schema.json": "99299b76b1cd651e43b65e4b9805a4f6409330112591a086f47573c445186b9c",
+    "protocol/plugin/maintenance/methods.json": "d82f8da58ac0e190aa206a401c2e1f7c892eb2285235d266bc5834fc13d23d39",
+    "protocol/plugin/media/methods.json": "d7af4bc4b1ea38decb0654af563410cc731fb2f27bb02568211d519a1c96a45f",
+    "protocol/plugin/notifications/methods.json": "ab4f3a9684597f3b57b77eb638daf8538c54bacc484e3609f3ad36bfed817fb8",
+    "protocol/plugin/participation/methods.json": "7b6d68a47d0afbb53e32ecc9d68e76dca41a51231f964bf024770d5049d86e23",
+    "protocol/plugin/personal/methods.json": "a7196947dee6be5563f359e0e30c1d1da40c9478133d8ae36b1e4db5314c021c",
+    "protocol/plugin/sessions/methods.json": "4e4cc2cd6255ccb203a9b2447be51c479c7058ff5f78d90f90db2ebd0bf20e1d"
+  },
+  "min_reader": "1.0.0",
+  "new_consumers": [
+    "feishu"
+  ],
+  "package_sha256": "90933f039d2aaa19231f03b7ea12dabd0ebfb09cac282d05e8385a8d33738845",
+  "parent_stable_digest": "f99094570de061970e3a21112007d51ed98df042f35060617df104ab05f6c496",
+  "published": false,
+  "qualification": "release-ready",
+  "rebased": false,
+  "requested_parent_digest": "f99094570de061970e3a21112007d51ed98df042f35060617df104ab05f6c496",
+  "selection": {
+    "forget.request": {
+      "new_method": true
+    },
+    "gateway.inbound": {
+      "fields": [
+        [
+          "params",
+          "properties",
+          "topic_root"
+        ]
+      ]
+    },
+    "gateway.media": {
+      "new_method": true
+    },
+    "gateway.prepare_part": {
+      "new_method": true
+    },
+    "gateway.read_mentions": {
+      "new_method": true
+    },
+    "gateway.read_text": {
+      "new_method": true
+    },
+    "gateway.recall": {
+      "new_method": true
+    },
+    "media.open": {
+      "new_method": true
+    }
+  },
+  "surface": {
+    "format": 1,
+    "handshake_schema_revision": 1,
+    "methods": {
+      "forget.request": {
+        "direction": "host_to_plugin",
+        "grant": "forget.owner",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "sources": {
+              "items": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "watermark": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "key",
+            "watermark",
+            "sources"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "proof": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "watermark": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "key",
+            "watermark",
+            "proof"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "gateway.dispatch_part": {
+        "direction": "host_to_plugin",
+        "grant": "gateway.send",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "type": "object"
+            },
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "operation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "ordinal": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "revision": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "operation",
+            "parent",
+            "ordinal",
+            "revision",
+            "name",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "locator": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "enum": [
+                "confirmed",
+                "failed",
+                "unknown"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "gateway.inbound": {
+        "direction": "plugin_to_host",
+        "grant": "gateway.inbound",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "accept": {
+              "type": "boolean"
+            },
+            "kind": {
+              "enum": [
+                "message",
+                "edit",
+                "recall",
+                "data",
+                "echo"
+              ]
+            },
+            "media_identity": {
+              "additionalProperties": false,
+              "properties": {
+                "application": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "tenant": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "application"
+              ],
+              "type": "object"
+            },
+            "native_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "native_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "occurred": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "segments": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "sender": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "space": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "topic": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "topic_root": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "sender",
+            "kind",
+            "segments",
+            "accept"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted": {
+              "type": "boolean"
+            },
+            "command": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "queued",
+                    "unavailable",
+                    "complete",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "state"
+              ],
+              "type": "object"
+            },
+            "erased": {
+              "type": "boolean"
+            },
+            "event": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event",
+            "accepted"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "gateway.media": {
+        "direction": "host_to_plugin",
+        "grant": "gateway.media",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "attachment_index": {
+              "maximum": 4095,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bot_stage": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "maxLength": 32,
+              "minLength": 1,
+              "type": "string"
+            },
+            "length": {
+              "maximum": 24576,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "locator": {
+              "additionalProperties": false,
+              "properties": {
+                "native_id": {
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "native_version": {
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "sender": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "source": {
+                  "anyOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "space": {
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "topic": {
+                  "anyOf": [
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "source",
+                "native_id",
+                "native_version",
+                "space",
+                "topic",
+                "sender"
+              ],
+              "type": "object"
+            },
+            "media_identity": {
+              "additionalProperties": false,
+              "properties": {
+                "application": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "tenant": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "application"
+              ],
+              "type": "object"
+            },
+            "namespace": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "offset": {
+              "maximum": 16777216,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "platform": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "reference": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "segment_index": {
+              "maximum": 4095,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "source_event": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "transfer": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "transfer",
+            "namespace",
+            "platform",
+            "bot_stage",
+            "media_identity",
+            "source_event",
+            "attachment_index",
+            "segment_index",
+            "kind",
+            "reference",
+            "locator",
+            "offset",
+            "length"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "maxLength": 32768,
+              "minLength": 1,
+              "type": "string"
+            },
+            "offset": {
+              "maximum": 16777216,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            "size": {
+              "maximum": 16777216,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "transfer": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "transfer",
+            "offset",
+            "size",
+            "sha256",
+            "data"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "gateway.plan_send": {
+        "direction": "host_to_plugin",
+        "grant": "gateway.send",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "type": "object"
+            },
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "operation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "ordinal": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "revision": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "operation",
+            "parent",
+            "ordinal",
+            "revision",
+            "name",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "parts": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "parts"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "gateway.prepare_part": {
+        "direction": "host_to_plugin",
+        "grant": "gateway.send",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "type": "object"
+            },
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "operation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "ordinal": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "revision": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "operation",
+            "parent",
+            "ordinal",
+            "revision",
+            "name",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "state": {
+                "const": "confirmed"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "properties": {
+            "resource": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "image",
+                    "file"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "key"
+              ],
+              "type": "object"
+            },
+            "state": {
+              "enum": [
+                "confirmed",
+                "failed",
+                "unknown"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "then": {
+            "required": [
+              "resource"
+            ]
+          },
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "gateway.read_mentions": {
+        "direction": "plugin_to_host",
+        "grant": "gateway.send",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "length": {
+              "maximum": 12288,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "offset": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "handle",
+            "offset",
+            "length"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "bytes": {
+              "maxLength": 16384,
+              "type": "string"
+            },
+            "done": {
+              "type": "boolean"
+            },
+            "offset": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "total": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "offset",
+            "total",
+            "sha256",
+            "bytes",
+            "done"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "gateway.read_text": {
+        "direction": "plugin_to_host",
+        "grant": "gateway.send",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "length": {
+              "maximum": 12288,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "offset": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "handle",
+            "offset",
+            "length"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "bytes": {
+              "maxLength": 16384,
+              "type": "string"
+            },
+            "done": {
+              "type": "boolean"
+            },
+            "offset": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "total": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "offset",
+            "total",
+            "sha256",
+            "bytes",
+            "done"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "gateway.recall": {
+        "direction": "host_to_plugin",
+        "grant": "gateway.recall",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "type": "object"
+            },
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "operation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "ordinal": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "revision": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "operation",
+            "parent",
+            "ordinal",
+            "revision",
+            "name",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "enum": [
+                "confirmed",
+                "failed",
+                "unknown"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "media.open": {
+        "direction": "plugin_to_host",
+        "grant": "media.open",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "handle": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "length": {
+              "maximum": 16384,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "offset": {
+              "maximum": 16777216,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "handle",
+            "offset",
+            "length"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "bytes": {
+              "maxLength": 21848,
+              "type": "string"
+            },
+            "done": {
+              "type": "boolean"
+            },
+            "mime": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "offset": {
+              "maximum": 16777216,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "total": {
+              "maximum": 16777216,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "total",
+            "offset",
+            "mime",
+            "bytes",
+            "done"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "tool.call": {
+        "direction": "host_to_plugin",
+        "grant": "tool.call",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "type": "object"
+            },
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "operation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "ordinal": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "revision": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "operation",
+            "parent",
+            "ordinal",
+            "revision",
+            "name",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {},
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      },
+      "tool.status": {
+        "direction": "plugin_to_host",
+        "grant": "tool.call",
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": false,
+          "properties": {
+            "handle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "result": {},
+            "state": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "state"
+          ],
+          "type": "object"
+        },
+        "revision": 1
+      }
+    },
+    "schema_revision": 2,
+    "status": "witnessed-base",
+    "wire": "stdio-jsonrpc-2.0"
+  },
+  "surface_sha256": "34281af056b704eb211e3a07c834aa4aeb0666cde66d6218a4525b9f9dbaad90",
+  "version": "1.1.0"
+}
