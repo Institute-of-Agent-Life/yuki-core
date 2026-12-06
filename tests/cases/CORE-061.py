@@ -787,7 +787,8 @@ def assertion_tests(ctx, check, base, evidence):
               refused(weaker, "fixture assertion two"))
     ctx.check("and on a build the card prepared itself", refused(alone, "fixture assertion two"))
     ctx.check("adding an assertion stays legal, shared or prepared here",
-              verified(added) and verified(added_alone) and "fixture assertion three" in added["assertions"])
+              verified(added) and verified(added_alone)
+              and "fixture assertion three" in [a["name"] for a in added["assertions"]])
     ctx.check("a card left without assertions is red though its shared build is valid", refused(empty, "empty case"))
     ctx.check("ci/assertions.json requires assertions of every registered card, apart from its case",
               set(registry) == set(cards) and all(registry[c] for c in cards))
