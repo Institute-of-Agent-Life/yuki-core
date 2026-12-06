@@ -2553,7 +2553,7 @@ def runner_tests(ctx, root, budget, policy, base):
     uploaded, published_at_delete = {}, []
 
     def scenario(card, fetch, linux=False, record=passing, wsl_transfer="/mnt/d/yuki-v41-fixture/transfer",
-                 unpack_fails=False):
+                 unpack_fails=False, noise=False):
         hjw["platforms"]["linux"]["transfer"] = wsl_transfer
         (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
         calls = []
@@ -2574,6 +2574,10 @@ def runner_tests(ctx, root, budget, policy, base):
                 run_id = re.search(r"([0-9a-f]{32})-(driver\.py|launch\.sh)", text).group(1)
                 line = "YUKI-V4-RUN " + json.dumps({"run_id": run_id, "exit_code": 0, "k16": record["status"],
                                                     "evidence": digests})
+                if noise:  # what a Windows tool prints in the console's code page, through ssh's own decoding
+                    said = b"\xb2\xbb\xca\xc7\n" + line.encode() + b"\n"
+                    return real([sys.executable, "-c", f"import sys; sys.stdout.buffer.write({said!r}); "
+                                 f"sys.stderr.buffer.write({said[:5]!r})"], *args, **kwargs)
                 return subprocess.CompletedProcess(command, 0, stdout="driver output\n" + line + "\n", stderr="")
             if command[0] == "scp" and str(command[-1]).startswith(str(local)) and fetch:
                 run_id = re.search(r"([0-9a-f]{32})-out\.zip", text).group(1)
@@ -2605,6 +2609,9 @@ def runner_tests(ctx, root, budget, policy, base):
     code, calls, left = scenario("CORE 060", "ok")
     ctx.check("a card outside the registry is refused before any file or command",
               code not in (0, None) and calls == [] and left == [])
+    code, calls, left = scenario("CORE-060", "ok", noise=True)
+    ctx.check("a driver whose output is not UTF-8, as a Windows tool's localized message is, still reports its run",
+              code == 0)
     code, calls, left = scenario("CORE-060", "ok", linux=True)
     uploads = [c for c in calls if c[0] == "scp" and not c[-1].startswith(str(local))]
     names = sorted(Path(a).name for c in uploads for a in c[2:-1])
