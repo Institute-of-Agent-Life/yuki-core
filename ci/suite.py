@@ -122,7 +122,7 @@ def guarded(out, host_name):
             record['suite_sha256'] = hashlib.sha256(summary.read_bytes()).hexdigest()
         except OSError:
             record['suite_sha256'] = None
-        record.update(bound)
+        record.update(bound, inactive=lease.inactive)
         record['validation'] = budget.validate(record, policy)
         out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
         (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n',

@@ -142,7 +142,7 @@ def drive(S, roots, policy, measure=None):
             if not evidence["out"].exists():
                 pack()  # the stage ran no cleanup: its slot was lost, so it deletes nothing
             summary = out / "suite.json"  # binds the record to this run for the merge gate
-            record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
+            record.update(recovery=lease.recovery, inactive=lease.inactive, exit_code=result.get("exit_code"),
                           suite_sha256=digest(summary.read_bytes()) if summary.is_file() else result.get("suite_sha256"),
                           policy_sha256=S["policy_sha256"], roots_sha256=S["roots_sha256"],
                           validation=budget.validate(record, policy))
