@@ -1024,14 +1024,35 @@ def probe_gaps(processes, inspected):
     return [{"pid": pid, "uid": uid, "executable": exe} for pid, uid, exe in processes if pid not in inspected]
 
 
-# lsof's types for a file in a filesystem, which always has a device and an inode.
+# lsof's types for a file in a filesystem, which has a device and an inode. macOS's lsof prints a named
+# FIFO with its inode and no device; that record is complete as it is.
 FILE_TYPES = {"REG", "DIR", "CHR", "BLK", "LINK", "FIFO"}
+# How Apple's lsof reports what it could not read (dialects/darwin/libproc/dfile.c and dproc.c): a
+# descriptor whose vnode it could not query, "no more information" on EPERM and "vnode: <error>"
+# otherwise; a table or region of the process, "<FD|FILEPORT|cwd|rtd|region|thread> info error:
+# <error>"; and a descriptor of a type it does not know. Each leaves what the process holds unknown,
+# unless the descriptor or the process is gone since lsof listed it. A revoked vnode is "(revoked)".
+UNQUERIED = "no more information"
+UNREAD = ("vnode: ", "FD info error: ", "FILEPORT info error: ", "cwd|rtd info error: ", "region info error: ",
+          "thread info error: ", "unknown file type: ")
+GONE = ("vnode: FD unavailable", "vnode: process unavailable")
+
+
+def unread(name):
+    """Whether lsof's name for a record says it could not read what the process holds there."""
+    if name is None or name in GONE or name.endswith(" info error: No such process"):
+        return False
+    return name == UNQUERIED or name.startswith(UNREAD)
 
 
 def darwin_processes():
     """(pid, uid, executable) from ps, the pids lsof reported on, and what they hold: (name, (device,
     inode)). lsof runs under a UTF-8 locale so its names stay readable, but a name only labels a handle;
-    its device and inode identify it. A file lsof reports without them is a failure of the probe."""
+    its device and inode identify it. A FIFO lsof prints with an inode and no device is held as (name,
+    (None, inode)), its name None when lsof printed none; a FIFO without a readable inode, or with a
+    device it cannot read, and any other file lsof reports without both, is a failure of the probe. A
+    process with anything lsof could not read is not reported on: the probe cannot see those files. A
+    process lsof reports on that ps did not list, because it started since, is listed when that is so."""
     processes, inspected, opened, failures = [], set(), set(), []
     listing = subprocess.run(["ps", "-axo", "pid=,uid=,stat=,comm="], capture_output=True, text=True,
                              errors="surrogateescape")
@@ -1044,10 +1065,19 @@ def darwin_processes():
     result = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pftDin"], capture_output=True,
                             env={**os.environ, "LC_ALL": "en_US.UTF-8"})
     output = result.stdout.decode("utf-8", errors="surrogateescape")
-    pid, record = None, {}
+    pid, record, unseen = None, {}, set()
 
-    def held(record):  # one file set, whose name line ends it
+    def held(record):  # one file set, ended by the next descriptor or process
         name = record.get("n")
+        if unread(name):
+            unseen.add(pid)
+            return
+        if record.get("t") == "FIFO":
+            try:
+                opened.add((name, (int(record["D"], 16) if "D" in record else None, int(record["i"]))))
+            except (KeyError, ValueError):
+                failures.append(f"lsof gave a FIFO of pid {pid} no readable inode or device")
+            return
         if name is None:
             return
         try:
@@ -1081,7 +1111,23 @@ def darwin_processes():
         except PermissionError:
             pass
         return True
-    return [p for p in processes if alive(p[0])], inspected, opened, failures
+    late = sorted(unseen - {p[0] for p in processes})
+    if late:  # started after ps listed every process; ps names them now, or they stay unknown
+        try:
+            text = subprocess.run(["ps", "-o", "pid=,uid=,stat=,comm=", "-p", ",".join(map(str, late))],
+                                  capture_output=True, text=True, errors="surrogateescape").stdout
+        except OSError:
+            text = ""
+        named, zombies = {}, set()
+        for line in text.splitlines():
+            fields = line.split(None, 3)
+            if len(fields) == 4 and fields[0].isdigit() and fields[1].isdigit():
+                if fields[2].startswith("Z"):
+                    zombies.add(int(fields[0]))
+                else:
+                    named[int(fields[0])] = (int(fields[0]), int(fields[1]), fields[3])
+        processes += [named.get(pid, (pid, None, None)) for pid in late if pid not in zombies]
+    return [p for p in processes if alive(p[0])], inspected - unseen, opened, failures
 
 
 def lsof_spellings(text):
@@ -1164,25 +1210,63 @@ def linux_processes(proc):
 
 def identities(paths):
     """(device, inode) of every entry at or below each of paths, links not followed, mapped to each such
-    path, as a file with several names may lie below several; and the paths whose walk failed."""
-    index, failed = {}, []
+    path, as a file with several names may lie below several; and, for each path the walk cannot vouch
+    for, why. An entry that moved while the probe ran may have been listed under no name, and two that
+    traded names may each have been read under the other's. So once every path has been walked, every
+    directory is listed and every name read again, and other names, or a name now reading another entry,
+    is a change of that path; walking every path first makes a move from one path into another show in
+    the one it reached. An empty file whose volume makes up its number is compared by stable_inode(),
+    and every number either read gave it is indexed."""
+    index, incomplete, walks = {}, {}, []
+
+    def note(info, top):
+        owners = index.setdefault((info.st_dev, info.st_ino), [])
+        if top not in owners:
+            owners.append(top)
+
+    def identity(info, path):
+        return info.st_dev, stable_inode(info, path), stat.S_IFMT(info.st_mode)
     for top in paths:
-        stack = [os.fspath(top)]
+        stack, read, listed = [os.fspath(top)], {}, {}
         while stack:
             current = stack.pop()
             try:
                 info = os.lstat(current)
-                owners = index.setdefault((info.st_dev, info.st_ino), [])
-                if top not in owners:
-                    owners.append(top)
+                read[current] = identity(info, current)
+                note(info, top)
                 if stat.S_ISDIR(info.st_mode):
-                    stack.extend(os.path.join(current, name) for name in os.listdir(current))
+                    names = os.listdir(current)
+                    listed[current] = sorted(names)
+                    stack.extend(os.path.join(current, name) for name in names)
             except FileNotFoundError:
-                continue
+                read[current] = None
             except OSError:
-                failed.append(top)
+                incomplete[os.fspath(top)] = f"cannot read every entry below {os.fspath(top)}"
                 break
-    return index, failed
+        else:
+            walks.append((top, read, listed))
+    for top, read, listed in walks:
+        changed = False
+        try:
+            for directory, names in listed.items():
+                try:
+                    changed = changed or sorted(os.listdir(directory)) != names
+                except FileNotFoundError:
+                    changed = True
+            for path, seen in read.items():
+                try:
+                    info = os.lstat(path)
+                except FileNotFoundError:
+                    changed = changed or seen is not None
+                    continue
+                note(info, top)
+                changed = changed or identity(info, path) != seen
+        except OSError:
+            incomplete[os.fspath(top)] = f"cannot read every entry below {os.fspath(top)}"
+            continue
+        if changed:
+            incomplete[os.fspath(top)] = f"entries below {os.fspath(top)} changed while the probe walked it"
+    return index, incomplete
 
 
 def posix_probe(paths, proc="/proc"):
@@ -1190,7 +1274,8 @@ def posix_probe(paths, proc="/proc"):
     listed process it could not. What a process holds belongs to a target when its device and inode are
     those of the target or an entry below it, or when the name the tool prints for it lies at or below the
     target: a volume that makes up inode numbers may show a reopened file under another one. A name can
-    only add a hold, never clear one."""
+    only add a hold, never clear one. A FIFO printed without a device belongs to every target with an
+    entry of its inode on any device."""
     me = os.getuid()
     try:
         if sys.platform == "darwin":
@@ -1205,19 +1290,23 @@ def posix_probe(paths, proc="/proc"):
     if sys.platform != "darwin" and me != 0 and processes and 1 not in {p[0] for p in processes}:
         failures.append("pid 1 is not visible: /proc hides other users' processes from this user")
     gaps = probe_gaps([p for p in processes if p[0] != os.getpid()], inspected)
-    index, unwalked = identities(paths)
-    failures += [f"cannot read every entry below {path}" for path in unwalked]
+    index, incomplete = identities(paths)
     held, tops = {}, [(spelling, top) for top in paths for text in {os.fspath(top), os.path.realpath(top)}
                       for spelling in lsof_spellings(text)]
 
     def named(name):
         return {top for text, top in tops if name == text or name.startswith(text.rstrip(os.sep) + os.sep)}
+    wanted, by_inode = {found[1] for _, found in opened if found[0] is None}, {}
+    for (_, inode), owners in (index.items() if wanted else ()):
+        if inode in wanted:
+            by_inode.setdefault(inode, []).extend(owners)
     for name, found in opened:
-        owners = list(index.get(found, ()))
+        owners = list(dict.fromkeys(by_inode.get(found[1], ()))) if found[0] is None else list(index.get(found, ()))
         owners += [top for top in (named(name) if isinstance(name, str) else ()) if top not in owners]
         for owner in owners:
             held.setdefault(owner, []).append(name)
-    return {"held": held, "complete": not gaps and not failures, "gaps": gaps, "failures": failures,
+    return {"held": held, "complete": not gaps and not failures and not incomplete, "gaps": gaps,
+            "failures": failures, "incomplete_paths": list(incomplete), "incomplete_reasons": incomplete,
             "method": method, "scope": f"every process of uid {me}" + (" (root: every process)" if me == 0 else "")}
 
 
@@ -1267,36 +1356,42 @@ def accepts(gap, accepted):
 
 
 def unaccepted(result, accepted):
-    """The probe's gaps an operator has not accepted. A gap without an identity, or whose executable
-    is unknown, is never accepted."""
-    gaps = result.get("gaps")
-    if result.get("complete") or "incomplete_paths" in result:
-        return []  # a per-path probe names exactly the paths it could not check
-    if not isinstance(gaps, list) or result.get("failures") or not gaps:
+    """The probe's gaps an operator has not accepted, which stop every path it was asked about. A gap
+    without an identity, or whose executable is unknown, is never accepted. A path the probe could not
+    check on its own is named in incomplete_paths, which stops that path alone."""
+    gaps, named = result.get("gaps"), result.get("incomplete_paths") or []
+    if result.get("complete"):
+        return []
+    if result.get("failures"):
         return ["probe incomplete"]
-    return [g for g in gaps if not accepts(g, accepted)]
+    if isinstance(gaps, list) and (gaps or named):
+        return [g for g in gaps if not accepts(g, accepted)]
+    if type(gaps) is int and gaps == len(named) > 0:
+        return []  # the Windows probe counts its gaps per path, and names those paths
+    return ["probe incomplete"]  # incomplete for no reason it states
 
 
 def mark_open(units, probe, accepted=None):
     paths = [u["path"] for u in units if u["classification"] == "reclaimable"]
     result = probe(paths)
     open_gaps = unaccepted(result, accepted)
-    incomplete = set(result.get("incomplete_paths") or (paths if open_gaps else []))
+    incomplete = {os.fspath(path) for path in [*(result.get("incomplete_paths") or ()), *(paths if open_gaps else ())]}
+    held = {os.fspath(path): handles for path, handles in result["held"].items()}
     relied = accepted and not result.get("complete")
     gaps = result.get("gaps") if isinstance(result.get("gaps"), list) else []
     matched = sum(1 for gap in gaps if accepts(gap, accepted)) if relied else 0  # live processes, never negative
     for item in units:
-        handles = result["held"].get(item["path"], [])
+        handles = held.get(os.fspath(item["path"]), [])
         item["open_handles"] = handles[:20]
         item["open_probe"] = {"method": result.get("method"), "scope": result.get("scope"),
-                              "complete": item["path"] not in incomplete and not open_gaps,
+                              "complete": os.fspath(item["path"]) not in incomplete and not open_gaps,
                               "accepted_gaps": accepted if relied else None, "accepted_pids": matched}
         if item["classification"] != "reclaimable":
             continue
         if handles:
             item["classification"] = "keep"
             item["reasons"].append("in_use")
-        if item["path"] in incomplete:
+        if os.fspath(item["path"]) in incomplete:
             item["classification"] = "keep" if handles else "needs_review"
             item["reasons"].append("open_probe_incomplete")
 
