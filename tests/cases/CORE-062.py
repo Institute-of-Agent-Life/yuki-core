@@ -935,9 +935,10 @@ def whole_case(ctx, oracle, label, root):
 def pending_runs(ctx, oracle):
     """The whole case runs on a fetched state where one migration (round 2, B5) or one capability source
     (round 3, B6) could not be fetched."""
-    found = {}
+    found, used = {}, []
     for version in ("0165", "0171"):
         root = probe(ctx, nested=True)
+        used.append(root)
         held = next(m for m in read(root, oracle.LOCK)["migrations"] if m["version"] == version)
         (root / MIGRATIONS / Path(held["path"]).name).unlink()
         refused = fetched(oracle, root, fail={held["blob_sha"]})
@@ -950,6 +951,7 @@ def pending_runs(ctx, oracle):
                   (result["failure"], result["failed"]), (None, []))
     for fact_id in ("builtin_tools", "connector_version"):
         root = probe(ctx, nested=True)
+        used.append(root)
         path = oracle.FACTS[fact_id][0]
         sha = fact(read(root, BASELINE), fact_id)["source"]["blob_sha"]
         for copy_of_source in (oracle.source_path(path), oracle.SOURCE_COPIES.get(path)):
@@ -963,6 +965,9 @@ def pending_runs(ctx, oracle):
         found[f"r3 B6 pending {fact_id}"] = result = whole_case(ctx, oracle, "pending-" + fact_id, root)
         ctx.equal(f"r3 B6 the whole case runs with {fact_id} pending", (result["failure"], result["failed"]),
                   (None, []))
+    # K16: each whole-case run makes every probe of the case again; kept to the end, they peaked near 875 MB.
+    ctx.equal("each whole-case run leaves no working copy of its own behind",
+              sorted(p.name for p in [*used, *ctx.working.glob("pending-*")] if p.exists()), [])
     return found
 
 
