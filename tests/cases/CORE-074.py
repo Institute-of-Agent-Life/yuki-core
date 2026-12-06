@@ -172,6 +172,28 @@ def regenerate(sc, root):
         path.write_bytes(data)
 
 
+def qualified(record, producer, consumer):
+    """record as a card would promote it, on these two witness entries."""
+    value = copy.deepcopy(record)
+    value["status"] = "qualified"
+    value["promotion"] = {"producer_measurement": producer, "consumer_witness": consumer}
+    return value
+
+
+def witness(folder, record, kind, **changes):
+    """A witness document for record's candidate under folder, as the card owning the capability would write it,
+    with changes over the conforming one: its promotion entry. A fixture of the checker's rules, never evidence."""
+    value = {"kind": kind, "status": "PASS", "candidate_surface_sha256": record["candidate"]["surface_sha256"],
+             "host": {"sha256": "5" * 64, "surface_sha256": record["candidate"]["surface_sha256"]},
+             "sdks": {side: record["sdks"][side]["host_projection_sha256"] for side in ("rust", "python")},
+             "consumer": {"id": "fixture-consumer", "package_sha256": "6" * 64}, **changes}
+    data = dump(value)
+    folder.mkdir(exist_ok=True)
+    name = f"{kind}-{sha(data)[:12]}.json"
+    (folder / name).write_bytes(data)
+    return {"status": "verified", "path": name, "sha256": sha(data)}
+
+
 def portable(text):
     return text.replace(str(Path.home()), "{home}")
 
@@ -616,6 +638,43 @@ def run(ctx):
         forged = copy.deepcopy(record)
         change(forged)
         ctx.check(f"a handoff {label} is refused", rule in rules(sc.handoff_problems(forged, root)))
+    retiring = copy.deepcopy(record)
+    retiring["candidate"]["retired"] = ["tool.call"]
+    ctx.check("a handoff that retires a stable method yet stays an additive minor is refused: its verdict is re-derived",
+              "classification" in rules(sc.handoff_problems(retiring, root)))
+    for label, change in (
+            ("adds a method the candidate does not",
+             lambda r: r["increment"]["methods"].append(dict(r["increment"]["methods"][0], name="fixture.extra"))),
+            ("drops the field the candidate adds", lambda r: r["increment"]["fields"].clear()),
+            ("claims a feature the candidate does not offer", lambda r: r["increment"]["features"].append("fixture.feature"))):
+        forged = copy.deepcopy(record)
+        change(forged)
+        ctx.check(f"a handoff whose increment {label} is refused: its increment is re-derived",
+                  "increment" in rules(sc.handoff_problems(forged, root)))
+    folder = ctx.working / "promotion"
+    absent = qualified(record, *[{"status": "verified", "path": "absent-proof", "sha256": "0" * 64}] * 2)
+    ctx.check("a handoff qualified on witnesses that do not exist is refused",
+              "witness" in rules(sc.handoff_problems(absent, root, folder)))
+    good = qualified(record, witness(folder, record, "producer-measurement"), witness(folder, record, "consumer-witness"))
+    ctx.equal("a handoff qualified on a producer measurement and a consumer witness, each naming its candidate, its Host, "
+              "both its SDKs and one consumer, is accepted", sc.handoff_problems(good, root, folder), [])
+    for label, producer, consumer in (
+            ("that did not pass", {"status": "FAIL"}, {}),
+            ("naming another candidate", {"candidate_surface_sha256": "1" * 64}, {}),
+            ("naming another Python SDK", {}, {"sdks": {"rust": record["sdks"]["rust"]["host_projection_sha256"],
+                                                        "python": "2" * 64}}),
+            ("naming another Host than the other witness", {}, {"host": {"sha256": "3" * 64,
+                                                                         "surface_sha256": record["candidate"]["surface_sha256"]}}),
+            ("naming another consumer than the other witness", {}, {"consumer": {"id": "fixture-other", "package_sha256": "4" * 64}}),
+            ("of the wrong kind", {"kind": "consumer-witness"}, {})):
+        forged = qualified(record, witness(folder, record, "producer-measurement", **producer),
+                           witness(folder, record, "consumer-witness", **consumer))
+        ctx.check(f"a handoff qualified on a witness {label} is refused",
+                  "witness" in rules(sc.handoff_problems(forged, root, folder)))
+    changed = qualified(record, witness(folder, record, "producer-measurement"), witness(folder, record, "consumer-witness"))
+    (folder / changed["promotion"]["consumer_witness"]["path"]).write_bytes(b"{}\n")
+    ctx.check("a handoff qualified on a witness whose bytes differ from the digest it records is refused",
+              "witness" in rules(sc.handoff_problems(changed, root, folder)))
     for number, (label, selection) in enumerate((
             ("making a stable method new again", {"participation.feedback": {"new_method": True}}),
             ("adding a method the IDL lacks", {"fixture.absent": {"new_method": True}}),
