@@ -988,6 +988,9 @@ def verify(ctx, oracle, whole=True):
     card_facts(ctx, "committed", oracle, ctx.root, result)
     complete(ctx, oracle)
     found = counterexamples(ctx, oracle)
+    # K16: the counterexamples use one probe at a time; kept to the end, about fifty copies stayed on disk.
+    ctx.equal("the counterexamples leave at most their last probe on disk",
+              len(list(ctx.working.glob("probe-*"))) <= 1, True)
     if whole:
         found.update(pending_runs(ctx, oracle))
     ctx.write("counterexamples.json", found)
