@@ -1047,8 +1047,12 @@ def verify(target, binaries, what):
 def prepare(spec, logs, environment, target, key, records, footprint=None, label=None):
     """The Rust checks under key: each profile's build directories made ready for its generation and
     this source before its first stage, then the stages of STAGES this card needs, each recorded in
-    records as it starts. A binary cargo called fresh whose bytes its generation's stamp does not
-    record has cargo clean -p the local packages under its profile, and the stages run once more; a
+    records as it starts. As soon as a stage that makes a binary ends, before any later stage runs, a
+    binary cargo called fresh whose bytes its generation's stamp does not record, nor this prepare
+    compiled, has cargo clean -p the local packages under that profile alone, and that profile's stages
+    run once more from its first; so a stale test harness is rebuilt right after cargo test --no-run,
+    before any test runs, and what another profile built and verified in this prepare stays as it is.
+    Before the tests run, the harness is confirmed to still have the bytes its build reported. A
     prepare that verifies stamps each binary's digest. Returns the binaries by role, the required
     cases' results and what each profile's readying did. The tests that ran must be the harness the
     test build made; the service binary is the bin artifact cargo reported for rust-build, not a
@@ -1056,37 +1060,43 @@ def prepare(spec, logs, environment, target, key, records, footprint=None, label
     then, and neither the harness."""
     logs.mkdir(parents=True, exist_ok=True)
     features = spec.get("features", [])
-    readied, rebuilt = {}, []
-    for attempt in (1, 2):
-        outputs = {}
-        for name, mode, profile, arguments, timeout in STAGES:
-            if name == "rust-release" and not spec.get("release"):
-                continue
-            command = ["cargo", *arguments]
-            if profile:
-                if profile not in readied:
-                    readied[profile] = ready(target, key, profile, environment, logs)
-                command = ["cargo", arguments[0], "--locked", "--offline", "--profile", profile,
-                           *(["--features", ",".join(features)] if features else []), *arguments[1:]]
+    readied, rebuilt, outputs = {}, [], {}
+    makes = {name for name, _, _ in ROLES}
+    planned = [stage for stage in STAGES if stage[0] != "rust-release" or spec.get("release")]
+    index = 0
+    while index < len(planned):
+        name, mode, profile, arguments, timeout = planned[index]
+        index += 1
+        command = ["cargo", *arguments]
+        if profile:
+            if profile not in readied:
+                readied[profile] = ready(target, key, profile, environment, logs)
+            command = ["cargo", arguments[0], "--locked", "--offline", "--profile", profile,
+                       *(["--features", ",".join(features)] if features else []), *arguments[1:]]
+        if name == "rust-writer-tests":  # the harness about to run is the one its build reported
+            built = [a for r in records if r["name"] == "rust-test-build" for a in r["yuki_core"]
+                     if a["test"] and a["executable"]]
+            verify(target, {"test": {"path": a["executable"], "sha256": a["sha256"]} for a in built},
+                   "what the test build reported: bytes changed before the tests ran")
 
-            def run(name=name, mode=mode, profile=profile, command=command, timeout=timeout):
-                outputs[name] = cargo(name, mode, profile, command, timeout, environment, logs, target, records)
-            if footprint:
-                footprint.stage(label, name, run)
-            else:
-                run()
-        stale = stale_binaries(records, readied)
+        def run(name=name, mode=mode, profile=profile, command=command, timeout=timeout):
+            outputs[name] = cargo(name, mode, profile, command, timeout, environment, logs, target, records)
+        if footprint:
+            footprint.stage(label, name, run)
+        else:
+            run()
+        stale = stale_binaries(records, readied).get(profile) if name in makes else None
         if not stale:
-            break
-        if attempt == 2:
-            raise RuntimeError("rebuilt from source, yet " + "; ".join(why for whys in stale.values() for why in whys))
-        rebuilt.append({"because": stale, "cleaned": {},
-                        "superseded": [{k: record.get(k) for k in ("name", "units", "seconds")} for record in records]})
-        del records[:]
-        for profile in stale:
-            rebuilt[-1]["cleaned"][profile] = clean(profile, environment, logs)["packages"]
-            restamp(target, key, profile)  # its stamp keeps no digest of what cargo dropped
-            readied[profile]["stamped"] = {}
+            continue
+        if any(profile in attempt["cleaned"] for attempt in rebuilt):
+            raise RuntimeError("rebuilt from source, yet " + "; ".join(stale))
+        rebuilt.append({"because": {profile: stale}, "cleaned": {profile: clean(profile, environment, logs)["packages"]},
+                        "superseded": [{k: record.get(k) for k in ("name", "units", "seconds")}
+                                       for record in records if record["profile"] == profile]})
+        records[:] = [record for record in records if record["profile"] != profile]
+        restamp(target, key, profile)  # its stamp keeps no digest of what cargo dropped
+        readied[profile]["stamped"] = {}
+        index = next(i for i, stage in enumerate(planned) if stage[2] == profile)
     stages = {record["name"]: record for record in records}
     harness = [a for a in stages["rust-test-build"]["yuki_core"] if a["test"] and a["executable"]]
     if len(harness) != 1:
