@@ -224,12 +224,17 @@ def owner_rows_lost(root, lock, version):
 
 
 def probe(ctx, nested=False):
-    """A checkout holding the taskbook and the frozen complete oracle; nested, it can run the whole case."""
+    """A checkout holding the taskbook and the frozen complete oracle; nested, it can run the whole case.
+    A case works on one probe at a time, so a new one replaces the case's previous one on disk (K16)."""
+    last = getattr(ctx, "last_probe", None)
+    if last is not None and last.exists():
+        shutil.rmtree(last)
     root = ctx.working / f"probe-{next(SERIAL)}"
     shutil.copytree(ctx.root / TASKBOOK, root / TASKBOOK)
     shutil.copytree(ctx.root / FIXTURE / "baseline/v4", root / "baseline/v4")
     if nested:
         shutil.copytree(ctx.root / FIXTURE, root / FIXTURE)
+    ctx.last_probe = root
     return root
 
 
