@@ -257,20 +257,39 @@ def is_link(path):
             or bool(getattr(facts, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
 
 
+def reparse_point(path):
+    """The first of path's directories, from the top down to path itself, that Windows marks a reparse
+    point (FILE_ATTRIBUTE_REPARSE_POINT), a junction or mount point whose path resolves to itself
+    included; None when there is none, or none yet where the rest is missing."""
+    for part in [*reversed(path.parents), path]:
+        try:
+            facts = os.lstat(part)
+        except FileNotFoundError:
+            return None
+        if getattr(facts, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return part
+    return None
+
+
 def target_root(target, make=False):
     """The cargo target directory target, absolute, once it and every directory above it are found
-    to be reached without any link; made first when make and it is missing, else None while it is
-    missing. Refused, with RuntimeError, otherwise: nothing is listed, emptied, built or stamped
-    through a link, a junction or another reparse point."""
+    to be reached without any link and to be no reparse point; made first when make and it is
+    missing, else None while it is missing. Refused, with RuntimeError, otherwise: nothing is listed,
+    emptied, built, stamped or read through a link, a junction or another reparse point. Preparing,
+    reusing a prepared build and the cleaner all reach the target through it."""
     import budget
     path = Path(target).absolute()
-    try:
-        if make:
-            return budget.make_real_dir(path)
-        return budget.real_dir(path) if os.path.lexists(path) else None
-    except OSError as error:
-        raise RuntimeError("the cargo target directory is reached through a link, or is no directory: "
-                           + budget.portable(str(error))) from error
+    for _ in ("before", "after") if make else ("now",):
+        marked = reparse_point(path)
+        if marked is not None:
+            raise RuntimeError("the cargo target directory is reached through a reparse point: "
+                               + budget.portable(str(marked)))
+        try:
+            found = budget.make_real_dir(path) if make else budget.real_dir(path) if os.path.lexists(path) else None
+        except OSError as error:
+            raise RuntimeError("the cargo target directory is reached through a link, or is no directory: "
+                               + budget.portable(str(error))) from error
+    return found
 
 
 def inside(target, relative):
@@ -336,9 +355,19 @@ def cargo_locks(directory):
     return sorted(p for p in directory.glob(".cargo*lock") if p.is_file() and not is_link(p))
 
 
+def is_generation(directory):
+    """Whether directory is a build directory: one of a profile cargo or CI builds (debug, release, the
+    schema's profiles), one with a stamp of a generation, or one laid out as cargo lays its own, with
+    its lock files or fingerprints. A cache restored without cargo's lock files is found all the same."""
+    stamp = recorded(directory)
+    return (directory.name in {"debug", "release", *schema()["profiles"]}
+            or (isinstance(stamp, dict) and isinstance(stamp.get("generation"), dict))
+            or bool(cargo_locks(directory)) or (directory / ".fingerprint").is_dir())
+
+
 def generations(target):
     """The build directories under the cargo target directory target, by their path relative to it:
-    <profile>, or <triple>/<profile> for an explicit target, each once cargo has locked it; and the
+    <profile>, or <triple>/<profile> for an explicit target, each as is_generation() finds it; and the
     entries refused because they are links. Nothing is listed through a link: target itself and every
     directory above it must be reached without one (target_root)."""
     found, refused = [], []
@@ -348,13 +377,13 @@ def generations(target):
     for child in sorted(base.iterdir()):
         if is_link(child):
             refused.append(child.name)
-        elif child.is_dir() and cargo_locks(child):
+        elif child.is_dir() and is_generation(child):
             found.append(child.name)
         elif child.is_dir():
             for inner in sorted(child.iterdir()):
                 if is_link(inner):
                     refused.append(child.name + "/" + inner.name)
-                elif inner.is_dir() and cargo_locks(inner):
+                elif inner.is_dir() and is_generation(inner):
                     found.append(child.name + "/" + inner.name)
     return found, refused
 
@@ -931,10 +960,13 @@ def unit(message, target):
 
 def verify(target, binaries, what):
     """Raise, naming each, unless every binary at its path under target still has the digest it was
-    recorded with."""
+    recorded with. Each is read only once target and the directories between it and the binary are
+    found to be reached without links or reparse points (inside)."""
+    def place(entry):
+        relative = Path(entry["path"])
+        return inside(target, relative.parent) / relative.name
     changed = [f"the {role} binary {entry['path']}" for role, entry in binaries.items()
-               if not (Path(target) / entry["path"]).is_file()
-               or digest((Path(target) / entry["path"]).read_bytes()) != entry["sha256"]]
+               if not place(entry).is_file() or digest(place(entry).read_bytes()) != entry["sha256"]]
     if changed:
         raise RuntimeError(" and ".join(changed) + f" {'is' if len(changed) == 1 else 'are'} not {what}")
 
@@ -1056,7 +1088,9 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
         changed = sorted(name for name in key if receipt["build_key"].get(name) != key[name])
         if changed:
             raise RuntimeError("the prepared build's key differs in " + ", ".join(changed))
-        target = target_dir(environment)
+        target = target_root(target_dir(environment))  # reached without links, before any binary is read
+        if target is None:
+            raise RuntimeError("the prepared build's cargo target directory does not exist")
         verify(target, {role: entry for role, entry in receipt["binaries"].items()
                         if spec.get("release") or role != "release"}, "what its prepared build made")
         stages = [stage for stage in receipt["stages"] if spec.get("release") or stage["name"] != "rust-release"]
