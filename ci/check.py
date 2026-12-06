@@ -836,9 +836,15 @@ def required_assertions(card, platform_name):
 
 def unanswered(required, assertions):
     """Each required name, {name: count}, that the passed assertions answer fewer times, as
-    "<name>: passed <n> of <count>". A failed assertion answers for nothing."""
-    passed = collections.Counter(a["name"] for a in assertions if a.get("passed") is True)
-    return [f"{name}: passed {passed[name]} of {count}" for name, count in required.items() if passed[name] < count]
+    "<name>: passed <n> of <count>", every name counted by its normalized form (ci/assertions.py), so
+    a name that carries a run's UUID or temporary path answers for the registry's. A failed assertion
+    answers for nothing."""
+    from assertions import normalized
+    passed = collections.Counter(normalized(a["name"]) for a in assertions if a.get("passed") is True)
+    wanted = collections.Counter()
+    for name, count in required.items():
+        wanted[normalized(name)] += count
+    return [f"{name}: passed {passed[name]} of {count}" for name, count in wanted.items() if passed[name] < count]
 
 
 def prepared_dirs(receipt):

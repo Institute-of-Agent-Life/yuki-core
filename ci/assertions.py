@@ -7,21 +7,29 @@ case turns the card red; a case may add assertions freely. The names live apart 
 changing a case cannot change what its card must answer for: a change to the required names is its
 own reviewed diff of this file.
 
+An assertion's name counts by its normalized form (normalized()): the parts of it that vary with the
+run, UUIDs, timestamps, temporary paths, loopback ports, long hex identifiers and long numbers, become
+placeholders, both here and when ci/check.py checks a run. So a check whose name carries a run's UUID
+is required as often as its runs passed it, under one name.
+
 derive reads every manifest.json under the run directories given, check.py's or a suite's, and
-writes for each registered card, on each platform it has a counted run on, the assertions every
-counted run of it there passed, each with the fewest times one of them passed it. A name whose text
-varies with the run is therefore not required. "cards" holds what a platform without a counted run
-falls back to: the names every platform's entry requires, each at its fewest count. "derived_from"
-records the runs behind each entry, by the manifest's path below the directory holding every run
-directory given, with the commit they ran and the manifest's digest. A run counts whose card verified, or whose only
-failure is that this file had no entry for it yet. --only CARD rewrites those cards' entries and
-keeps the others as they are."""
+writes for each registered card, on each platform it has a counted run on, the normalized assertions
+every counted run of it there passed, each with the fewest times one of them passed it. A name whose
+text still varies with the run is therefore not required. "cards" holds what a platform without a
+counted run falls back to: the names every platform's entry requires, each at its fewest count.
+"derived_from" records the runs behind each entry, by the manifest's path below the directory holding
+every run directory given, with the commit they ran, the manifest's digest and the SHA-256 of the
+card's case as the run ran it. Runs of one card on one platform that ran different versions of its
+case are refused, never intersected. A run counts whose card verified, or whose only failure is that
+this file had no entry for it yet. --only CARD rewrites those cards' entries and keeps the others as
+they are."""
 
 import argparse
 import collections
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -32,8 +40,26 @@ PLATFORMS = {"Linux": "linux", "macOS": "macos", "Darwin": "macos", "Windows": "
 ABOUT = ("The assertions each card's case must pass on each platform, and how often: \"platforms\" holds what "
          "a platform's verified runs passed, each at the fewest times a run passed it; \"cards\" is what a "
          "platform without a verified run falls back to, the names every platform requires at their fewest "
-         "count. ci/check.py refuses a run that passes one fewer times; a case may add more. Derived by "
-         "ci/assertions.py; \"derived_from\" names the runs behind each entry.")
+         "count. Names are normalized: what varies with the run is a placeholder, such as <uuid> or <tmp>. "
+         "ci/check.py refuses a run that passes one fewer times; a case may add more. Derived by "
+         "ci/assertions.py; \"derived_from\" names the runs behind each entry and the case each ran.")
+# The parts of a name that vary with the run, in the order they are replaced, each with its placeholder.
+VARYING = (
+    (re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "<uuid>"),
+    (re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"), "<time>"),
+    # A path below a temporary directory, up to its first name there: /tmp/x, /var/folders/../T/x, C:\..\Temp\x.
+    (re.compile(r"(?:[A-Za-z]:)?([\\/])(?:[^\s\"'<>|\\/]+\1)*?(?:(?i:tmp|temp)|T)\1[^\s\"'<>|\\/]+"), "<tmp>"),
+    (re.compile(r"(127\.0\.0\.1|localhost|\[::1\]):\d+"), r"\1:<port>"),
+    (re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{16,}(?![0-9A-Za-z])"), "<hex>"),
+    (re.compile(r"(?<![0-9A-Za-z])\d{10,}(?![0-9A-Za-z])"), "<number>"),
+)
+
+
+def normalized(name):
+    """name with each part that varies with the run (VARYING) replaced by its placeholder."""
+    for pattern, placeholder in VARYING:
+        name = pattern.sub(placeholder, name)
+    return name
 
 
 def platform_of(manifest):
@@ -42,9 +68,10 @@ def platform_of(manifest):
     return PLATFORMS.get(str(manifest.get("platform") or "").split("-", 1)[0])
 
 
-def runs(folders):
-    """Each counted run: its card, platform, passed assertions counted by name, and where it came from,
-    by its manifest's path below the directory that holds every run directory given."""
+def runs(folders, cases=None):
+    """Each counted run: its card, platform, passed assertions counted by normalized name, and where it
+    came from, by its manifest's path below the directory that holds every run directory given, with
+    the SHA-256 its source recorded for the card's case (cases: each card's case path)."""
     found = []
     folders = [Path(folder).absolute() for folder in folders]
     base = Path(os.path.commonpath([folder.parent for folder in folders])) if folders else None
@@ -63,11 +90,13 @@ def runs(folders):
                 and all(a.get("passed") for a in manifest["assertions"]))
             platform = platform_of(manifest)
             if counted and manifest.get("card") and platform:
-                passed = collections.Counter(a["name"] for a in manifest["assertions"] if a.get("passed") is True)
+                passed = collections.Counter(normalized(a["name"]) for a in manifest["assertions"]
+                                             if a.get("passed") is True)
+                source = manifest.get("source") or {}
                 found.append({"card": manifest["card"], "platform": platform, "passed": passed, "from": {
-                    "run": path.relative_to(base).as_posix(),
-                    "commit": (manifest.get("source") or {}).get("commit"),
-                    "manifest_sha256": hashlib.sha256(data).hexdigest()}})
+                    "run": path.relative_to(base).as_posix(), "commit": source.get("commit"),
+                    "manifest_sha256": hashlib.sha256(data).hexdigest(),
+                    "case_sha256": (source.get("files") or {}).get((cases or {}).get(manifest["card"]))}})
     return found
 
 
@@ -83,7 +112,7 @@ def derive(folders, only=None):
     if kept and kept.get("format_version") != 2:
         raise SystemExit("--only keeps entries of a format 2 registry only")
     counts, sources = {}, {}
-    for run in runs(folders):
+    for run in runs(folders, {card: spec.get("case") for card, spec in cards.items()}):
         card, platform = run["card"], run["platform"]
         have = counts.setdefault(card, {}).get(platform)
         counts[card][platform] = dict(run["passed"]) if have is None else {
@@ -96,6 +125,11 @@ def derive(folders, only=None):
                 raise SystemExit(f"{card} has no entry to keep")
             entries[card], origins[card] = kept["platforms"][card], kept["derived_from"][card]
         elif counts.get(card) and all(counts[card].values()):
+            for platform, origin in sorted(sources[card].items()):
+                versions = sorted({str(run["case_sha256"]) for run in origin})
+                if len(versions) > 1:
+                    raise SystemExit(f"the runs of {card} on {platform} ran {len(versions)} versions of its case "
+                                     f"({', '.join(v[:12] for v in versions)}); derive from runs of one case version")
             entries[card] = {platform: dict(sorted(counts[card][platform].items())) for platform in sorted(counts[card])}
             origins[card] = {platform: sources[card][platform] for platform in sorted(sources[card])}
         else:
