@@ -103,11 +103,38 @@ def prepare_asset(root, asset):
     return path
 
 
+BINFMT = Path("/proc/sys/fs/binfmt_misc")
+QEMU = {"arm64": "aarch64"}  # published arch name -> qemu's
+
+
+def consumer_target(lock, native=None, handlers=BINFMT):
+    """The published (system, arch) whose original consumers this host runs, and how: (target,
+    None) when the lock publishes the host's own target. Otherwise, on Linux only, a published Linux
+    target whose qemu binfmt handler is registered, enabled and fixed (F), so the kernel opened the
+    emulator at registration and runs it in every mount namespace; the second value then names it.
+    Plugin Base 1.0.0 and Telegram 0.1.0 were published for linux-arm64, not linux-x86_64."""
+    system, arch = native or native_target()
+    if f"{system}-{arch}" in lock["platforms"]:
+        return (system, arch), None
+    for name in sorted(lock["platforms"]) if system == "linux" else ():
+        published, other = name.split("-", 1)
+        entry = Path(handlers) / ("qemu-" + QEMU.get(other, other))
+        try:
+            lines = entry.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        flags = [line.split(":", 1)[1] for line in lines if line.startswith("flags:")]
+        if published == system and lines[:1] == ["enabled"] and len(flags) == 1 and "F" in flags[0]:
+            return (published, other), {"host": f"{system}-{arch}", "emulator": entry.name}
+    raise ValueError(f"no published consumer for {system}-{arch}, and no enabled fixed emulator "
+                     f"for a published {system} target")
+
+
 def prepare(root=ROOT):
     lock = load(root)
     check_runtime(lock)
-    platform = "-".join(native_target())
-    selected = lock["platforms"][platform]
+    target, _ = consumer_target(lock)
+    selected = lock["platforms"]["-".join(target)]
     assets = [
         lock["signer"],
         selected["base"],
@@ -120,11 +147,12 @@ def prepare(root=ROOT):
 def original_assets(root, work):
     lock = load(root)
     check_runtime(lock)
-    platform = "-".join(native_target())
+    target, emulation = consumer_target(lock)
+    platform = "-".join(target)
     selected = lock["platforms"][platform]
     key = verify_asset(asset_path(root, lock["signer"]), lock["signer"])
     base = verify_asset(asset_path(root, selected["base"]), selected["base"])
-    manifest = verify_base(base, key, selected["base"]["sha256"], lock["base_commit"])
+    manifest = verify_base(base, key, selected["base"]["sha256"], lock["base_commit"], target)
     host = work / Path(manifest["binary"]).name
     with zipfile.ZipFile(base) as archive:
         host.write_bytes(archive.read(manifest["binary"]))
@@ -168,7 +196,7 @@ def original_assets(root, work):
             )
             binary.chmod(0o755)
         packages[variant] = {"binary": binary, "manifest": package, "asset": asset}
-    return lock, selected, host, packages
+    return lock, selected, host, packages, {"target": platform, "emulation": emulation}
 
 
 if __name__ == "__main__":
