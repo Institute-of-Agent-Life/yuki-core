@@ -4759,18 +4759,27 @@ def inactive_tests(ctx, budget, policy, base):
                 return json.loads(ran.stdout.decode().strip().splitlines()[-1]) if ran.returncode == 0 else {}
             except (ValueError, IndexError, subprocess.TimeoutExpired):
                 return {}
-        # A tree deeper than Python's recursion limit, and than PATH_MAX allows by name: made and, if a
-        # script left it, removed through one descriptor at a time.
+
+        def hooked(hook):  # the script with hook run where it begins its work
+            return script.replace("\nreport = {}\n", "\n" + hook + "\nreport = {}\n")
+
+        # A tree deeper than the script's recursion limit, lowered here so the tree stays within every
+        # platform's PATH_MAX for the K16 walk that may sample it meanwhile: made and, if a script left
+        # it, removed through one descriptor at a time.
         (target / "deep-tree").mkdir()
         level = os.open(target / "deep-tree", os.O_RDONLY)
-        for _ in range(1200):
+        for _ in range(120):
             os.mkdir("d", dir_fd=level)
             inner = os.open("d", os.O_RDONLY, dir_fd=level)
             os.close(level)
             level = inner
         os.close(level)
-        report = run(me, target / "deep-tree")
-        ctx.equal("it empties a tree deeper than any recursion would reach", report.get(str(target / "deep-tree")),
+        saved, script = script, hooked("sys.setrecursionlimit(60)")
+        try:
+            report = run(me, target / "deep-tree")
+        finally:
+            script = saved
+        ctx.equal("it empties a tree deeper than its recursion limit", report.get(str(target / "deep-tree")),
                   {"removed": 1})
         level, depth = os.open(target / "deep-tree", os.O_RDONLY), 0
         while True:
@@ -4804,8 +4813,6 @@ def inactive_tests(ctx, budget, policy, base):
         ctx.check("and one under no root it was given",
                   "skipped" in report.get(str(base / "beside" / "inner"), {}) and (base / "beside" / "inner" / "f").exists())
 
-        def hooked(hook):  # the script with hook run where it begins its work
-            return script.replace("\nreport = {}\n", "\n" + hook + "\nreport = {}\n")
 
         # A newer generation takes the slot right after the script's first removal: from then on,
         # nothing the new holder reaches by its own paths goes.
