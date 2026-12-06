@@ -1,0 +1,965 @@
+{
+  "about": "The released Plugin Base 1.4 as its manifests give it, chained by digest from the 1.0 base and bound to the digests GitHub reports. Derived by ci/stable_contract.py lock; check recomputes it.",
+  "chain": [
+    {
+      "commit": "c6bd0c75e38717abc71373201d31a77982428d5b",
+      "database_reader": 54,
+      "methods": 5,
+      "parent_stable_digest": null,
+      "published_at": "2026-11-06T21:30:07Z",
+      "sdk": {
+        "python": "1.0.0",
+        "rust": "1.0.0"
+      },
+      "stable_digest": "f99094570de061970e3a21112007d51ed98df042f35060617df104ab05f6c496",
+      "tag": "plugin-base-v1.0.0",
+      "version": "1.0.0"
+    },
+    {
+      "commit": "09bdd7382de41343767960c0aa0e279db2b618dc",
+      "database_reader": 56,
+      "methods": 12,
+      "parent_stable_digest": "f99094570de061970e3a21112007d51ed98df042f35060617df104ab05f6c496",
+      "published_at": "2026-11-13T10:05:28Z",
+      "sdk": {
+        "python": "1.1.0",
+        "rust": "1.1.0"
+      },
+      "stable_digest": "28e37974c394cc6ba9caca61175c8c41f7d8dc56f674970d10bab7d948cbcc86",
+      "tag": "plugin-base-v1.1.0",
+      "version": "1.1.0"
+    },
+    {
+      "commit": "4ca980df2748591994df14cad40a17c551bfab30",
+      "database_reader": 60,
+      "methods": 15,
+      "parent_stable_digest": "28e37974c394cc6ba9caca61175c8c41f7d8dc56f674970d10bab7d948cbcc86",
+      "published_at": "2026-11-14T08:43:13Z",
+      "sdk": {
+        "python": "1.2.0",
+        "rust": "1.2.0"
+      },
+      "stable_digest": "3c0e3a9444a3bdeb14c3a2cba8a94870544dcbe40d9f0a1d0cc4a76e1dea35f3",
+      "tag": "plugin-base-v1.2.0",
+      "version": "1.2.0"
+    },
+    {
+      "commit": "c7f7c92b0562000da4e482228e7676993ecf20d3",
+      "database_reader": 63,
+      "methods": 21,
+      "parent_stable_digest": "3c0e3a9444a3bdeb14c3a2cba8a94870544dcbe40d9f0a1d0cc4a76e1dea35f3",
+      "published_at": "2026-11-15T02:42:15Z",
+      "sdk": {
+        "python": "1.3.0",
+        "rust": "1.3.0"
+      },
+      "stable_digest": "f67d368955fb7ed7e5fce44572ac1f396acabb414e3d8d4af96cf2de33342cdf",
+      "tag": "plugin-base-v1.3.0",
+      "version": "1.3.0"
+    },
+    {
+      "commit": "3b68f6ee53ff9245bd37082dd0f8fbc07160aaac",
+      "database_reader": 63,
+      "methods": 23,
+      "parent_stable_digest": "f67d368955fb7ed7e5fce44572ac1f396acabb414e3d8d4af96cf2de33342cdf",
+      "published_at": "2026-11-15T06:58:31Z",
+      "sdk": {
+        "python": "1.4.0",
+        "rust": "1.4.0"
+      },
+      "stable_digest": "8c1437658664cc6b236d9040ee338d1c80fbb40a88104128c837440ee5b3f922",
+      "tag": "plugin-base-v1.4.0",
+      "version": "1.4.0"
+    }
+  ],
+  "consumers": {
+    "released_plugins": [
+      {
+        "commit": "66a593a47cb87b7fbaf00cf1cc6f0fc022f21572",
+        "grants": [
+          "forget.owner",
+          "gateway.inbound",
+          "gateway.media",
+          "gateway.recall",
+          "gateway.send",
+          "media.open"
+        ],
+        "id": "feishu",
+        "methods": [
+          "forget.request",
+          "gateway.dispatch_part",
+          "gateway.inbound",
+          "gateway.media",
+          "gateway.plan_send",
+          "gateway.prepare_part",
+          "gateway.read_mentions",
+          "gateway.read_text",
+          "gateway.recall",
+          "media.open"
+        ],
+        "on_latest": {
+          "linux": {
+            "evidence": "plugin-base-v1.4.0 manifest.json compatibility_matrix: denied, normal, restart on the released Host",
+            "package_sha256": "2f39ee1cd95e5c75f71023932953be5aace039bd0e360cab7c445d9323c81cb4",
+            "status": "qualified"
+          },
+          "macos": {
+            "evidence": "plugin-base-v1.4.0 manifest.json compatibility_matrix: denied, normal, restart on the released Host",
+            "package_sha256": "c275a019d646c8e81d3e1c1ea12257548d1d251d53448d3046cba4aac63c50f1",
+            "status": "qualified"
+          },
+          "windows": {
+            "evidence": "plugin-base-v1.4.0 manifest.json compatibility_matrix: denied, normal, restart on the released Host",
+            "package_sha256": "97434ca71a779016ebbe3096fbc5979fccfa66e02e053b81cfd58affb7aa57af",
+            "status": "qualified"
+          }
+        },
+        "outside_stable": [],
+        "published_at": "2026-11-13T12:25:17Z",
+        "stable_at_publication": "1.1.0",
+        "tag": "plugin/feishu/v0.1.0",
+        "version": "0.1.0"
+      },
+      {
+        "commit": "b5010e9bd5f62848c7a4fedd810afd284ba7b551",
+        "grants": [
+          "forget.owner",
+          "maintenance.audit",
+          "maintenance.audit.apply",
+          "maintenance.reembed"
+        ],
+        "id": "memory-maintenance",
+        "methods": [
+          "forget.request",
+          "maintenance.audit",
+          "maintenance.audit.apply",
+          "maintenance.reembed"
+        ],
+        "on_latest": {
+          "linux": {
+            "package_sha256": "1d97ee140c88ae595f923d078b18158a2667b5945d275b77a131e49be33bc550",
+            "reason": "the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          },
+          "macos": {
+            "package_sha256": "494c171058faa26142a7b7d293819ac699ae18833ebc8bfd5df7bef239e43d9b",
+            "reason": "the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          },
+          "windows": {
+            "package_sha256": "bba870f56f0ef5823657e258201e4c92d98b36f948cface3d5cd9f1a6ac7ead3",
+            "reason": "the 1.4.0 qualification ran another build of memory-maintenance (fa28fbc2fd36dd718648df8c1b7c34e2e49cde19); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          }
+        },
+        "outside_stable": [],
+        "published_at": "2026-11-14T09:24:02Z",
+        "stable_at_publication": "1.2.0",
+        "tag": "plugin/memory-maintenance/v0.1.0",
+        "version": "0.1.0"
+      },
+      {
+        "commit": "e03b6e660f5a6689241e4e7e875c0945d4a5cfa6",
+        "grants": [
+          "forget.owner",
+          "observe.metadata",
+          "participation.promote",
+          "participation.source"
+        ],
+        "id": "participation",
+        "methods": [
+          "forget.request",
+          "observer.event",
+          "participation.promote",
+          "participation.source"
+        ],
+        "on_latest": {
+          "linux": {
+            "evidence": "yuki-plugin-base-1.4.0-support.zip prior-participation.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "package_sha256": "af751c77ac155992042bdfdba6900661b667ab3bf7912cc7b3f8246d79e2252c",
+            "status": "replayed"
+          },
+          "macos": {
+            "evidence": "yuki-plugin-base-1.4.0-support.zip prior-participation.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "package_sha256": "d9d357265e162f3c65375197379f487d0e94e22d0a6ba9b66e0280aba3a6c527",
+            "status": "replayed"
+          },
+          "windows": {
+            "evidence": "yuki-plugin-base-1.4.0-support.zip prior-participation.json; its recorded wire replays through the released 1.4 SDKs in CORE-074's check",
+            "package_sha256": "d1147fc19dc806890fe4a4739fe065a7221f91041bf79b7677cda4daeebb2ff7",
+            "status": "replayed"
+          }
+        },
+        "outside_stable": [],
+        "published_at": "2026-11-15T03:05:28Z",
+        "stable_at_publication": "1.3.0",
+        "tag": "plugin/participation/v0.1.0",
+        "version": "0.1.0"
+      },
+      {
+        "commit": "80183cf45a6a4b05cbb1f00876dce66a1c897f17",
+        "grants": [
+          "forget.owner",
+          "observe.metadata",
+          "participation.promote",
+          "participation.source"
+        ],
+        "id": "participation",
+        "methods": [
+          "forget.request",
+          "observer.event",
+          "participation.promote",
+          "participation.source"
+        ],
+        "on_latest": {
+          "linux": {
+            "package_sha256": "629a155520bec8edc42a9fd54e14d59405ba89526c9208c9a21ba23664f5d230",
+            "reason": "the 1.4.0 qualification ran another build of participation (ca6c318cdbbbe96ec6b7bbc27af4b1bbdbe99506); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          },
+          "macos": {
+            "package_sha256": "369ad74e09ac1a6536b3649d2b3ebfa88d360828dad743642778f30bed06db24",
+            "reason": "the 1.4.0 qualification ran another build of participation (ca6c318cdbbbe96ec6b7bbc27af4b1bbdbe99506); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          },
+          "windows": {
+            "package_sha256": "855f1fe01e1b2c1efe96e4420ed0d6b24b206c8cb5792d44ad2c9e1e5ead1100",
+            "reason": "the 1.4.0 qualification ran another build of participation (ca6c318cdbbbe96ec6b7bbc27af4b1bbdbe99506); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          }
+        },
+        "outside_stable": [],
+        "published_at": "2026-11-15T07:11:03Z",
+        "stable_at_publication": "1.4.0",
+        "tag": "plugin/participation/v0.2.0",
+        "version": "0.2.0"
+      },
+      {
+        "commit": "e9e012d761da06548ecdd7ae2f39deeaf2b4b33d",
+        "grants": [
+          "gateway.inbound",
+          "gateway.send"
+        ],
+        "id": "telegram",
+        "methods": [
+          "gateway.dispatch_part",
+          "gateway.inbound",
+          "gateway.plan_send",
+          "gateway.prepare_part",
+          "gateway.read_mentions",
+          "gateway.read_text"
+        ],
+        "on_latest": {
+          "linux": {
+            "package_sha256": "8d92721c543b4e78d2e9ff46ea02dfbdaef44b0ead2eaf90554f30db1dfdae73",
+            "reason": "the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          },
+          "macos": {
+            "package_sha256": "0b8aaa1b53cfd3c61ea9d8a7af4eb941780587fa421c54b8b8f9f76e71098af3",
+            "reason": "the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          },
+          "windows": {
+            "package_sha256": "15bb4f2c76d145c74b2ecc6b8c1631edff02bcd6826998ac4d1da823c1cec417",
+            "reason": "the 1.4.0 qualification ran another build of telegram (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          }
+        },
+        "outside_stable": [],
+        "published_at": "2026-11-07T04:28:38Z",
+        "stable_at_publication": "1.0.0",
+        "tag": "plugin/telegram/v0.1.0",
+        "version": "0.1.0"
+      },
+      {
+        "commit": "2d74781a9b45cace1123a72fd918670207582153",
+        "grants": [
+          "tool.call"
+        ],
+        "id": "web-fetch",
+        "methods": [
+          "tool.call",
+          "tool.status"
+        ],
+        "on_latest": {
+          "linux": {
+            "package_sha256": "ad00e6f26e09376aeea4d5672913795b8683e4df1a65a4b35d12aeb84c4ea3a3",
+            "reason": "the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          },
+          "macos": {
+            "package_sha256": "0ea0832127bb4da089b80bddc16183e043afcb6d7d9dcf58b907cd5cb4d78758",
+            "reason": "the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          },
+          "windows": {
+            "package_sha256": "3bd1a795288c243d4f5015ae7f0a82752b0de780a3b2230cfcf5ae2def58bd95",
+            "reason": "the 1.4.0 qualification ran another build of web-fetch (49f7b190406c59adb15b1a5fe70f442942addbb7); rerunning these released bytes on the released Host needs yuki-plugin-base-1.4.0.zip, over the download limit",
+            "status": "pending"
+          }
+        },
+        "outside_stable": [],
+        "published_at": "2026-11-15T07:21:48Z",
+        "stable_at_publication": "1.4.0",
+        "tag": "plugin/web-fetch/v0.1.0",
+        "version": "0.1.0"
+      }
+    ],
+    "source_locks": {
+      "stable-1.0.0": {
+        "path": "compat/stable-1.0/source.lock.json",
+        "sdk": {
+          "python": "1.0.0",
+          "rust": "1.0.0"
+        },
+        "sha256": "3e40e71c7e7c66794591a79f7a3651220496b4c3a4101b3abb8a77c3e8688418",
+        "source_commit": "c6bd0c75e38717abc71373201d31a77982428d5b",
+        "tag": "plugin-base-v1.0.0"
+      },
+      "stable-1.1.0": {
+        "path": "compat/stable-1.1/source.lock.json",
+        "sdk": {
+          "python": "1.1.0",
+          "rust": "1.1.0"
+        },
+        "sha256": "1d41302c201b59e10ec409e3e90d05ef0740116fab379f40a5740424edb479c5",
+        "source_commit": "09bdd7382de41343767960c0aa0e279db2b618dc",
+        "tag": "plugin-base-v1.1.0"
+      },
+      "stable-1.2.0": {
+        "path": "compat/stable-1.2/source.lock.json",
+        "sdk": {
+          "python": "1.2.0",
+          "rust": "1.2.0"
+        },
+        "sha256": "4f42d195e62a298221af39b2a3ad9324c81323868b643caadf40158728c3ac79",
+        "source_commit": "4ca980df2748591994df14cad40a17c551bfab30",
+        "tag": "plugin-base-v1.2.0"
+      },
+      "stable-1.3.0": {
+        "path": "compat/stable-1.3/source.lock.json",
+        "sdk": {
+          "python": "1.3.0",
+          "rust": "1.3.0"
+        },
+        "sha256": "cbe73185f3138e469a2502f7b25251f641d2a402097dd8b66b3d274c37b50775",
+        "source_commit": "c7f7c92b0562000da4e482228e7676993ecf20d3",
+        "tag": "plugin-base-v1.3.0"
+      },
+      "stable-1.4.0": {
+        "path": "compat/stable-1.4/source.lock.json",
+        "sdk": {
+          "python": "1.4.0",
+          "rust": "1.4.0"
+        },
+        "sha256": "6cee199f6a7db48131d7e679b09ed79af1707585be3de26b24c0f920a30fbe44",
+        "source_commit": "3b68f6ee53ff9245bd37082dd0f8fbc07160aaac",
+        "tag": "plugin-base-v1.4.0"
+      }
+    }
+  },
+  "format": 1,
+  "increments": [
+    {
+      "consumers": [
+        "feishu"
+      ],
+      "features": [],
+      "fields": [
+        {
+          "method": "gateway.inbound",
+          "path": [
+            "params",
+            "properties",
+            "topic_root"
+          ]
+        }
+      ],
+      "from": "1.0.0",
+      "grants": [
+        "forget.owner",
+        "gateway.media",
+        "gateway.recall",
+        "media.open"
+      ],
+      "methods": [
+        {
+          "direction": "host_to_plugin",
+          "grant": "forget.owner",
+          "name": "forget.request",
+          "params_sha256": "f9b061565b88ec96aec98aa2b0bec935ce84658b4b44cbc597a42ba30751b3c1",
+          "result_sha256": "5dac489831ec9c3ad7aad9820a209954e4b47ac8cd02ea61c2781b6985872913",
+          "revision": 1
+        },
+        {
+          "direction": "host_to_plugin",
+          "grant": "gateway.media",
+          "name": "gateway.media",
+          "params_sha256": "554a9b57745e76d100423f408d3fcdcf4e3292f4d35af7ceda898c9cbc350c66",
+          "result_sha256": "5b0f03478abb6c5685fa4dc903e47d29cd297915231fe13622e426f54487f612",
+          "revision": 1
+        },
+        {
+          "direction": "host_to_plugin",
+          "grant": "gateway.send",
+          "name": "gateway.prepare_part",
+          "params_sha256": "fd4644080796a827f790ddaaf5fbd135ad9be7132f55f43901a2f0b12e722ce3",
+          "result_sha256": "3bdeba5aabca425fdb43f7512d9440fd7f1e8a71afaa47222b4fb6abd8f20344",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "gateway.send",
+          "name": "gateway.read_mentions",
+          "params_sha256": "ffcd6391d920556a5b88fe63ad26bc86ff767cda722c90413e2ca9eb47e21aa2",
+          "result_sha256": "bea0bc9e539ec5ae4358ec86bfb09d59efea69401e26e8952309b791943d06f6",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "gateway.send",
+          "name": "gateway.read_text",
+          "params_sha256": "ffcd6391d920556a5b88fe63ad26bc86ff767cda722c90413e2ca9eb47e21aa2",
+          "result_sha256": "bea0bc9e539ec5ae4358ec86bfb09d59efea69401e26e8952309b791943d06f6",
+          "revision": 1
+        },
+        {
+          "direction": "host_to_plugin",
+          "grant": "gateway.recall",
+          "name": "gateway.recall",
+          "params_sha256": "fd4644080796a827f790ddaaf5fbd135ad9be7132f55f43901a2f0b12e722ce3",
+          "result_sha256": "1ef41f99049fd52d8a4fea20e51f85d6ac5da0cceaa384cdd126de84067c4149",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "media.open",
+          "name": "media.open",
+          "params_sha256": "95df2c40f86937780c3b2f44d8a6f182db4edd4bcc46b8f3789baa49cb44ba27",
+          "result_sha256": "0673654aa7528142abb9028eed8169b2baaeaf9d0ddb5f7dd59970e6af606a08",
+          "revision": 1
+        }
+      ],
+      "sdk": {
+        "python": "1.1.0",
+        "rust": "1.1.0"
+      },
+      "to": "1.1.0"
+    },
+    {
+      "consumers": [
+        "memory-maintenance"
+      ],
+      "features": [],
+      "fields": [
+        {
+          "method": "forget.request",
+          "path": [
+            "params",
+            "properties",
+            "erasure_refs"
+          ]
+        }
+      ],
+      "from": "1.1.0",
+      "grants": [
+        "maintenance.audit",
+        "maintenance.audit.apply",
+        "maintenance.reembed"
+      ],
+      "methods": [
+        {
+          "direction": "plugin_to_host",
+          "grant": "maintenance.audit",
+          "name": "maintenance.audit",
+          "params_sha256": "38a812dd25c59a057221274762f97aa78d2b278dc4ef6fec3128315c86266ced",
+          "result_sha256": "b3f49763b5a878f2b43ecb342727e7690ffc8b6adb030f4344443a13a22f8753",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "maintenance.audit.apply",
+          "name": "maintenance.audit.apply",
+          "params_sha256": "e256d4d2a047cad5ccabfa97448d81ebf18d7b62e5b2978b811bcbbe63af766a",
+          "result_sha256": "02088797c0f4a636fee1fe8552ae295f5cd3fcba19c17d1df2328bc76c437865",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "maintenance.reembed",
+          "name": "maintenance.reembed",
+          "params_sha256": "ebcb0f3b5d73fd199b67435c995c2c59c64eca3ba3d4102fd80ceedf21d23b5b",
+          "result_sha256": "35af82946e843a65ab24dcec6e8b9e821e487bd28923c06626993d746ca474f2",
+          "revision": 1
+        }
+      ],
+      "sdk": {
+        "python": "1.2.0",
+        "rust": "1.2.0"
+      },
+      "to": "1.2.0"
+    },
+    {
+      "consumers": [
+        "participation"
+      ],
+      "features": [],
+      "fields": [],
+      "from": "1.2.0",
+      "grants": [
+        "llm.complete",
+        "llm.result",
+        "observe.metadata",
+        "participation.feedback",
+        "participation.promote",
+        "participation.source"
+      ],
+      "methods": [
+        {
+          "direction": "plugin_to_host",
+          "grant": "llm.complete",
+          "name": "llm.complete",
+          "params_sha256": "5980298523fe6bdacf7dd0c2de689632a8cade616b2752c773784c02c7398797",
+          "result_sha256": "c84c7903f4f99e160f1126ffa55e93335d99923e9b8f6ce31bf1b5d97563d553",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "llm.result",
+          "name": "llm.result",
+          "params_sha256": "317e6144d3937a15baf1647b43c764e4cefe7d5cc5213a61fe37a5300655bdce",
+          "result_sha256": "642bb4b12be5116bfef0b36700fcfa179d4105a5e0147b3cbe6571154bd32287",
+          "revision": 1
+        },
+        {
+          "direction": "host_notification",
+          "grant": "observe.metadata",
+          "name": "observer.event",
+          "params_sha256": "6538a1b7f7a46de833c18c7aa87ec6bdd648aff440bfaddc90f14a49a8d2838a",
+          "result_sha256": "b7c373d0981a5441c9dd775ad89a68ba691af04e4da70eaeaacaaf54549837fb",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "participation.feedback",
+          "name": "participation.feedback",
+          "params_sha256": "4fc526a03eefb87b720c10368a4c7ada1577ea01b3735814935a05395855fd55",
+          "result_sha256": "3db717e085d53c2fd3ea9cdf22f08ed115c2cc32e13c57d48ea825ec7ea977e9",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "participation.promote",
+          "name": "participation.promote",
+          "params_sha256": "0bc19f6bcf063e2e9a0327b448a635cf236dacc88e6ef8fc845f97c40bd28085",
+          "result_sha256": "fc4bf33be29c1d6f62db6585ab498b299f91c1a95b694e7cc98c0de2ce714552",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "participation.source",
+          "name": "participation.source",
+          "params_sha256": "cb44d6cc53c16e6c75b70967cc32dd532572721f7585db1444f79158b5bbcedd",
+          "result_sha256": "01cfe040bbdfe7961ffb5840ab46dea0580af7f6d9af4148b2dd48cf98304ccc",
+          "revision": 1
+        }
+      ],
+      "sdk": {
+        "python": "1.3.0",
+        "rust": "1.3.0"
+      },
+      "to": "1.3.0"
+    },
+    {
+      "consumers": [
+        "participation"
+      ],
+      "features": [],
+      "fields": [
+        {
+          "method": "participation.feedback",
+          "path": [
+            "params",
+            "properties",
+            "allow_missing_proposal"
+          ]
+        },
+        {
+          "method": "participation.feedback",
+          "path": [
+            "params",
+            "properties",
+            "include_delivery_time"
+          ]
+        },
+        {
+          "method": "participation.feedback",
+          "path": [
+            "result",
+            "properties",
+            "executions",
+            "items",
+            "properties",
+            "sends",
+            "items",
+            "properties",
+            "first_confirmed_at"
+          ]
+        }
+      ],
+      "from": "1.3.0",
+      "grants": [
+        "participation.self_propose",
+        "participation.sources"
+      ],
+      "methods": [
+        {
+          "direction": "plugin_to_host",
+          "grant": "participation.self_propose",
+          "name": "participation.self_propose",
+          "params_sha256": "2d708b8628e927d02d2e99bb041e0b628ce7c986cb68abcd8e0f93d7b8162601",
+          "result_sha256": "b551592e26ed7facf57a940a8916faf748e72be17dd46e9b2043ca89e223c3a0",
+          "revision": 1
+        },
+        {
+          "direction": "plugin_to_host",
+          "grant": "participation.sources",
+          "name": "participation.sources",
+          "params_sha256": "6b2b112a6dc886007a8087737c6e19eb79701c68938afd85f513b455508a9d0c",
+          "result_sha256": "ad8c368e3af26932132c423a304a0d0d436a7330a8f58a7fdee287d056de31a8",
+          "revision": 1
+        }
+      ],
+      "sdk": {
+        "python": "1.4.0",
+        "rust": "1.4.0"
+      },
+      "to": "1.4.0"
+    }
+  ],
+  "kind": "plugin-base-stable-contract-lock",
+  "previews": [
+    {
+      "role": "initialize-only handshake preview; never the stable set",
+      "source": "protocol/plugin/method-index.json"
+    },
+    {
+      "role": "initialize-only handshake preview; never the stable set",
+      "source": "docs/taskbook/v4.1/audit/source/yuki-core-current/protocol-method-index.json"
+    },
+    {
+      "methods": [
+        "initialize"
+      ],
+      "role": "the 1.4 kit's own index lists initialize alone; the stable set is the manifest's surface",
+      "sha256": "57bdcd9244a50bd2b574cfadda7da437c5d0394414cc799b17b777c564a90401",
+      "source": "yuki-plugin-base-1.4.0-support.zip: sdk/method-index.json",
+      "status": "unpublished-selected-surface"
+    },
+    {
+      "capabilities": [
+        "initialize"
+      ],
+      "role": "the extensions' lock of the handshake preview prerelease; never the stable set",
+      "sha256": "201aaf9791cb3f051fe9732748984f267c6a3a0baa20426f23c298391ae1241a",
+      "source": "docs/taskbook/v4.1/audit/source/yuki-extensions-current/contracts.lock"
+    },
+    {
+      "commit": "dd694a0db605bfe13b0d72663bef01599560230b",
+      "prerelease": true,
+      "role": "the handshake preview prerelease; initialize only",
+      "source": "Institute-of-Agent-Life/yuki-core release handshake-preview-dd694a0db605"
+    }
+  ],
+  "stable": {
+    "database_reader": 63,
+    "extension_points": [],
+    "features": [
+      "initialize"
+    ],
+    "grants": [
+      "forget.owner",
+      "gateway.inbound",
+      "gateway.media",
+      "gateway.recall",
+      "gateway.send",
+      "llm.complete",
+      "llm.result",
+      "maintenance.audit",
+      "maintenance.audit.apply",
+      "maintenance.reembed",
+      "media.open",
+      "observe.metadata",
+      "participation.feedback",
+      "participation.promote",
+      "participation.self_propose",
+      "participation.source",
+      "participation.sources",
+      "tool.call"
+    ],
+    "handshake_schema_revision": 1,
+    "handshake_sha256": "8a4a1d2cd3619fcdc75ed0af3c71629320ac7c4924ccbdb01ae5ba772fe8648d",
+    "manifest_sha256": "8c1437658664cc6b236d9040ee338d1c80fbb40a88104128c837440ee5b3f922",
+    "methods": {
+      "forget.request": {
+        "direction": "host_to_plugin",
+        "fields_since": {
+          "params.properties.erasure_refs": "1.2.0"
+        },
+        "grant": "forget.owner",
+        "params_sha256": "a028367aaffb4ace714c9cad2e847b4bcf04957b2a14f4e4fdb9c6a445688acb",
+        "result_sha256": "5dac489831ec9c3ad7aad9820a209954e4b47ac8cd02ea61c2781b6985872913",
+        "revision": 1,
+        "since": "1.1.0"
+      },
+      "gateway.dispatch_part": {
+        "direction": "host_to_plugin",
+        "fields_since": {},
+        "grant": "gateway.send",
+        "params_sha256": "fd4644080796a827f790ddaaf5fbd135ad9be7132f55f43901a2f0b12e722ce3",
+        "result_sha256": "59fc5930ae0c24edbae66c292e6ef1e19ceeee4070e296021f2b078c8d58e6e3",
+        "revision": 1,
+        "since": "1.0.0"
+      },
+      "gateway.inbound": {
+        "direction": "plugin_to_host",
+        "fields_since": {
+          "params.properties.topic_root": "1.1.0"
+        },
+        "grant": "gateway.inbound",
+        "params_sha256": "dcff362ab6af25d10a39e5fe3d4f9924149a0e7b62e557b9c5e2731179635296",
+        "result_sha256": "d71cb3c5824dbefde0e35931ea50f3b39bc73b7450750b8f9f73ec58cae2ecc1",
+        "revision": 1,
+        "since": "1.0.0"
+      },
+      "gateway.media": {
+        "direction": "host_to_plugin",
+        "fields_since": {},
+        "grant": "gateway.media",
+        "params_sha256": "554a9b57745e76d100423f408d3fcdcf4e3292f4d35af7ceda898c9cbc350c66",
+        "result_sha256": "5b0f03478abb6c5685fa4dc903e47d29cd297915231fe13622e426f54487f612",
+        "revision": 1,
+        "since": "1.1.0"
+      },
+      "gateway.plan_send": {
+        "direction": "host_to_plugin",
+        "fields_since": {},
+        "grant": "gateway.send",
+        "params_sha256": "fd4644080796a827f790ddaaf5fbd135ad9be7132f55f43901a2f0b12e722ce3",
+        "result_sha256": "16c4548fa2ce1d2c5bc35f95302cdb6996801d5cc2c5d4af1794a7aa1f5f39ae",
+        "revision": 1,
+        "since": "1.0.0"
+      },
+      "gateway.prepare_part": {
+        "direction": "host_to_plugin",
+        "fields_since": {},
+        "grant": "gateway.send",
+        "params_sha256": "fd4644080796a827f790ddaaf5fbd135ad9be7132f55f43901a2f0b12e722ce3",
+        "result_sha256": "3bdeba5aabca425fdb43f7512d9440fd7f1e8a71afaa47222b4fb6abd8f20344",
+        "revision": 1,
+        "since": "1.1.0"
+      },
+      "gateway.read_mentions": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "gateway.send",
+        "params_sha256": "ffcd6391d920556a5b88fe63ad26bc86ff767cda722c90413e2ca9eb47e21aa2",
+        "result_sha256": "bea0bc9e539ec5ae4358ec86bfb09d59efea69401e26e8952309b791943d06f6",
+        "revision": 1,
+        "since": "1.1.0"
+      },
+      "gateway.read_text": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "gateway.send",
+        "params_sha256": "ffcd6391d920556a5b88fe63ad26bc86ff767cda722c90413e2ca9eb47e21aa2",
+        "result_sha256": "bea0bc9e539ec5ae4358ec86bfb09d59efea69401e26e8952309b791943d06f6",
+        "revision": 1,
+        "since": "1.1.0"
+      },
+      "gateway.recall": {
+        "direction": "host_to_plugin",
+        "fields_since": {},
+        "grant": "gateway.recall",
+        "params_sha256": "fd4644080796a827f790ddaaf5fbd135ad9be7132f55f43901a2f0b12e722ce3",
+        "result_sha256": "1ef41f99049fd52d8a4fea20e51f85d6ac5da0cceaa384cdd126de84067c4149",
+        "revision": 1,
+        "since": "1.1.0"
+      },
+      "llm.complete": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "llm.complete",
+        "params_sha256": "5980298523fe6bdacf7dd0c2de689632a8cade616b2752c773784c02c7398797",
+        "result_sha256": "c84c7903f4f99e160f1126ffa55e93335d99923e9b8f6ce31bf1b5d97563d553",
+        "revision": 1,
+        "since": "1.3.0"
+      },
+      "llm.result": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "llm.result",
+        "params_sha256": "317e6144d3937a15baf1647b43c764e4cefe7d5cc5213a61fe37a5300655bdce",
+        "result_sha256": "642bb4b12be5116bfef0b36700fcfa179d4105a5e0147b3cbe6571154bd32287",
+        "revision": 1,
+        "since": "1.3.0"
+      },
+      "maintenance.audit": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "maintenance.audit",
+        "params_sha256": "38a812dd25c59a057221274762f97aa78d2b278dc4ef6fec3128315c86266ced",
+        "result_sha256": "b3f49763b5a878f2b43ecb342727e7690ffc8b6adb030f4344443a13a22f8753",
+        "revision": 1,
+        "since": "1.2.0"
+      },
+      "maintenance.audit.apply": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "maintenance.audit.apply",
+        "params_sha256": "e256d4d2a047cad5ccabfa97448d81ebf18d7b62e5b2978b811bcbbe63af766a",
+        "result_sha256": "02088797c0f4a636fee1fe8552ae295f5cd3fcba19c17d1df2328bc76c437865",
+        "revision": 1,
+        "since": "1.2.0"
+      },
+      "maintenance.reembed": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "maintenance.reembed",
+        "params_sha256": "ebcb0f3b5d73fd199b67435c995c2c59c64eca3ba3d4102fd80ceedf21d23b5b",
+        "result_sha256": "35af82946e843a65ab24dcec6e8b9e821e487bd28923c06626993d746ca474f2",
+        "revision": 1,
+        "since": "1.2.0"
+      },
+      "media.open": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "media.open",
+        "params_sha256": "95df2c40f86937780c3b2f44d8a6f182db4edd4bcc46b8f3789baa49cb44ba27",
+        "result_sha256": "0673654aa7528142abb9028eed8169b2baaeaf9d0ddb5f7dd59970e6af606a08",
+        "revision": 1,
+        "since": "1.1.0"
+      },
+      "observer.event": {
+        "direction": "host_notification",
+        "fields_since": {},
+        "grant": "observe.metadata",
+        "params_sha256": "6538a1b7f7a46de833c18c7aa87ec6bdd648aff440bfaddc90f14a49a8d2838a",
+        "result_sha256": "b7c373d0981a5441c9dd775ad89a68ba691af04e4da70eaeaacaaf54549837fb",
+        "revision": 1,
+        "since": "1.3.0"
+      },
+      "participation.feedback": {
+        "direction": "plugin_to_host",
+        "fields_since": {
+          "params.properties.allow_missing_proposal": "1.4.0",
+          "params.properties.include_delivery_time": "1.4.0",
+          "result.properties.executions.items.properties.sends.items.properties.first_confirmed_at": "1.4.0"
+        },
+        "grant": "participation.feedback",
+        "params_sha256": "4ca935ecf7904c4803081fba07beb83375b4336dc8764592fb11890396cae306",
+        "result_sha256": "88a47b4aa85a960be9737dd3edd18c8c31beac1cd8c5b1301d7489045dc1c78d",
+        "revision": 1,
+        "since": "1.3.0"
+      },
+      "participation.promote": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "participation.promote",
+        "params_sha256": "0bc19f6bcf063e2e9a0327b448a635cf236dacc88e6ef8fc845f97c40bd28085",
+        "result_sha256": "fc4bf33be29c1d6f62db6585ab498b299f91c1a95b694e7cc98c0de2ce714552",
+        "revision": 1,
+        "since": "1.3.0"
+      },
+      "participation.self_propose": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "participation.self_propose",
+        "params_sha256": "2d708b8628e927d02d2e99bb041e0b628ce7c986cb68abcd8e0f93d7b8162601",
+        "result_sha256": "b551592e26ed7facf57a940a8916faf748e72be17dd46e9b2043ca89e223c3a0",
+        "revision": 1,
+        "since": "1.4.0"
+      },
+      "participation.source": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "participation.source",
+        "params_sha256": "cb44d6cc53c16e6c75b70967cc32dd532572721f7585db1444f79158b5bbcedd",
+        "result_sha256": "01cfe040bbdfe7961ffb5840ab46dea0580af7f6d9af4148b2dd48cf98304ccc",
+        "revision": 1,
+        "since": "1.3.0"
+      },
+      "participation.sources": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "participation.sources",
+        "params_sha256": "6b2b112a6dc886007a8087737c6e19eb79701c68938afd85f513b455508a9d0c",
+        "result_sha256": "ad8c368e3af26932132c423a304a0d0d436a7330a8f58a7fdee287d056de31a8",
+        "revision": 1,
+        "since": "1.4.0"
+      },
+      "tool.call": {
+        "direction": "host_to_plugin",
+        "fields_since": {},
+        "grant": "tool.call",
+        "params_sha256": "fd4644080796a827f790ddaaf5fbd135ad9be7132f55f43901a2f0b12e722ce3",
+        "result_sha256": "548c0f9561c3ade874e2306aaa2228861803412f1a4ccf29bb1c5ec9910db7d4",
+        "revision": 1,
+        "since": "1.0.0"
+      },
+      "tool.status": {
+        "direction": "plugin_to_host",
+        "fields_since": {},
+        "grant": "tool.call",
+        "params_sha256": "97032fd73385181319cd9b7297cf2cf0351d0a14acca6eb0e0aa0efb571a0655",
+        "result_sha256": "e5f2af958574ec7a395d5df4b299a82dbfc5b11ecdf322818cedc2f970da0726",
+        "revision": 1,
+        "since": "1.0.0"
+      }
+    },
+    "min_reader": "1.0.0",
+    "packages": {
+      "host-linux": {
+        "sha256": "c488a5267cd314ef9b007440449349fade8ac926250f3be30a230d765795e54d"
+      },
+      "host-macos": {
+        "sha256": "7336c48821ce1a8f5292d7c916728abd61698d42f37d7400d7eca0a288a3bebe"
+      },
+      "host-windows": {
+        "sha256": "f41858f65afb783f892b67d86da2473590ddc5c7bd88f92c13adfce91bf2b2bd"
+      },
+      "python-sdk": {
+        "name": "yuki_plugin_sdk-1.4.0-py3-none-any.whl",
+        "sha256": "508e1b6189c10257a43b5db6541ff22d23a7f9676e3ef0eb75b0c99f76ec83ba",
+        "version": "1.4.0"
+      },
+      "rust-sdk": {
+        "name": "yuki-plugin-sdk-1.4.0.crate",
+        "sha256": "6b9355f9d76f2618a6ca116655b55d5a6ee78d63c4e817f95c6d4a9ff0124489",
+        "version": "1.4.0"
+      },
+      "yuki-plugin-base-1.4.0-support.zip": {
+        "sha256": "2697d2d605a0ac1a6817b3ef86bfa429e7c4070e0e95151788c27fb2d8775968",
+        "size": 1415929
+      },
+      "yuki-plugin-base-1.4.0.zip": {
+        "sha256": "fbc6adad3700dac80e9e7a5898dd85605574b5b8eea8c7631462c9b38602bd83",
+        "size": 128359057
+      }
+    },
+    "published_at": "2026-11-15T06:58:31Z",
+    "schema_revision": 2,
+    "source_commit": "3b68f6ee53ff9245bd37082dd0f8fbc07160aaac",
+    "surface_sha256": "5f18a26b48eb3e1cef44ca47839dcd0d061dc5e4506e636a7fc6c79dce9a77f1",
+    "tag": "plugin-base-v1.4.0",
+    "version": "1.4.0",
+    "versions": [
+      {
+        "major": 1,
+        "minor": 0
+      }
+    ],
+    "wire": "stdio-jsonrpc-2.0"
+  }
+}
