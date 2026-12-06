@@ -4068,6 +4068,131 @@ def third_review_guard_tests(ctx, root, budget, policy, base):
 LONGEST_DATA_FOLDER = "profile-wire-anthropic-anthropic_messages"
 
 
+def inactive_tests(ctx, budget, policy, base):
+    """hjw's Windows and WSL share one slot and one H, and one platform's warm build output nearly
+    fills it, so taking the slot switches the active platform: the holder first empties what the
+    host's other platforms can regenerate (taskbook K16: 先回收非活躍可重建, 再建本槽), reaching
+    them as its platform does. Its own output stays for reuse until the warning line."""
+    from unittest import mock
+    names = policy["controlled_env"]
+    mine, other = budget.platform_name(), "other-platform"
+    host = base / "host"
+    roots = {platform: host / platform for platform in (mine, other)}
+    for platform, top in roots.items():
+        for name in ("CARGO_TARGET_DIR", "CARGO_HOME", "TMPDIR", "YUKI_E2E_OUTPUT"):
+            (top / names[name] / "deep").mkdir(parents=True, exist_ok=True)
+            (top / names[name] / "deep" / "file.bin").write_bytes(b"x" * 64)
+        (top / "runs" / ("f" * 32)).mkdir(parents=True)
+        (top / "runs" / ("f" * 32) / "left.txt").write_bytes(b"r")
+        (top / "keep").mkdir()
+        (top / "keep" / "original.json").write_bytes(b"{}")
+    (host / "lock").mkdir()
+
+    def entry(other_root):
+        return {"format": 1, "hosts": {"fixture": {
+            "platforms": {mine: {"controlled_root": str(roots[mine])}, other: other_root},
+            "repos": {}, "protected": [], "toolchains": [], "archive": str(host / "archive"),
+            "lock": str(host / "lock")}}}
+
+    def regenerable(top):
+        return [top / names[name] / "deep" / "file.bin" for name in ("CARGO_TARGET_DIR", "CARGO_HOME", "TMPDIR",
+                                                                        "YUKI_E2E_OUTPUT")] + [top / "runs" / ("f" * 32)]
+    cfg = budget.host(entry({"controlled_root": str(roots[other])}), "fixture")
+    lease = budget.Lease(cfg["lock"], "core:inactive", policy, cfg)
+    try:
+        lease.acquire(timeout=0)
+        done = getattr(lease, "inactive", None)
+    except Exception as error:
+        done = repr(error)
+    finally:
+        if lease.held:
+            lease.release()
+    ctx.check("taking the slot empties the other platform's targets, caches, temporaries and run directories",
+              not any(p.exists() for p in regenerable(roots[other])))
+    ctx.check("and keeps everything else under its controlled root",
+              (roots[other] / "keep" / "original.json").read_bytes() == b"{}")
+    ctx.check("while this platform's own build output stays for reuse",
+              all(p.exists() for p in regenerable(roots[mine])))
+    ctx.check("the lease records what it emptied on the other platform",
+              isinstance(done, dict) and other in done and not done[other].get("skipped"))
+    # A root reached through a link is refused: nothing behind it goes.
+    outside = base / "outside"
+    (outside / "deep").mkdir(parents=True)
+    (outside / "deep" / "file.bin").write_bytes(b"o")
+    linked = roots[other] / names["CARGO_TARGET_DIR"]
+    budget.inventory_remove(linked)
+    os.symlink(outside, linked, target_is_directory=True)
+    lease = budget.Lease(cfg["lock"], "core:inactive-link", policy, cfg)
+    try:
+        lease.acquire(timeout=0)
+        done = getattr(lease, "inactive", None)
+    except Exception as error:
+        done = repr(error)
+    finally:
+        if lease.held:
+            lease.release()
+    ctx.check("a linked directory of the other platform is skipped, never followed",
+              (outside / "deep" / "file.bin").exists() and isinstance(done, dict)
+              and any("CARGO_TARGET_DIR" in key or names["CARGO_TARGET_DIR"] in key
+                      for key in done.get(other, {}).get("skipped", {})))
+    # A root only a WSL distribution can reach is emptied there, never from this side.
+    # Written as the other platform writes it, so this one reaches it only through its views.
+    written, views = (("/var/yuki-v41/elsewhere", {"/": "wsl://fixture-ci/"}) if os.name == "nt"
+                      else ("X:/yuki-v41/elsewhere", {"X:/": "wsl://fixture-ci/var/"}))
+    wsl = {"controlled_root": written, "wsl_exe": "wsl.exe", "wsl_distribution": "fixture-ci", "wsl_user": "ci"}
+    data = entry(wsl)
+    data["hosts"]["fixture"]["platforms"][mine]["views"] = views
+    cfg = budget.host(data, "fixture")
+    seen = []
+
+    def fake_wsl(cfg_, distribution, paths):
+        seen.append((distribution, list(paths)))
+        return {path: {"removed": 1} for path in paths}
+    try:
+        with mock.patch.object(budget, "empty_in_wsl", side_effect=fake_wsl, create=True):
+            lease = budget.Lease(cfg["lock"], "core:inactive-wsl", policy, cfg)
+            lease.acquire(timeout=0)
+            lease.release()
+    except Exception as error:
+        seen.append(repr(error))
+    expected = sorted(["/var/yuki-v41/elsewhere/" + names[n] for n in ("CARGO_TARGET_DIR", "CARGO_HOME", "TMPDIR",
+                                                                       "YUKI_E2E_OUTPUT")]
+                      + ["/var/yuki-v41/elsewhere/runs"])
+    ctx.check("a root inside a WSL distribution is emptied by a run in that distribution",
+              len(seen) == 1 and isinstance(seen[0], tuple) and seen[0][0] == "fixture-ci"
+              and sorted(seen[0][1]) == expected)
+    if os.name != "nt":  # the script that runs in the distribution, here on this POSIX side
+        script = getattr(budget, "EMPTY_SCRIPT", "")
+        target = base / "script"
+        (target / "full" / "deep").mkdir(parents=True)
+        (target / "full" / "deep" / "f").write_bytes(b"1")
+        (target / "full" / "pointer").symlink_to(outside)
+        (target / "linked").symlink_to(outside, target_is_directory=True)
+        (target / "held").mkdir()
+        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=target / "held")
+        try:
+            ran = subprocess.run([sys.executable, "-", str(target / "full"), str(target / "linked"),
+                                  str(target / "held"), str(target / "absent")],
+                                 input=script.encode(), capture_output=True, timeout=60)
+            report = json.loads(ran.stdout.decode().strip().splitlines()[-1]) if ran.returncode == 0 else {}
+        except (ValueError, IndexError, subprocess.TimeoutExpired):
+            report = {}
+        finally:
+            holder.kill()
+            holder.wait()
+        if sys.platform.startswith("linux"):  # where it runs: it sees processes through /proc
+            ctx.check("the distribution's emptying script empties a directory without following its links",
+                      report.get(str(target / "full"), {}).get("removed") == 2 and not any((target / "full").iterdir())
+                      and (outside / "deep" / "file.bin").exists())
+            ctx.check("and skips a linked root and a directory a process works in",
+                      "skipped" in report.get(str(target / "linked"), {})
+                      and "skipped" in report.get(str(target / "held"), {}) and (target / "held").is_dir())
+            ctx.equal("and treats a missing directory as empty", report.get(str(target / "absent")), {"removed": 0})
+        else:
+            ctx.check("where the emptying script cannot see processes it removes nothing",
+                      "skipped" in report.get(str(target / "full"), {}) and (target / "full" / "deep" / "f").exists())
+
+
 def merge_gate_tests(ctx, budget, policy, base):
     """What the first full suites on PR #158's merge commit hit, each on a path no single card took."""
     from unittest import mock
@@ -4297,6 +4422,7 @@ def run(ctx):
     clean = load(ctx.root, "ci/v4/clean.py", "clean")
     policy, protected = policy_tests(ctx, ctx.root, budget)
     merge_gate_tests(ctx, budget, policy, resolved(ctx.working / "merge-gate"))
+    inactive_tests(ctx, budget, policy, resolved(ctx.working / "inactive"))
     environment_tests(ctx, ctx.root)
     env_root_tests(ctx, budget, policy, resolved(ctx.working / "env-roots"))
     roots_source_tests(ctx, budget, inventory)
