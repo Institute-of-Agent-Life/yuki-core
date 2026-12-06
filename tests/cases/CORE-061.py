@@ -6,6 +6,7 @@ emptied under cargo's own locks and never through a link, and the footprint card
 warm prepare stage by stage, with the warning-line reclaim, in every run that verifies it."""
 
 import argparse
+import ast
 import contextlib
 import fnmatch
 import hashlib
@@ -13,13 +14,16 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import threading
 import time
 import tomllib
 import types
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -152,6 +156,9 @@ if args[0] == "clippy":
 elif args[0] == "test":
     emit(["bin"], True, harness, b"test harness " + version + source)
     if "--no-run" not in args:
+        if harness.read_bytes().startswith(b"stale harness"):  # cargo runs the harness it called fresh
+            print("the old harness ran")
+            sys.exit(101)
         for case in config["tests"]:
             print("test store::tests::" + case + " ... ok")
 elif args[0] == "build":
@@ -164,22 +171,27 @@ elif args[0] == "build":
 print(json.dumps({"reason": "build-finished", "success": True}, separators=(",", ":")))
 '''
 
-# A stand-in for the docker CLI: docker.json beside it holds the endpoint `docker context inspect`
-# names (None when no daemon is reachable) and the display strings `docker system df` prints; a build
-# records the names of the files in the context it was sent. Every call is logged.
+# A stand-in for the docker CLI: docker.json beside it holds the endpoint of the current context (None
+# when no daemon is reachable), the endpoints of other named contexts, and the display strings `docker
+# system df` prints; a build records the names of the files in the context it was sent. Every call is
+# logged with the variables that choose its daemon and builder.
 FAKE_DOCKER = r'''
-import io, json, sys, tarfile, time
+import io, json, os, sys, tarfile, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 config = json.loads((here / "docker.json").read_text(encoding="utf-8"))
 args = sys.argv[1:]
 with open(here / "docker-calls.jsonl", "a", encoding="utf-8") as log:
-    log.write(json.dumps(args) + "\n")
+    log.write(json.dumps({"args": args, "env": {name: os.environ.get(name) for name in
+                                                ("DOCKER_HOST", "DOCKER_CONTEXT", "BUILDX_BUILDER")}}) + "\n")
 if args[:2] == ["context", "inspect"]:
-    if config["endpoint"] is None:
+    named = [a for a in args[2:] if not a.startswith("-") and not a.startswith("{{")]
+    name = named[0] if named else "default"
+    endpoint = (config.get("contexts") or {}).get(name, config["endpoint"] if name == "default" else None)
+    if endpoint is None:
         print("Cannot connect to the Docker daemon", file=sys.stderr)
         sys.exit(1)
-    print(config["endpoint"])
+    print(endpoint if "--format" in args else json.dumps([{"Name": name, "Endpoints": {"docker": {"Host": endpoint}}}]))
     sys.exit(0)
 if args[:2] == ["system", "df"]:
     if config["df"] is None:
@@ -202,17 +214,26 @@ sys.exit(2)
 
 
 class FakeEngine:
-    """A Docker Engine API on loopback that answers GET /system/df with the integers it is given."""
+    """A Docker Engine API on loopback that answers GET /system/df with the integers it is given, at
+    any API version up to newest, as a daemon does, and records every path it was asked for."""
 
     def __init__(self):
-        self.answer = None
+        self.answer, self.newest, self.paths = None, "1.47", []
         engine = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                body = json.dumps(engine.answer).encode()
-                ok = self.path.split("?")[0].endswith("/system/df") and engine.answer is not None
-                self.send_response(200 if ok else 500)
+                engine.paths.append(self.path)
+                route = self.path.split("?")[0]
+                asked = re.match(r"/v(\d+)\.(\d+)/", route)
+                if asked and tuple(map(int, asked.groups())) > tuple(map(int, engine.newest.split("."))):
+                    status, answer = 400, {"message": f"client version {'.'.join(asked.groups())} is too new. "
+                                                      f"Maximum supported API version is {engine.newest}"}
+                else:
+                    ok = route.endswith("/system/df") and engine.answer is not None
+                    status, answer = (200 if ok else 500), engine.answer
+                body = json.dumps(answer).encode()
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -227,6 +248,56 @@ class FakeEngine:
     def close(self):
         self.server.shutdown()
         self.server.server_close()
+
+
+class FakePipe:
+    """_winapi as a client sees a Docker Engine named pipe that takes a request and never answers: a
+    read stays pending until it is cancelled. It records what was written, cancelled and closed."""
+    GENERIC_READ, GENERIC_WRITE, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL = 0x80000000, 0x40000000, 3, 0x40000000, 0
+    ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_BROKEN_PIPE, ERROR_MORE_DATA = 997, 231, 109, 234
+    ERROR_OPERATION_ABORTED, WAIT_OBJECT_0, WAIT_TIMEOUT, INFINITE = 995, 0, 0x102, 0xFFFFFFFF
+
+    class Overlapped:
+        def __init__(self, pipe, done, data=b""):
+            self.pipe, self.done, self.data, self.event = pipe, done, data, object()
+            pipe.events[self.event] = self
+
+        def cancel(self):
+            self.pipe.cancelled.append(self)
+            self.done = True
+
+        def GetOverlappedResult(self, wait):
+            aborted = self in self.pipe.cancelled
+            return (0, self.pipe.ERROR_OPERATION_ABORTED) if aborted else (len(self.data), 0)
+
+        def getbuffer(self):
+            return self.data
+
+    def __init__(self):
+        self.events, self.written, self.cancelled, self.closed, self.opened = {}, [], [], [], []
+
+    def CreateFile(self, name, access, share, security, disposition, flags, template):
+        self.opened.append(name)
+        return 7
+
+    def WaitNamedPipe(self, name, milliseconds):
+        pass
+
+    def WriteFile(self, handle, data, overlapped=False):
+        self.written.append(bytes(data))
+        return self.Overlapped(self, True, bytes(data)), 0
+
+    def ReadFile(self, handle, size, overlapped=False):
+        return self.Overlapped(self, False), self.ERROR_IO_PENDING
+
+    def WaitForMultipleObjects(self, events, wait_all, milliseconds):
+        if all(self.events[event].done for event in events):
+            return self.WAIT_OBJECT_0
+        time.sleep(min(milliseconds, 30_000) / 1000)
+        return self.WAIT_TIMEOUT
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle)
 
 
 # The case of a fixture Rust card: assertions of its own, one of them starting the service binary
@@ -1528,14 +1599,19 @@ def compiled_sources(root):
 
 
 def docker_tests(ctx, base, evidence):
-    """B10, B11 and B13 (second review): ci/docker-build.py, run as it is, counts in its K16 stage the
-    host plus the integer bytes Docker's Engine API gives for the builder's cache and the images this
-    build uses or makes, nothing else of the daemon. It refuses before it compiles when the API cannot
-    be read or the total would pass H by a single byte, and the context it sends carries every source
-    build.rs compiles, which the Dockerfile copies and .dockerignore lets through."""
+    """B10, B11 and B13 (second review), B9 to B12 (third review): ci/docker-build.py, run as it is,
+    counts in its K16 stage the host plus the integer bytes Docker's Engine API gives, at the API version
+    it pins, for the builder's cache and the images this build uses or makes, nothing else of the
+    daemon. It resolves the daemon once, DOCKER_CONTEXT over DOCKER_HOST, measures that daemon and
+    builds on it with its default builder, and runs the docker program the child's PATH holds. It
+    refuses before it compiles when the API cannot be read at that version, when any size is not a
+    whole number of bytes, when BUILDX_BUILDER names another builder, or when the total would pass H
+    by a single byte; and the context it sends carries every source build.rs compiles, which the
+    Dockerfile copies and .dockerignore lets through."""
     tools = resolved(base / "docker")
     (tools / "fake_docker.py").write_text(FAKE_DOCKER, encoding="utf-8")
     wrapper(tools, "docker", tools / "fake_docker.py")
+    program = tools / ("docker.cmd" if os.name == "nt" else "docker")
     host = k16_host(ctx, base / "host")
     h = json.loads((host / "policy.json").read_text(encoding="utf-8"))["hard_limit_bytes"]
     dockerfile = (ctx.root / "deploy/core.Dockerfile").read_text(encoding="utf-8")
@@ -1544,36 +1620,53 @@ def docker_tests(ctx, base, evidence):
     used = {"Id": "sha256:" + "1" * 64, "RepoTags": [], "RepoDigests": ["rust@" + pinned[0]], "SharedSize": -1}
     unrelated = {"Id": "sha256:" + "2" * 64, "RepoTags": ["unrelated:latest"], "RepoDigests": [], "SharedSize": -1,
                  "Size": 10_000_000_000}
-    cases = (("unobservable", None, None),
+    small = {"Images": [dict(used, Size=1_000_000)], "LayersSize": 1_000_000, "Volumes": [],
+             "BuildCache": [{"ID": "cache", "Size": 1_000, "Shared": False, "InUse": False}]}
+    shown = {"Images": "1MB", "Containers": "0B", "Local Volumes": "0B", "Build Cache": "1kB"}
+    engine = FakeEngine()
+    # Each case: label, the API's answer, what docker system df prints, the caller's variables, the
+    # other contexts the CLI knows, and the newest API version the daemon serves.
+    cases = (("unobservable", None, None, {}, {}, "1.47"),
              ("observed", {"Images": [dict(used, Size=1_500_000_000), unrelated], "LayersSize": 11_500_000_000,
                            "BuildCache": [{"ID": "cache", "Size": 250_000_000, "Shared": False, "InUse": False}],
                            "Volumes": [{"Name": "data", "UsageData": {"Size": 5_000_000_000, "RefCount": 1}}]},
-              {"Images": "11.5GB", "Containers": "0B", "Local Volumes": "5GB", "Build Cache": "250MB"}),
+              {"Images": "11.5GB", "Containers": "0B", "Local Volumes": "5GB", "Build Cache": "250MB"}, {}, {}, "1.47"),
              ("over H by one byte", {"Images": [dict(used, Size=h + 1)], "LayersSize": h + 1, "BuildCache": [],
                                      "Volumes": []},
-              {"Images": "3.221GB", "Containers": "0B", "Local Volumes": "0B", "Build Cache": "0B"}))
-    engine = FakeEngine()
+              {"Images": "3.221GB", "Containers": "0B", "Local Volumes": "0B", "Build Cache": "0B"}, {}, {}, "1.47"),
+             ("a context over DOCKER_HOST", small, shown,
+              {"DOCKER_CONTEXT": "chosen", "DOCKER_HOST": "tcp://127.0.0.1:9"}, {"chosen": engine.endpoint}, "1.47"),
+             ("another builder", small, shown, {"BUILDX_BUILDER": "elsewhere"}, {}, "1.47"),
+             ("a negative size", dict(small, BuildCache=[{"ID": "a", "Size": 200, "Shared": False},
+                                                         {"ID": "b", "Size": -100, "Shared": False}]),
+              shown, {}, {}, "1.47"),
+             ("a daemon too old for the pinned API", small, shown, {}, {}, "1.43"))
     results = {}
     try:
-        for label, answer, df in cases:
-            engine.answer = answer
-            (tools / "docker.json").write_text(json.dumps({"endpoint": engine.endpoint if answer else None, "df": df}),
+        for label, answer, df, variables, contexts, newest in cases:
+            engine.answer, engine.newest, engine.paths = answer, newest, []
+            current = None if answer is None or "DOCKER_CONTEXT" in variables else engine.endpoint
+            (tools / "docker.json").write_text(json.dumps({"endpoint": current, "contexts": contexts, "df": df}),
                                                encoding="utf-8")
             (tools / "docker-calls.jsonl").unlink(missing_ok=True)
             (tools / "context.json").unlink(missing_ok=True)
             out = base / ("image-" + label.replace(" ", "-"))
-            env = {k: v for k, v in os.environ.items() if k not in ("YUKI_V4_LEASE", "YUKI_RUST_BUILD", "DOCKER_HOST")}
-            env.update(k16_values(host, tools))
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("YUKI_V4_LEASE", "YUKI_RUST_BUILD", "DOCKER_HOST", "DOCKER_CONTEXT", "BUILDX_BUILDER")}
+            env.update(k16_values(host, tools), **variables)
             process = subprocess.run([sys.executable, str(ctx.root / "ci/docker-build.py"), "--out", str(out)],
                                      env=env, capture_output=True, timeout=300)
-            log, stage = tools / "docker-calls.jsonl", out / "k16-stage.json"
+            log, stage, made = tools / "docker-calls.jsonl", out / "k16-stage.json", out / "manifest.json"
             record = json.loads(stage.read_text(encoding="utf-8")) if stage.is_file() else None
+            logged = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.is_file() else []
             results[label] = {"exit_code": process.returncode,
-                              "calls": [json.loads(line)[:2] for line in log.read_text(encoding="utf-8").splitlines()]
-                              if log.is_file() else [],
+                              "calls": [entry["args"][:2] for entry in logged],
+                              "build_env": next((entry["env"] for entry in logged if entry["args"][:1] == ["build"]), None),
                               "k16": {k: record.get(k) for k in ("status", "pre_stage", "peak_observed", "problems")}
                               if record else None,
                               "observations": [o["bytes"] for o in record["observations"]] if record else [],
+                              "engine_paths": list(engine.paths),
+                              "docker": (json.loads(made.read_text(encoding="utf-8")).get("docker") if made.is_file() else None),
                               "context": json.loads((tools / "context.json").read_text(encoding="utf-8"))
                               if (tools / "context.json").is_file() else None}
     finally:
@@ -1593,6 +1686,11 @@ def docker_tests(ctx, base, evidence):
 
     def compiled(label):
         return any(call[:1] == ["build"] for call in results[label]["calls"])
+
+    def refused_before(label, *words):
+        found = results[label]
+        return (found["exit_code"] != 0 and not compiled(label) and found["k16"] is not None
+                and any(all(word in p for word in words) for p in found["k16"]["problems"]))
     unobservable, observed, over = results["unobservable"], results["observed"], results["over H by one byte"]
     ctx.check("an image build whose Docker usage the Engine API cannot give is refused before it compiles",
               unobservable["exit_code"] != 0 and not compiled("unobservable") and unobservable["k16"] is not None
@@ -1609,6 +1707,533 @@ def docker_tests(ctx, base, evidence):
               "native/vec1/vec1.c" in required and gaps["not_in_context"] == [])
     ctx.equal("the Dockerfile copies each of them, and .dockerignore lets each through",
               (gaps["not_copied"], gaps["ignored"]), ([], []))
+    chosen = results["a context over DOCKER_HOST"]
+    ctx.check("DOCKER_CONTEXT overrides DOCKER_HOST: the build measures that context's daemon and builds there, "
+              "with its default builder",
+              chosen["exit_code"] == 0 and compiled("a context over DOCKER_HOST") and chosen["engine_paths"]
+              and (chosen["build_env"] or {}).get("DOCKER_HOST") == engine.endpoint
+              and (chosen["build_env"] or {}).get("DOCKER_CONTEXT") is None
+              and (chosen["build_env"] or {}).get("BUILDX_BUILDER") == "default")
+    ctx.check("a BUILDX_BUILDER other than the daemon's default builder is refused before the build compiles",
+              refused_before("another builder", "BUILDX_BUILDER"))
+    ctx.check("a size the Engine API gives that is not a whole number of bytes, a negative one included, is "
+              "refused before the build compiles", refused_before("a negative size", "whole number"))
+    ctx.check("the build asks the Engine API at the version it pins, and a daemon that cannot serve that version "
+              "is refused before the build compiles",
+              observed["engine_paths"] and all(p.startswith("/v1.44/system/df") for p in observed["engine_paths"])
+              and refused_before("a daemon too old for the pinned API", "1.44"))
+    ctx.check("the context query and the build both run the docker program the child's PATH holds: this fixture",
+              observed["calls"][:1] == [["context", "inspect"]] and compiled("observed")
+              and (observed["docker"] or {}).get("program") == check_portable(str(program)))
+
+
+def npipe_tests(ctx, evidence):
+    """B11 (third review): on a Windows named pipe the Engine API's request and answer each give up within
+    the bound a socket has: a pipe that takes the request and never answers ends in a timeout, its
+    pending read cancelled and the pipe closed, so a hung daemon cannot hold the build slot."""
+    module = runpy.run_path(str(ctx.root / "ci/docker-build.py"))
+    engine_get, pipe = module["engine_get"], FakePipe()
+    started = time.monotonic()
+    with mock.patch.dict(engine_get.__globals__, windows_api=lambda: pipe):
+        try:
+            engine_get("npipe:////./pipe/docker_engine", "/system/df", timeout=1)
+            outcome_ = "answered"
+        except OSError as error:
+            outcome_ = type(error).__name__
+    took = round(time.monotonic() - started, 3)
+    evidence["named_pipe"] = {"outcome": outcome_, "seconds": took, "opened": pipe.opened, "written": len(pipe.written),
+                              "cancelled": len(pipe.cancelled), "closed": len(pipe.closed)}
+    ctx.check("a named pipe that never answers gives up within the socket's bound, its read cancelled and the pipe closed",
+              outcome_ == "TimeoutError" and 0.5 <= took < 10 and pipe.opened == ["\\\\.\\pipe\\docker_engine"]
+              and pipe.written and pipe.cancelled and pipe.closed)
+
+
+class Reparse:
+    """A stat result as Windows gives one for a reparse point whose path resolves to itself: the file's own
+    facts, with FILE_ATTRIBUTE_REPARSE_POINT set."""
+
+    def __init__(self, info):
+        self._info = info
+
+    def __getattr__(self, name):
+        if name == "st_file_attributes":
+            return getattr(self._info, name, 0) | stat.FILE_ATTRIBUTE_REPARSE_POINT
+        return getattr(self._info, name)
+
+
+@contextlib.contextmanager
+def reparse_points(*paths):
+    """os.lstat as Windows answers it while each of paths is a reparse point that resolves to itself."""
+    real, marked = os.lstat, {os.path.normcase(os.path.abspath(path)) for path in paths}
+
+    def lstat(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        if isinstance(path, (str, bytes, os.PathLike)) and os.path.normcase(os.path.abspath(os.fsdecode(path))) in marked:
+            return Reparse(info)
+        return info
+    with mock.patch.object(os, "lstat", lstat):
+        yield
+
+
+def reparse_tests(ctx, check, base, evidence):
+    """B2 (third review): Windows marks a junction, a mount point or any other reparse point with
+    FILE_ATTRIBUTE_REPARSE_POINT, though its path may resolve to itself. One check of the target root serves
+    the cleaner, a card's own prepare and its reuse of a prepared build: the root, and every directory above
+    it, is refused while any carries that attribute, before anything under it is listed, emptied, built or
+    read."""
+    real = resolved(base / "root")
+    generation_tree(real / "debug")
+    before = tree(real)
+    cleared = {}
+    for label, marked in (("the root", real), ("a directory above it", real.parent)):
+        with reparse_points(marked):
+            try:
+                cleared[label] = check.clear_generations(real)
+            except Exception as error:
+                cleared[label] = check_portable(f"{type(error).__name__}: {error}")
+    repo = fixture_repo(ctx, base / "repo", {"FIX-A": {}, "FIX-B": {}})
+    tools = fake_toolchain(base / "tools")
+    reads, read = [], Path.read_bytes
+
+    def reading(path):
+        reads.append(Path(path).absolute())
+        return read(path)
+    with fixture_env(ctx, tools, base / "target") as target:
+        with reparse_points(target):
+            own = card(check, repo, "FIX-A", base / "own")
+        own_compiles = compiles(tools)
+        anchor = card(check, repo, "FIX-A", base / "anchor")
+        with reparse_points(target), mock.patch.object(Path, "read_bytes", reading):
+            reused = card(check, repo, "FIX-B", base / "reused", (base / "anchor", anchor))
+    binaries = [p for p in reads if target in p.parents]
+    evidence["reparse_points"] = {"cleared": cleared, "own_prepare": outcome(own), "own_compiles": own_compiles,
+                                  "reuse": outcome(reused), "binary_reads": len(binaries)}
+    ctx.check("the cleaner refuses a target root that is a reparse point resolving to itself, or lies below one, "
+              "and empties nothing", all(not isinstance(v, dict) and "reparse point" in v for v in cleared.values())
+              and tree(real) == before)
+    ctx.check("a card whose target root is a reparse point fails before it builds there",
+              refused(own, "reparse point") and own_compiles == [])
+    ctx.check("a card that reuses a prepared build refuses a target root that is a reparse point before it reads "
+              "any binary", verified(anchor) and refused(reused, "reparse point") and binaries == [])
+
+
+def restored_cache_tests(ctx, check, base, evidence):
+    """B3 (third review): a generation is found by the profile directory it is, or by a valid stamp, never
+    by cargo's lock files, which a restored cache may lack. The cleaner then takes cargo's locks, making
+    their files, and empties each expired one. A directory that is neither stays."""
+    target = resolved(base / "target")
+    stamp = {"generation": {"rustc": "a restored toolchain", "profile": "ci"}, "source": {"tree_sha256": "0" * 64}}
+    names = ("ci", f"{TRIPLE}/release", "restored-profile")
+    for name in names:
+        generation_tree(target / name, locks=(), stamp=stamp)
+    (target / "notes").mkdir()
+    (target / "notes/keep.txt").write_text("not a build directory", encoding="utf-8")
+    emptied, remove = [], check.remove_generation
+
+    def removing(directory):
+        emptied.append(Path(directory).relative_to(target).as_posix())
+        return remove(directory)
+    with mock.patch.object(check, "remove_generation", removing):
+        cleared = check.clear_generations(target)
+    evidence["restored_cache"] = {"cleared": cleared, "emptied": emptied}
+    ctx.check("generations a restored cache left without cargo's lock files are found, by profile and by stamp, "
+              "and each is emptied under cargo's locks",
+              sorted(emptied) == sorted(names) and set(names) <= set(cleared["removed"])
+              and all(tree(target / name) == LOCKS for name in names))
+    ctx.equal("a directory that is neither a profile's nor stamped stays", tree(target / "notes"), ["keep.txt"])
+
+
+def native_tool(folder, name, line):
+    """A native tool at folder/name, name.cmd on Windows, that prints line for --version; returns its path."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        path = folder / (name + ".cmd")
+        path.write_text(f"@echo {line}\r\n", encoding="utf-8")
+    else:
+        path = folder / name
+        path.write_text(f"#!/bin/sh\necho '{line}'\n", encoding="utf-8")
+        path.chmod(0o755)
+    return path
+
+
+def tool_tests(ctx, check, base, evidence):
+    """B4 (third review): the build key identifies each native tool a build actually runs, by the setting
+    that names it: [env] CC, CXX and AR, target.<triple>.linker and .ar, and a rustc wrapper, in the cargo
+    configurations cargo reads, with `config` alone read where `config` and `config.toml` sit together.
+    A tool's path, SHA-256 and --version line enter the key, so changing the file behind an unchanged
+    setting refuses the prepared build; a tool a setting names that cannot be found refuses the card."""
+    results = evidence["cargo_tools"] = {}
+
+    def scenario(label, config, change=None, file="config.toml"):
+        folder = resolved(base / label.replace(" ", "-"))
+        repo = fixture_repo(ctx, folder / "repo", {"FIX-A": {}, "FIX-B": {}})
+        tools = fake_toolchain(folder / "tools")
+        chosen = {name: native_tool(folder / "chosen", "chosen-" + name, name + " 1") for name in ("cc", "ld", "wrapper")}
+        with fixture_env(ctx, tools, folder / "target") as target:
+            for name in ("CC", "CXX", "AR", "YUKI_MINGW_BIN"):  # fixture_env restores them
+                os.environ.pop(name, None)
+            for name, text in (config(chosen) if isinstance(config(chosen), dict) else {file: config(chosen)}).items():
+                (cargo_home(target) / name).write_text(text, encoding="utf-8")
+            anchor = card(check, repo, "FIX-A", folder / "anchor")
+            anchor_compiles = compiles(tools)
+            if change:
+                native_tool(folder / "chosen", "chosen-" + change, change + " 2")
+            reused = card(check, repo, "FIX-B", folder / "reused", (folder / "anchor", anchor)) if change else None
+        found = (anchor.get("build_key") or {}).get("native_tools") or {}
+        results[label] = {"anchor": outcome(anchor), "configs": anchor.get("cargo_configs"), "compiles": anchor_compiles,
+                          "tools": {role: Path(t["path"]).name if t.get("path") else None for role, t in found.items()},
+                          "reused": outcome(reused) if reused else None}
+        return anchor, reused, chosen
+
+    def text(path):
+        return json.dumps(path.as_posix())
+    cc, cc_reused, chosen = scenario("env CC", lambda c: f"[env]\nCC = {text(c['cc'])}\n", "cc")
+    ld, ld_reused, _ = scenario("target linker", lambda c: f"[target.{NATIVE}]\nlinker = {text(c['ld'])}\n", "ld")
+    wrapped, wrapped_reused, _ = scenario("rustc wrapper", lambda c: f"[build]\nrustc-wrapper = {text(c['wrapper'])}\n",
+                                          "wrapper")
+    missing, _, _ = scenario("a named tool that cannot be found",
+                             lambda c: f"[env]\nCC = {text(c['cc'].parent / 'missing-cc')}\n")
+    plain, _, _ = scenario("config beside config.toml", lambda c: {
+        "config": "[build]\nrustflags = []\n", "config.toml": 'include = ["elsewhere.toml"]\n'})
+    shadowed, _, _ = scenario("an include in config beside config.toml", lambda c: {
+        "config": 'include = ["elsewhere.toml"]\n', "config.toml": "[build]\nrustflags = []\n"})
+    ctx.check("the key names the C compiler an [env] CC sets, and changing that file refuses the prepared build",
+              verified(cc) and results["env CC"]["tools"].get("CC") == chosen["cc"].name
+              and refused(cc_reused, "native_tools"))
+    ctx.check("the key names the linker target.<triple>.linker sets, and changing that file refuses the prepared build",
+              verified(ld) and results["target linker"]["tools"].get("LINKER") == chosen["ld"].name
+              and refused(ld_reused, "native_tools"))
+    ctx.check("the key names a rustc wrapper build.rustc-wrapper sets, and changing it refuses the prepared build",
+              verified(wrapped) and results["rustc wrapper"]["tools"].get("RUSTC_WRAPPER") == chosen["wrapper"].name
+              and refused(wrapped_reused, "native_tools"))
+    ctx.check("a tool a setting names that cannot be found refuses the card before it compiles",
+              refused(missing, "CC") and results["a named tool that cannot be found"]["compiles"] == [])
+    ctx.check("where config and config.toml sit together, cargo reads config alone, and so does the check",
+              verified(plain) and results["config beside config.toml"]["configs"] == ["CARGO_HOME/config"]
+              and refused(shadowed, "include"))
+
+
+def harness_first_tests(ctx, check, base, evidence):
+    """B5 (third review): the test harness cargo reports fresh is checked against its stamp right after
+    `cargo test --no-run`, and rebuilt there when its bytes are not the stamped ones; the harness the tests
+    then run is confirmed first, so an old harness never runs."""
+    repo = fixture_repo(ctx, base / "repo", {"FIX-A": {}})
+    tools = fake_toolchain(base / "tools")
+    with fixture_env(ctx, tools, base / "target") as target:
+        first = card(check, repo, "FIX-A", base / "first")
+        harness = target / "ci/deps" / ("yuki_core-fixture" + EXE)
+        harness.write_bytes(b"stale harness: it fails whenever it runs")  # cargo's fingerprint still calls it fresh
+        (tools / "calls.jsonl").unlink(missing_ok=True)
+        second = card(check, repo, "FIX-A", base / "second")
+        log = [call[1:] for call in calls(tools) if call[0] == "cargo"]
+    cleaned = next((i for i, call in enumerate(log) if call[0] == "clean"), None)
+    ran = next((i for i, call in enumerate(log) if call[0] == "test" and "--no-run" not in call), None)
+    evidence["harness_first"] = {"first": outcome(first), "second": outcome(second), "cargo": log}
+    ctx.check("a harness cargo calls fresh whose bytes its stamp does not record is rebuilt before any test runs, "
+              "and the card verifies on the rebuilt one",
+              verified(first) and verified(second) and cleaned is not None and ran is not None and cleaned < ran)
+
+
+def retry_tests(ctx, check, base, evidence):
+    """B6 (third review): when only the ci profile has to be rebuilt, the prepare rebuilds that profile alone
+    and keeps what it built and verified under release: a release card whose old ci service binary cargo
+    calls fresh verifies, cleaning ci only and building release once."""
+    repo = fixture_repo(ctx, base / "repo", {"FIX-A": {}, "FIX-R": {"release": True}})
+    tools = fake_toolchain(base / "tools")
+    with fixture_env(ctx, tools, base / "target") as target:
+        first = card(check, repo, "FIX-A", base / "first")
+        (target / "ci" / ("yuki-core" + EXE)).write_bytes(b"an old service binary")  # still fresh to cargo
+        (tools / "calls.jsonl").unlink(missing_ok=True)
+        second = card(check, repo, "FIX-R", base / "second")
+        log = [call[1:] for call in calls(tools) if call[0] == "cargo"]
+    cleans = [call[call.index("--profile") + 1] for call in log if call[0] == "clean"]
+    releases = [call for call in log if call[0] == "build" and call[call.index("--profile") + 1] == "release"]
+    evidence["retry"] = {"first": outcome(first), "second": outcome(second), "cleans": cleans, "release_builds": len(releases)}
+    ctx.check("a prepare that must rebuild only ci keeps its release build and verifies: ci cleaned alone, release "
+              "built once", verified(first) and verified(second) and cleans == ["ci"] and len(releases) == 1)
+
+
+def halt_tests(ctx, budget, base, evidence):
+    """B1 (third review): a reclaim deletes an entry only while the slot is still held and while the entry is
+    the one the open-file probe listed, (device, inode, type), at every depth. Once the slot is lost or an
+    entry was replaced it stops and keeps the rest, the directories above included."""
+    results = evidence["reclaim_halts"] = {}
+    # Astra's counterexample, on real files: the slot is lost right after the first deletion.
+    root = resolved(base / "tree")
+    for name in ("a", "b"):
+        (root / name).write_bytes(b"x")
+    live, deleted, remove = [True], [], budget.inventory_remove
+
+    def losing(path):
+        deleted.append(Path(path).name)
+        remove(path)
+        live[0] = False
+    with mock.patch.object(budget, "inventory_remove", losing):
+        try:
+            went = budget.remove_seen(root, budget.entries(root), lambda: live[0])
+        except Exception as error:
+            went = type(error).__name__
+    results["counterexample"] = {"deleted": deleted, "left": tree(root), "root_kept": root.is_dir(), "outcome": str(went)}
+    # The same through an inherited slot's reclaim, the files one directory down.
+    host = k16_host(ctx, base / "host")
+    with mock.patch.dict(os.environ, {"YUKI_V4_ROOTS_PATH": str(host / "roots.json"),
+                                      "YUKI_V4_POLICY_PATH": str(host / "policy.json")}):
+        cfg = budget.host(budget.load_roots(), "fixture")
+        policy = budget.load_policy()
+    shared = Path(cfg["env_root"]) / policy["controlled_env"]["CARGO_TARGET_DIR"]
+    free = lambda paths: {"held": {}, "incomplete_paths": []}  # noqa: E731
+    for relative in ("deep/a.o", "deep/inner/b.o", "deep/inner/c.o"):
+        (shared / relative).parent.mkdir(parents=True, exist_ok=True)
+        (shared / relative).write_bytes(b"left")
+    holder = budget.Lease(cfg["lock"], "fixture-holder", policy, cfg)
+    holder.acquire(timeout=0)
+    lost = []
+    try:
+        swap = shared / "swap/held.o"
+        swap.parent.mkdir()
+        swap.write_bytes(b"listed")
+
+        def probe_then_replace(paths):  # another writer puts a new file at a listed name
+            fresh = swap.parent / "held.o.new"
+            fresh.write_bytes(b"made after the probe")
+            os.replace(fresh, swap)
+            return free(paths)
+        with mock.patch.object(budget, "inventory_remove", lambda path: (remove(path), lost.append(Path(path).name))):
+            replaced = budget.Inherited(cfg, policy, holder.token).reclaim(probe=probe_then_replace)
+        results["replaced"] = {"reclaim": portable_tree(budget, replaced), "left": tree(shared)}
+        replaced_kept = swap.is_file() and swap.read_bytes() == b"made after the probe"
+        for relative in ("deep/a.o", "deep/inner/b.o", "deep/inner/c.o"):  # whatever the halt left, put back
+            (shared / relative).parent.mkdir(parents=True, exist_ok=True)
+            (shared / relative).write_bytes(b"left")
+        inventory_remove = budget.inventory_remove
+        if swap.parent.exists():
+            inventory_remove(swap.parent)
+        deleted_deep = []
+
+        def releasing(path):
+            deleted_deep.append(Path(path).relative_to(shared).as_posix())
+            remove(path)
+            holder.release()
+        with mock.patch.object(budget, "inventory_remove", releasing):
+            halted = budget.Inherited(cfg, policy, holder.token).reclaim(probe=free)
+        results["lost"] = {"reclaim": portable_tree(budget, halted), "deleted": deleted_deep, "left": tree(shared)}
+    finally:
+        holder.release()
+    ctx.check("losing the slot right after the first deletion keeps the other entry and the directory above it",
+              len(deleted) == 1 and len(tree(root) or []) == 1 and root.is_dir() and went is not True)
+    ctx.check("a reclaim that loses the slot partway down a directory deletes nothing more, keeping that directory",
+              len(deleted_deep) == 1 and (shared / "deep").is_dir()
+              and len([p for p in tree(shared / "deep") if p.endswith(".o")]) == 2)
+    ctx.check("an entry replaced after the probe listed it is kept, never deleted by its name",
+              replaced_kept)
+
+
+LAUNCHERS = {"run", "Popen", "call", "check_call", "check_output", "execute", "create_subprocess_exec",
+             "execv", "execve", "spawnv", "spawnve"}
+
+
+def direct_launches(root):
+    """Every place under tests, ci and bench that launches a built binary without checking it at that
+    launch: an owner's argv read anywhere but in its checked_argv() (argv[0] may still be set to a copy),
+    and a launch, in the same function, of a path cargo_binary() gave before the launch rather than in it."""
+    found = []
+    for folder in ("tests", "ci", "bench"):
+        for path in sorted((root / folder).rglob("*.py")):
+            relative = path.relative_to(root).as_posix()
+            if "__pycache__" in path.parts or path.name.startswith("._") or relative == "tests/harness/service.py":
+                continue
+            module = ast.parse(path.read_text(encoding="utf-8"))
+            parents = {child: node for node in ast.walk(module) for child in ast.iter_child_nodes(node)}
+            for node in ast.walk(module):
+                if (isinstance(node, ast.Attribute) and node.attr == "argv" and isinstance(node.ctx, ast.Load)
+                        and not (isinstance(node.value, ast.Name) and node.value.id == "sys")
+                        and not (isinstance(parents.get(node), ast.Subscript) and isinstance(parents[node].ctx, ast.Store))):
+                    found.append(f"{relative}:{node.lineno}: an owner's argv read outside checked_argv()")
+            for function in (n for n in ast.walk(module) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                bound = {target.id for n in ast.walk(function) if isinstance(n, ast.Assign) and any(
+                    isinstance(c, ast.Call) and getattr(c.func, "id", getattr(c.func, "attr", None)) == "cargo_binary"
+                    for c in ast.walk(n.value)) for target in n.targets if isinstance(target, ast.Name)}
+                for call in ast.walk(function):
+                    name = getattr(call.func, "attr", getattr(call.func, "id", None)) if isinstance(call, ast.Call) else None
+                    if name in LAUNCHERS and any(isinstance(sub, ast.Name) and sub.id in bound
+                                                 for argument in call.args for sub in ast.walk(argument)):
+                        found.append(f"{relative}:{call.lineno}: a cargo_binary() path launched unchecked at its launch")
+    return sorted(set(found))
+
+
+def launch_tests(ctx, evidence):
+    """B7 (third review): every launch of a built binary is checked at that launch. An owner starts only
+    argv its checked_argv() gave, and a case that launches cargo_binary()'s path looks it up at the launch,
+    which checks the bytes against this run's build record; a lint finds any other direct launch."""
+    found = direct_launches(ctx.root)
+    evidence["direct_launches"] = found
+    ctx.equal("no case, harness, benchmark or CI entry launches a built binary without checking it at that launch",
+              found, [])
+
+
+def digest_cache_tests(ctx, evidence):
+    """B7 (third review): the digest an owner checks its binary against is cached by the file's change time.
+    On Windows st_ctime_ns is the creation time, which a same-length rewrite that keeps the mtime leaves
+    as it was, so there the cache is keyed by NTFS's ChangeTime, and a file whose ChangeTime cannot be read
+    is hashed again every time."""
+    from tests.harness import service as harness
+    import ci.v4.inventory as inventory_module
+    path = resolved(ctx.working / "digest-cache") / "owner.bin"
+    path.write_bytes(b"AAAA")
+    first = os.stat(path)
+    changes = {"time": 1}
+    real_stat = os.stat
+
+    class Creation:  # os.stat as Windows reports it: st_ctime_ns is when the file was made
+        def __init__(self, info):
+            self._info = info
+
+        def __getattr__(self, name):
+            return {"st_ctime_ns": first.st_ctime_ns, "st_mtime_ns": first.st_mtime_ns}.get(name, getattr(self._info, name, None))
+
+    def rewrite(data, change):
+        with open(path, "r+b") as stream:
+            stream.write(data)
+        changes["time"] = change
+    seen = []
+    with mock.patch.object(harness, "WINDOWS", True, create=True), \
+            mock.patch.object(inventory_module, "windows_change_time", lambda p: changes["time"]), \
+            mock.patch.object(harness.os, "stat", lambda p, *a, **k: Creation(real_stat(p, *a, **k))):
+        seen.append(harness._sha256(str(path)))
+        rewrite(b"BBBB", 2)
+        seen.append(harness._sha256(str(path)))
+        rewrite(b"CCCC", None)
+        seen.append(harness._sha256(str(path)))
+        rewrite(b"DDDD", None)
+        seen.append(harness._sha256(str(path)))
+    expected = [hashlib.sha256(data).hexdigest() for data in (b"AAAA", b"BBBB", b"CCCC", b"DDDD")]
+    evidence["windows_digest_cache"] = {"matches": [a == b for a, b in zip(seen, expected)]}
+    ctx.equal("on Windows an equal-length rewrite that keeps the mtime is hashed again by its ChangeTime, and a file "
+              "whose ChangeTime cannot be read is hashed again every time", seen, expected)
+
+
+def normalization_tests(ctx, check, evidence):
+    """B8 (third review): the run-varying parts of an assertion's name, UUIDs, long hex identifiers, long
+    numbers, timestamps, loopback ports and temporary paths, become placeholders when the registry is
+    derived and when a run is checked, so each counts by its normalized name. Astra's counterexample, a
+    Windows CORE-048 run without two of its Admin operation responses, is refused."""
+    import assertions
+    registry = json.loads((ctx.root / "ci/assertions.json").read_text(encoding="utf-8"))
+    raw = [f"fixed Admin response /admin/v1/operations/{uuid.uuid4()}" for _ in range(2)]
+    normalized = getattr(assertions, "normalized", lambda name: name)
+    required = {normalized(raw[0]): 2}
+    passed = [{"name": name, "passed": True} for name in raw]
+    ctx.check("two runs' differing UUIDs answer for one normalized name, counted",
+              len(required) == 1 and check.unanswered(required, passed) == []
+              and check.unanswered(required, passed[:1]) != [])
+    samples = {"command operator media snapshot invalid-62 /Users/someone/.yk41/tmp/yc-q2wn_n37/media/outside/private "
+               "from-input file rejects": "<tmp>/media/outside/private",
+               "D:\\yuki-v41\\windows\\tmp\\yc-1czgpohc\\media\\outside\\private": "<tmp>\\media\\outside\\private",
+               '"expected_revision": 226030489350706, "base_url": "http://127.0.0.1:42939/v1"': "<number>",
+               "at 2026-12-06T08:37:07+00:00 with 0123456789abcdef0123": "<time>"}
+    shapes = {name: normalized(name) for name in samples}
+    ctx.check("temporary paths, long numbers, loopback ports, timestamps and long hex identifiers become placeholders",
+              all(part in shapes[name] for name, part in samples.items())
+              and "127.0.0.1:<port>" in shapes['"expected_revision": 226030489350706, "base_url": "http://127.0.0.1:42939/v1"']
+              and shapes["at 2026-12-06T08:37:07+00:00 with 0123456789abcdef0123"] == "at <time> with <hex>"
+              and all(normalized(value) == value for value in shapes.values()))
+    windows = ((registry.get("platforms") or {}).get("CORE-048") or {}).get("windows") or {}
+    operations = next((name for name in windows if name.startswith("fixed Admin response /admin/v1/operations/")), None)
+
+    def instance(name):  # a name as a run would print it: each placeholder a value of its own
+        values = {"<uuid>": lambda: str(uuid.uuid4()), "<hex>": lambda: uuid.uuid4().hex,
+                  "<number>": lambda: str(10 ** 12 + int(uuid.uuid4().int % 10 ** 12)),
+                  "<port>": lambda: str(40000 + uuid.uuid4().int % 20000), "<time>": lambda: "2026-12-06T00:00:00Z",
+                  "<tmp>": lambda: "/var/tmp/yc-" + uuid.uuid4().hex[:8]}
+        return re.sub(r"<(uuid|hex|number|port|time|tmp)>", lambda m: values[m.group(0)](), name)
+    full = [{"name": instance(name), "passed": True} for name, count in windows.items() for _ in range(count)]
+    short = [a for a in full if not a["name"].startswith("fixed Admin response /admin/v1/operations/")]
+    evidence["normalized_names"] = {"operations": operations, "count": windows.get(operations), "removed": len(full) - len(short),
+                                    "missing": check.unanswered(windows, short)}
+    ctx.check("a Windows CORE-048 run that passes what its runs passed is answered in full, run-varying names and all",
+              operations is not None and windows[operations] >= 2 and check.unanswered(windows, full) == [])
+    ctx.check("without two of its Admin operation responses it is refused, naming them",
+              any(line.startswith("fixed Admin response /admin/v1/operations/") for line in check.unanswered(windows, short)))
+    names = [name for entry in registry["platforms"].values() for counts in entry.values() for name in counts]
+    ctx.check("every name ci/assertions.json requires is normalized, so no run-varying text or host path is required",
+              names and all(normalized(name) == name for name in names)
+              and not any(place in name for name in names for place in (str(Path.home()), "/Users/", "C:\\Users\\")))
+
+
+def derivation_tests(ctx, base, evidence):
+    """S1 (third review): ci/assertions.py records each source run's case digest, and refuses to intersect
+    runs of one card on one platform that ran different versions of its case."""
+    import assertions
+    repo = fixture_repo(ctx, base / "repo", {"FIX-A": {"rust": False}})
+    case = "tests/cases/FIX-A.py"
+
+    def run(folder, case_sha, names):
+        folder = resolved(folder)
+        manifest = {"card": "FIX-A", "status": "verified", "platform": "macOS-26.0-arm64-arm-64bit",
+                    "source": {"commit": "f" * 40, "files": {case: case_sha}},
+                    "assertions": [{"name": name, "passed": True} for name in names]}
+        (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return folder
+    one, two = "1" * 64, "2" * 64
+    same = [run(base / "same-a", one, ["kept", f"id {uuid.uuid4()}"]), run(base / "same-b", one, ["kept", f"id {uuid.uuid4()}"])]
+    mixed = [run(base / "mixed-a", one, ["kept"]), run(base / "mixed-b", two, ["kept"])]
+    outcomes = {}
+    with mock.patch.object(assertions, "ROOT", repo), mock.patch.object(assertions, "REGISTRY", repo / "ci/assertions.json"):
+        for label, folders in (("one case version", same), ("two case versions", mixed)):
+            try:
+                assertions.derive(folders)
+                written = json.loads((repo / "ci/assertions.json").read_text(encoding="utf-8"))
+                outcomes[label] = {"platforms": written["platforms"]["FIX-A"],
+                                   "from": written["derived_from"]["FIX-A"]["macos"]}
+            except SystemExit as stop:
+                outcomes[label] = {"refused": str(stop)}
+    evidence["derivation"] = outcomes
+    ctx.check("a derivation records each source run's case digest, and counts a run-varying name by its normalized form",
+              "refused" not in outcomes["one case version"]
+              and [r.get("case_sha256") for r in outcomes["one case version"]["from"]] == [one, one]
+              and outcomes["one case version"]["platforms"]["macos"].get("id <uuid>") == 1)
+    ctx.check("runs of different case versions on one platform are refused, never intersected",
+              "case" in (outcomes["two case versions"].get("refused") or ""))
+
+
+def superseded_tests(ctx, check, budget, base, evidence):
+    """B14 (third review): a footprint pass that rebuilt keeps its superseded stages, marked so. The
+    footprint's check takes stage order and final artifacts from the effective stages, and peak, time and
+    each post_cleanup from every attempt: Astra's counterexample, a measured fixture footprint with a
+    superseded cold attempt added, passes, and a superseded stage over H fails it."""
+    measured = base / "measured"
+    path, record = measured / "cold-warm-footprint.json", measured / "rust-build.json"
+    if not path.is_file() or not record.is_file():
+        ctx.check("the warning-line reclaim group left a measured fixture footprint to check", False)
+    footprint, build = (json.loads(p.read_text(encoding="utf-8")) for p in (path, record))
+    policy = json.loads((base / "host/policy.json").read_text(encoding="utf-8"))
+
+    def with_superseded(change=None):
+        edited = json.loads(json.dumps(footprint))
+        cold = edited["passes"]["cold"]
+        attempt = [dict(json.loads(json.dumps(stage)), superseded=True, units=None) for stage in cold["stages"][2:]]
+        if change:
+            change(attempt[0])
+        cold["stages"] = cold["stages"][:2] + attempt + cold["stages"][2:]
+        cold["peak_observed"] = max(s["peak_observed"] for s in cold["stages"])
+        cold["seconds"] = round(sum(s["seconds"] for s in cold["stages"]), 3)
+        return edited
+
+    def over_h(stage):
+        stage["peak_observed"] = policy["hard_limit_bytes"] + 1
+    verdicts = {}
+    for label, edited in (("a superseded attempt", with_superseded()), ("a superseded attempt over H", with_superseded(over_h))):
+        collector = Collector(ctx.root)
+        with mock.patch.dict(os.environ, {"YUKI_V4_HOST": footprint["host"]}):
+            try:
+                footprint_tests(collector, budget, policy, build, edited)
+            except Exception as error:
+                collector.failed.append(f"{type(error).__name__}: {error}")
+        verdicts[label] = collector.failed
+    evidence["superseded_attempts"] = verdicts
+    ctx.equal("a footprint whose cold pass rebuilt is checked on its effective stages, every attempt's peak, time and "
+              "post_cleanup counted", verdicts["a superseded attempt"], [])
+    ctx.check("and a superseded stage over H still fails it", "no stage observed more than H" in verdicts["a superseded attempt over H"])
 
 
 def stage_over_h_tests(ctx, budget, policy, evidence):
@@ -2093,6 +2718,18 @@ def run(ctx):
         ("K00 inherited slot", lambda: inherited_tests(ctx, budget, base / "inherited", reuse)),
         ("K00 over H once", lambda: stage_over_h_tests(ctx, budget, policy, reuse)),
         ("K00 image build", lambda: docker_tests(ctx, base / "image", reuse)),
+        ("K00 named pipe timeout", lambda: npipe_tests(ctx, reuse)),
+        ("K00 reparse points", lambda: reparse_tests(ctx, check, base / "reparse", reuse)),
+        ("K00 restored cache", lambda: restored_cache_tests(ctx, check, base / "restored", reuse)),
+        ("K00 cargo's native tools", lambda: tool_tests(ctx, check, base / "tools", reuse)),
+        ("K00 harness checked first", lambda: harness_first_tests(ctx, check, base / "harness-first", reuse)),
+        ("K00 retry keeps release", lambda: retry_tests(ctx, check, base / "retry", reuse)),
+        ("K00 reclaim halts", lambda: halt_tests(ctx, budget, base / "halts", reuse)),
+        ("K00 checked launches", lambda: launch_tests(ctx, reuse)),
+        ("K00 Windows digest cache", lambda: digest_cache_tests(ctx, reuse)),
+        ("K00 normalized names", lambda: normalization_tests(ctx, check, reuse)),
+        ("K00 derivation by case version", lambda: derivation_tests(ctx, base / "derivation", reuse)),
+        ("K00 superseded attempts", lambda: superseded_tests(ctx, check, budget, base / "reclaim", reuse)),
         ("K00 benchmarks", lambda: bench_tests(ctx, budget, base / "bench", reuse)),
         ("K00 EXT-031 witness", lambda: ext031_tests(ctx, base / "ext031", reuse)),
         ("K00 real cargo lock", lambda: real_cargo_tests(ctx, check, resolved(ctx.working / "cargo-lock"), reuse)),
