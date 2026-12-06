@@ -1232,16 +1232,21 @@ CARGO_DOWNLOADS = ("registry", "git")  # what cargo downloads into its home; its
 
 
 def comparable(text):
-    """A path as text, compared by prefix: "/" separators ending in one, and case folded. A Windows
+    """A path as text, compared by prefix: its names joined by "/" and ending in one, without "." or
+    empty names, each case folded and without the trailing dots and spaces Windows drops. A Windows
     drive keeps its case-blind names when WSL reaches it (/mnt/d/a is /mnt/d/A), and taking two
-    names for one only ever refuses more."""
-    return (str(text).replace("\\", "/").rstrip("/") + "/").casefold()
+    names for one only ever refuses more. None when a ".." makes the text name another place
+    through a link."""
+    names = [name for name in str(text).replace("\\", "/").split("/") if name not in ("", ".")]
+    if ".." in names:
+        return None
+    return "".join(name.rstrip(". ").casefold() + "/" for name in names)
 
 
 def overlaps(a, b):
-    """Whether either path is the other or lies below it."""
+    """Whether either path is the other or lies below it, or cannot be told apart from it by name."""
     a, b = comparable(a), comparable(b)
-    return a.startswith(b) or b.startswith(a)
+    return a is None or b is None or a.startswith(b) or b.startswith(a)
 
 
 def inventory_remove(path):
@@ -1443,8 +1448,12 @@ def validate(record, policy):
         problems.append("the stage does not open with exactly one measurement")
     elif labels.count("pre_stage_after_switch") != switched or (switched and labels[1] != "pre_stage_after_switch"):
         problems.append("a switch needs exactly one measurement right after it, and only a switch has one")
-    if labels.count("pre_stage_after_reclaim") > 1:
-        problems.append("the reclaim was measured more than once")
+    reclaimed = "reclaim" in record  # the stage's own reclaim ran, and the host was measured right after
+    if labels.count("pre_stage_after_reclaim") != reclaimed or (
+            reclaimed and labels[1 + switched:2 + switched] != ["pre_stage_after_reclaim"]):
+        problems.append("a reclaim needs exactly one measurement right after the opening, and only a reclaim has one")
+    if record.get("reclaimed") and not reclaimed:
+        problems.append("the record states a reclaim it does not hold")
     for key, found in (("pre_stage", at("pre_stage_after_reclaim") or at("pre_stage_after_switch") or at("pre_stage")),
                        ("post_stage", at("post_stage")), ("post_cleanup", at("post_cleanup"))):
         if not found or record.get(key) != found[-1]:
@@ -1609,12 +1618,15 @@ def walk_in_wsl(cfg, distribution, paths):
 # Runs as root in a WSL distribution with its Python. Its arguments name the distribution's CI user,
 # the slot's lock as the distribution reaches it, the generation and token the caller holds, and the
 # roots the targets lie under; it then empties each other argument, a directory the CI user owns under
-# one of those roots, opened from / one component at a time without following any link and emptied
-# through descriptors, never following a link inside. It skips a directory a process works in or
-# holds, runs or maps a file under, and one with a mount at or below it or between its root and it;
-# it reads every process and mount again for each directory, and removes nothing while any cannot be
-# read. It goes on only while the lock shows the caller's generation and token as the current holder,
-# checking before each directory and every half second while it empties one.
+# one of those roots, opened from / one component at a time without following any link. It skips a
+# directory a process works in or holds, runs or maps a file under, and one with a mount at or below
+# it or between its root and it; it reads every process and mount again for each directory, and
+# removes nothing while any cannot be read. It first moves the directory's entries into a folder of
+# its own inside it, checking right before each move that the lock still shows the caller's generation
+# and token as the current holder, so nothing a newer holder reaches by name is touched once the slot
+# changed hands. It then removes that folder, and any an earlier run left, through descriptors, never
+# following a link, entering no mount (it reads the mounts again after opening each directory) and
+# going on only while the slot stays the caller's, checked every half second.
 EMPTY_SCRIPT = r'''
 import json, os, pwd, re, stat, sys, time
 
@@ -1711,22 +1723,102 @@ def below(place, top):
     return place == top or place.startswith(top.rstrip("/") + "/")
 
 
-def clear(fd, count=None):
-    """Empty the directory fd holds, deepest entries first, through descriptors and never following a
-    link, while the slot stays the caller's; count, when given, counts its own entries that went."""
-    for name in os.listdir(fd):
-        still_ours()
-        if stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode):
-            inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+ASIDE = ".yuki-reclaim-"  # a folder of what a run moved out of a directory it empties, to be removed
+
+
+def identity(fd, name=None):
+    found = os.fstat(fd) if name is None else os.lstat(name, dir_fd=fd)
+    return found.st_dev, found.st_ino
+
+
+def mounted_below(top):
+    points = mounts()
+    return points is None or any(below(point, top) for point in points)
+
+
+def set_aside(fd, moved):
+    """Move every entry of the directory fd holds into a new folder inside it, owned as fd is, while
+    the slot is the caller's, checked right before each move; moved counts the entries."""
+    aside = f"{ASIDE}{generation}-{os.getpid()}"
+    os.mkdir(aside, 0o700, dir_fd=fd)
+    held = os.open(aside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    try:
+        os.fchown(held, owner, os.fstat(fd).st_gid)  # what a run leaves, the CI user can remove
+        for name in os.listdir(fd):
+            if not name.startswith(ASIDE):
+                still_ours(now=True)
+                os.rename(name, name, src_dir_fd=fd, dst_dir_fd=held)
+                moved[0] += 1
+    finally:
+        os.close(held)
+
+
+def clear(top, fd):
+    """Remove everything in the directory fd holds, at or below top, deepest entries first. It holds
+    one descriptor below fd at a time, opened without following a link, and climbs back only through
+    ".." to the directory it came from, so no depth exhausts the stack or the descriptors. A mount
+    found below top after it opens a directory stops it, so one that appears meanwhile is never
+    entered. What is already gone, as another run removes the same leftovers, is passed over."""
+    here, trail, names = fd, [], os.listdir(fd)  # trail: per level below fd, its name, parent, names left
+    try:
+        while names or trail:
+            if not names:  # this directory is empty: climb back and remove it
+                name, parent, names = trail.pop()
+                gone, up = identity(here), fd if not trail else os.open("..", os.O_RDONLY | os.O_DIRECTORY,
+                                                                         dir_fd=here)
+                os.close(here)
+                here = up
+                if identity(here) != parent:
+                    raise OSError("a directory moved while it was emptied")
+                try:
+                    if identity(here, name) == gone:
+                        os.rmdir(name, dir_fd=here)
+                except FileNotFoundError:
+                    pass
+                continue
+            name = names.pop()
+            still_ours()
             try:
-                clear(inner)
-            finally:
-                os.close(inner)
+                if not stat.S_ISDIR(os.lstat(name, dir_fd=here).st_mode):
+                    os.unlink(name, dir_fd=here)
+                    continue
+                inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=here)
+            except FileNotFoundError:
+                continue
+            trail.append((name, identity(here), names))
+            if here != fd:
+                os.close(here)
+            here = inner
+            if mounted_below(top):
+                raise OSError("something was mounted below it while it was emptied")
+            names = os.listdir(here)
+    finally:
+        if here != fd:
+            os.close(here)
+
+
+def empty(top, fd, moved):
+    set_aside(fd, moved)
+    for name in os.listdir(fd):
+        if not name.startswith(ASIDE):
+            continue
+        try:
+            if not stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode):
+                os.unlink(name, dir_fd=fd)
+                continue
+            held = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            continue
+        try:
+            if mounted_below(top):
+                raise OSError("something was mounted below it while it was emptied")
+            clear(top, held)
+        finally:
+            os.close(held)
+        try:
             os.rmdir(name, dir_fd=fd)
-        else:
-            os.unlink(name, dir_fd=fd)
-        if count is not None:
-            count[0] += 1
+        except FileNotFoundError:
+            pass
 
 
 report = {}
@@ -1761,7 +1853,7 @@ for top in map(os.path.abspath, sys.argv[6:]):
         elif any(below(place, top) for place in seen):
             report[top] = {"skipped": "a process works in it or holds, runs or maps a file under it"}
         else:
-            clear(fd, removed)
+            empty(top, fd, removed)
             report[top] = {"removed": removed[0]}
     except Lost:
         report[top] = {"removed": removed[0], "skipped": "the lock no longer shows the slot as the caller's"}

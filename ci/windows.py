@@ -62,10 +62,16 @@ def plain(name):
     return name.rstrip(" .").casefold()
 
 
+def reserved(name):
+    """Whether a snapshot path unpacks on Windows into a name the runner adds: its first component,
+    with "\\" a separator there, compared as Windows unpacks it."""
+    return plain(re.split(r"[\\/]", name)[0]) in RESERVED
+
+
 def undelivered(out, declared):
     """The evidence files a manifest declares that are not in out, a regular file inside it, with the
-    SHA-256 it states."""
-    if not isinstance(declared, dict):
+    SHA-256 it states. A manifest that declares none has delivered no evidence."""
+    if not isinstance(declared, dict) or not declared:
         return ["its evidence list"]
     return [name for name, expected in declared.items()
             if not (out / name).resolve().is_relative_to(out.resolve()) or (out / name).is_symlink()
@@ -201,13 +207,18 @@ def drive(S, roots, policy, measure=None):
                 budget.execute([sys.executable, "ci/candidate_job.py", "native", "--manifest", str(out / "manifest.json"),
                                 "--out", str(out / "release-host")], cwd=run, env=env, check=True)
 
+        def unreadable(error):
+            raise error
+
         def pack():  # the run's own files only: a link is never followed, into a folder or to a file
             with zipfile.ZipFile(evidence["out"], "w", zipfile.ZIP_DEFLATED) as bundle:
                 if not out.is_dir() or out.is_symlink() or os.path.isjunction(out):
                     return  # an output folder that is a link names files elsewhere: nothing is packed
-                for folder, folders, files in sorted(os.walk(out, followlinks=False)):
-                    folders[:] = [f for f in folders if not os.path.islink(os.path.join(folder, f))
-                                  and not os.path.isjunction(os.path.join(folder, f))]
+                # A folder that cannot be read stops the packing, and with it the cleanup, so the run
+                # keeps the only copy; a link or junction is pruned before the walk goes below it.
+                for folder, folders, files in os.walk(out, followlinks=False, onerror=unreadable):
+                    folders[:] = sorted(f for f in folders if not os.path.islink(os.path.join(folder, f))
+                                        and not os.path.isjunction(os.path.join(folder, f)))
                     for name in sorted(files):
                         file = Path(folder) / name
                         if not file.is_symlink() and file.is_file():
@@ -311,8 +322,7 @@ def main():
     if foreign and os.path.lexists(repo / RESERVED[2]):  # another repository is read by git, never by its own record
         parser.exit(2, f"{repo} carries a source record of its own; run from a plain checkout\n")
     source = source_identity(repo)
-    taken = [name for name in source["files"] if foreign and (
-        plain(name) == RESERVED[2] or plain(name.split("/")[0]) in RESERVED[:2])]
+    taken = [name for name in source["files"] if foreign and reserved(name)]
     if taken:
         parser.exit(2, f"{repo} uses the names the runner adds to its snapshot: {', '.join(taken)}\n")
     run_id = uuid.uuid4().hex
@@ -408,7 +418,7 @@ def main():
         problems.append(f"the K16 record is of stage {record.get('stage')}, not {platform}:{args.card}")
     if kind["binds"] and not kind["binds"](args.card, values["zip_sha256"], summary):
         status = "not this run's: " + str(status)  # another card's, another phase's or another snapshot's
-    missing = undelivered(out, summary.get(kind["declares"], {})) if args.card != "suite" else []
+    missing = undelivered(out, summary.get(kind["declares"])) if args.card != "suite" else []
     if missing:
         status = "evidence it declares did not arrive whole: " + ", ".join(missing)
     passed = (status == ("verified" if args.card == "suite" else kind["passes"]) and record["status"] == "pass"
