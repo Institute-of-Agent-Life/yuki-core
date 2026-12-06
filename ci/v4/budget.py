@@ -1566,9 +1566,16 @@ def ours():
 
 
 def places():
-    """Every path a live process works in, holds, runs or maps, or None if one cannot be read."""
+    """Every path a live process other than this one works in, holds, runs or maps, or None if one
+    cannot be read. This one holds each directory it empties open."""
     found = []
+    try:
+        me = os.path.basename(os.readlink(os.path.join(PROC, "self")))
+    except OSError:
+        return None
     for pid in filter(str.isdigit, os.listdir(PROC)):
+        if pid == me:
+            continue
         folder = os.path.join(PROC, pid)
         try:
             with open(os.path.join(folder, "status"), encoding="utf-8", errors="replace") as status:
