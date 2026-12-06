@@ -333,30 +333,37 @@
       "wave": 0,
       "deps": [],
       "branch": "codex/v4.1-core-059",
-      "status": "in_review",
-      "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
+      "status": "merged",
+      "commit": "72fe964d45b555814a6506349d79dd03d3ea595d",
       "pr": 158,
-      "merged": false,
+      "merged": true,
       "ci": {
         "macos": {
           "status": "verified",
-          "receipt_sha256": "a0fe25adf0c7b7093e43f54db19617928e68630cf5256a9b3f3b8b444639d9a3",
+          "receipt_sha256": "98892814cde2031b5596d55245e513937fb2c5da8829860688c940b8e6672524",
+          "k16_record_sha256": "2ea55e93ed0188a7075c8f047774f71947d23e67961b6bcd85ee9119e69f43b3",
           "assertions": 276,
-          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+          "source_commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
+          "suite": "merge-commit suite, 54 cards verified",
+          "gate_receipt_sha256": "a5e0af06d2162e5531a3a55a3e2e14e9c789e88f6ae5f254262bc55fa215d6d5"
         },
         "windows@hjw-D": {
           "status": "verified",
-          "receipt_sha256": "dc9414135e9d7ee705792d07d999149b4f1a42ba2a1d30c074cdade5553df42c",
-          "k16_record_sha256": "95118fb10921d8067f4e66734fb34705b8805a8c16a19072c2b3b12fd914a36c",
+          "receipt_sha256": "467f84caf18361f9bbf58cf01943edbe9ced5bde588cd0fbcafc05ab0bbb3ef7",
+          "k16_record_sha256": "91b4c7eed55d131774dd7bf97a25706062a42192a382641167172fa9962d52a6",
           "assertions": 243,
-          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+          "source_commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
+          "suite": "merge-commit suite, 54 cards verified",
+          "gate_receipt_sha256": "a5e0af06d2162e5531a3a55a3e2e14e9c789e88f6ae5f254262bc55fa215d6d5"
         },
         "linux@hjw-D": {
           "status": "verified",
-          "receipt_sha256": "6e2c91017d8d12029ed5943ce8a03a7d4f284685fafccffb6f2e78e0f974ab27",
-          "k16_record_sha256": "8a0810332b1bad399824881e78daff05d69199782b81b2aa29f4f04bee140b7b",
+          "receipt_sha256": "9e4f5fe56e0f682c3b2c5066bc3c47c2c400e7b2b7be0a9969ea6b6d15725e56",
+          "k16_record_sha256": "7381c4b9d9913332eeb8c30ab6b72607d00ca17953774ccd14811fd1aaa9b740",
           "assertions": 274,
-          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+          "source_commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
+          "suite": "merge-commit suite, 54 cards verified",
+          "gate_receipt_sha256": "a5e0af06d2162e5531a3a55a3e2e14e9c789e88f6ae5f254262bc55fa215d6d5"
         }
       },
       "k16": {
@@ -384,7 +391,9 @@
         "Delivered with CORE-060 in one PR from codex/v4.1-core-060: the third reviews' inventory and probe fixes landed on that branch because the cleanup code they guard is shared.",
         "Open-file probe on macOS matches handles by (device, inode), then by every spelling lsof may print for a target path; Linux reads /proc fd links with stat.",
         "On macOS exFAT and msdos volumes an empty regular file's inode number is made up and changes when its vnode is recycled; identities drop it there only (statfs type checked against st_dev)."
-      ]
+      ],
+      "merge_commit": "be3a47e11e6ee85f18cfa141be0c2f233e32955a",
+      "merged_at": "2026-12-06T08:23:46Z"
     },
     "CORE-060": {
       "repo": "yuki-core",
@@ -393,50 +402,57 @@
         "CORE-059"
       ],
       "branch": "codex/v4.1-core-060",
-      "status": "in_review",
-      "commit": "0367922773f5848c6b6f5a258fc648c0930df1eb",
+      "status": "merged",
+      "commit": "72fe964d45b555814a6506349d79dd03d3ea595d",
       "pr": 158,
-      "merged": false,
+      "merged": true,
       "ci": {
         "macos": {
           "status": "verified",
-          "receipt_sha256": "5e20fff2072e1342a8feeea7bdb21a74b3bdb8ef5e3473f12cb3b5d4f80529ec",
-          "assertions": 460,
-          "source_commit": "0367922773f5848c6b6f5a258fc648c0930df1eb"
+          "receipt_sha256": "324c41b7e015b04aa0e6e03f21b129fb38fa45d2430e423192c21cbd383e66ba",
+          "k16_record_sha256": "2ea55e93ed0188a7075c8f047774f71947d23e67961b6bcd85ee9119e69f43b3",
+          "assertions": 477,
+          "source_commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
+          "suite": "merge-commit suite, 54 cards verified",
+          "gate_receipt_sha256": "a5e0af06d2162e5531a3a55a3e2e14e9c789e88f6ae5f254262bc55fa215d6d5"
         },
         "windows@hjw-D": {
           "status": "verified",
-          "receipt_sha256": "5c68439ba4cdb2b095de81750b59c7def2eed77a9dc40aa3802c8fc279b72dcf",
-          "k16_record_sha256": "0baff0d742b10a4487553ee907b8220338c64c63063ef5875a8c3b00fb9705d1",
-          "assertions": 421,
-          "source_commit": "0367922773f5848c6b6f5a258fc648c0930df1eb"
+          "receipt_sha256": "7b0c3126e05a875a8ff55b288a0df0639679b54b66ab167fe5da66ed9239a29e",
+          "k16_record_sha256": "91b4c7eed55d131774dd7bf97a25706062a42192a382641167172fa9962d52a6",
+          "assertions": 435,
+          "source_commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
+          "suite": "merge-commit suite, 54 cards verified",
+          "gate_receipt_sha256": "a5e0af06d2162e5531a3a55a3e2e14e9c789e88f6ae5f254262bc55fa215d6d5"
         },
         "linux@hjw-D": {
           "status": "verified",
-          "receipt_sha256": "3fd859391231c13c5e547a2e05ccb59d0af7bfcfad52f8babd4b8bb022bfb566",
-          "k16_record_sha256": "4d2528195d85e5f2061ed2e0ce7b1cdecab999a144073393793ce79a76933369",
-          "assertions": 455,
-          "source_commit": "0367922773f5848c6b6f5a258fc648c0930df1eb"
+          "receipt_sha256": "72d064bc51f7b4697d0f4813bdb84b6f296bd0dcb8640a36f5d241d144ec741e",
+          "k16_record_sha256": "7381c4b9d9913332eeb8c30ab6b72607d00ca17953774ccd14811fd1aaa9b740",
+          "assertions": 472,
+          "source_commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
+          "suite": "merge-commit suite, 54 cards verified",
+          "gate_receipt_sha256": "a5e0af06d2162e5531a3a55a3e2e14e9c789e88f6ae5f254262bc55fa215d6d5"
         }
       },
       "k16": {
         "mac": {
-          "peak_observed": null,
-          "post_cleanup": 913694720,
-          "note": "post_cleanup is the Mac host total after the last approved cleanup round"
+          "peak_observed": 2888564736,
+          "post_cleanup": 2608824320,
+          "note": "merge-commit suite af45811; the operator reclaimed before and after it"
         },
         "hjw": {
-          "peak_observed": 1052950528,
-          "post_cleanup": 963674112,
+          "peak_observed": 2516099266,
+          "post_cleanup": 2058825728,
           "windows": [
-            1044993725,
-            963665400
+            2516099266,
+            2032554059
           ],
           "linux": [
-            1052950528,
-            963674112
+            2508603392,
+            2058825728
           ],
-          "note": "post_cleanup counts the controlled cargo home and target the merge-commit suites left under D:"
+          "note": "merge-commit suites af45811"
         }
       },
       "witnesses": [
@@ -490,6 +506,62 @@
           "k16_after": 1016168448,
           "scope": "the controlled regenerable roots, emptied by a two-pass reclaim whose dry-run list was rehashed while holding the slot",
           "approved_listing_sha256": "d4f5d97e5bb821e62acfbb010dd4677e0d501b4afbaab5065ac74eecf91b1e73"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "before": 2905522176,
+          "after": 1385938944,
+          "listing_sha256": null,
+          "accepted_gaps": "system daemons of other uids only, none uid 501"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "before": 2958385152,
+          "after": 1385943040,
+          "listing_sha256": null,
+          "accepted_gaps": "system daemons of other uids only, none uid 501"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "before": 2897465344,
+          "after": 1437663232,
+          "listing_sha256": null,
+          "accepted_gaps": "system daemons of other uids only, none uid 501"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "before": 2577383424,
+          "after": 1056755712,
+          "listing_sha256": "24edbdb3266315d3b276c13fe8608373a7e420ec25eceae338d1c3fde281e1ed",
+          "accepted_gaps": "system daemons of other uids only, none uid 501"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "before": 2547261440,
+          "after": 1087459328,
+          "listing_sha256": "6d173cabe8459a86008ed142b71d9b9d04793a5803e1b175b1dbef60b6a945ac",
+          "accepted_gaps": "system daemons of other uids only, none uid 501"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "before": 2548129792,
+          "after": 1088327680,
+          "listing_sha256": "ea061d64b6f7151deecf20eb6d974888da66edba8c02a33933c0644c5d12c5b4",
+          "accepted_gaps": "system daemons of other uids only, none uid 501"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "before": 2608955392,
+          "after": 1088327680,
+          "listing_sha256": "24edbdb3266315d3b276c13fe8608373a7e420ec25eceae338d1c3fde281e1ed",
+          "accepted_gaps": "system daemons of other uids only, none uid 501"
         }
       ],
       "blockers": [],
@@ -509,8 +581,16 @@
         "Platform switch: hjw's Windows and WSL share one slot and one H. A stage measures the host, then (stage(switch=lease.reclaim_inactive)) empties the other platform's regenerable directories, cargo downloads and run directories, then measures again; the reclaim over W follows that second measurement. A platform any of whose targets meets a protected root or distribution, a toolchain, the archive or the own roots is left whole. Roots only WSL reaches are emptied by a script run as root there, which moves each entry aside right after checking the lock still shows the caller's generation and token, then removes the folder through descriptors, iteratively, without following links or entering mounts.",
         "ci/windows.py --repo runs a yuki-extensions or Yuki-Desktop card on hjw from that repository's own checkout, with the yuki-core files its core-tools lock pins read from the pinned commit (which must be a commit, not a tree). The receiving end binds the manifest to the card, phase and snapshot, requires the K16 record of <platform>:<card>, and requires every evidence file the manifest declares, whole.",
         "Post-merge-gate reviews (a second Astra thread, three rounds): round 1's twelve items were adopted except the DrvFS part of B5 and the helper-stop part of B6 (both answered by round 2's design) and B8 (the shared tools variable, checked end to end in DESK-001); rounds 2 and 3 (nine items each) were adopted whole, each with a check that failed first. Accepted gaps: a Windows holder's processes outside its job are not seen by the switch; one rename may follow the WSL script's last lease check by a syscall.",
-        "hjw runs found three more faults, each with a red run kept: a yuki-core snapshot carries .yuki-source.json, so only a foreign checkout is refused for one; a Windows tool printing in the console code page crashed the launcher's strict decoding; the guarded-suite fixtures fetched crates online once a switch emptied the registry, and now stub fetch_crates."
-      ]
+        "hjw runs found three more faults, each with a red run kept: a yuki-core snapshot carries .yuki-source.json, so only a foreign checkout is refused for one; a Windows tool printing in the console code page crashed the launcher's strict decoding; the guarded-suite fixtures fetched crates online once a switch emptied the registry, and now stub fetch_crates.",
+        "Merged as PR #158 (head 72fe964, merge be3a47e) after merge-commit suites on af45811: macOS, Windows and Linux each verified 54 of 54 cards with K16 pass; the merge gate's receipt is recorded per platform.",
+        "hjw provisioning of the CI distribution yuki-v41-ci only: qemu-user-static, arm64 multiarch libc6, libgcc-s1 and libstdc++6, and a boot unit that writes binfmt_misc/register (WSL makes binfmt_misc/status read-only, so systemd-binfmt always fails). binfmt registration is WSL-VM-wide: the Yuki-Bocchi distribution can also run arm64 ELF; none of its data or HOME was touched.",
+        "hjw Linux unit: MemoryMax 3G (the release rustc was OOM-killed at 2,132,160,512 anonymous bytes under 2G) and OOMScoreAdjust=1000 so the kernel ends the CI unit before the production bot. Open: size MemoryHigh and MemorySwapMax from a release build's cgroup memory.peak and the bot's concurrent use.",
+        "Incident: a subagent ran ci/check.py from a git clone in the scratchpad; {workspace} expanded there, so it took a private lock over the shared env root {home}/.yk41 and its stage cleanup emptied {home}/.yk41/tmp while the merge suite's CORE-018 ran (that run failed with ENOENT at its barrier). Fixed at the root: each env root's slot-id names the one slot that may empty it, and any other lock is refused with ForeignSlot.",
+        "Third Astra thread (fixes found by real runs), three rounds. Round 3 adopted B3 (half-written slot-id on exFAT), B5 (bus wait now a counted loop, no wall clock) and S1. Declined, left for the user to decide: B1 (the first taker binds an unbound env root; both hosts were bound by the real slot first, and moving the lock off {workspace} would let pinned older tools take a second lock over the same env root), B2 (older code ignores the marker; agents run only from worktrees inside the workspace), B4 (reclaim_inactive does not read the other platform's marker; roots.json gives both hjw platforms one physical lock). Round 3's fixes were not re-reviewed.",
+        "The PR body ran to 60 lines, over the 40-line rule; left as merged."
+      ],
+      "merge_commit": "be3a47e11e6ee85f18cfa141be0c2f233e32955a",
+      "merged_at": "2026-12-06T08:23:46Z"
     },
     "CORE-061": {
       "repo": "yuki-core",
@@ -520,45 +600,6 @@
         "EXT-071"
       ],
       "branch": "codex/v4.1-core-061",
-      "status": "pending",
-      "commit": null,
-      "pr": null,
-      "merged": false,
-      "ci": {
-        "macos": {
-          "status": "not_run",
-          "receipt_sha256": null
-        },
-        "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
-        },
-        "linux@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
-        }
-      },
-      "k16": {
-        "mac": {
-          "peak_observed": null,
-          "post_cleanup": null
-        },
-        "hjw": {
-          "peak_observed": null,
-          "post_cleanup": null
-        }
-      },
-      "witnesses": [],
-      "blockers": [],
-      "notes": []
-    },
-    "CORE-062": {
-      "repo": "yuki-core",
-      "wave": 1,
-      "deps": [
-        "CORE-059"
-      ],
-      "branch": "codex/v4.1-core-062",
       "status": "in_progress",
       "commit": null,
       "pr": null,
@@ -589,7 +630,53 @@
       },
       "witnesses": [],
       "blockers": [],
-      "notes": []
+      "notes": [
+        "Round 1 (de0a326): green 70/70, K16 pass; Astra REVISE with 10 blockers, all adopted.",
+        "Round 2 (e814977): red 17 of 69 failing at 8859ee3, green 119/119, cold 403.3 s at a host peak of 2,547,986,432, warm 12.9 s with no recompile; Astra REVISE with 14 blockers, all adopted, two narrowed (per-platform required assertions with minimum counts; refuse cargo config include and build-dir instead of resolving them). Round 3, the thread's last, is in progress."
+      ]
+    },
+    "CORE-062": {
+      "repo": "yuki-core",
+      "wave": 1,
+      "deps": [
+        "CORE-059"
+      ],
+      "branch": "codex/v4.1-core-062",
+      "status": "in_review",
+      "commit": "f7a6714",
+      "pr": 159,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": [
+        "Dev runs before the PR: macOS 0b562c1 verified 180; hjw Linux 8a77bba verified 180 (peak 3,048,468,480); hjw Windows 8a77bba failed K16 (peak 4,541,967,264) on tools before the platform switch. The merge-commit suites decide.",
+        "Finding, pending a decision before EXT-075 and DESK-003 start: the taskbook says connector wire 4, while A1 reads PROTOCOL_VERSION = 5 and CONNECTOR_PROTOCOL = 5.",
+        "Astra reviewed three rounds; every item was verified and adopted."
+      ]
     },
     "CORE-063": {
       "repo": "yuki-core",
@@ -3619,7 +3706,10 @@
       "witnesses": [],
       "blockers": [],
       "notes": [
-        "Stage A only: a dry-run plan that deletes nothing and sends seven units to review; the apply gate was subtracted in round 3, so a later card that applies a Desktop plan designs its own gate inside one held lease. Astra round 3 is the last."
+        "Stage A only: a dry-run plan that deletes nothing and sends seven units to review; the apply gate was subtracted in round 3, so a later card that applies a Desktop plan designs its own gate inside one held lease. Astra round 3 is the last.",
+        "Stage B: green-b-04 (8706a99) verified 316/316: cold peak 1,939,222,528, warm 1,735,483,392, packaging --dir 2,335,244,288, back to the 1,088,196,608 base.",
+        "K16 BREACH on the Mac, recorded: green-b-01 and green-b-02 peaked at 3,403,075,584 and 3,445,657,600 bytes, over H. Both cold builds started near 2.55 GB, left by core merge suites' cargo target, and nothing reclaims below W while a cold npm build adds about 0.85 GB, more than H minus W. Both runs failed K16. Since then a K16 precheck refuses stage B without room, and the operator reclaims after every core suite.",
+        "Astra's first review of stage B: REVISE with 11 blockers, all adopted; the fix round also runs the single-platform hdiutil probe that card line 80 assigns to DESK-001."
       ]
     },
     "DESK-002": {
@@ -3912,5 +4002,5 @@
       "CORE-047"
     ]
   ],
-  "updated_at": "2026-12-06T03:33:55+00:00"
+  "updated_at": "2026-12-06T08:26:44+00:00"
 }
