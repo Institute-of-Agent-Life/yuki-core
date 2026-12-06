@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub(crate) use tools::{append_image, native_image as append_native_image, perform};
+pub(crate) use tools::{View, append_image, native_image as append_native_image, perform};
 
 #[derive(Default, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]

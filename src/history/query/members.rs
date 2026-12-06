@@ -1,6 +1,5 @@
 //! Observed account directory; reading it never acquires a sending route or calls QQ.
 use crate::{Result, runtime::effects};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::sync::LazyLock;
@@ -20,15 +19,15 @@ fn display_name(value: &str) -> String {
         .to_owned()
 }
 
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Request {
-    target_id: Option<String>,
-    display_name: Option<String>,
-    binding_id: Option<String>,
-    conversation_id: Option<String>,
-    cursor: Option<String>,
-    limit: i64,
+/// One get_members page: the group by an internal ID (the current group when none), and where.
+#[derive(Clone)]
+pub(crate) struct Request {
+    pub(crate) target_id: Option<String>,
+    pub(crate) display_name: Option<String>,
+    pub(crate) binding_id: Option<String>,
+    pub(crate) conversation_id: Option<String>,
+    pub(crate) cursor: Option<String>,
+    pub(crate) limit: i64,
 }
 impl Default for Request {
     fn default() -> Self {
@@ -72,10 +71,10 @@ pub(crate) async fn read(
     db: &mut SqliteConnection,
     exec: &str,
     actor: &str,
-    args: &Value,
+    q: &Request,
     bind: bool,
 ) -> Result<Value> {
-    let mut q: Request = serde_json::from_value(args.clone())?;
+    let mut q = q.clone();
     if !(1..=100).contains(&q.limit) {
         return Err("invalid group directory limit".into());
     }
@@ -118,9 +117,17 @@ pub(crate) async fn read(
             .into());
         }
         ids[0].clone()
+    } else if let Some(id) = &q.binding_id {
+        // An explicit binding or conversation names its own group, wherever the call comes from.
+        sqlx::query_scalar::<_, String>("SELECT subject FROM contact_space_bindings WHERE id=?")
+            .bind(id)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or("target_not_found")?
     } else {
+        let conversation = q.conversation_id.as_deref().unwrap_or(&s.home);
         sqlx::query_scalar::<_,String>("SELECT s.id FROM entries d JOIN contact_spaces s ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE d.id=? AND d.scope='group'")
-            .bind(&s.home).fetch_optional(&mut *db).await?.ok_or("target_selector_conflict")?
+            .bind(conversation).fetch_optional(&mut *db).await?.ok_or(if q.conversation_id.is_some(){"target_not_found"}else{"target_selector_conflict"})?
     };
     let permitted:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM entries d JOIN contact_spaces s ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE s.id=?1 AND d.id IN(SELECT value FROM json_each(?2)))")
         .bind(&selected).bind(&entries).fetch_one(&mut *db).await?;

@@ -424,9 +424,17 @@ async fn tool_output_rechecks_revocation_after_decode_and_short_state_expires() 
         .execute(&mut *conn)
         .await
         .unwrap();
-    crate::tools::transient::update(conn, "run", &json!({"slot":1,"text":"short"}), 100)
-        .await
-        .unwrap();
+    crate::tools::transient::update(
+        conn,
+        "run",
+        &crate::tools::transient::Note {
+            slot: 1,
+            text: "short".into(),
+        },
+        100,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         crate::tools::transient::live(conn, "run", 86499)
             .await

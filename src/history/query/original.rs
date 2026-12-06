@@ -13,12 +13,13 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// One read of the original history: the operator's chat query, or a read_chat call.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     view: Kind,
-    target: Option<Value>,
-    source: Option<Value>,
+    target: Option<super::contacts::Target>,
+    source: Option<super::contacts::Source>,
     order: Order,
     keyword: String,
     #[serde(rename = "match")]
@@ -80,8 +81,13 @@ fn date(raw: Option<&str>) -> Result<Option<DateTime<Utc>>> {
     .transpose()
 }
 impl Request {
-    fn parse(args: &str) -> Result<Self> {
-        let mut q: Self = serde_json::from_str(args)?;
+    pub(crate) fn parse(args: &str) -> Result<Self> {
+        Self::checked(serde_json::from_str(args)?)
+    }
+    pub(crate) fn from_value(args: Value) -> Result<Self> {
+        Self::checked(serde_json::from_value(args)?)
+    }
+    fn checked(mut q: Self) -> Result<Self> {
         if q.limit.is_some_and(|n| n < 1 || n == i64::MAX)
             || q.cursor.is_some_and(|n| n < 1)
             || q.event_id.is_some_and(|n| n < 1)
@@ -106,38 +112,33 @@ impl Request {
             *person = person.to_ascii_lowercase();
         }
         if let Some(target) = &mut q.target {
-            let object = target.as_object_mut().ok_or("invalid history target")?;
-            if object.keys().any(|k| {
-                !matches!(
-                    k.as_str(),
-                    "conversation_id" | "person_id" | "space_id" | "binding_id" | "operation_id"
-                )
-            }) || object.values().filter(|v| !v.is_null()).count() != 1
-            {
-                return Err("exactly one original target required".into());
+            let (_, id) = target
+                .one()
+                .map_err(|_| "exactly one original target required")?;
+            let lower = id.to_ascii_lowercase();
+            if !super::contacts::uuid(&lower) {
+                return Err("invalid history target ID".into());
             }
-            for value in object.values_mut().filter(|v| !v.is_null()) {
-                let raw = value.as_str().ok_or("invalid history target ID")?;
-                if !super::contacts::uuid(raw) {
-                    return Err("invalid history target ID".into());
-                }
-                *value = json!(raw.to_ascii_lowercase());
+            for value in [
+                &mut target.conversation_id,
+                &mut target.person_id,
+                &mut target.space_id,
+                &mut target.binding_id,
+                &mut target.operation_id,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *value = lower.clone();
             }
         }
-        if let Some(source) = &q.source {
-            let object = source.as_object().ok_or("invalid history source")?;
-            if object
-                .keys()
-                .any(|k| !matches!(k.as_str(), "platform" | "scope"))
-                || object
-                    .get("platform")
-                    .is_some_and(|v| !v.is_null() && !v.is_string())
-                || object.get("scope").is_some_and(|v| {
-                    !v.is_null() && !matches!(v.as_str(), Some("private" | "group"))
-                })
-            {
-                return Err("invalid history source".into());
-            }
+        if q.source.as_ref().is_some_and(|source| {
+            source
+                .scope
+                .as_deref()
+                .is_some_and(|v| !matches!(v, "private" | "group"))
+        }) {
+            return Err("invalid history source".into());
         }
         q.start_at = date(q.start_at.as_deref())?.map(|t| t.to_rfc3339());
         q.end_at = date(q.end_at.as_deref())?.map(|t| t.to_rfc3339());
@@ -155,8 +156,6 @@ impl Request {
 
 async fn sources(
     db: &mut SqliteConnection,
-    exec: &str,
-    actor: &str,
     q: &Request,
     s: &Scope,
     receipt: Option<&Value>,
@@ -165,26 +164,32 @@ async fn sources(
         return Ok(BTreeMap::new());
     }
     let target = if let Some(r) = receipt {
-        json!({"conversation_id":r["original_conversation_id"]})
+        Some(super::contacts::Target {
+            conversation_id: r["original_conversation_id"].as_str().map(str::to_owned),
+            ..Default::default()
+        })
     } else {
-        q.target.clone().unwrap_or(Value::Null)
+        q.target.clone()
     };
-    let args = json!({"target":target,"source":q.source,"limit":i64::MAX-1});
-    let directory = super::contacts::read(db, exec, actor, "find_conversations", &args).await?;
+    let (directory, _) = super::contacts::conversations(
+        db,
+        &serde_json::to_string(&s.entries)?,
+        super::contacts::Conversations {
+            target,
+            source: q.source.clone(),
+            limit: i64::MAX - 1,
+            ..Default::default()
+        },
+    )
+    .await?;
     let source_selected = q
         .source
         .as_ref()
-        .and_then(Value::as_object)
-        .is_some_and(|m| m.values().any(|v| !v.is_null()));
+        .is_some_and(super::contacts::Source::selected);
     let home = matches!(q.view, Kind::Recent) && q.target.is_none() && !source_selected;
     let mut result = BTreeMap::new();
-    for r in directory["items"]
-        .as_array()
-        .ok_or("missing source directory")?
-    {
-        let id = r["conversation_id"]
-            .as_str()
-            .ok_or("missing original conversation")?;
+    for r in &directory {
+        let id = r.id.as_str();
         if home && id != s.home {
             continue;
         }
@@ -196,10 +201,10 @@ async fn sources(
         .await?;
         result.insert(
             id.into(),
-            json!({"conversation_id":id,"platform":r["platform"],"scope":r["scope"],
-            "conversation_name":if r["scope"]=="private"{r["display_name"].clone()}else{json!("")},
-            "binding_id":r["binding_id"],"presence_id":Value::Null,"thread_id":r["thread_id"],
-            "person_id":r["person_id"],"space_id":r["space_id"],"generation":generation}),
+            json!({"conversation_id":id,"platform":r.platform,"scope":r.scope,
+            "conversation_name":if r.private(){r.display_name.as_str()}else{""},
+            "binding_id":r.binding,"presence_id":Value::Null,"thread_id":r.thread,
+            "person_id":r.person,"space_id":r.space,"generation":generation}),
         );
     }
     if result.is_empty()
@@ -213,7 +218,7 @@ async fn sources(
     Ok(result)
 }
 async fn receipt(db: &mut SqliteConnection, q: &Request, s: &Scope) -> Result<Option<Value>> {
-    let Some(id) = q.target.as_ref().and_then(|t| t["operation_id"].as_str()) else {
+    let Some(id) = q.target.as_ref().and_then(|t| t.operation_id.as_deref()) else {
         return Ok(None);
     };
     // A receipt can select only a send initiated in the original invocation's home.
@@ -253,16 +258,9 @@ async fn receipt(db: &mut SqliteConnection, q: &Request, s: &Scope) -> Result<Op
     ))
 }
 
-async fn select(
-    db: &mut SqliteConnection,
-    exec: &str,
-    actor: &str,
-    q: &Request,
-    s: &Scope,
-    cutoff: i64,
-) -> Result<Value> {
+async fn select(db: &mut SqliteConnection, q: &Request, s: &Scope, cutoff: i64) -> Result<Value> {
     let mut receipt = receipt(db, q, s).await?;
-    let mut sources = sources(db, exec, actor, q, s, receipt.as_ref()).await?;
+    let mut sources = sources(db, q, s, receipt.as_ref()).await?;
     let mut matched = serde_json::Map::new();
     let mut context = vec![];
     let mut extra = serde_json::Map::new();
@@ -449,10 +447,9 @@ pub async fn run(
     store: &Store,
     exec: &str,
     actor: &str,
-    args: &str,
+    q: Request,
     operation: Option<&str>,
 ) -> Result<Value> {
-    let q = Request::parse(args)?;
     let canonical = serde_json::to_string(&q)?;
     let cutoff: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
         .fetch_one(store.readers())
@@ -474,7 +471,7 @@ pub async fn run(
             index::prepare_batch(store, item_cutoff).await?;
             continue;
         }
-        let result = select(&mut tx, exec, actor, &q, &s, cutoff).await?;
+        let result = select(&mut tx, &q, &s, cutoff).await?;
         if let Some(key) = operation {
             drop(tx);
             store

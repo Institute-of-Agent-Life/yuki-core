@@ -140,6 +140,30 @@ pub async fn status(
         json!({"handle":h,"state":row.try_get::<String,_>("state")?,"result":row.try_get::<Option<String>,_>("result")?.as_deref().map(serde_json::from_str::<Value>).transpose()?}),
     )
 }
+/// The operation a Host call settles. A model call keeps its own name and arguments; the
+/// Manager method and its arguments live on the host_calls row. Any other call is its own.
+async fn identity(conn: &mut SqliteConnection, r: &Request) -> Result<(String, String)> {
+    let stored: Option<(String, String)> = sqlx::query_as(
+        "SELECT target,payload FROM operations WHERE namespace=? AND operation_id=?",
+    )
+    .bind(&r.execution)
+    .bind(&r.operation)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((target, payload)) = stored
+        && crate::tools::contract::Builtin::from_name(&target).is_some()
+    {
+        let runs = match crate::tools::lower::stored(&target, &payload) {
+            Ok(crate::tools::lower::Request::Sandbox(method, _)) => method.rpc() == r.name,
+            _ => false,
+        };
+        if !runs {
+            return Err("original operation conflicts with new content".into());
+        }
+        return Ok((target, payload));
+    }
+    Ok((r.name.clone(), r.args.to_string()))
+}
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
         Change::Open(r) => {
@@ -152,10 +176,10 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             gate(conn, r, &r.plugin, &generation).await?;
             let who = actor(conn, &r.execution).await?;
             let selected = super::selected_processor::selected(r);
-            let payload = if selected {
-                super::selected_processor::original_payload(conn, r).await?
+            let (target, payload) = if selected {
+                super::selected_processor::original_call(conn, r).await?
             } else {
-                r.args.to_string()
+                identity(conn, r).await?
             };
             effects::apply(
                 conn,
@@ -164,7 +188,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                     id: r.operation.clone(),
                     actor: who.clone(),
                     action: effects::Operation::External,
-                    target: r.name.clone(),
+                    target,
                     payload,
                     parent: r.parent.clone(),
                     ordinal: r.ordinal,

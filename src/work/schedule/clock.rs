@@ -18,16 +18,19 @@ pub enum Trigger {
     Daily {
         hour: u8,
         minute: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         timezone: Option<String>,
     },
     Weekly {
         weekdays: Vec<u8>,
         hour: u8,
         minute: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         timezone: Option<String>,
     },
     Cron {
         expression: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         timezone: Option<String>,
     },
 }

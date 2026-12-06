@@ -22,11 +22,20 @@ fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
         json!({"state":"unread","reason":if content_type.starts_with("image/"){"profile_has_no_vision"}else{"codec_unavailable"}})
     }
 }
+/// The one file view_file reads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    /// A path in Yuki's own workspace or inputs.
+    Path(String),
+    /// A published or sent file snapshot.
+    Artifact(String),
+    /// One attachment of a chat message.
+    Attachment { event: i64, slot: i64 },
+}
 async fn inspect(
     store: &Store,
     ctx: &Call<'_>,
-    name: &str,
-    args: &Value,
+    view: &View,
 ) -> Result<Option<(Value, Option<Value>)>> {
     let Call {
         cfg,
@@ -36,11 +45,7 @@ async fn inspect(
         hub,
     } = *ctx;
     effects::authorize(&mut *store.readers().acquire().await?, exec, actor, true).await?;
-    if name == "inspect_conversation_attachment" {
-        let event = args["event_id"].as_i64().ok_or("event required")?;
-        let slot = args["attachment_index"]
-            .as_i64()
-            .ok_or("attachment slot required")?;
+    if let View::Attachment { event, slot } = *view {
         let original = handles::original(
             &mut *store.readers().acquire().await?,
             exec,
@@ -94,26 +99,15 @@ async fn inspect(
         proof["handle"] = json!(slot);
         return Ok(Some((out, Some(proof))));
     }
-    if args.get("device_id").is_some() {
-        return Err("device workspace requires its registered owner".into());
-    }
-    if args.get("path").is_some() == args.get("artifact_id").is_some() {
-        return Err("exactly one workspace path or version required".into());
-    }
-    let id = if let Some(path) = args["path"].as_str() {
-        let basis = super::fingerprint(&json!(["workspace_inspect", args]));
+    let id = if let View::Path(path) = view {
+        // The basis keeps the fingerprint earlier operations were stored under.
+        let basis = super::fingerprint(&json!(["workspace_inspect", {"path":path}]));
         let v = if let Some(v) = super::existing(store, exec, op, &basis).await? {
             v
         } else {
             let root = runtime(store)?.inputs.clone();
             let relative = path.to_owned();
             let data = tokio::task::spawn_blocking(move || root.snapshot(&relative)).await??;
-            if args["expected_version"]
-                .as_str()
-                .is_some_and(|v| v != data.digest)
-            {
-                return Err("workspace version changed".into());
-            }
             let kind = if super::mime(&data).starts_with("image/") {
                 "image"
             } else {
@@ -140,11 +134,10 @@ async fn inspect(
             .as_str()
             .ok_or("missing snapshot")?
             .to_owned()
+    } else if let View::Artifact(id) = view {
+        id.clone()
     } else {
-        args["artifact_id"]
-            .as_str()
-            .ok_or("version id required")?
-            .into()
+        unreachable!("attachments return above")
     };
     let row=sqlx::query("SELECT v.digest,v.mime,v.filename,b.bytes FROM media_versions v JOIN media_objects b ON b.digest=v.digest JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=?").bind(&id).bind(exec).fetch_one(store.readers()).await?;
     let data = Snapshot::new(row.get("bytes"))?;
@@ -176,7 +169,11 @@ pub async fn perform(
     if row.get::<String, _>("state") != "intent" {
         return Ok(());
     }
-    let lowered = crate::tools::lower::stored(row.get("target"), row.get("payload"))?;
+    let crate::tools::lower::Request::View(view) =
+        crate::tools::lower::stored(row.get("target"), row.get("payload"))?
+    else {
+        return Err("operation is not a view_file call".into());
+    };
     let (value, proof, success) = match inspect(
         store,
         &Call {
@@ -186,8 +183,7 @@ pub async fn perform(
             actor,
             op,
         },
-        lowered.verb,
-        &lowered.args,
+        &view,
     )
     .await
     {

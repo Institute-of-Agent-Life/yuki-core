@@ -269,12 +269,13 @@ impl Install {
             return Err("invalid environment allowlist".into());
         }
         for t in &self.tools {
-            if !identifier(&t.name)
-                || crate::tools::contract::Builtin::from_name(&t.name).is_some()
-                || t.provider.is_some()
-                || t.cacheable
-                || t.parallel_read
+            // Contract-41 names and every retired name stay reserved for the core.
+            if crate::tools::contract::Builtin::from_name(&t.name).is_some()
+                || crate::tools::contract::retired(&t.name)
             {
+                return Err(format!("plugin tool name {} is reserved", t.name).into());
+            }
+            if !identifier(&t.name) || t.provider.is_some() || t.cacheable || t.parallel_read {
                 return Err(
                     "plugin tool name collides or has an unverified execution policy".into(),
                 );

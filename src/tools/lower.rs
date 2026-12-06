@@ -1,16 +1,49 @@
-//! Lower one validated contract-41 call to the request its domain backend runs. The operation keeps
-//! the model's original arguments; only the backend sees the lowered request, under a domain verb
-//! the model can never name.
-use super::contract::{Builtin, Refusal, Target};
+//! Lower one validated contract-41 call to the typed request its domain backend runs. The
+//! operation keeps the model's original arguments; backends receive only these requests.
+use super::{
+    contract::{Builtin, Method, Refusal, Target},
+    copy::{self, Source},
+    results, transient,
+};
+use crate::{
+    history::query::{contacts, members, original},
+    media::View,
+    memory::{
+        search_tool,
+        tools::{self as memory, Evidence},
+    },
+    model::search,
+    work::{self, schedule, wait},
+};
+use chrono::{DateTime, Duration, FixedOffset};
 use serde_json::{Map, Value, json};
 
-pub struct Lowered {
-    pub verb: &'static str,
-    pub args: Value,
+pub enum Request {
+    /// send reads its own typed message from the stored call.
+    Send,
+    Recall,
+    ShortNote(transient::Note),
+    Chat(original::Request),
+    Contacts(contacts::Contacts),
+    Conversations(contacts::Conversations),
+    Members(members::Request),
+    ReadResult(results::Read),
+    SearchMemory(search_tool::Request),
+    Memory(memory::Request),
+    /// web_search, and read_webpage as a search over one URL.
+    Search(search::Query),
+    View(View),
+    /// A Manager method and the arguments its RPC takes.
+    Sandbox(Method, Value),
+    Work(work::Request),
+    Schedule(schedule::Request),
 }
 
 fn unsupported(what: &str) -> Refusal {
     Refusal::new("not_supported", format!("{what} 在本部署尚不可用，未执行"))
+}
+fn invalid(detail: impl std::fmt::Display) -> Refusal {
+    Refusal::new("tool_input_validation_failed", detail.to_string())
 }
 fn cursor(value: &Value) -> Result<Option<u64>, Refusal> {
     match value {
@@ -29,6 +62,9 @@ fn cursor(value: &Value) -> Result<Option<u64>, Refusal> {
         )),
     }
 }
+fn text(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(str::to_owned)
+}
 /// Copy the present keys, renamed, dropping absent ones.
 fn pick(args: &Value, keys: &[(&str, &str)]) -> Map<String, Value> {
     keys.iter()
@@ -39,46 +75,65 @@ fn pick(args: &Value, keys: &[(&str, &str)]) -> Map<String, Value> {
         })
         .collect()
 }
-fn memory_target(args: &Value, mutation: bool) -> Result<Option<Value>, Refusal> {
-    Ok(match Target::parse(&args["target"])? {
-        None => None,
-        Some(Target::Myself) if mutation => Some(json!({"subject_ref":"self","scope_type":"self"})),
-        Some(Target::Myself) => Some(json!({"scope":"self"})),
-        Some(Target::Person(id)) if mutation => Some(json!({
-            "subject_ref":format!("member_{id}"),
-            "scope_type":if args["group"].is_string() {"person_group"} else {"person"}})),
-        Some(Target::Person(id)) => Some(json!({"scope":"person","person_id":id})),
-        Some(Target::Space(_)) if mutation => {
-            Some(json!({"subject_ref":"current_group","scope_type":"group"}))
-        }
-        Some(Target::Space(id)) => Some(json!({"scope":"group","space_id":id})),
-        Some(_) => {
-            return Err(Refusal::new(
-                "tool_input_validation_failed",
-                "参数 target：只接受 person_id、space_id 或 self",
-            ));
-        }
+fn evidence(args: &Value) -> Result<Evidence, Refusal> {
+    if args["evidence"].is_string() {
+        // Core memory has no source kind for "this turn's tool_N" yet.
+        return Err(unsupported("以本轮工具结果作记忆证据"));
+    }
+    Ok(Evidence {
+        event: args["evidence"].as_i64(),
+        quote: text(args, "quote"),
     })
 }
-fn evidence(args: &Value, out: &mut Map<String, Value>) {
-    match &args["evidence"] {
-        Value::Number(n) => {
-            out.insert("evidence_event_id".into(), Value::Number(n.clone()));
-        }
-        Value::String(s) => {
-            out.insert("evidence_refs".into(), json!([s]));
-        }
-        _ => {}
+/// A key the caller may omit (keep), set to null (clear), or give.
+fn field<T>(
+    args: &Value,
+    key: &str,
+    read: impl FnOnce(&Value) -> Result<T, Refusal>,
+) -> Result<schedule::Field<T>, Refusal> {
+    Ok(match args.get(key) {
+        None => schedule::Field::Keep,
+        Some(Value::Null) => schedule::Field::Clear,
+        Some(v) => schedule::Field::Set(read(v)?),
+    })
+}
+/// The provider's search day for a zoned boundary: the UTC+8 date, with `until` exclusive.
+fn search_day(value: &Value, end: bool) -> Result<Option<String>, Refusal> {
+    let Some(raw) = value.as_str() else {
+        return Ok(None);
+    };
+    let moment = DateTime::parse_from_rfc3339(raw).map_err(|_| {
+        Refusal::new(
+            "time_requires_timezone",
+            "since、until 须为带时区的 ISO-8601 时间",
+        )
+    })?;
+    let east8 = FixedOffset::east_opt(8 * 3600).expect("UTC+8");
+    let mut local = moment.with_timezone(&east8);
+    if end {
+        local -= Duration::microseconds(1);
     }
-    if let Some(quote) = args["quote"].as_str() {
-        out.insert("evidence_quote".into(), json!(quote));
-    }
+    Ok(Some(local.date_naive().format("%Y-%m-%d").to_string()))
 }
 
-pub fn lower(tool: Builtin, args: &Value) -> Result<Lowered, Refusal> {
+pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
     use Builtin::*;
-    let (verb, args) = match tool {
-        Send | RecallMessage | SetShortNote => (tool.name(), args.clone()),
+    Ok(match tool {
+        Send => {
+            if let Some(file) = args.get("file")
+                && file.get("device").is_some_and(|v| !v.is_null())
+            {
+                return Err(unsupported("从本人电脑发送文件"));
+            }
+            Request::Send
+        }
+        RecallMessage => Request::Recall,
+        SetShortNote => Request::ShortNote(transient::Note {
+            slot: args["slot"]
+                .as_i64()
+                .ok_or_else(|| invalid("参数 slot：必填"))?,
+            text: text(args, "text").ok_or_else(|| invalid("参数 text：必填"))?,
+        }),
         ReadChat => {
             let mut out = pick(
                 args,
@@ -90,12 +145,19 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Lowered, Refusal> {
                     ("since", "start_at"),
                     ("until", "end_at"),
                     ("around", "event_id"),
-                    ("context", "context_before"),
                     ("limit", "limit"),
                 ],
             );
             if let Some(context) = args.get("context").filter(|v| !v.is_null()) {
-                out.insert("context_after".into(), context.clone());
+                // Around an anchor, context is that many messages on each side; otherwise each
+                // result row brings its own neighbours.
+                let (before, after) = if out.contains_key("event_id") {
+                    ("before", "after")
+                } else {
+                    ("context_before", "context_after")
+                };
+                out.insert(before.into(), context.clone());
+                out.insert(after.into(), context.clone());
             }
             match args["author"].as_str() {
                 Some("yuki") => {
@@ -133,269 +195,313 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Lowered, Refusal> {
             };
             out.insert("view".into(), json!(view));
             out.insert("event_kind".into(), json!("message"));
-            ("read_chat", Value::Object(out))
+            Request::Chat(original::Request::from_value(Value::Object(out)).map_err(invalid)?)
         }
         FindContacts => {
-            let target = Target::parse(&args["target"])?;
-            let mut out = pick(
-                args,
-                &[
-                    ("name", "display_name"),
-                    ("limit", "limit"),
-                    ("cursor", "cursor"),
-                ],
-            );
-            if let Some(platform) = args.get("platform").filter(|v| !v.is_null()) {
-                out.insert("source".into(), json!({"platform":platform}));
-            }
-            match target {
-                Some(Target::Conversation(_) | Target::Binding(_)) => {
-                    out.insert("target".into(), args["target"].clone());
-                    ("find_conversations", Value::Object(out))
-                }
-                Some(Target::Space(id)) => {
-                    out.insert("kind".into(), json!("space"));
-                    out.insert("target_id".into(), json!(id));
-                    ("find_contacts", Value::Object(out))
-                }
-                Some(Target::Person(id)) => {
-                    out.insert("kind".into(), json!("person"));
-                    out.insert("target_id".into(), json!(id));
-                    ("find_contacts", Value::Object(out))
-                }
-                Some(_) => {
-                    return Err(Refusal::new(
-                        "tool_input_validation_failed",
-                        "参数 target：不接受该键",
-                    ));
-                }
-                None => {
-                    let kind = if args["type"] == "group" {
+            let source = text(args, "platform").map(|platform| contacts::Source {
+                platform: Some(platform),
+                scope: None,
+            });
+            let display_name = text(args, "name").unwrap_or_default();
+            let limit = args["limit"].as_i64().unwrap_or(contacts::PAGE);
+            let page = text(args, "cursor");
+            let contact = |kind: &str, target_id: Option<String>| {
+                Request::Contacts(contacts::Contacts {
+                    kind: kind.into(),
+                    target_id,
+                    subject_ref: None,
+                    display_name: display_name.clone(),
+                    source: source.clone(),
+                    limit,
+                    cursor: page.clone(),
+                })
+            };
+            match Target::parse(&args["target"])? {
+                Some(Target::Conversation(id)) => Request::Conversations(contacts::Conversations {
+                    target: Some(contacts::Target {
+                        conversation_id: Some(id),
+                        ..Default::default()
+                    }),
+                    source: source.clone(),
+                    display_name: display_name.clone(),
+                    limit,
+                    cursor: page.clone(),
+                }),
+                Some(Target::Binding(id)) => Request::Conversations(contacts::Conversations {
+                    target: Some(contacts::Target {
+                        binding_id: Some(id),
+                        ..Default::default()
+                    }),
+                    source: source.clone(),
+                    display_name: display_name.clone(),
+                    limit,
+                    cursor: page.clone(),
+                }),
+                Some(Target::Space(id)) => contact("space", Some(id)),
+                Some(Target::Person(id)) => contact("person", Some(id)),
+                Some(_) => return Err(invalid("参数 target：不接受该键")),
+                None => contact(
+                    if args["type"] == "group" {
                         "space"
                     } else {
                         "person"
-                    };
-                    out.insert("kind".into(), json!(kind));
-                    ("find_contacts", Value::Object(out))
-                }
+                    },
+                    None,
+                ),
             }
         }
         GetMembers => {
-            let mut out = pick(args, &[("limit", "limit"), ("cursor", "cursor")]);
-            match Target::parse(&args["target"])? {
-                Some(Target::Space(id)) => out.insert("target_id".into(), json!(id)),
-                Some(Target::Binding(id)) => out.insert("binding_id".into(), json!(id)),
-                Some(Target::Conversation(id)) => out.insert("conversation_id".into(), json!(id)),
-                Some(_) => {
-                    return Err(Refusal::new(
-                        "tool_input_validation_failed",
-                        "参数 target：只接受群的 ID",
-                    ));
-                }
-                None => None,
+            let mut q = members::Request {
+                limit: args["limit"].as_i64().unwrap_or(20),
+                cursor: text(args, "cursor"),
+                ..Default::default()
             };
-            ("get_members", Value::Object(out))
+            match Target::parse(&args["target"])? {
+                Some(Target::Space(id)) => q.target_id = Some(id),
+                Some(Target::Binding(id)) => q.binding_id = Some(id),
+                Some(Target::Conversation(id)) => q.conversation_id = Some(id),
+                Some(_) => return Err(invalid("参数 target：只接受群的 ID")),
+                None => {}
+            }
+            Request::Members(q)
         }
         SearchMemory => {
             if let Some(fact) = args.get("fact_id").filter(|v| !v.is_null()) {
-                ("read_memory", json!({"view":"fact","fact_id":fact}))
+                Request::Memory(memory::Request::Read(
+                    fact.as_i64()
+                        .ok_or_else(|| invalid("参数 fact_id：须为正整数"))?,
+                ))
             } else {
-                let mut out = pick(
-                    args,
-                    &[
-                        ("query", "query"),
-                        ("limit", "limit"),
-                        ("since", "start_at"),
-                        ("until", "end_at"),
-                    ],
-                );
-                if let Some(target) = memory_target(args, false)? {
-                    out.insert("target".into(), target);
-                }
-                ("search_memory", Value::Object(out))
+                let target = match Target::parse(&args["target"])? {
+                    None => None,
+                    Some(Target::Myself) => Some(search_tool::Target::scope("self")),
+                    Some(Target::Person(id)) => Some(search_tool::Target {
+                        person_id: Some(id),
+                        ..search_tool::Target::scope("person")
+                    }),
+                    Some(Target::Space(id)) => Some(search_tool::Target {
+                        space_id: Some(id),
+                        ..search_tool::Target::scope("group")
+                    }),
+                    Some(_) => {
+                        return Err(invalid("参数 target：只接受 person_id、space_id 或 self"));
+                    }
+                };
+                Request::SearchMemory(search_tool::Request {
+                    query: text(args, "query"),
+                    target,
+                    limit: args["limit"].as_u64().map(|n| n as usize),
+                    purpose: None,
+                    start_at: text(args, "since"),
+                    end_at: text(args, "until"),
+                    temporal_constraint: None,
+                })
             }
         }
         SaveMemory => {
-            let mut out = pick(
-                args,
-                &[
-                    ("content", "new_content"),
-                    ("kind", "kind"),
-                    ("importance", "importance"),
-                    ("visibility", "visibility"),
-                ],
-            );
-            out.insert("operation".into(), json!("create"));
-            if let Some(target) = memory_target(args, true)? {
-                out.insert("target".into(), target);
+            let about = match Target::parse(&args["target"])? {
+                Some(Target::Myself) => memory::About::Myself,
+                Some(Target::Person(id)) => memory::About::Person(id),
+                Some(Target::Space(id)) => memory::About::Space(id),
+                _ => return Err(invalid("参数 target：只接受 person_id、space_id 或 self")),
+            };
+            let group = text(args, "group");
+            if group.is_some() && !matches!(about, memory::About::Person(_)) {
+                return Err(invalid("参数 group：只能与人物 target 同给"));
             }
-            evidence(args, &mut out);
-            ("memory_change", Value::Object(out))
+            Request::Memory(memory::Request::Save(memory::Save {
+                content: text(args, "content").ok_or_else(|| invalid("参数 content：必填"))?,
+                about,
+                group,
+                kind: text(args, "kind").unwrap_or_else(|| "fact".into()),
+                importance: args["importance"].as_i64(),
+                visibility: text(args, "visibility"),
+                evidence: evidence(args)?,
+            }))
         }
         EditMemory => {
-            let mut out = pick(
-                args,
-                &[
-                    ("fact_id", "fact_id"),
-                    ("content", "new_content"),
-                    ("reason", "reason"),
-                ],
-            );
-            out.insert("operation".into(), args["action"].clone());
-            evidence(args, &mut out);
-            ("memory_change", Value::Object(out))
-        }
-        WebSearch => {
-            let mut out = pick(args, &[("query", "query"), ("recency", "time_range")]);
-            if args["news"] == true {
-                out.insert("topic".into(), json!("news"));
+            let fact = args["fact_id"]
+                .as_i64()
+                .ok_or_else(|| invalid("参数 fact_id：须为正整数"))?;
+            match args["action"].as_str() {
+                Some("correct") => Request::Memory(memory::Request::Correct {
+                    fact,
+                    content: text(args, "content")
+                        .filter(|c| !c.trim().is_empty())
+                        .ok_or_else(|| invalid("correct 需要非空 content 作为新内容"))?,
+                    evidence: evidence(args)?,
+                }),
+                Some("invalidate") if args.get("content").is_none() => {
+                    Request::Memory(memory::Request::Invalidate { fact })
+                }
+                Some("invalidate") => return Err(invalid("invalidate 不接受 content")),
+                _ => return Err(invalid("action 必须是 correct 或 invalidate")),
             }
-            for (from, to) in [("since", "start_date"), ("until", "end_date")] {
-                if let Some(day) = args[from].as_str().and_then(|t| t.get(..10)) {
-                    out.insert(to.into(), json!(day));
+        }
+        WebSearch => Request::Search(search::Query {
+            query: text(args, "query").unwrap_or_default(),
+            topic: if args["news"] == true {
+                "news"
+            } else {
+                "general"
+            }
+            .into(),
+            time_range: text(args, "recency"),
+            start_date: search_day(&args["since"], false)?,
+            end_date: search_day(&args["until"], true)?,
+            max_results: search::DEFAULT_COUNT,
+            url: None,
+        }),
+        ReadWebpage => {
+            let url = text(args, "url").unwrap_or_default();
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(Refusal::new("invalid_url", "url 须为公开的 http(s) 网址"));
+            }
+            Request::Search(search::Query {
+                query: text(args, "question")
+                    .filter(|q| !q.trim().is_empty())
+                    .unwrap_or_else(|| "读取用户指定的网页".into()),
+                topic: "general".into(),
+                time_range: None,
+                start_date: None,
+                end_date: None,
+                max_results: 1,
+                url: Some(url),
+            })
+        }
+        ViewFile => Request::View(match copy::source(args)? {
+            Source::Path {
+                device: Some(_), ..
+            } => return Err(unsupported("本人电脑上的文件查看")),
+            Source::Path { path, .. } => View::Path(path),
+            Source::Artifact(id) => View::Artifact(id),
+            Source::Attachment { event, index } => View::Attachment { event, slot: index },
+        }),
+        CopyFile => {
+            let copy = copy::request(args)?;
+            if copy.to_device.is_some() {
+                return Err(unsupported("复制到本人电脑"));
+            }
+            match copy.source {
+                Source::Path {
+                    device: Some(_), ..
+                } => return Err(unsupported("从本人电脑复制文件")),
+                Source::Path { path, .. } => Request::Sandbox(
+                    Method::Copy,
+                    json!({"path":path,"destination":copy.destination,"source_key":format!("path:{path}")}),
+                ),
+                // The Manager cannot open a core artifact or the core's media cache yet.
+                Source::Artifact(_) => return Err(unsupported("把已发送文件复制进 Yuki 环境")),
+                Source::Attachment { .. } => {
+                    return Err(unsupported("把聊天附件复制进 Yuki 环境"));
                 }
             }
-            ("web_search", Value::Object(out))
         }
-        ViewFile => {
-            let source = super::copy::source(args)?;
-            if source.get("device").is_some() {
-                return Err(unsupported("本人电脑上的文件查看"));
-            }
-            if let Some(event) = source.get("event_id") {
-                (
-                    "inspect_conversation_attachment",
-                    json!({"event_id":event,"attachment_index":source["attachment"]}),
-                )
-            } else {
-                ("workspace_inspect", source)
-            }
-        }
-        CopyFile => ("copy_file", super::copy::request(args)?),
-        ReadResult => {
-            let mut out = pick(
-                args,
-                &[
-                    ("handle", "handle"),
-                    ("path", "path"),
-                    ("query", "query"),
-                    ("limit", "limit"),
-                ],
-            );
-            let operation = if args["structure"] == true {
-                "inspect"
-            } else if out.contains_key("query") {
-                "search"
-            } else {
-                "get"
-            };
-            out.insert("operation".into(), json!(operation));
-            if let Some(offset) = cursor(&args["cursor"])? {
-                out.insert("offset".into(), json!(offset));
-            }
-            ("read_result", Value::Object(out))
-        }
+        ReadResult => Request::ReadResult(results::Read {
+            handle: text(args, "handle").ok_or_else(|| invalid("参数 handle：必填"))?,
+            path: args["path"].as_array().cloned().unwrap_or_default(),
+            query: text(args, "query"),
+            structure: args["structure"] == true,
+            limit: args["limit"].as_u64(),
+            offset: cursor(&args["cursor"])?.unwrap_or(0),
+        }),
         RunCommand | ReadCommand | ControlCommand | GetEnvironment | Computer | Browser => {
-            // The method's wire arguments: device_id, run_id and an integer cursor (upstream command_arguments).
+            if args.get("device").is_some_and(|v| !v.is_null()) {
+                return Err(unsupported("在本人电脑上执行"));
+            }
+            // The method's wire arguments: run_id and an integer cursor (upstream command_arguments).
             let mut wire = Map::new();
             for (key, value) in args.as_object().into_iter().flatten() {
                 match key.as_str() {
-                    "device" => wire.insert("device_id".into(), value.clone()),
                     "id" => wire.insert("run_id".into(), value.clone()),
                     "cursor" => wire.insert("cursor".into(), json!(cursor(value)?)),
                     _ => wire.insert(key.clone(), value.clone()),
                 };
             }
-            (
+            Request::Sandbox(
                 tool.method().expect("sandbox tool method"),
                 Value::Object(wire),
             )
         }
-        ReadWebpage => ("read_webpage", args.clone()),
         GetTasks => {
             if args.get("agents").is_some() || args.get("history").is_some() {
                 return Err(unsupported("编码 Agent 目录"));
             }
-            let out = if let Some(id) = args.get("id").filter(|v| !v.is_null()) {
-                json!({"action":"get","work_id":id})
+            Request::Work(if let Some(id) = text(args, "id") {
+                work::Request::Get { id }
             } else {
-                let mut out = pick(
-                    args,
-                    &[
-                        ("parent", "parent_work_id"),
-                        ("limit", "limit"),
-                        ("cursor", "cursor"),
-                    ],
-                );
-                out.insert("action".into(), json!("list"));
-                if let Some(status) = args["status"].as_str() {
-                    out.insert(
-                        "status".into(),
-                        json!(if status == "done" { "terminal" } else { status }),
-                    );
+                work::Request::List {
+                    parent: text(args, "parent"),
+                    status: match args["status"].as_str() {
+                        Some("done") => Some("terminal".into()),
+                        other => other.map(str::to_owned),
+                    },
+                    limit: args["limit"].as_i64(),
+                    cursor: text(args, "cursor"),
                 }
-                Value::Object(out)
-            };
-            ("task_control", out)
+            })
         }
         ManageTask => {
-            let action = args["action"].as_str().unwrap_or_default();
-            let mut out = Map::new();
-            let internal = match action {
-                "start" => "accept",
-                "update" => "update",
-                "finish" => "complete",
-                "fail" | "cancel" | "resume" => action,
+            let id = text(args, "id");
+            let reason = text(args, "text").unwrap_or_default();
+            Request::Work(match args["action"].as_str().unwrap_or_default() {
+                "start" => work::Request::Start {
+                    goal: text(args, "goal").unwrap_or_default(),
+                },
+                "update" => work::Request::Update {
+                    id,
+                    goal: text(args, "goal"),
+                    note: args.get("note").filter(|v| !v.is_null()).cloned(),
+                },
+                "finish" => work::Request::Finish {
+                    result: text(args, "result").unwrap_or_default(),
+                },
+                "fail" => work::Request::Stop {
+                    id,
+                    reason,
+                    cancel: false,
+                },
+                "cancel" => work::Request::Stop {
+                    id,
+                    reason,
+                    cancel: true,
+                },
+                "resume" => work::Request::Resume {
+                    id,
+                    text: text(args, "text"),
+                },
                 _ => return Err(unsupported("release")),
-            };
-            out.insert("action".into(), json!(internal));
-            out.extend(pick(
-                args,
-                &[
-                    ("goal", "goal"),
-                    ("note", "context_note"),
-                    ("result", "result"),
-                ],
-            ));
-            if action != "start"
-                && let Some(id) = args.get("id").filter(|v| !v.is_null())
-            {
-                out.insert("work_id".into(), id.clone());
-            }
-            if let Some(text) = args.get("text").filter(|v| !v.is_null()) {
-                out.insert(
-                    if action == "resume" { "goal" } else { "reason" }.into(),
-                    text.clone(),
-                );
-            }
-            ("task_control", Value::Object(out))
+            })
         }
         Wait => {
-            let mut conditions = Vec::new();
+            let mut terms = Vec::new();
             for term in args["for"].as_array().into_iter().flatten() {
-                conditions.push(if let Some(run) = term.get("run") {
-                    json!({"kind":"owned_run","run_id":run})
+                terms.push(if let Some(run) = term.get("run") {
+                    wait::Term::Run(run.as_str().unwrap_or_default().into())
                 } else if term.get("message").is_some() {
-                    json!({"kind":"conversation"})
+                    wait::Term::Message
                 } else if let Some(seconds) = term.get("seconds") {
-                    json!({"kind":"time_due","after_seconds":seconds})
+                    wait::Term::After(
+                        seconds
+                            .as_f64()
+                            .ok_or_else(|| invalid("seconds 须为数字"))?,
+                    )
                 } else if let Some(at) = term.get("at") {
-                    json!({"kind":"time_due","at":at})
+                    wait::Term::At(at.as_str().unwrap_or_default().into())
                 } else {
                     let p = &term["plugin_event"];
-                    let mut e = json!({"kind":"plugin_event","plugin_id":p["plugin_id"],"event_type":p["event_type"]});
-                    if let Some(source) = p.get("source") {
-                        e["external_source"] = source.clone();
+                    wait::Term::PluginEvent {
+                        plugin: text(p, "plugin_id").unwrap_or_default(),
+                        event_type: text(p, "event_type").unwrap_or_default(),
+                        source: text(p, "source"),
                     }
-                    e
                 });
             }
-            let mut out = json!({"action":"wait","conditions":conditions,
-                "wait_mode":if args["all"] == true {"all"} else {"any"}});
-            if let Some(deadline) = args.get("deadline").filter(|v| !v.is_null()) {
-                out["deadline_at"] = deadline.clone();
-            }
-            ("task_control", out)
+            Request::Work(work::Request::Wait(wait::Proposal {
+                terms,
+                all: args["all"] == true,
+                deadline: text(args, "deadline"),
+            }))
         }
         StartSubtask => {
             if [
@@ -412,80 +518,76 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Lowered, Refusal> {
             {
                 return Err(unsupported("编码 Agent 委派"));
             }
-            (
-                "subagent_start",
-                Value::Object(pick(
-                    args,
-                    &[
-                        ("goal", "goal"),
-                        ("context", "context"),
-                        ("acceptance", "acceptance"),
-                        ("files", "files"),
-                    ],
-                )),
-            )
+            Request::Work(work::Request::Subtask {
+                goal: text(args, "goal").unwrap_or_default(),
+                context: args.get("context").filter(|v| !v.is_null()).cloned(),
+                acceptance: args.get("acceptance").filter(|v| !v.is_null()).cloned(),
+                files: args.get("files").filter(|v| !v.is_null()).cloned(),
+            })
         }
         MessageTask => {
             if args.get("answer").is_some() || args.get("mode").is_some() {
                 return Err(unsupported("编码 Agent 回答"));
             }
-            let mut out = pick(
-                args,
-                &[
-                    ("id", "child_id"),
-                    ("text", "text"),
-                    ("ask", "ask"),
-                    ("reply_to", "reply_to"),
-                ],
-            );
-            out.insert("action".into(), json!("message"));
-            ("subagent_control", Value::Object(out))
+            Request::Work(work::Request::Message {
+                child: text(args, "id"),
+                text: text(args, "text").unwrap_or_default(),
+                ask: args["ask"] == true,
+                reply_to: text(args, "reply_to"),
+            })
         }
-        GetSchedules => {
-            let out = match (
-                args.get("id").filter(|v| !v.is_null()),
-                args["history"] == true,
-            ) {
-                (None, _) => {
-                    let mut out = pick(args, &[("limit", "limit"), ("cursor", "cursor")]);
-                    out.insert("view".into(), json!("list"));
-                    out.insert("status".into(), json!("all"));
-                    Value::Object(out)
-                }
-                (Some(id), true) => {
-                    let mut out = pick(args, &[("limit", "limit"), ("cursor", "cursor")]);
-                    out.insert("view".into(), json!("history"));
-                    out.insert("automation_id".into(), id.clone());
-                    Value::Object(out)
-                }
-                (Some(id), false) => json!({"view":"get","automation_id":id}),
-            };
-            ("automation_query", out)
-        }
+        GetSchedules => Request::Schedule(match (args["id"].as_i64(), args["history"] == true) {
+            (None, _) => schedule::Request::List {
+                limit: args["limit"].as_i64(),
+                cursor: text(args, "cursor"),
+            },
+            (Some(id), true) => schedule::Request::History {
+                id,
+                limit: args["limit"].as_i64(),
+                cursor: text(args, "cursor"),
+            },
+            (Some(id), false) => schedule::Request::Get { id },
+        }),
         ManageSchedule => {
-            let mut out = pick(
-                args,
-                &[
-                    ("action", "action"),
-                    ("id", "automation_id"),
-                    ("max_runs", "max_runs"),
-                ],
-            );
-            let task = pick(
-                args,
-                &[("name", "name"), ("goal", "goal"), ("trigger", "trigger")],
-            );
-            if !task.is_empty() {
-                out.insert("task".into(), Value::Object(task));
-            }
-            ("automation_manage", Value::Object(out))
+            let name = field(args, "name", |v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid("参数 name：须为文字"))
+            })?;
+            let max_runs = field(args, "max_runs", |v| {
+                v.as_i64()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| invalid("参数 max_runs：须为正整数"))
+            })?;
+            let trigger = args
+                .get("trigger")
+                .filter(|v| !v.is_null())
+                .map(|t| serde_json::from_value::<schedule::Trigger>(t.clone()))
+                .transpose()
+                .map_err(|e| invalid(format!("参数 trigger：{e}")))?;
+            let task = schedule::Task {
+                goal: text(args, "goal"),
+                name,
+                trigger,
+                max_runs,
+            };
+            let action = args["action"].as_str().unwrap_or_default();
+            Request::Schedule(match (action, args["id"].as_i64()) {
+                ("create", _) => schedule::Request::Create(task),
+                ("update", Some(id)) => schedule::Request::Update { id, task },
+                (_, Some(id)) => schedule::Request::Change {
+                    id,
+                    action: schedule::Action::parse(action)
+                        .ok_or_else(|| invalid("参数 action：不接受该值"))?,
+                },
+                (_, None) => return Err(invalid("参数 id：须给出安排的 id")),
+            })
         }
-    };
-    Ok(Lowered { verb, args })
+    })
 }
 
-/// The domain request an operation runs, from its stored model call.
-pub fn stored(target: &str, payload: &str) -> crate::Result<Lowered> {
+/// The typed request an operation runs, from its stored model call.
+pub fn stored(target: &str, payload: &str) -> crate::Result<Request> {
     let tool = Builtin::from_name(target).ok_or("operation is not a contract-41 call")?;
     Ok(lower(tool, &serde_json::from_str(payload)?)?)
 }
@@ -496,29 +598,58 @@ mod tests {
 
     #[test]
     fn work_and_sandbox_calls_reach_their_domain_shapes() {
-        let wait = lower(
+        let Ok(Request::Work(work::Request::Wait(wait))) = lower(
             Builtin::Wait,
             &json!({"for":[{"run":"c1"},{"message":true}],"deadline":"2026-01-01T00:00:00+08:00"}),
-        )
-        .unwrap();
-        assert_eq!(wait.verb, "task_control");
+        ) else {
+            panic!("wait lowers to a Work wait");
+        };
         assert_eq!(
-            wait.args["conditions"],
-            json!([{"kind":"owned_run","run_id":"c1"},{"kind":"conversation"}])
+            wait.terms,
+            vec![wait::Term::Run("c1".into()), wait::Term::Message]
         );
-        let read = lower(Builtin::ReadCommand, &json!({"id":"r","cursor":"12"})).unwrap();
+        let Ok(Request::Sandbox(method, args)) =
+            lower(Builtin::ReadCommand, &json!({"id":"r","cursor":"12"}))
+        else {
+            panic!("read_command lowers to its Manager method");
+        };
         assert_eq!(
-            (read.verb, read.args),
+            (method.rpc(), args),
             ("terminal_read", json!({"run_id":"r","cursor":12}))
         );
-        let start = lower(Builtin::ManageTask, &json!({"action":"start","goal":"g"})).unwrap();
-        assert_eq!(start.args, json!({"action":"accept","goal":"g"}));
-        assert!(
+        assert!(matches!(
+            lower(Builtin::ManageTask, &json!({"action":"start","goal":"g"})),
+            Ok(Request::Work(work::Request::Start { .. }))
+        ));
+        for refused in [
             lower(
                 Builtin::StartSubtask,
-                &json!({"goal":"g","executor":{"agent":"a"}})
-            )
-            .is_err()
+                &json!({"goal":"g","executor":{"agent":"a"}}),
+            ),
+            lower(Builtin::RunCommand, &json!({"command":"ls","device":"d"})),
+            lower(
+                Builtin::CopyFile,
+                &json!({"path":"a","destination":"b","to_device":"d"}),
+            ),
+        ] {
+            assert_eq!(
+                refused.err().map(|r| r.error).as_deref(),
+                Some("not_supported")
+            );
+        }
+    }
+
+    #[test]
+    fn search_days_are_utc8_and_until_is_exclusive() {
+        let Ok(Request::Search(q)) = lower(
+            Builtin::WebSearch,
+            &json!({"query":"tea","since":"2026-11-01T18:00:00Z","until":"2026-11-03T00:00:00+08:00"}),
+        ) else {
+            panic!("web_search lowers to a search");
+        };
+        assert_eq!(
+            (q.start_date.as_deref(), q.end_date.as_deref()),
+            (Some("2026-11-02"), Some("2026-11-02"))
         );
     }
 }

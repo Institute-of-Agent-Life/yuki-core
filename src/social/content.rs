@@ -18,30 +18,63 @@ pub struct Canonical {
     pub conversation_id: Option<String>,
     pub binding_id: Option<String>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct File {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
-/// The contract-41 send call, as the operation stores it.
-#[derive(Serialize, Deserialize)]
+/// One send, as its operation stores it: a contract-41 send call, or one part of a notification.
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<File>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub as_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticker: Option<Emoji>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
 }
+/// A v63 notification attachment part, as v63 stored it before upgrade.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V63Attachment {
+    artifact_id: String,
+    attachment_kind: String,
+}
 impl Message {
+    /// A notification part that sends one stored file.
+    pub fn attachment(artifact_id: String, as_file: bool) -> Self {
+        Self {
+            file: Some(File {
+                artifact_id: Some(artifact_id),
+                ..File::default()
+            }),
+            as_file,
+            ..Self::default()
+        }
+    }
     pub fn parse(payload: &str) -> Result<Self> {
-        let msg: Self = serde_json::from_str(payload)?;
+        let msg = match serde_json::from_str::<Self>(payload) {
+            Ok(msg) => msg,
+            // Pending v63 notification parts are delivered under their original operation.
+            Err(error) => match serde_json::from_str::<V63Attachment>(payload) {
+                Ok(old) => Self::attachment(old.artifact_id, old.attachment_kind == "file"),
+                Err(_) => return Err(error.into()),
+            },
+        };
         msg.validate()?;
         Ok(msg)
     }

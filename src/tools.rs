@@ -104,15 +104,15 @@ pub(crate) async fn reject_receipt(
         })))
         .await
 }
+/// Run one of the core's own read tools: set_short_note's check, get_members, find_contacts or
+/// read_result. The writer publishes the result after rechecking it.
 pub async fn perform(
     store: &Store,
     exec: &str,
     actor: &str,
     op: &str,
-    name: &str,
-    raw: &str,
+    request: lower::Request,
 ) -> Result<()> {
-    let args: Value = serde_json::from_str(raw)?;
     let mut tx = store.readers().begin().await?;
     effects::authorize(&mut tx, exec, actor, true).await?;
     let initial = effects::receipt(&mut tx, exec, op).await?;
@@ -142,17 +142,21 @@ pub async fn perform(
     let result = if let Some(original) = cached {
         Ok(serde_json::from_str(&original)?)
     } else {
-        match name {
-            "set_short_note" => Ok(Value::Null),
-            "get_members" => {
-                history::query::members::read(&mut tx, exec, actor, &args, false).await
+        match request {
+            lower::Request::ShortNote(_) => Ok(Value::Null),
+            lower::Request::Members(q) => {
+                history::query::members::read(&mut tx, exec, actor, &q, false).await
             }
-            "find_contacts" | "find_conversations" => {
-                history::query::contacts::read(&mut tx, exec, actor, name, &args).await
+            lower::Request::Contacts(q) => {
+                history::query::contacts::find_contacts(&mut tx, exec, actor, q).await
             }
-            "read_result" => {
+            lower::Request::Conversations(q) => {
+                history::query::contacts::find_conversations(&mut tx, exec, actor, q).await
+            }
+            lower::Request::ReadResult(read) => {
                 // Release the SQLite reader before CPU-heavy JSON decoding. Publication
                 // resolves the original handle and both readers again after this await.
+                let args = read.selection();
                 let input = results::load(&mut tx, exec, actor, &args).await;
                 drop(tx);
                 match input {
@@ -169,7 +173,7 @@ pub async fn perform(
                     Err(e) => Err(e),
                 }
             }
-            _ => return Err("unknown native handler".into()),
+            _ => return Err("not a core read tool".into()),
         }
     };
     store
@@ -219,40 +223,44 @@ pub(crate) async fn finish_guarded(
     let target: String = row.try_get("target")?;
     let mut output = prepared;
     if let Ok(read) = output.clone() {
-        let lowered = lower::stored(&target, row.try_get("payload")?)?;
-        let args = lowered.args;
         let text = |e: Box<dyn std::error::Error + Send + Sync>| json!({"error":e.to_string()});
-        match lowered.verb {
-            "search_memory" => {
-                output = crate::memory::search_tool::confirm(conn, exec, actor, &args, &read)
+        match lower::stored(&target, row.try_get("payload")?)? {
+            lower::Request::SearchMemory(q) => {
+                output = crate::memory::search_tool::confirm(conn, exec, actor, &q, &read)
                     .await
                     .map_err(text);
             }
-            "set_short_note" => {
-                output = Ok(transient::update(conn, exec, &args, transient::now()?).await?);
+            lower::Request::ShortNote(note) => {
+                output = Ok(transient::update(conn, exec, &note, transient::now()?).await?);
             }
-            "get_members" => {
-                output = history::query::members::read(conn, exec, actor, &args, true)
+            lower::Request::Members(q) => {
+                output = history::query::members::read(conn, exec, actor, &q, true)
                     .await
                     .map_err(text);
             }
-            verb @ ("find_contacts" | "find_conversations") => {
-                output = history::query::contacts::read(conn, exec, actor, verb, &args)
+            lower::Request::Contacts(q) => {
+                output = history::query::contacts::find_contacts(conn, exec, actor, q)
                     .await
                     .map_err(text);
                 if let Ok(value) = &output {
                     history::query::contacts::bind_sources(conn, exec, actor, value).await?;
                 }
             }
-            "read_result" => {
+            lower::Request::Conversations(q) => {
+                output = history::query::contacts::find_conversations(conn, exec, actor, q)
+                    .await
+                    .map_err(text);
+                if let Ok(value) = &output {
+                    history::query::contacts::bind_sources(conn, exec, actor, value).await?;
+                }
+            }
+            lower::Request::ReadResult(r) => {
                 match results::authorize(
                     conn,
                     exec,
                     actor,
-                    args["handle"].as_str().ok_or("missing handle")?,
-                    artifact_version
-                        .or_else(|| args["version"].as_str())
-                        .ok_or("missing artifact read version")?,
+                    &r.handle,
+                    artifact_version.ok_or("missing artifact read version")?,
                 )
                 .await
                 {
@@ -262,7 +270,7 @@ pub(crate) async fn finish_guarded(
                     }
                 }
             }
-            _ => return Err("unknown native tool".into()),
+            _ => return Err("not a core read tool".into()),
         }
     }
     let (state, result) = match output {

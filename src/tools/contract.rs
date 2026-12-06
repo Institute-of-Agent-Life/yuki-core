@@ -42,15 +42,15 @@ impl Builtin {
     pub fn web(self) -> bool {
         matches!(self, Builtin::WebSearch | Builtin::ReadWebpage)
     }
-    /// The Manager RPC method a sandbox tool runs as (upstream MODEL_TOOL_RPC_METHODS).
-    pub fn method(self) -> Option<&'static str> {
+    /// The Manager method a sandbox tool runs as (upstream MODEL_TOOL_RPC_METHODS).
+    pub fn method(self) -> Option<Method> {
         Some(match self {
-            Builtin::RunCommand => "terminal_exec",
-            Builtin::ReadCommand => "terminal_read",
-            Builtin::ControlCommand => "terminal_control",
-            Builtin::GetEnvironment => "environment_status",
-            Builtin::Computer => "computer_action",
-            Builtin::Browser => "browser_action",
+            Builtin::RunCommand => Method::Exec,
+            Builtin::ReadCommand => Method::Read,
+            Builtin::ControlCommand => Method::Control,
+            Builtin::GetEnvironment => Method::Environment,
+            Builtin::Computer => Method::Computer,
+            Builtin::Browser => Method::Browser,
             _ => return None,
         })
     }
@@ -73,13 +73,94 @@ impl Builtin {
             ),
             cacheable: spec["result_cacheable"] == true,
             provider: None,
+            _code_direct: None,
         }
     }
 }
 
-/// A plugin method that a sandbox tool runs as is a binding, never a declaration of its own.
+/// A Manager method a built-in runs as. Its RPC name is the plugin SDK's, kept at that boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Exec,
+    Read,
+    Control,
+    Environment,
+    Computer,
+    Browser,
+    /// copy_file between two paths in Yuki's own environment (upstream workspace_copy).
+    Copy,
+}
+impl Method {
+    const ALL: [Method; 7] = [
+        Method::Exec,
+        Method::Read,
+        Method::Control,
+        Method::Environment,
+        Method::Computer,
+        Method::Browser,
+        Method::Copy,
+    ];
+    pub fn rpc(self) -> &'static str {
+        match self {
+            Method::Exec => "terminal_exec",
+            Method::Read => "terminal_read",
+            Method::Control => "terminal_control",
+            Method::Environment => "environment_status",
+            Method::Computer => "computer_action",
+            Method::Browser => "browser_action",
+            Method::Copy => "workspace_copy",
+        }
+    }
+    pub fn from_rpc(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.rpc() == name)
+    }
+}
+
+/// A plugin method that a built-in runs as is a binding, never a declaration of its own.
 pub fn is_method(name: &str) -> bool {
-    Builtin::ALL.iter().any(|b| b.method() == Some(name))
+    Method::from_rpc(name).is_some()
+}
+
+/// Names an earlier surface declared. They stay reserved: no plugin may register one and the
+/// model is never offered one, though durable records keep them. The Manager methods above are
+/// reserved the same way, as bindings.
+pub const RETIRED: [&str; 33] = [
+    "send_message",
+    "web_read",
+    "recall_own_message",
+    "query_chat_history",
+    "find_conversations",
+    "get_group_members",
+    "read_memory",
+    "memory_change",
+    "update_short_state",
+    "workspace_inspect",
+    "inspect_conversation_attachment",
+    "save_conversation_attachment_to_workspace",
+    "read_tool_artifact",
+    "task_control",
+    "subagent_start",
+    "subagent_control",
+    "automation_query",
+    "automation_manage",
+    "external_agent",
+    "use_coding_agent",
+    "get_coding_agents",
+    "local_device",
+    "run_python",
+    "environment_service",
+    "execute_code",
+    "lookup_tools",
+    "get_my_capabilities",
+    "time_get_current",
+    "history_query",
+    "history_directory",
+    "get",
+    "put",
+    "complete",
+];
+pub fn retired(name: &str) -> bool {
+    RETIRED.contains(&name)
 }
 
 /// A refusal decided before dispatch: nothing ran, so nothing may have taken effect.
@@ -202,9 +283,35 @@ pub fn precheck(name: &str, args: &Value) -> Option<Refusal> {
     }
 }
 
-/// What the model reads back: business data on success; one failure shape, with
-/// status unknown where an effect may already have happened. Execution facts stay in the receipt.
-pub fn model_payload(receipt: &Value) -> Value {
+/// What the model reads back from a call to `tool`: business data on success; one failure shape,
+/// with status unknown where an effect may already have happened. Execution facts stay in the
+/// receipt.
+pub fn model_payload(tool: &str, receipt: &Value) -> Value {
+    let mut data = payload(receipt);
+    if receipt["state"] == "confirmed" {
+        present(tool, &mut data);
+    }
+    data
+}
+/// A domain result keeps its own page position; the contract hands the model an opaque string
+/// it passes back unchanged as cursor.
+fn present(tool: &str, data: &mut Value) {
+    let Some(map) = data.as_object_mut() else {
+        return;
+    };
+    if Builtin::from_name(tool) == Some(Builtin::ReadResult)
+        && let Some(offset) = map.remove("next_offset")
+        && let Some(n) = offset.as_u64()
+    {
+        map.insert("next_cursor".into(), json!(n.to_string()));
+    }
+    if let Some(cursor) = map.get_mut("next_cursor")
+        && let Some(n) = cursor.as_i64()
+    {
+        *cursor = json!(n.to_string());
+    }
+}
+fn payload(receipt: &Value) -> Value {
     let result = &receipt["result"];
     match receipt["state"].as_str() {
         Some("confirmed") => match result {
@@ -315,17 +422,35 @@ mod tests {
         assert!(Target::parse(&json!({"person_id":"p","space_id":"s"})).is_err());
         assert_eq!(
             model_payload(
+                "copy_file",
                 &json!({"state":"failed","result":{"error":"choose_one_source","message":"m","dispatched":false}})
             ),
             json!({"ok":false,"error":"choose_one_source","message":"m"})
         );
         assert_eq!(
-            model_payload(&json!({"state":"unknown","result":null}))["status"],
+            model_payload("send", &json!({"state":"unknown","result":null}))["status"],
             "unknown"
         );
         assert_eq!(
-            model_payload(&json!({"state":"confirmed","result":{"a":1,"b":null}})),
+            model_payload(
+                "send",
+                &json!({"state":"confirmed","result":{"a":1,"b":null}})
+            ),
             json!({"a":1})
+        );
+        assert_eq!(
+            model_payload(
+                "read_chat",
+                &json!({"state":"confirmed","result":{"items":[],"next_cursor":42}})
+            ),
+            json!({"items":[],"next_cursor":"42"})
+        );
+        assert_eq!(
+            model_payload(
+                "read_result",
+                &json!({"state":"confirmed","result":{"value":"a","next_offset":9}})
+            ),
+            json!({"value":"a","next_cursor":"9"})
         );
         assert_eq!(
             precheck("read_chat", &json!({"since":"2026-11-01T00:00:00"}))

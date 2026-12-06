@@ -526,6 +526,7 @@ async fn pair(conn: &mut SqliteConnection, logical: &str, ordinal: i64) -> Resul
         }
         // The model reads business data or the one failure shape, never the core receipt.
         let receipt = crate::tools::contract::model_payload(
+            row.try_get("target")?,
             &tool_receipt(conn, &exec, &actor, &id, None).await?,
         );
         sqlx::query("UPDATE model_tool_intents SET paired_receipt=? WHERE logical=? AND ordinal=?")

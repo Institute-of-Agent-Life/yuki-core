@@ -7,7 +7,10 @@ use crate::{
     },
     runtime::effects::{self, Outcome},
     store::Store,
-    tools::{contract::Builtin, lower},
+    tools::{
+        contract::Builtin,
+        lower::{self, Request},
+    },
 };
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -158,80 +161,76 @@ impl Dispatch {
             .provide(&t.target, args)
             .await;
         };
-        let lowered = match lower::lower(tool, &serde_json::from_str(&t.payload)?) {
-            Ok(lowered) => lowered,
+        let original: Value = serde_json::from_str(&t.payload)?;
+        let request = match lower::lower(tool, &original) {
+            Ok(request) => request,
             Err(refusal) => {
                 return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
             }
         };
-        let args = lowered.args.to_string();
-        match (tool, lowered.verb) {
-            (Builtin::ViewFile, _) => {
-                crate::media::perform(&store, &cfg, &hub, &exec, &actor, &id).await?;
+        let effect = Effect {
+            store,
+            cfg,
+            client,
+            exec,
+            actor,
+            id,
+        };
+        let Effect {
+            store,
+            cfg,
+            exec,
+            actor,
+            id,
+            ..
+        } = &effect;
+        match request {
+            Request::View(_) => {
+                crate::media::perform(store, cfg, &hub, exec, actor, id).await?;
             }
-            (Builtin::SearchMemory, "search_memory") => {
-                crate::memory::search_tool::perform(&store, &exec, &actor, &id, &args).await?;
+            Request::SearchMemory(q) => {
+                crate::memory::search_tool::perform(store, exec, actor, id, &q).await?;
             }
-            (Builtin::SearchMemory | Builtin::SaveMemory | Builtin::EditMemory, _) => {
-                crate::memory::tools::perform(&store, &exec, &actor, &id).await?
+            Request::Memory(_) => crate::memory::tools::perform(store, exec, actor, id).await?,
+            Request::Work(_) | Request::Schedule(_) => {
+                crate::work::perform(store, cfg, exec, actor, id).await?;
             }
-            (
-                Builtin::GetTasks
-                | Builtin::ManageTask
-                | Builtin::Wait
-                | Builtin::StartSubtask
-                | Builtin::MessageTask
-                | Builtin::GetSchedules
-                | Builtin::ManageSchedule,
-                _,
-            ) => {
-                crate::work::perform(&store, &cfg, &exec, &actor, &id).await?;
+            Request::Search(q) if cfg.bridge_search => {
+                crate::model::search::tool(store, exec, actor, id, q, cfg.bridge_search_limit)
+                    .await?
             }
-            (Builtin::WebSearch, _) if cfg.bridge_search => {
-                crate::model::search::tool(
-                    &store,
-                    &exec,
-                    &actor,
-                    &id,
-                    &args,
-                    cfg.bridge_search_limit,
-                )
-                .await?
-            }
-            (Builtin::ReadChat, _) => {
+            Request::Chat(q) => {
                 if let Err(error) =
-                    crate::history::query::original::run(&store, &exec, &actor, &args, Some(&id))
+                    crate::history::query::original::run(store, exec, actor, q, Some(id.as_str()))
                         .await
                 {
-                    crate::tools::reject(&store, &exec, &actor, &id, error.to_string()).await?;
+                    crate::tools::reject(store, exec, actor, id, error.to_string()).await?;
                 }
             }
-            (
-                Builtin::GetMembers
-                | Builtin::FindContacts
-                | Builtin::SetShortNote
-                | Builtin::ReadResult,
-                verb,
-            ) => {
-                crate::tools::perform(&store, &exec, &actor, &id, verb, &args).await?;
+            request @ (Request::Members(_)
+            | Request::Contacts(_)
+            | Request::Conversations(_)
+            | Request::ShortNote(_)
+            | Request::ReadResult(_)) => {
+                crate::tools::perform(store, exec, actor, id, request).await?;
             }
-            (Builtin::RecallMessage, _) => {
+            Request::Recall => {
                 if let Some(host) = &store.host
-                    && host.recall(&store, &exec, &actor, &id).await?
+                    && host.recall(store, exec, actor, id).await?
                 {
                     return Ok(());
                 }
-                crate::social::recall::perform(&store, &hub, &exec, &actor, &id).await?;
+                crate::social::recall::perform(store, &hub, exec, actor, id).await?;
             }
-            (Builtin::Send, _) if cfg.binding_endpoint.is_none() => {
+            Request::Send if cfg.binding_endpoint.is_none() => {
                 let delivery: Result<()> = async {
                     if let Some(host) = &store.host
-                        && host.deliver(&store, &exec, &actor, &id).await?.is_some()
+                        && host.deliver(store, exec, actor, id).await?.is_some()
                     {
                         return Ok(());
                     }
-                    crate::media::prepare_host_delivery(&store, &exec, &actor, &t.payload).await?;
-                    let result = crate::social::deliver(&store, &hub, &exec, &id, &actor).await?;
+                    crate::media::prepare_host_delivery(store, exec, actor, &t.payload).await?;
+                    let result = crate::social::deliver(store, &hub, exec, id, actor).await?;
                     if !matches!(
                         result["state"].as_str(),
                         Some("confirmed" | "failed" | "unknown")
@@ -254,42 +253,26 @@ impl Dispatch {
                             return Err(err);
                         };
                     let receipt =
-                        crate::tools::refuse_receipt(&store, &exec, &actor, &id, &refusal).await?;
+                        crate::tools::refuse_receipt(store, exec, actor, id, &refusal).await?;
                     if receipt["state"] != "failed" {
                         return Err(err);
                     }
                 }
             }
-            (_, verb) => {
-                // A sandbox tool runs as its Manager method from an installed plugin; copy_file,
-                // read_webpage and the rest go to the configured effect peer, or are unavailable.
-                let effect = Effect {
-                    store,
-                    cfg,
-                    client,
-                    exec,
-                    actor,
-                    id,
-                };
-                let installed = match tool.method() {
-                    Some(method) => effect.installed(method).await?,
-                    None => false,
-                };
-                if installed || effect.cfg.binding_endpoint.is_some() {
-                    return effect.provide(verb, lowered.args).await;
+            Request::Sandbox(method, wire) => {
+                // A sandbox tool runs as its Manager method from an installed plugin, or at the
+                // configured effect peer that stands in for one.
+                if effect.installed(method.rpc()).await? || cfg.binding_endpoint.is_some() {
+                    return effect.provide(method.rpc(), wire).await;
                 }
-                let refusal = crate::tools::contract::Refusal::new(
-                    "environment_unavailable",
-                    format!("{} 所需的执行环境当前不可用，未执行", tool.name()),
-                );
-                return crate::tools::refuse(
-                    &effect.store,
-                    &effect.exec,
-                    &effect.actor,
-                    &effect.id,
-                    &refusal,
-                )
-                .await;
+                return effect.unavailable(tool).await;
+            }
+            Request::Send | Request::Search(_) => {
+                // Without its own backend here, the configured effect peer runs the model's call.
+                if cfg.binding_endpoint.is_some() {
+                    return effect.provide(tool.name(), original).await;
+                }
+                return effect.unavailable(tool).await;
             }
         }
         Ok(())
@@ -305,6 +288,13 @@ struct Effect {
     id: String,
 }
 impl Effect {
+    async fn unavailable(self, tool: Builtin) -> Result<()> {
+        let refusal = crate::tools::contract::Refusal::new(
+            "environment_unavailable",
+            format!("{} 所需的执行环境当前不可用，未执行", tool.name()),
+        );
+        crate::tools::refuse(&self.store, &self.exec, &self.actor, &self.id, &refusal).await
+    }
     async fn installed(&self, name: &str) -> Result<bool> {
         let body: Option<String> = sqlx::query_scalar("SELECT m.body FROM tool_manifests m JOIN execution_tool_views v USING(revision) WHERE v.execution=?")
             .bind(&self.exec)

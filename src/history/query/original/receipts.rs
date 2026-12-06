@@ -52,11 +52,10 @@ pub(crate) async fn anchor(
     {
         // A model call is read_chat in contract-41 shape; an operator query records its own request.
         let parsed = match old.get::<&str, _>("target") {
-            "read_chat" => Request::parse(
-                &crate::tools::lower::stored("read_chat", old.get("payload"))?
-                    .args
-                    .to_string(),
-            )?,
+            "read_chat" => match crate::tools::lower::stored("read_chat", old.get("payload"))? {
+                crate::tools::lower::Request::Chat(q) => q,
+                _ => return Err("history receipt conflicts with original operation".into()),
+            },
             _ => Request::parse(old.get("payload"))?,
         };
         if old.get::<&str, _>("action") != "external"

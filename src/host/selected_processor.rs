@@ -37,25 +37,31 @@ fn position(media: &Value) -> Result<(i64, i64)> {
 pub(super) fn selected(r: &super::calls::Request) -> bool {
     r.method == "media.process" && r.name == PROCESSOR_NAME
 }
-pub(super) async fn original_payload(
+/// The model's view_file call the processor settles, unchanged, once it is shown to select the
+/// same attachment.
+pub(super) async fn original_call(
     db: &mut SqliteConnection,
     r: &super::calls::Request,
-) -> Result<String> {
+) -> Result<(String, String)> {
     let (plugin, revision, _) = live(db, &r.execution).await?;
     if (plugin.as_str(), revision.as_str()) != (r.plugin.as_str(), r.revision.as_str()) {
         return Err("selected processor deployment changed".into());
     }
-    let row=sqlx::query("SELECT payload,parent,ordinal FROM operations WHERE namespace=? AND operation_id=? AND target=? AND action='external'").bind(&r.execution).bind(&r.operation).bind(TOOL).fetch_one(db).await?;
-    let model = crate::tools::lower::stored(TOOL, row.get("payload"))?.args;
+    let row=sqlx::query("SELECT payload,parent,ordinal FROM operations WHERE namespace=? AND operation_id=? AND target=? AND action='external'").bind(&r.execution).bind(&r.operation).bind(TOOL).fetch_one(&mut *db).await?;
+    let payload: String = row.get("payload");
     let (event, slot) = position(&r.args["media"])?;
-    if model["event_id"] != event
-        || model["attachment_index"] != slot
+    let same = matches!(
+        crate::tools::lower::stored(TOOL, &payload)?,
+        crate::tools::lower::Request::View(crate::media::View::Attachment { event: e, slot: s })
+            if (e, s) == (event, slot)
+    );
+    if !same
         || row.get::<Option<String>, _>("parent") != r.parent
         || row.get::<Option<i64>, _>("ordinal") != r.ordinal
     {
         return Err("processor source differs from original tool call".into());
     }
-    Ok(model.to_string())
+    Ok((TOOL.into(), payload))
 }
 pub(super) async fn record(
     db: &mut SqliteConnection,

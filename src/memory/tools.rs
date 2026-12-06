@@ -22,10 +22,51 @@ pub async fn perform(store: &Store, exec: &str, actor: &str, op: &str) -> Result
         .await?;
     Ok(())
 }
-async fn fact(conn: &mut SqliteConnection, args: &Value) -> Result<String> {
-    let number = args["fact_id"]
-        .as_i64()
-        .ok_or("original fact ID required")?;
+/// Where a tool call's evidence comes from; nothing given means the current message.
+#[derive(Clone, Debug, Default)]
+pub struct Evidence {
+    pub event: Option<i64>,
+    pub quote: Option<String>,
+}
+impl Evidence {
+    fn given(&self) -> bool {
+        self.event.is_some() || self.quote.is_some()
+    }
+}
+/// Whom a saved memory is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum About {
+    Myself,
+    Person(String),
+    Space(String),
+}
+/// One save_memory call.
+#[derive(Clone, Debug)]
+pub struct Save {
+    pub content: String,
+    pub about: About,
+    /// With a person: this person's memory in that group.
+    pub group: Option<String>,
+    pub kind: String,
+    pub importance: Option<i64>,
+    pub visibility: Option<String>,
+    pub evidence: Evidence,
+}
+/// One memory call: read a fact, save a new one, or edit one already read.
+#[derive(Clone, Debug)]
+pub enum Request {
+    Read(i64),
+    Save(Save),
+    Correct {
+        fact: i64,
+        content: String,
+        evidence: Evidence,
+    },
+    Invalidate {
+        fact: i64,
+    },
+}
+async fn fact(conn: &mut SqliteConnection, number: i64) -> Result<String> {
     Ok(
         sqlx::query_scalar("SELECT id FROM memory_facts WHERE number=?")
             .bind(number)
@@ -36,9 +77,9 @@ async fn fact(conn: &mut SqliteConnection, args: &Value) -> Result<String> {
 pub(super) async fn original_event(
     conn: &mut SqliteConnection,
     exec: &str,
-    args: &Value,
+    evidence: &Evidence,
 ) -> Result<Source> {
-    let event: i64 = if let Some(id) = args["evidence_event_id"].as_i64() {
+    let event: i64 = if let Some(id) = evidence.event {
         sqlx::query_scalar("SELECT id FROM events WHERE id=? AND id IN(SELECT source FROM executions WHERE id=? UNION SELECT event FROM main_inputs WHERE execution=?)").bind(id).bind(exec).bind(exec).fetch_one(&mut *conn).await?
     } else {
         sqlx::query_scalar("SELECT source FROM executions WHERE id=? AND source IS NOT NULL")
@@ -50,8 +91,8 @@ pub(super) async fn original_event(
         .bind(exec).bind(event).fetch_optional(&mut *conn).await?
         .ok_or("untrusted_trigger_event")?;
     let raw: Value = serde_json::from_str(&raw)?;
-    let quote = if let Some(quote) = args["evidence_quote"].as_str() {
-        quote.to_owned()
+    let quote = if let Some(quote) = &evidence.quote {
+        quote.clone()
     } else if let Some(text) = raw["text"].as_str() {
         text.to_owned()
     } else {
@@ -66,230 +107,123 @@ pub(super) async fn original_event(
     };
     Ok(Source::Event { id: event, quote })
 }
-pub(super) async fn paid_person(
-    db: &mut SqliteConnection,
-    r: &Reader,
-    exec: &str,
-    id: &str,
-    allowed_states: &[&str],
-) -> Result<Value> {
-    let (revision, proof): (i64, String) =
-        sqlx::query_as("SELECT revision,proof FROM memory_paid_reads WHERE execution=? AND fact=?")
-            .bind(exec)
-            .bind(id)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or("read the original fact before changing it")?;
-    let read = facts::read(db, r, Some(id), "", 1, true, false).await?;
-    let row = &read["items"][0];
-    let state = row["status"].as_str().ok_or("original fact unavailable")?;
-    if row["revision"] != revision
-        || row["proof"] != proof
-        || !allowed_states.contains(&state)
-        || row["kind"] != "person"
-    {
-        return Err("fact revision or readable evidence changed".into());
-    }
-    super::scope::writable_state(db, r, id, state).await?;
-    Ok(row.clone())
+/// Whether a model-given space ID names the group this call runs in.
+async fn current_group(conn: &mut SqliteConnection, r: &Reader, space: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM entries d JOIN contact_spaces s ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE d.id=? AND d.scope='group' AND s.id=lower(?))")
+        .bind(&r.base.home)
+        .bind(space)
+        .fetch_one(conn)
+        .await?)
 }
-
-async fn act(
+async fn own(conn: &mut SqliteConnection, r: &Reader, person: &str) -> Result<bool> {
+    let root: Option<String> =
+        sqlx::query_scalar("SELECT coalesce(current_root,id) FROM persons WHERE id=?")
+            .bind(person)
+            .fetch_optional(conn)
+            .await?;
+    Ok(root.as_deref() == Some(r.root.as_str()))
+}
+async fn save(
     conn: &mut SqliteConnection,
     r: &Reader,
     exec: &str,
     op: &str,
-    name: &str,
-    args: Value,
+    s: &Save,
 ) -> Result<Value> {
-    let actor = &r.actor;
-    if name == "read_memory" {
-        let id = fact(conn, &args).await?;
-        let detail = args["view"] == "evidence";
-        let value = facts::read(conn, r, Some(&id), "", 1, detail, false).await?;
-        let mut row = value["items"][0].clone();
-        if detail {
-            let own:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_facts f JOIN persons p ON p.id=f.person WHERE f.id=? AND coalesce(p.current_root,p.id)=?)").bind(&id).bind(&r.root).fetch_one(&mut *conn).await?;
-            if !own {
-                return Err("evidence view requires the original subject".into());
-            }
-            let evidence = row["evidence"]
-                .as_array_mut()
-                .ok_or("missing evidence view")?;
-            evidence.truncate(args["limit"].as_u64().unwrap_or(5) as usize);
-        } else {
-            sqlx::query("INSERT INTO memory_paid_reads VALUES(?,?,?,?) ON CONFLICT(execution,fact) DO UPDATE SET revision=excluded.revision,proof=excluded.proof").bind(exec).bind(&id).bind(row["revision"].as_i64()).bind(row["proof"].as_str()).execute(&mut *conn).await?;
-        }
-        bind_sources(conn, exec, &id).await?;
-        return Ok(row);
-    }
-    if name != "memory_change" {
-        return Err("unsupported Memory tool".into());
-    }
-    let requested = args["operation"]
-        .as_str()
-        .ok_or("missing memory operation")?;
-    if requested == "create" {
-        if !args["fact_id"].is_null() {
-            return Err("create_does_not_accept_fact_id".into());
-        }
-        if !args["selector"].is_null() {
-            return Err("create_does_not_accept_selector".into());
-        }
-        if args["target"].is_null() {
-            return Err("target_required".into());
-        }
-        if ["new_content", "memory_key", "category"]
-            .into_iter()
-            .any(|key| {
-                args[key]
-                    .as_str()
-                    .is_none_or(|s| super::metadata::normalize(s).is_empty())
-            })
-        {
-            return Err("memory_content_key_and_category_required".into());
-        }
-    }
-    let group_report = args["target"]["scope_type"] == "group";
-    let group_target = args["target"]["scope_type"] == "person_group";
-    let reference = args["target"]["subject_ref"].as_str().unwrap_or_default();
-    if group_report != (reference == "current_group") || group_report && requested != "create" {
-        return Err("target_not_available_in_current_event".into());
-    }
-    if group_target && !matches!(requested, "create" | "reassign")
-        || (matches!(reference, "mentioned_user" | "replied_message_author")
-            || reference.starts_with("member_"))
-            && !group_target
-    {
-        return Err("memory_target_scope_mismatch".into());
-    }
-    if requested == "merge" {
-        return super::merge::apply(conn, r, exec, op, &args).await;
-    }
-    if !args["merge_fact_id"].is_null() || !args["merge_selector"].is_null() {
-        return Err("merge destination only valid for merge".into());
-    }
-    let metadata = super::metadata::Patch {
-        memory_key: args["memory_key"].as_str().map(str::to_owned),
-        category: args["category"].as_str().map(str::to_owned),
-        kind: args["kind"].as_str().map(str::to_owned),
-        importance: args["importance"].as_i64(),
-        valid_from: args["valid_from"].as_str().map(str::to_owned),
-        valid_until: args["valid_until"].as_str().map(str::to_owned),
+    // A1 save_memory: the key and category are the kind, prefixed for SELF.
+    let label = if s.about == About::Myself {
+        format!("self_{}", s.kind)
+    } else {
+        s.kind.clone()
     };
-    let patch = (matches!(requested, "create" | "correct")
-        || [
-            "memory_key",
-            "category",
-            "kind",
-            "importance",
-            "valid_from",
-            "valid_until",
-        ]
-        .iter()
-        .any(|name| !args[name].is_null()))
-    .then_some(metadata.clone());
-    if group_target || group_report || requested == "reassign" {
-        return super::attribution::apply(conn, r, exec, op, &args, metadata).await;
+    let metadata = super::metadata::Patch {
+        memory_key: Some(label.clone()),
+        category: Some(label.clone()),
+        kind: Some(s.kind.clone()),
+        importance: s.importance,
+        ..Default::default()
+    };
+    let body = super::metadata::normalize(&s.content);
+    if body.is_empty() {
+        return Err("memory_content_key_and_category_required".into());
     }
-    let edit = if requested == "create" {
-        Edit::Add {
-            subject: Subject {
+    let subject = match (&s.about, &s.group) {
+        (About::Space(space), None) => {
+            if !current_group(conn, r, space).await? {
+                return Err("target_not_available_in_current_event".into());
+            }
+            let claim = super::attribution::Claim {
+                subject: super::attribution::Reference::Group,
+                content: &body,
+                evidence: &s.evidence,
+            };
+            return super::attribution::apply(conn, r, exec, op, claim, metadata).await;
+        }
+        (About::Person(person), Some(space)) => {
+            if !current_group(conn, r, space).await? {
+                return Err("target_not_available_in_current_event".into());
+            }
+            let subject = if own(conn, r, person).await? {
+                super::attribution::Reference::Speaker
+            } else {
+                super::attribution::Reference::Member(person.clone())
+            };
+            let claim = super::attribution::Claim {
+                subject,
+                content: &body,
+                evidence: &s.evidence,
+            };
+            return super::attribution::apply(conn, r, exec, op, claim, metadata).await;
+        }
+        (About::Person(person), None) => {
+            // Outside a group the main loop writes only the speaker's own person facts.
+            if !own(conn, r, person).await? {
+                return Err("memory_target_scope_mismatch".into());
+            }
+            Subject {
                 kind: "person".into(),
                 person: Some(r.base.subject.clone()),
                 space: None,
                 entry: None,
                 visibility: None,
-            },
-            fact_key: args["memory_key"]
-                .as_str()
-                .ok_or("memory_key required")?
-                .into(),
-            body: super::metadata::normalize(
-                args["new_content"]
-                    .as_str()
-                    .ok_or("fact content required")?,
-            ),
-            confidence: args["confidence"].as_f64(),
-            evidence: vec![original_event(conn, exec, &args).await?],
-            metadata: patch,
-        }
-    } else {
-        let id = if args["selector"].is_null() {
-            fact(conn, &args).await?
-        } else {
-            super::selectors::locate(conn, r, &args).await?
-        };
-        if let Some(expected) = args["expected_fact_state"].as_str() {
-            let current = facts::read(conn, r, Some(&id), "", 1, false, false).await?;
-            let expected = if expected == "invalidated" {
-                "retracted"
-            } else {
-                expected
-            };
-            if current["items"][0]["status"] != expected {
-                return Err("expected_fact_state_mismatch".into());
             }
         }
-        if requested == "contest" {
-            return super::contest::apply(conn, r, exec, op, &args, &id, metadata).await;
+        (About::Myself, None) => {
+            let scope: String = sqlx::query_scalar("SELECT scope FROM entries WHERE id=?")
+                .bind(&r.base.home)
+                .fetch_one(&mut *conn)
+                .await?;
+            let global = s.visibility.as_deref() == Some("global");
+            Subject {
+                kind: "self".into(),
+                person: None,
+                space: None,
+                entry: (!global).then(|| r.base.home.clone()),
+                visibility: Some(if global { "global".into() } else { scope }),
+            }
         }
-        let (revision, proof) = sqlx::query_as::<_, (i64, String)>(
-            "SELECT revision,proof FROM memory_paid_reads WHERE execution=? AND fact=?",
-        )
-        .bind(exec)
-        .bind(&id)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|_| "read the original fact before changing it")?;
-        if requested == "correct" {
-            Edit::Correct {
-                fact: id,
-                revision,
-                proof,
-                body: args["new_content"]
-                    .as_str()
-                    .ok_or("correction content required")?
-                    .into(),
-                confidence: args["confidence"].as_f64(),
-                metadata: patch,
-                evidence: if !args["evidence_quote"].is_null()
-                    || !args["evidence_refs"].is_null()
-                    || !args["evidence_event_id"].is_null()
-                {
-                    vec![original_event(conn, exec, &args).await?]
-                } else {
-                    vec![]
-                },
-            }
-        } else if requested == "update_metadata" {
-            Edit::Metadata {
-                fact: id,
-                revision,
-                proof,
-                fields: metadata,
-                body: args["new_content"].as_str().map(str::to_owned),
-                confidence: args["confidence"].as_f64(),
-                evidence: vec![original_event(conn, exec, &args).await?],
-            }
-        } else if requested == "invalidate" {
-            Edit::Retract {
-                fact: id,
-                revision,
-                proof,
-            }
-        } else if requested == "restore" {
-            Edit::Restore {
-                fact: id,
-                revision,
-                proof,
-                evidence: vec![original_event(conn, exec, &args).await?],
-            }
-        } else {
-            return Err("unsupported Memory operation".into());
+        (About::Space(_) | About::Myself, Some(_)) => {
+            return Err("memory_target_scope_mismatch".into());
         }
     };
-    let mut receipt = facts::edit(conn, r, exec, actor, op, &edit, false).await?;
+    let edit = Edit::Add {
+        subject,
+        fact_key: label,
+        body,
+        confidence: None,
+        evidence: vec![original_event(conn, exec, &s.evidence).await?],
+        metadata: Some(metadata),
+    };
+    commit(conn, r, exec, op, &edit).await
+}
+async fn commit(
+    conn: &mut SqliteConnection,
+    r: &Reader,
+    exec: &str,
+    op: &str,
+    edit: &Edit,
+) -> Result<Value> {
+    let mut receipt = facts::edit(conn, r, exec, &r.actor, op, edit, false).await?;
     let id = receipt["fact"].as_str().ok_or("fact receipt missing")?;
     let number: i64 = sqlx::query_scalar("SELECT number FROM memory_facts WHERE id=?")
         .bind(id)
@@ -298,6 +232,58 @@ async fn act(
     bind_sources(conn, exec, id).await?;
     receipt["fact_id"] = json!(number);
     Ok(receipt)
+}
+async fn act(
+    conn: &mut SqliteConnection,
+    r: &Reader,
+    exec: &str,
+    op: &str,
+    change: &Request,
+) -> Result<Value> {
+    let (number, edit) = match change {
+        Request::Read(number) => {
+            let id = fact(conn, *number).await?;
+            let value = facts::read(conn, r, Some(&id), "", 1, false, false).await?;
+            let row = value["items"][0].clone();
+            sqlx::query("INSERT INTO memory_paid_reads VALUES(?,?,?,?) ON CONFLICT(execution,fact) DO UPDATE SET revision=excluded.revision,proof=excluded.proof").bind(exec).bind(&id).bind(row["revision"].as_i64()).bind(row["proof"].as_str()).execute(&mut *conn).await?;
+            bind_sources(conn, exec, &id).await?;
+            return Ok(row);
+        }
+        Request::Save(s) => return save(conn, r, exec, op, s).await,
+        Request::Correct { fact, .. } | Request::Invalidate { fact } => (*fact, change),
+    };
+    let id = fact(conn, number).await?;
+    let (revision, proof) = sqlx::query_as::<_, (i64, String)>(
+        "SELECT revision,proof FROM memory_paid_reads WHERE execution=? AND fact=?",
+    )
+    .bind(exec)
+    .bind(&id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|_| "read the original fact before changing it")?;
+    let edit = match edit {
+        Request::Correct {
+            content, evidence, ..
+        } => Edit::Correct {
+            fact: id,
+            revision,
+            proof,
+            body: content.clone(),
+            confidence: None,
+            metadata: Some(super::metadata::Patch::default()),
+            evidence: if evidence.given() {
+                vec![original_event(conn, exec, evidence).await?]
+            } else {
+                vec![]
+            },
+        },
+        _ => Edit::Retract {
+            fact: id,
+            revision,
+            proof,
+        },
+    };
+    commit(conn, r, exec, op, &edit).await
 }
 pub(super) async fn bind_sources(
     conn: &mut SqliteConnection,
@@ -322,25 +308,20 @@ pub async fn apply(
     sqlx::query("SAVEPOINT memory_tool")
         .execute(&mut *conn)
         .await?;
-    let lowered = crate::tools::lower::stored(row.try_get("target")?, row.try_get("payload")?)?;
-    let result = act(conn, &reader, exec, op, lowered.verb, lowered.args).await;
+    let result = match crate::tools::lower::stored(row.try_get("target")?, row.try_get("payload")?)?
+    {
+        crate::tools::lower::Request::Memory(request) => {
+            act(conn, &reader, exec, op, &request).await
+        }
+        _ => Err("operation is not a memory call".into()),
+    };
     let (state, out) = match result {
         Ok(v) => ("confirmed", v),
         Err(e) => {
             sqlx::query("ROLLBACK TO memory_tool")
                 .execute(&mut *conn)
                 .await?;
-            let payload = if let Some(rejected) = e.downcast_ref::<super::selectors::Rejected>() {
-                // Candidate content is a real read even when no mutation was
-                // authorized. Retain its erasure dependencies after rollback.
-                for fact in &rejected.facts {
-                    bind_sources(conn, exec, fact).await?;
-                }
-                rejected.payload()
-            } else {
-                json!({"error":e.to_string()})
-            };
-            ("failed", payload)
+            ("failed", json!({"error":e.to_string()}))
         }
     };
     sqlx::query("RELEASE memory_tool")

@@ -8,18 +8,21 @@ pub fn now() -> Result<i64> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
     )?)
 }
+/// One set_short_note call: a slot and the text it now holds.
+pub struct Note {
+    pub slot: i64,
+    pub text: String,
+}
 pub async fn update(
     conn: &mut SqliteConnection,
     exec: &str,
-    args: &Value,
+    note: &Note,
     now: i64,
 ) -> Result<Value> {
-    let slot = args["slot"]
-        .as_i64()
+    let slot = Some(note.slot)
         .filter(|s| (1..=3).contains(s))
         .ok_or("invalid short-state slot")?;
-    let text = args["text"]
-        .as_str()
+    let text = Some(note.text.as_str())
         .filter(|s| s.chars().count() <= 300)
         .ok_or("invalid short-state text")?
         .trim();

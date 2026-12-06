@@ -127,12 +127,16 @@ pub struct Query {
     pub end_date: Option<String>,
     #[serde(default = "count")]
     pub max_results: usize,
+    /// read_webpage: the one public page to read, the query being the question about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 fn topic() -> String {
     "general".into()
 }
+pub const DEFAULT_COUNT: usize = 5;
 fn count() -> usize {
-    5
+    DEFAULT_COUNT
 }
 impl Query {
     fn normalize(mut self) -> Result<Self> {
@@ -149,6 +153,9 @@ impl Query {
                 .as_deref()
                 .is_some_and(|s| !matches!(s, "day" | "week" | "month" | "year"))
             || matches!((&self.start_date,&self.end_date),(Some(s),Some(e)) if s>e)
+            || self.url.as_deref().is_some_and(|u| {
+                !(u.starts_with("https://") || u.starts_with("http://")) || u.chars().count() > 2048
+            })
         {
             return Err("invalid search constraints".into());
         }
@@ -171,10 +178,18 @@ impl Query {
             }
         }
         fields.push(field("max_results", &json!(self.max_results)));
-        let prompt = format!(
-            "请使用已声明的原生网页搜索查找以下问题的公开来源。只依据实际搜索到的来源回答；不要编造 URL、来源或发布日期。日期无法核实时请说明。\n{{{}}}",
-            fields.join(", ")
-        );
+        let prompt = if let Some(url) = &self.url {
+            fields.push(field("url", &json!(url)));
+            format!(
+                "请使用已声明的原生网页工具读取下面 url 指定的公开网页，依据网页实际内容回答 query 中的问题，并把该网页列为来源。读不到时如实说明；不要编造内容或来源。\n{{{}}}",
+                fields.join(", ")
+            )
+        } else {
+            format!(
+                "请使用已声明的原生网页搜索查找以下问题的公开来源。只依据实际搜索到的来源回答；不要编造 URL、来源或发布日期。日期无法核实时请说明。\n{{{}}}",
+                fields.join(", ")
+            )
+        };
         p.protocol.request(json!({"model":p.model,"max_tokens":p.max_output,"messages":[{"role":"user","content":prompt}],"stream":false}),p,None)
     }
 }
@@ -228,18 +243,16 @@ pub async fn tool(
     exec: &str,
     actor: &str,
     op: &str,
-    args: &str,
+    mut query: Query,
     original_limit: Option<usize>,
 ) -> Result<()> {
-    let result = async {
-        let mut query: Query = serde_json::from_str(args)?;
-        // Older paid manifests accepted an explicit count; their original profile has no limit field.
-        if let Some(limit) = original_limit {
-            query.max_results = limit;
-        }
-        worker::run(store, exec, actor, op, query).await
+    // Older paid manifests accepted an explicit count; their original profile has no limit field.
+    if let Some(limit) = original_limit
+        && query.url.is_none()
+    {
+        query.max_results = limit;
     }
-    .await;
+    let result = worker::run(store, exec, actor, op, query).await;
     let (ok, v) = match result {
         Ok(v) => (v["status"] == "complete" || v["status"] == "partial", v),
         Err(_) => (false, json!({"status":"search_unavailable"})),

@@ -21,6 +21,10 @@ pub struct Tool {
     pub cacheable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<Provider>,
+    /// v63 plugin tools said whether Code could call them directly. Code is retired; the flag
+    /// is still read from older configurations and installations, and never written.
+    #[serde(default, rename = "code_direct", skip_serializing)]
+    pub _code_direct: Option<bool>,
 }
 impl Tool {
     pub fn wire(&self) -> Value {
@@ -69,6 +73,7 @@ impl Manifest {
         self.tools
             .values()
             .filter(|t| t.provider.is_none() || !super::contract::is_method(&t.name))
+            .filter(|t| !super::contract::retired(&t.name))
             .map(Tool::wire)
             .collect()
     }
@@ -116,7 +121,11 @@ pub async fn pinned(
             && !crate::host::can_offer_external_search(conn, &id, row.try_get("generation")?)
                 .await?;
         for mut tool in serde_json::from_str::<Vec<Tool>>(row.try_get("tools")?)? {
-            if suppress_search && search_tool == Some(tool.name.as_str()) {
+            // An installation recorded before a name was retired never offers it again.
+            if suppress_search && search_tool == Some(tool.name.as_str())
+                || super::contract::retired(&tool.name)
+                || Builtin::from_name(&tool.name).is_some()
+            {
                 continue;
             }
             tool.provider = Some(Provider {

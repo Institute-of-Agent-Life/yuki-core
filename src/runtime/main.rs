@@ -83,6 +83,10 @@ pub struct Config {
     pub allow_remote: bool,
     pub key_env: Option<String>,
     pub binding_endpoint: Option<String>,
+    /// v63's switch for Code's projection. Code is retired: absent or false still loads, true is
+    /// refused so no one believes it still runs.
+    #[serde(default, skip_serializing)]
+    pub code_projection: Option<bool>,
 }
 impl Config {
     pub fn contract(&self) -> String {
@@ -92,6 +96,11 @@ impl Config {
         )
     }
     pub fn validate(&self) -> Result<()> {
+        if self.code_projection == Some(true) {
+            return Err(
+                "code_projection is retired with Code; remove it or set it to false".into(),
+            );
+        }
         if self.audio_processor.as_deref().is_some_and(|name| {
             name.is_empty() || name.len() > 128 || name.chars().any(char::is_whitespace)
         }) {
