@@ -2647,6 +2647,29 @@ def runner_tests(ctx, root, budget, policy, base):
     return {"upload_names": names}
 
 
+def read_only_tests(ctx, budget, base):
+    """A run directory holds whatever its card left there, read-only entries included: git leaves its
+    objects read-only, which Windows refuses to delete (WinError 5 when EXT-071's run ended on hjw),
+    and a directory without write permission keeps its entries on POSIX. The runner removes it whole."""
+    run = base / "read-only-run"
+    (run / "repo/.git/objects/09").mkdir(parents=True)
+    (run / "repo/.git/objects/09/632345").write_bytes(b"object")
+    os.chmod(run / "repo/.git/objects/09/632345", stat.S_IREAD)
+    (run / "sealed").mkdir()
+    (run / "sealed/left.txt").write_bytes(b"left")
+    os.chmod(run / "sealed", stat.S_IREAD | stat.S_IEXEC)
+    try:
+        budget.inventory_remove(run)
+        failure = None
+    except OSError as error:
+        failure = f"{type(error).__name__}: {error}"
+    finally:
+        if (run / "sealed").exists():
+            os.chmod(run / "sealed", stat.S_IRWXU)
+    ctx.equal("a run directory holding read-only files and directories is removed whole",
+              (failure, os.path.lexists(run)), (None, False))
+
+
 FOREIGN_CHECK = """import json, os, pathlib, sys
 out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
 out.mkdir(parents=True)
@@ -2950,6 +2973,7 @@ def review_tests(ctx, root, budget, policy, base):
             "driver": driver_tests(ctx, root, budget, policy, base),
             "runner": runner_tests(ctx, root, budget, policy, base),
             "foreign": foreign_runner_tests(ctx, root, budget, policy, base),
+            "read_only": read_only_tests(ctx, budget, base),
             "second_review": second_review_guard_tests(ctx, root, budget, policy, base),
             "third_review": third_review_guard_tests(ctx, root, budget, policy, base)}
 
