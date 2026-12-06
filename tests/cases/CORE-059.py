@@ -1097,7 +1097,9 @@ def held_identity_tests(ctx, inventory, base):
     """The open-file probe matches what a process holds to a target by device and inode, never by the name a
     tool prints. A file held open below a directory named in CJK is held whatever the caller's locale; a
     descriptor or mapping that names the file by another path is held too; and a held file whose device or
-    inode the probe cannot read leaves the probe incomplete."""
+    inode the probe cannot read leaves the probe incomplete. macOS's lsof prints a FIFO with its inode and
+    no device: such a FIFO is held when its name or its inode is that of an entry below a target, and a
+    user's app holding one elsewhere leaves the probe complete."""
     top = base / "探針"
     folder = top / "開著的目錄"
     folder.mkdir(parents=True)
@@ -1130,10 +1132,21 @@ def held_identity_tests(ctx, inventory, base):
                                                                  "/renamed/elsewhere.txt"]))
     escaped = str(target).encode("utf-8").decode("ascii", "backslashreplace")
     parent = os.getppid()
-    for label, record, held, complete in (
+    unused = 1 + max(os.lstat(os.path.join(at, name)).st_ino
+                     for at, dirs, files in os.walk(top) for name in [".", *dirs, *files])
+    pipe = folder / "build.pipe"  # named only: the record says what lsof printed, no FIFO is made
+    for label, record, verdict, held, complete in (
             ("a name the C locale escaped, by its device and inode",
-             f"f3\ntREG\nD{info.st_dev:#x}\ni{info.st_ino}\nn{escaped}\n", True, True),
-            ("a regular file with no device or inode", f"f3\ntREG\nn{target}\n", False, False)):
+             f"f3\ntREG\nD{info.st_dev:#x}\ni{info.st_ino}\nn{escaped}\n", "held", True, True),
+            ("a regular file with no device or inode", f"f3\ntREG\nn{target}\n", "a gap", False, False),
+            ("a FIFO it prints with an inode and no device, outside every target",
+             f"f3\ntFIFO\ni{unused}\nn{base / 'elsewhere.pipe'}\n", "not held, and the probe complete",
+             False, True),
+            ("a FIFO it prints with no device, named below the target",
+             f"f3\ntFIFO\ni{unused}\nn{pipe}\n", "held", True, True),
+            ("a FIFO it prints with no device under another name, whose inode is an entry below the target",
+             f"f3\ntFIFO\ni{info.st_ino}\nn/renamed/elsewhere.pipe\n", "held", True, True),
+            ("a FIFO with neither device nor inode", f"f3\ntFIFO\nn{pipe}\n", "a gap", False, False)):
         def listing(command, **kwargs):
             if command[0] == "ps":
                 return subprocess.CompletedProcess(command, 0, f"{parent} {me} Ss /usr/bin/tee\n", "")
@@ -1141,8 +1154,73 @@ def held_identity_tests(ctx, inventory, base):
         with mock.patch.object(inventory.sys, "platform", "darwin"), \
                 mock.patch.object(inventory.subprocess, "run", listing):
             darwin = inventory.posix_probe([str(top)])
-        ctx.equal(f"on the Mac lsof's record of {label} is {'held' if held else 'a gap'}",
+        ctx.equal(f"on the Mac lsof's record of {label} is {verdict}",
                   (str(top) in darwin["held"], darwin["complete"]), (held, complete))
+
+
+def unseen_record_tests(ctx, inventory, base):
+    """What the Mac's probe cannot see stays a gap or leaves it incomplete. lsof names a descriptor whose
+    vnode it could not query, "no more information" on EPERM and "vnode: <error>" otherwise: its file is
+    unknown, so that process is a gap, and what else it holds is still held. A revoked vnode, or a
+    descriptor or process gone since lsof listed it, holds nothing. A record lsof types FIFO must carry a
+    readable inode, and a readable device when it prints one, whatever its name. An entry that moves
+    between directories while the probe walks a target can be in neither when each is listed, so a target
+    whose listings changed during the walk leaves the probe incomplete."""
+    if os.name == "nt":
+        return  # the POSIX probe never runs on Windows
+    top = base / "probe-unseen"
+    for name in ("a", "b"):
+        (top / name).mkdir(parents=True)
+    moving = top / "a" / "held.bin"
+    moving.write_bytes(b"held open under another name\n")
+    info = os.stat(moving)
+    me, parent = os.getuid(), os.getppid()
+    held = f"f3\ntREG\nD{info.st_dev:#x}\ni{info.st_ino}\nn/renamed/elsewhere.bin\n"
+
+    def probe(record, listdir=None):  # (held, complete, the process is a gap)
+        def run(command, **kwargs):
+            if command[0] == "ps":
+                return subprocess.CompletedProcess(command, 0, f"{parent} {me} Ss /usr/bin/tee\n", "")
+            return subprocess.CompletedProcess(command, 0, f"p{parent}\n{record}".encode(), b"")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(inventory.sys, "platform", "darwin"))
+            stack.enter_context(mock.patch.object(inventory.subprocess, "run", run))
+            if listdir:
+                stack.enter_context(mock.patch.object(inventory.os, "listdir", listdir))
+            found = inventory.posix_probe([str(top)])
+        return str(top) in found["held"], found["complete"], parent in {g["pid"] for g in found["gaps"]}
+    for label, record, expected in (
+            ("a file held under another name, by its device and inode", held, (True, True, False)),
+            ("a vnode lsof could not query for want of permission",
+             "f11\nnno more information\n", (False, False, True)),
+            ("a vnode lsof could not query for another error",
+             "f11\nnvnode: Input/output error\n", (False, False, True)),
+            ("a held file beside a vnode lsof could not query",
+             held + "f11\nnno more information\n", (True, False, True)),
+            ("a revoked vnode", "f11\nn(revoked)\n", (False, True, False)),
+            ("a descriptor closed since lsof listed it", "f11\nnvnode: FD unavailable\n", (False, True, False)),
+            ("a process gone since lsof listed it", "f11\nnvnode: process unavailable\n", (False, True, False)),
+            ("a FIFO with no name line before the next descriptor, by its inode",
+             f"f3\ntFIFO\ni{info.st_ino}\nf4\ntCHR\nD0x2\ni9\nn/dev/null\n", (True, True, False)),
+            ("a FIFO with a relative name and no inode", "f3\ntFIFO\nnpipe\n", (False, False, False)),
+            ("a FIFO with an empty device", f"f3\ntFIFO\nD\ni{info.st_ino}\nnpipe\n", (False, False, False))):
+        ctx.equal(f"on the Mac lsof's record of {label} leaves the probe "
+                  f"{'holding' if expected[0] else 'not holding'} the target, "
+                  f"{'complete' if expected[1] else 'incomplete'}"
+                  f"{', the process a gap' if expected[2] else ''}", probe(record), expected)
+
+    real, where, seen = os.listdir, [moving.parent], set()
+
+    def chasing(path):  # the first time each directory of the target is listed, the held file moves into it
+        names = real(path)
+        listed = Path(path)
+        if listed not in seen and listed != where[0] and (listed == top or top in listed.parents):
+            seen.add(listed)
+            os.rename(where[0] / moving.name, listed / moving.name)
+            where[0] = listed
+        return names
+    ctx.equal("a file that moves between directories while the probe walks the target leaves it incomplete",
+              probe(held, chasing)[:2], (False, False))
 
 
 def reclassified_group_tests(ctx, inventory, base):
@@ -1377,7 +1455,7 @@ def lsof_name_tests(ctx, inventory, base):
     with open(odd / "out.log", "wb") as held_open:
         held_open.write(b"x")
         held_open.flush()
-        with mock.patch.object(inventory, "identities", lambda paths: ({}, [])):
+        with mock.patch.object(inventory, "identities", lambda paths: ({}, [], [])):
             found = inventory.posix_probe([odd])
     ctx.check("this Mac's lsof name for a file below a target with odd characters holds it by name alone",
               bool(found["held"]))
@@ -1416,6 +1494,7 @@ def run(ctx):
     nested_root_tests(ctx, inventory, ctx.working / "fixture")
     special_file_tests(ctx, inventory, ctx.working / "fixture")
     held_identity_tests(ctx, inventory, ctx.working / "fixture")
+    unseen_record_tests(ctx, inventory, ctx.working / "fixture")
     reclassified_group_tests(ctx, inventory, ctx.working / "fixture")
     latest_package_tests(ctx, inventory, ctx.working / "fixture")
     empty_inode_tests(ctx, inventory, ctx.working / "fixture")
