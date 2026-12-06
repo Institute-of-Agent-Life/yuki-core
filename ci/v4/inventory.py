@@ -1024,14 +1024,16 @@ def probe_gaps(processes, inspected):
     return [{"pid": pid, "uid": uid, "executable": exe} for pid, uid, exe in processes if pid not in inspected]
 
 
-# lsof's types for a file in a filesystem, which always has a device and an inode.
+# lsof's types for a file in a filesystem, which has a device and an inode. macOS's lsof prints a named
+# FIFO with its inode and no device; that record is complete as it is.
 FILE_TYPES = {"REG", "DIR", "CHR", "BLK", "LINK", "FIFO"}
 
 
 def darwin_processes():
     """(pid, uid, executable) from ps, the pids lsof reported on, and what they hold: (name, (device,
     inode)). lsof runs under a UTF-8 locale so its names stay readable, but a name only labels a handle;
-    its device and inode identify it. A file lsof reports without them is a failure of the probe."""
+    its device and inode identify it. A FIFO lsof prints with an inode and no device is held as (name,
+    (None, inode)); any other file lsof reports without both is a failure of the probe."""
     processes, inspected, opened, failures = [], set(), set(), []
     listing = subprocess.run(["ps", "-axo", "pid=,uid=,stat=,comm="], capture_output=True, text=True,
                              errors="surrogateescape")
@@ -1051,7 +1053,8 @@ def darwin_processes():
         if name is None:
             return
         try:
-            opened.add((name, (int(record["D"], 16), int(record["i"]))))
+            device = None if record.get("t") == "FIFO" and "D" not in record else int(record["D"], 16)
+            opened.add((name, (device, int(record["i"]))))
         except (KeyError, ValueError):
             if record.get("t", "REG") in FILE_TYPES and name.startswith("/"):
                 failures.append(f"lsof gave a {record.get('t', 'file')} of pid {pid} no device or inode")
@@ -1190,7 +1193,8 @@ def posix_probe(paths, proc="/proc"):
     listed process it could not. What a process holds belongs to a target when its device and inode are
     those of the target or an entry below it, or when the name the tool prints for it lies at or below the
     target: a volume that makes up inode numbers may show a reopened file under another one. A name can
-    only add a hold, never clear one."""
+    only add a hold, never clear one. A FIFO printed without a device belongs to every target with an
+    entry of its inode on any device."""
     me = os.getuid()
     try:
         if sys.platform == "darwin":
@@ -1212,8 +1216,12 @@ def posix_probe(paths, proc="/proc"):
 
     def named(name):
         return {top for text, top in tops if name == text or name.startswith(text.rstrip(os.sep) + os.sep)}
+    by_inode = {}
+    if any(found[0] is None for _, found in opened):
+        for (_, inode), owners in index.items():
+            by_inode.setdefault(inode, []).extend(owners)
     for name, found in opened:
-        owners = list(index.get(found, ()))
+        owners = list(dict.fromkeys(by_inode.get(found[1], ()))) if found[0] is None else list(index.get(found, ()))
         owners += [top for top in (named(name) if isinstance(name, str) else ()) if top not in owners]
         for owner in owners:
             held.setdefault(owner, []).append(name)
