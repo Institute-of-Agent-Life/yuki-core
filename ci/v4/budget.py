@@ -1209,7 +1209,9 @@ INACTIVE = REGENERABLE + ("CARGO_HOME",)  # what a platform not holding the slot
 
 
 def inventory_remove(path):
-    """Delete path without following links: a link is removed, never its target."""
+    """Delete path without following links: a link is removed, never its target. What is removed is
+    made writable first: Windows refuses to delete a read-only file, as git leaves its objects, and
+    POSIX to delete from a directory without write permission."""
     path = Path(path)
     if inventory.is_link(path):
         if os.path.isjunction(path):
@@ -1217,11 +1219,21 @@ def inventory_remove(path):
         else:
             path.unlink()
     elif path.is_dir():
+        writable(path, stat.S_IRWXU)
         for child in path.iterdir():
             inventory_remove(child)
         path.rmdir()
     elif path.exists():
+        if os.name == "nt":  # POSIX deletes by the directory's permission, not the file's
+            writable(path, stat.S_IWUSR)
         path.unlink()
+
+
+def writable(path, bits):
+    """Add bits to path's own mode where they are missing; path is never a link here."""
+    mode = os.lstat(path).st_mode
+    if mode & bits != bits:
+        os.chmod(path, stat.S_IMODE(mode) | bits)
 
 
 def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None, save=None):
