@@ -477,6 +477,7 @@ def write_json(path, value):
 GENERATION = re.compile(r"lease\.(\d+)")
 LEGACY = "lease.json"  # the single lease before generations; read once, as generation 0
 SLOT = "slot-id"  # in a lock directory its slot's identity; in an env root, the slot that may empty it
+SLOT_ID = re.compile(rb"[0-9a-f]{32}")
 HELD = []  # the leases this process holds, newest last; execute() starts children in the newest
 
 
@@ -551,18 +552,19 @@ class Lease:
         lock is never made. A slot may guard several env roots, one for each platform."""
         if self.host is None:
             return
-        named = Path(self.host["env_root"]) / SLOT
-        if read(named) is None:
+        named, own = Path(self.host["env_root"]) / SLOT, self.directory / SLOT
+        if slot_identity(named) is None:
             make_real_dir(self.directory)
-            publish(self.directory / SLOT, uuid.uuid4().hex.encode(), self.token)
-            slot = read(self.directory / SLOT)
-            if slot:  # empty while another taker writes it, on a volume without hard links
-                make_real_dir(named.parent)
-                publish(named, slot, self.token)
-        bound = read(named)
-        if not bound or bound != read(self.directory / SLOT):
-            raise ForeignSlot(f"{named} names another slot than the one in {self.directory}: run from a "
-                              "checkout in the workspace, or remove it if that lock is the slot for this env root")
+            publish(own, uuid.uuid4().hex.encode(), self.token)
+            make_real_dir(named.parent)
+            publish(named, slot_identity(own), self.token)
+        bound, slot = slot_identity(named), slot_identity(own)
+        if bound != slot:
+            raise ForeignSlot(
+                f"{named} binds this env root to slot {(bound or b'none').decode()}, but {own} holds "
+                f"{slot.decode() if slot else 'no slot identity'}: this lock does not guard the env root. "
+                "A checkout outside the workspace finds a lock of its own there; run from one inside it. "
+                f"Only if {self.directory} is the env root's slot: stop every holder of both, then remove {named}.")
 
     def _generations(self):
         names = os.listdir(self.directory)
@@ -1147,6 +1149,18 @@ def settle(operation, *args):
             if attempt == 39:
                 raise
             time.sleep(0.05)
+
+
+def slot_identity(path):
+    """The slot identity in path, or None when there is none. Without hard links an identity is
+    created, then written, so one found empty or cut short is read again for a few seconds; one that
+    stays so was left by a writer that died, and no lock may take that slot until it is removed."""
+    for attempt in range(50):
+        data = read(path)
+        if data is None or SLOT_ID.fullmatch(data):
+            return data
+        time.sleep(0.1)
+    raise ForeignSlot(f"{path} holds no complete slot identity: stop every holder of the slot, then remove it")
 
 
 def publish(target, content, tag):
