@@ -122,6 +122,19 @@
     }
   ],
   "$defs": {
+    "witness": {
+      "description": "A promotion witness, written by the card that owns the capability: a passing run of the candidate's Host and both its SDKs with one consumer. A verified promotion entry names one by a path in the handoff's folder and its SHA-256; handoff_problems() reads it before it accepts qualified.",
+      "type": "object",
+      "required": ["kind", "status", "candidate_surface_sha256", "host", "sdks", "consumer"],
+      "properties": {
+        "kind": {"enum": ["producer-measurement", "consumer-witness"]},
+        "status": {"const": "PASS"},
+        "candidate_surface_sha256": {"$ref": "#/$defs/sha256"},
+        "host": {"type": "object", "required": ["sha256", "surface_sha256"], "properties": {"sha256": {"$ref": "#/$defs/sha256"}, "surface_sha256": {"$ref": "#/$defs/sha256"}}},
+        "sdks": {"type": "object", "required": ["rust", "python"], "additionalProperties": false, "properties": {"rust": {"$ref": "#/$defs/sha256"}, "python": {"$ref": "#/$defs/sha256"}}},
+        "consumer": {"type": "object", "required": ["id", "package_sha256"], "properties": {"id": {"type": "string", "minLength": 1}, "package_sha256": {"$ref": "#/$defs/sha256"}}}
+      }
+    },
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "minor": {"type": "string", "pattern": "^1\\.(0|[1-9][0-9]*)\\.0$"},
@@ -141,7 +154,7 @@
       "type": "object",
       "required": ["status", "path", "sha256"],
       "additionalProperties": false,
-      "properties": {"status": {"const": "verified"}, "path": {"type": "string", "minLength": 1}, "sha256": {"$ref": "#/$defs/sha256"}}
+      "properties": {"status": {"const": "verified"}, "path": {"description": "A witness document, relative to the handoff's folder.", "type": "string", "minLength": 1}, "sha256": {"$ref": "#/$defs/sha256"}}
     }
   }
 }

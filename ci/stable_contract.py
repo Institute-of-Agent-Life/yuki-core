@@ -944,23 +944,93 @@ def next_version(parent, verdict):
     return f"{major}.{minor + 1}.0" if verdict == "additive-minor" else f"{major + 1}.0.0"
 
 
-def handoff_problems(record, root):
+# Each promotion entry and the kind of witness document it must name.
+WITNESSES = {"producer_measurement": "producer-measurement", "consumer_witness": "consumer-witness"}
+
+
+def handoff_problems(record, root, folder=None):
     """Each reason a handoff record is not one the released 1.4 can take, as (rule, detail): it breaks the
-    schema, extends something other than the locked 1.4, or its SDKs carry different IDL."""
-    problems = [("schema", error) for error in schema_errors(record, read(root / HANDOFF_SCHEMA))]
+    schema, extends something other than the locked 1.4, was made from other IDL than this checkout's, names a
+    verdict, increment or version the locked 1.4 and its candidate do not give, its SDKs carry different IDL, or
+    it is qualified on witnesses folder (the record's own, else root) does not hold as it records them."""
+    schema = read(root / HANDOFF_SCHEMA)
+    problems = [("schema", error) for error in schema_errors(record, schema)]
     if problems:
         return problems
     stable = read(root / LOCK)["stable"]
     if record["parent"] != {key: stable[key] for key in ("version", "tag", "source_commit", "manifest_sha256",
                                                          "surface_sha256")}:
         problems.append(("parent", "the handoff does not extend the locked " + LATEST))
+    candidate = record["candidate"]
+    if candidate["idl_files"] != canonical(root)[1]:
+        problems.append(("idl", "the handoff was made from other IDL than this checkout's; it is re-derived only there"))
+    else:
+        problems += rederived(record, released_contract(root), checkout_contract(root))
     projections = {record["sdks"][kind]["host_projection_sha256"] for kind in ("rust", "python")}
-    if projections != {record["candidate"]["surface_sha256"]}:
+    if projections != {candidate["surface_sha256"]}:
         problems.append(("idl-hash", "the Rust and Python SDKs do not carry the candidate's one IDL"))
-    if record["candidate"]["next_version"] != next_version(stable["version"], record["classification"]):
+    if candidate["next_version"] != next_version(stable["version"], record["classification"]):
         problems.append(("next-version", "an additive candidate takes the next minor, a breaking one the next major"))
     if record["consumer_pin"]["pinned"] != stable["version"]:
         problems.append(("consumer-pin", "consumers move off the locked stable before the candidate qualifies"))
+    if record["status"] == "qualified":
+        problems += witness_problems(record, folder or root, schema)
+    return problems
+
+
+def rederived(record, released, contract):
+    """Where record disagrees with what the released contract and the candidate's own contract give: its surface,
+    its increment, its verdict with what it breaks (retirements included), and its initialize schema."""
+    candidate, problems = record["candidate"], []
+    try:
+        surface = json.loads(encoded(project(released["surface"], contract["surface"], candidate["selection"])))
+    except ValueError as error:
+        return [("selection", str(error))]
+    verdict = classify(released, contract, candidate["retired"])
+    if sha(encoded(surface)) != candidate["surface_sha256"]:
+        problems.append(("idl-hash", "the candidate surface is not what its selection makes of the IDL"))
+    if record["increment"] != {**increment(released["surface"], surface), "features": verdict["features"]}:
+        problems.append(("increment", "the increment is not what the locked 1.4 and the candidate give"))
+    if (record["classification"], record["breaking"]) != (verdict["verdict"], verdict["breaking"]):
+        problems.append(("classification", f"the locked {LATEST} and the candidate make it {verdict['verdict']}"))
+    if candidate["handshake_sha256"] != sha(encoded(contract["handshake"])):
+        problems.append(("handshake", "the record names another initialize schema than the candidate's"))
+    return problems
+
+
+def witness_problems(record, folder, schema):
+    """Each reason the two witnesses a qualified record names do not hold it up: a file missing from folder or
+    changed since, a document that is no passing witness of its kind for this candidate's surface and both its
+    SDKs, or two witnesses that name different Hosts or consumers."""
+    surface = record["candidate"]["surface_sha256"]
+    sdks = {kind: record["sdks"][kind]["host_projection_sha256"] for kind in ("rust", "python")}
+    found, problems = {}, []
+    for role, kind in WITNESSES.items():
+        entry = record["promotion"][role]
+        relative = PurePosixPath(entry["path"])
+        path = folder / entry["path"]
+        if relative.is_absolute() or ".." in relative.parts or not path.is_file():
+            problems.append(("witness", f"{role} names no file in the handoff's folder: {entry['path']}"))
+            continue
+        data = path.read_bytes()
+        if sha(data) != entry["sha256"]:
+            problems.append(("witness", f"{role}'s bytes are not the ones its digest records"))
+            continue
+        try:
+            document = json.loads(data)
+        except ValueError:
+            problems.append(("witness", f"{role} is not JSON"))
+            continue
+        errors = schema_errors(document, {"$ref": "#/$defs/witness"}, schema)
+        if errors or document["kind"] != kind:
+            problems.append(("witness", f"{role} is no passing {kind}: " + "; ".join(errors or ["another kind"])))
+        elif document["candidate_surface_sha256"] != surface or document["host"]["surface_sha256"] != surface \
+                or document["sdks"] != sdks:
+            problems.append(("witness", f"{role} names another candidate, Host surface or SDK than the handoff"))
+        else:
+            found[role] = document
+    if len(found) == 2 and len({encoded([w["host"], w["consumer"]]) for w in found.values()}) != 1:
+        problems.append(("witness", "the producer measurement and the consumer witness name different Hosts or consumers"))
     return problems
 
 
@@ -990,7 +1060,7 @@ def main():
         args.out.mkdir(parents=True, exist_ok=False)
         record, _, _ = handoff(root, args.out, read(args.selection), args.retired)
         (args.out / "capability-handoff.json").write_bytes(encoded(record))
-        problems = handoff_problems(record, root)
+        problems = handoff_problems(record, root, args.out)
         for rule, detail in problems:
             print(f"{rule}: {detail}", file=sys.stderr)
         return 1 if problems else 0

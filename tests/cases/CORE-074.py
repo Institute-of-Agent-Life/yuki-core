@@ -180,13 +180,13 @@ def qualified(record, producer, consumer):
     return value
 
 
-def witness(folder, record, kind, **changes):
+def witness(folder, record, kind, changes=None):
     """A witness document for record's candidate under folder, as the card owning the capability would write it,
     with changes over the conforming one: its promotion entry. A fixture of the checker's rules, never evidence."""
     value = {"kind": kind, "status": "PASS", "candidate_surface_sha256": record["candidate"]["surface_sha256"],
              "host": {"sha256": "5" * 64, "surface_sha256": record["candidate"]["surface_sha256"]},
              "sdks": {side: record["sdks"][side]["host_projection_sha256"] for side in ("rust", "python")},
-             "consumer": {"id": "fixture-consumer", "package_sha256": "6" * 64}, **changes}
+             "consumer": {"id": "fixture-consumer", "package_sha256": "6" * 64}, **(changes or {})}
     data = dump(value)
     folder.mkdir(exist_ok=True)
     name = f"{kind}-{sha(data)[:12]}.json"
@@ -667,8 +667,8 @@ def run(ctx):
                                                                          "surface_sha256": record["candidate"]["surface_sha256"]}}),
             ("naming another consumer than the other witness", {}, {"consumer": {"id": "fixture-other", "package_sha256": "4" * 64}}),
             ("of the wrong kind", {"kind": "consumer-witness"}, {})):
-        forged = qualified(record, witness(folder, record, "producer-measurement", **producer),
-                           witness(folder, record, "consumer-witness", **consumer))
+        forged = qualified(record, witness(folder, record, "producer-measurement", producer),
+                           witness(folder, record, "consumer-witness", consumer))
         ctx.check(f"a handoff qualified on a witness {label} is refused",
                   "witness" in rules(sc.handoff_problems(forged, root, folder)))
     changed = qualified(record, witness(folder, record, "producer-measurement"), witness(folder, record, "consumer-witness"))
