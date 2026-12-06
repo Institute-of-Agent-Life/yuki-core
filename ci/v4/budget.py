@@ -918,10 +918,11 @@ class Lease:
         if self._job:
             _win()[2].TerminateJobObject(self._job, 1)
 
-    def reclaim(self, probe=None, accepted_gaps=None):
+    def reclaim(self, probe=None, accepted_gaps=None, keep=()):
         """The warning-line reclaim, run by the holder: empty this side's shared build targets,
-        end-to-end output and temporaries, and remove every run directory but this holder's and
-        those of generations that still run. env_root belongs to slot holders: a build that uses it
+        end-to-end output and temporaries, but the top-level entries holding a path in keep, which a
+        stage still reads, and remove every run directory but this holder's and those of generations
+        that still run. env_root belongs to slot holders: a build that uses it
         outside the slot is the operator's error, yet the reclaim still looks before it deletes.
         Before each directory it checks that it still holds the slot and which other generations
         of this side run, since its processes may use the shared ones, then runs the open-file
@@ -934,7 +935,8 @@ class Lease:
                 real_dir(root)
         probe = probe or inventory.default_probe
         accepted = self.accepted_gaps if accepted_gaps is None else accepted_gaps
-        result = {"removed": 0, "skipped": {}, "running_generations": []}
+        result = {"removed": 0, "skipped": {}, "kept": {}, "running_generations": []}
+        keep = [Path(path).absolute() for path in keep]
         targets = [("env_root", self.names[name], True) for name in REGENERABLE] + [("controlled_root", "runs", False)]
         for root, relative, shared in targets:
             label, directory = f"{root}/{relative}", Path(self.host[root]) / relative
@@ -946,18 +948,28 @@ class Lease:
             if shared and running:
                 result["skipped"][label] = "another generation of this side runs"
                 continue
-            keep = set() if shared else {self.token} | {token for _, token in running}
             if not os.path.lexists(directory):
                 continue
             real_dir(directory)
-            paths = [directory] if shared else [directory / name for name in os.listdir(directory) if name not in keep]
+            if shared:
+                names = {path.relative_to(directory).parts[0] for path in keep
+                         if path != directory and path.is_relative_to(directory)}
+                if any(path == directory or directory.is_relative_to(path) for path in keep):
+                    result["skipped"][label] = "kept whole: a stage still reads it"
+                    continue
+                if names:
+                    result["kept"][label] = sorted(names)
+            else:
+                names = {self.token} | {token for _, token in running}
+            paths = [directory] if shared and not names else [
+                directory / name for name in os.listdir(directory) if name not in names]
             if not paths:
                 continue
             why = self._in_use(probe, paths, accepted)
             if why:
                 result["skipped"][label] = why
                 continue
-            result["removed"] += empty(directory, keep=keep)
+            result["removed"] += empty(directory, keep=names)
         self.record("reclaimed", **result)
         return result
 
@@ -1181,6 +1193,31 @@ def held_by(directory, token, policy):
     if not token or not holder or holder.get("token") != token or probe.judge(n)[0] != "live":
         raise Busy("the inherited build slot is not held by its token")
     return holder
+
+
+class Inherited(Lease):
+    """The build slot a parent process holds, as a child that inherited its token sees it, checked
+    live by held_by(). It reclaims as its holder would, asking before each directory whether the
+    generation is still current, but never writes the holder's files: it opens no stage and never
+    releases the slot."""
+
+    def __init__(self, cfg, policy, token):
+        super().__init__(cfg["lock"], "inherited", policy, cfg)
+        holder = held_by(cfg["lock"], token, policy)
+        self.token, self.held = token, True
+        self.generation = holder["generation"] if "generation" in holder else self.current()
+
+    def open_stage(self, name):
+        pass
+
+    def close_stage(self, name):
+        pass
+
+    def _write_beat(self):
+        return True
+
+    def release(self):
+        pass
 
 
 def real_dir(path):

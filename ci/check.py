@@ -7,8 +7,11 @@ import os
 import platform
 import sqlite3
 import subprocess
+import stat
 import sys
 import time
+import tomllib
+import uuid
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # a formal run writes nothing into the checkout
@@ -30,6 +33,8 @@ STAGES = (
     ("rust-build", "service-binary", "ci", ["build", "--bin", "yuki-core", JSON], 3600),
     ("rust-release", "release-binary", "release", ["build", "--bin", "yuki-core", JSON], 3600),
 )
+# How long a card waits for a running cargo to release a build directory it would stamp or build over.
+GENERATION_WAIT_SECONDS = 600
 REQUIRED_RUST_CASES = ("r01_cancel_rollback_failure_keeps_writer_until_physical_close",
                        "r01_unknown_close_stops_new_writers_while_reader_works",
                        "root_commit_hints_exclude_savepoint_release_and_rollback")
@@ -69,41 +74,107 @@ def target_dir(environment):
 
 
 def probe(command, environment):
-    """A tool's answer from the program a stage would run: Windows' CreateProcess would search this
-    process's PATH instead of the child's, so there the name is found on the child's."""
+    """A tool's answer from the program a stage would run, asked from ROOT as cargo is asked, so the
+    toolchain the checkout selects answers. Windows' CreateProcess would search this process's PATH
+    instead of the child's, so there the name is found on the child's."""
     import budget
     if os.name == "nt":
         command = budget.on_path(command, environment)
-    return subprocess.check_output(command, env=environment, text=True).strip()
+    return subprocess.check_output(command, cwd=ROOT, env=environment, text=True).strip()
 
 
 def schema():
     return json.loads(BUILD_KEY.read_text(encoding="utf-8"))
 
 
+def cargo_configs(environment):
+    """Each cargo configuration file cargo, run from ROOT in environment, reads, highest precedence
+    first, as (label, bytes, table): .cargo/config and .cargo/config.toml in ROOT and in every
+    directory above it, then config and config.toml in CARGO_HOME. A label names a file by where it
+    sits relative to the checkout or the cargo home, never by this machine's paths."""
+    home = Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
+    places = [("checkout" + "/.." * depth + "/.cargo", folder / ".cargo")
+              for depth, folder in enumerate([ROOT, *ROOT.parents])] + [("CARGO_HOME", home)]
+    found, seen = [], set()
+    for label, folder in places:
+        for name in ("config", "config.toml"):
+            path = folder / name
+            if not path.is_file() or path.resolve() in seen:
+                continue
+            seen.add(path.resolve())
+            data = path.read_bytes()
+            try:
+                table = tomllib.loads(data.decode("utf-8"))
+            except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+                raise RuntimeError(f"cargo configuration {label}/{name} is not TOML: {error}") from error
+            found.append((label + "/" + name, data, table))
+    return found
+
+
+def configured(configs, *keys):
+    """The value the highest-precedence configuration gives at keys, or None."""
+    for _, _, table in configs:
+        value = table
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        if value is not None:
+            return value
+    return None
+
+
+def named(environment, names):
+    """The values of names in environment, each name matched as the platform matches it."""
+    fold = (lambda name: name.upper()) if os.name == "nt" else (lambda name: name)
+    values = {fold(name): value for name, value in environment.items()}
+    return {name: values[fold(name)] for name in names if fold(name) in values}
+
+
 def build_key(source, environment, features):
-    """The key of the Rust build cargo would make from source in environment (ci/v4/build-key.json).
-    A prepared build is reused only under an equal key."""
+    """The key of the Rust build cargo would make from source in environment (ci/v4/build-key.json):
+    every input cargo or the native toolchain reads that changes what they write. A prepared build is
+    reused only under an equal key."""
     layout = schema()
     rustc = probe(["rustc", "-vV"], environment)
     host = next((line.split(":", 1)[1].strip() for line in rustc.splitlines() if line.startswith("host:")), None)
-    target = environment.get("CARGO_BUILD_TARGET") or host
-    if not target:
+    configs = cargo_configs(environment)
+    triple = named(environment, ["CARGO_BUILD_TARGET"]).get("CARGO_BUILD_TARGET") or configured(configs, "build", "target")
+    if isinstance(triple, list):
+        if len(triple) != 1:
+            raise RuntimeError("CI builds for one target; the cargo configuration names " + str(triple))
+        triple = triple[0]
+    explicit = triple is not None
+    triple = triple or host
+    if not triple:
         raise RuntimeError("rustc -vV names no host, and no target is set")
     files = source["files"]
 
     def tree(prefixes):
         return digest(json.dumps({name: sha for name, sha in files.items() if name.startswith(tuple(prefixes))},
                                  sort_keys=True).encode())
+
+    def rustflags(table):
+        found = {"build": (table.get("build") or {}).get("rustflags")}
+        found.update({"target." + name: spec.get("rustflags") for name, spec in (table.get("target") or {}).items()
+                      if isinstance(spec, dict)})
+        return {name: value for name, value in found.items() if value is not None}
+    native = layout["native_toolchain"]
+    toolchain = named(environment, native["environment"])
+    toolchain.update({name: value for name, value in environment.items()
+                      if name.upper().startswith(tuple(native["prefixes"])) and name.upper() not in native["except"]})
     inputs = layout["build_script_inputs"]
     key = {
         "source_tree_sha256": source["tree_sha256"], "source_dirty": source["dirty"],
-        "cargo_lock_sha256": files.get("Cargo.lock"), "rustc": rustc, "target": target,
+        "cargo_lock_sha256": files.get("Cargo.lock"), "rustc": rustc,
+        "target": {"triple": triple, "explicit": explicit},
         "features": sorted(features), "profile": layout["profile"],
-        "rustflags": {name: environment[name] for name in layout["rustflags"] if name in environment},
+        "rustflags": {"environment": named(environment, layout["rustflags"]),
+                      "configuration": {label: flags for label, _, table in configs if (flags := rustflags(table))}},
         "build_script_inputs_sha256": digest(json.dumps({"files": tree(inputs["paths"]), "environment": {
             name: environment.get(name) for name in inputs["environment"]}}, sort_keys=True).encode()),
         "sdk_source_sha256": tree(layout["sdk_source"]),
+        "native_toolchain_sha256": digest(json.dumps(toolchain, sort_keys=True).encode()),
+        "cargo_config_sha256": digest(json.dumps({label: digest(data) for label, data, _ in configs},
+                                                 sort_keys=True).encode()),
     }
     if sorted(key) != sorted(layout["fields"]):
         raise RuntimeError("the build key's fields are not ci/v4/build-key.json's")
@@ -120,68 +191,236 @@ def generation(key, profile):
     return dict({name: key[name] for name in schema()["generation_fields"]}, profile=profile)
 
 
-def stamp(target, key, profile):
-    """Record, before cargo builds there, which generation target/<profile> holds."""
-    directory = Path(target) / profile
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / schema()["stamp"]).write_text(json.dumps(generation(key, profile), sort_keys=True), encoding="utf-8")
+def generation_dirs(key, profile):
+    """The build directories cargo writes for profile under key, relative to the target directory:
+    <profile>, and with an explicit target also <triple>/<profile>, its host directory staying
+    <profile>."""
+    return [profile] + ([key["target"]["triple"] + "/" + profile] if key["target"]["explicit"] else [])
+
+
+def is_link(path):
+    """Whether path is a symbolic link, a junction or any other reparse point."""
+    import budget
+    try:
+        facts = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISLNK(facts.st_mode) or budget.inventory.is_link(Path(path))
+            or bool(getattr(facts, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+
+def inside(target, relative):
+    """target/relative, a build directory of the cargo target directory target. Refused, with
+    RuntimeError, when any part of it below target is a link, a junction or another reparse point,
+    or when it does not resolve inside target."""
+    import budget
+    base = Path(target).resolve()
+    path = base
+    for part in Path(relative).parts:
+        path = path / part
+        if is_link(path):
+            raise RuntimeError(f"build generation {relative} is reached through a link: {budget.portable(str(path))}")
+    if os.path.lexists(path) and not path.resolve().is_relative_to(base):
+        raise RuntimeError(f"build generation {relative} does not resolve inside the cargo target directory")
+    return path
+
+
+def made(target, relative):
+    """inside(target, relative), each missing directory made after its parent was checked."""
+    Path(target).mkdir(parents=True, exist_ok=True)
+    path = Path(target).resolve()
+    for part in Path(relative).parts:
+        path = path / part
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(path)
+        inside(target, Path(path).relative_to(Path(target).resolve()))
+        if not path.is_dir():
+            raise RuntimeError(f"build generation {relative} is not a directory")
+    return inside(target, relative)
+
+
+def stamp_path(directory):
+    path = directory / schema()["stamp"]
+    if is_link(path):
+        raise RuntimeError("the stamp of build generation " + directory.name + " is a link")
+    return path
 
 
 def recorded(directory):
+    """The stamp of a build directory, or None when it has none it can trust: missing, unreadable or a link."""
     try:
-        return json.loads((directory / schema()["stamp"]).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return json.loads(stamp_path(directory).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RuntimeError):
         return None
+
+
+def write_stamp(directory, content):
+    """Write a build directory's stamp whole: a new file beside it, then renamed over it. A stamp that is a
+    link is refused, never written through."""
+    path = stamp_path(directory)
+    temporary = directory / (path.name + "." + uuid.uuid4().hex + ".tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(json.dumps(content, sort_keys=True).encode("utf-8"))
+    os.replace(temporary, stamp_path(directory))
 
 
 def cargo_locks(directory):
     """The files cargo locks while it builds in a build directory: .cargo-lock, and in cargo 1.96
     .cargo-build-lock and .cargo-artifact-lock beside it."""
-    return sorted(p for p in directory.glob(".cargo*lock") if p.is_file() and not p.is_symlink())
+    return sorted(p for p in directory.glob(".cargo*lock") if p.is_file() and not is_link(p))
+
+
+def generations(target):
+    """The build directories under the cargo target directory target, by their path relative to it:
+    <profile>, or <triple>/<profile> for an explicit target, each once cargo has locked it; and the
+    entries refused because they are links. Nothing is listed through a link."""
+    found, refused = [], []
+    base = Path(target)
+    if not base.is_dir() or is_link(base):
+        return found, refused
+    for child in sorted(base.iterdir()):
+        if is_link(child):
+            refused.append(child.name)
+        elif child.is_dir() and cargo_locks(child):
+            found.append(child.name)
+        elif child.is_dir():
+            for inner in sorted(child.iterdir()):
+                if is_link(inner):
+                    refused.append(child.name + "/" + inner.name)
+                elif inner.is_dir() and cargo_locks(inner):
+                    found.append(child.name + "/" + inner.name)
+    return found, refused
 
 
 def clear_generations(target, key=None):
-    """Remove each expired generation under the cargo target directory target, whole: a build
-    directory, target/<profile>, of a profile CI no longer builds or whose recorded generation is
-    not key's. With key None every generation has expired, as before a cold build. A generation is
-    never emptied file by file, and one a running cargo holds stays, fingerprints and all.
-    Returns the generations removed, kept and in use, by name."""
-    result = {"removed": [], "kept": [], "in_use": []}
-    target = Path(target)
-    if not target.is_dir():
-        return result
+    """Empty each expired generation under the cargo target directory target: a build directory of a
+    profile CI no longer builds, for a target this build does not name, or whose recorded generation
+    is not key's. With key None every generation has expired, as before a cold build. A generation is
+    emptied while every lock cargo takes on it is held, its lock files and the directory kept; one a
+    running cargo holds stays whole, fingerprints and all. A generation reached through a link is
+    refused, never listed or emptied. Returns the generations emptied (removed, or already empty),
+    kept, in use and refused, by their path relative to target."""
+    result = {"removed": [], "empty": [], "kept": [], "in_use": [], "refused": []}
+    found, result["refused"] = generations(target)
     profiles = schema()["profiles"]
-    for directory in sorted(p for p in target.iterdir() if p.is_dir() and not p.is_symlink() and cargo_locks(p)):
-        name = directory.name
-        if key is not None and name in profiles and recorded(directory) == generation(key, name):
+    for name in found:
+        try:
+            directory = inside(target, name)
+            stamp_path(directory)
+        except RuntimeError:
+            result["refused"].append(name)
+            continue
+        profile = Path(name).name
+        current = key is not None and profile in profiles and name in generation_dirs(key, profile)
+        if current and (recorded(directory) or {}).get("generation") == generation(key, profile):
             result["kept"].append(name)
-        else:
-            result["removed" if remove_generation(directory) else "in_use"].append(name)
+            continue
+        removed = remove_generation(directory)
+        result["in_use" if removed is None else "removed" if removed else "empty"].append(name)
     return result
 
 
-def remove_generation(directory):
-    """Remove a cargo build directory whole while holding every lock cargo takes on it; False, with
-    nothing removed, while a cargo holds one. The lock files themselves go last, once released,
-    since Windows deletes no file that is open."""
-    import budget
+@contextlib.contextmanager
+def holding(directory, wait=0):
+    """Hold every lock cargo has taken on a build directory, as a running cargo holds it, waiting up
+    to wait seconds for each; yields False, holding none, when a running cargo keeps one longer. A
+    lock file is only opened, never made or deleted."""
     opened, locked = [], []
     try:
+        deadline = time.monotonic() + wait
         for path in cargo_locks(directory):
-            opened.append(os.open(path, os.O_RDWR))
-            if not take(opened[-1]):
-                return False
+            opened.append(os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)))
+            taken = take(opened[-1])
+            while not taken and time.monotonic() < deadline:
+                time.sleep(0.2)
+                taken = take(opened[-1])
+            if not taken:
+                break
             locked.append(opened[-1])
-        for child in directory.iterdir():
-            if child not in cargo_locks(directory):
-                budget.inventory_remove(child)
+        yield len(locked) == len(opened)
     finally:
         for fd in locked:
             give(fd)
         for fd in opened:
             os.close(fd)
-    budget.inventory_remove(directory)
-    return True
+
+
+def empty_generation(directory):
+    """Remove every entry of a build directory whose locks the caller holds, but cargo's lock files.
+    Returns how many entries went."""
+    import budget
+    locks = set(cargo_locks(directory))
+    removed = 0
+    for child in sorted(directory.iterdir()):
+        if child not in locks:
+            budget.inventory_remove(child)
+            removed += 1
+    return removed
+
+
+def remove_generation(directory):
+    """Empty a build directory while holding every lock cargo takes on it, releasing them only once it
+    is empty: a cargo waiting on a lock finds it empty, and locks the very file every later cargo
+    locks. None, with nothing removed, while a cargo holds one; else how many entries went."""
+    with holding(directory) as held:
+        return empty_generation(directory) if held else None
+
+
+def ready(target, key, profile, environment, logs):
+    """Make profile's build directories ready for a build under key, before its first stage: each
+    reached without links, inside target, and not held by a running cargo, waiting up to
+    GENERATION_WAIT_SECONDS for it. One of another generation is emptied under its locks. One whose
+    stamp names another source has cargo itself drop the local packages' artifacts (cargo clean -p),
+    so their rebuild follows their content rather than their mtimes. Each is stamped last.
+    Returns what was cleaned."""
+    wanted = generation(key, profile)
+    source = {"tree_sha256": key["source_tree_sha256"], "dirty": key["source_dirty"]}
+    stale = []
+    for relative in generation_dirs(key, profile):
+        directory = made(target, relative)
+        stamp_path(directory)
+        with holding(directory, GENERATION_WAIT_SECONDS) as held:
+            if not held:
+                raise RuntimeError(f"build generation {relative} is in use by a running cargo after "
+                                   f"{GENERATION_WAIT_SECONDS} s; it was neither stamped nor built over")
+            found = recorded(directory)
+            if (found or {}).get("generation") != wanted:
+                empty_generation(directory)
+                write_stamp(directory, {"generation": wanted, "source": source})
+            elif found.get("source") != source:
+                stale.append(relative)
+    cleaned = None
+    if stale:
+        cleaned = clean(profile, environment, logs)
+        for relative in stale:
+            directory = inside(target, relative)
+            with holding(directory, GENERATION_WAIT_SECONDS) as held:
+                if not held:
+                    raise RuntimeError(f"build generation {relative} is in use by a running cargo after "
+                                       f"{GENERATION_WAIT_SECONDS} s; it was not stamped")
+                write_stamp(directory, {"generation": wanted, "source": source})
+    return {"directories": generation_dirs(key, profile), "source_changed": stale, "cleaned": cleaned}
+
+
+def clean(profile, environment, logs):
+    """Have cargo drop the artifacts of every local package, the workspace and its path dependencies,
+    under profile. Returns the packages and the command."""
+    import budget
+    listed = budget.execute(["cargo", "metadata", "--format-version", "1", "--locked", "--offline"], cwd=ROOT,
+                            env=environment, capture_output=True, timeout=600)
+    if listed.returncode:
+        (logs / ("rust-clean-" + profile + ".txt")).write_bytes(listed.stdout + listed.stderr)
+        raise RuntimeError("cargo metadata failed; see rust-clean-" + profile + ".txt")
+    packages = sorted({p["name"] for p in json.loads(listed.stdout)["packages"] if p.get("source") is None})
+    if not packages:
+        raise RuntimeError("cargo metadata names no local package to clean")
+    command = ["cargo", "clean", "--locked", "--offline", *[a for p in packages for a in ("-p", p)], "--profile", profile]
+    done = budget.execute(command, cwd=ROOT, env=environment, capture_output=True, timeout=600)
+    (logs / ("rust-clean-" + profile + ".txt")).write_bytes(done.stdout + done.stderr)
+    if done.returncode:
+        raise RuntimeError("cargo clean failed; see rust-clean-" + profile + ".txt")
+    return {"packages": packages, "command": command}
 
 
 def take(fd):
@@ -310,9 +549,12 @@ def run_card(args, prepared=None):
             if problems:
                 raise RuntimeError("child environment escapes the controlled root: " + "; ".join(problems))
         if guard:
-            k16_stage(guard, lambda: work(args, spec, out, manifest, command, prepared), out, manifest)
+            # A card that reuses a prepared build keeps it through its stage's warning-line reclaim.
+            keep = sorted({str(target_dir(rust_environment()) / Path(entry["path"]).parts[0])
+                           for entry in prepared[1]["binaries"].values()}) if prepared and spec.get("rust") else ()
+            k16_stage(guard, lambda: work(args, spec, out, manifest, command, prepared, guard), out, manifest, keep)
         else:
-            work(args, spec, out, manifest, command, prepared)
+            work(args, spec, out, manifest, command, prepared, guard)
         result_path = out / "case-result.json"
         if not result_path.exists():
             raise RuntimeError("worker did not produce a case result")
@@ -322,6 +564,14 @@ def run_card(args, prepared=None):
             raise RuntimeError(result["failure"] or "worker failed")
         if not result["assertions"]:
             raise RuntimeError("empty case")
+        required = required_assertions(args.card)
+        ran = {assertion["name"] for assertion in result["assertions"]}
+        missing = [name for name in required if name not in ran]
+        manifest["required_assertions"] = {"registry": "ci/assertions.json", "required": len(required),
+                                           "missing": missing}
+        if missing:
+            raise RuntimeError(f"{len(missing)} assertion(s) ci/assertions.json requires of {args.card} did not run: "
+                               + "; ".join(missing[:5]))
         if not (out / spec["artifact"]).is_file():
             raise RuntimeError("missing named artifact: " + spec["artifact"])
         if source_identity(ROOT)["tree_sha256"] != manifest["source"]["tree_sha256"]:
@@ -348,10 +598,21 @@ def run_card(args, prepared=None):
     return manifest["exit_code"]
 
 
-def k16_stage(guard, work, out, manifest):
+def required_assertions(card):
+    """The assertion names ci/assertions.json requires of card's case. They live apart from the case,
+    so an edit that drops an assertion from a case cannot drop it from what the card must answer for;
+    a case may add assertions freely."""
+    registry = json.loads((ROOT / "ci/assertions.json").read_text(encoding="utf-8"))["cards"]
+    if not registry.get(card):
+        raise RuntimeError("ci/assertions.json requires no assertion of " + card + "; every card must name its own")
+    return registry[card]
+
+
+def k16_stage(guard, work, out, manifest, keep=()):
     """Run a business build's work in its own K16 stage: refused before it starts while the host is
     over H, and failed by any observation over H. The record is written to k16-stage.json whatever
-    happens, a Ctrl-C included; the work's own failure, else the stage's, fails the card."""
+    happens, a Ctrl-C included; the work's own failure, else the stage's, fails the card. The
+    warning-line reclaim keeps the paths in keep, a prepared build the work still reads."""
     import budget
 
     lease, cfg, policy = guard
@@ -371,7 +632,8 @@ def k16_stage(guard, work, out, manifest):
         manifest["k16"] = {k: record[k] for k in ("status", "pre_stage", "peak_observed", "post_cleanup", "problems",
                                                   "validation")}
     record = budget.stage(cfg["name"] + ":" + manifest["card"], run, lambda: budget.observe_host(cfg), policy,
-                          reclaim=lease.reclaim, lease=lease, save=save, switch=lease.reclaim_inactive,
+                          reclaim=lambda: lease.reclaim(keep=keep), lease=lease, save=save,
+                          switch=lease.reclaim_inactive,
                           cleanup=lambda: budget.empty(cfg["env_root"] / policy["controlled_env"]["TMPDIR"]))
     if failure:
         raise failure[0]
@@ -381,13 +643,15 @@ def k16_stage(guard, work, out, manifest):
 
 class Footprint:
     """A card's cold and warm prepare, each stage between its own K16 observations of the host, with
-    the controlled target's and cargo home's own bytes at the same moments. Under the K16 guard only."""
+    the controlled target's and cargo home's own bytes at the same moments. Each stage opens as any K16
+    stage does: over the warning line, the slot's reclaim runs first, keeping this build's own
+    generations, which later stages still read. Under the K16 guard, in the host's slot, only."""
 
-    def __init__(self, card, target, environment):
+    def __init__(self, card, target, environment, lease, keep):
         import budget
         if not os.environ.get("YUKI_V4_HOST"):
             raise RuntimeError("a footprint is measured only under the host's K16 guard")
-        self.card, self.target = card, target
+        self.card, self.target, self.lease, self.keep = card, target, lease, [str(path) for path in keep]
         self.home = Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
         self.policy, self.cfg = budget.load_policy(), budget.host(budget.load_roots())
         self.environment = {name: environment.get(name) for name in ("CARGO_BUILD_JOBS", "CARGO_INCREMENTAL")}
@@ -396,8 +660,12 @@ class Footprint:
 
     @staticmethod
     def size(path):
+        """The bytes under path; an entry that cannot be read fails the measurement, never counts as zero."""
         import budget
         total = budget.walk([path])
+        if total["unreadable"]:
+            raise OSError(f"{len(total['unreadable'])} entries under {budget.portable(str(path))} could not be read, "
+                          f"first {budget.portable(str(total['unreadable'][0]))}")
         return max(total["logical"], total["allocated"])
 
     def stage(self, label, name, run):
@@ -416,9 +684,12 @@ class Footprint:
                 failure.append(error)
                 raise
         started = time.monotonic()
-        record = budget.stage(f"{self.cfg['name']}:{self.card}:{label}:{name}", body, measure, self.policy)
+        record = budget.stage(f"{self.cfg['name']}:{self.card}:{label}:{name}", body, measure, self.policy,
+                              reclaim=lambda: self.lease.reclaim(keep=self.keep), lease=self.lease)
         part = {"stage": name, "status": record["status"], "problems": [budget.portable(p) for p in record["problems"]],
-                "seconds": round(time.monotonic() - started, 3), "observations": len(record["observations"])}
+                "seconds": round(time.monotonic() - started, 3), "observations": len(record["observations"]),
+                "opened": budget.opening(record), "reclaim": record.get("reclaim"), "reclaimed": record["reclaimed"],
+                "validation": budget.validate(record, self.policy)}
         part.update({key: record[key] for key in ("pre_stage", "peak_observed", "post_stage")})
         for kind in ("core_target", "cargo_home"):
             values = [sample[kind] for sample in samples]
@@ -426,8 +697,8 @@ class Footprint:
         self.passes.setdefault(label, {"stages": []})["stages"].append(part)
         if failure:
             raise failure[0]
-        if record["status"] != "pass":
-            raise RuntimeError(f"K16 stage {label} {name} failed: " + "; ".join(part["problems"]))
+        if record["status"] != "pass" or part["validation"]:
+            raise RuntimeError(f"K16 stage {label} {name} failed: " + "; ".join(part["problems"] + part["validation"]))
         return part
 
     def finish(self, label, cleared, stages, binaries):
@@ -441,14 +712,19 @@ class Footprint:
                     seconds=round(sum(s["seconds"] for s in done["stages"]), 3))
 
     def record(self, key):
+        import budget
         return {"card": self.card, "host": self.cfg["name"], "h_bytes": self.policy["hard_limit_bytes"],
                 "warning_bytes": self.policy["warning_bytes"], "build_key_sha256": key_digest(key),
-                "definition": {"cold": "every build generation under the controlled CARGO_TARGET_DIR removed first; "
+                "slot": "inherited" if isinstance(self.lease, budget.Inherited) else "held",
+                "definition": {"cold": "every build generation under the controlled CARGO_TARGET_DIR emptied first; "
                                        "the cargo home's downloaded crates kept",
                                "warm": "the same prepare again, on what the cold pass left"},
                 "measurement": "each stage: the host total before, during (every observation interval) and after it, "
-                               "as budget.stage() observes a K16 stage; core_target and cargo_home are walked at the "
-                               "same moments",
+                               "as budget.stage() observes a K16 stage, with the slot's warning-line reclaim before "
+                               "it when it opens over the warning line, keeping this build's generations; "
+                               "core_target and cargo_home are walked at the same moments, and an entry that "
+                               "cannot be read fails the stage",
+                "keep": [budget.portable(path) for path in self.keep],
                 "environment": self.environment, "passes": self.passes,
                 "calibration": "pending: ci/v4/budget-policy.json takes measured numbers only once CORE-061, "
                                "EXT-072, EXT-073 and DESK-001 have all measured"}
@@ -489,7 +765,8 @@ def cargo(name, mode, profile, command, timeout, environment, logs, target, reco
 
 
 def unit(message, target):
-    """One yuki-core compiler artifact, as cargo reported it."""
+    """One yuki-core compiler artifact, as cargo reported it, an executable with the digest it has the
+    moment its stage ends, before any later stage could write over it."""
     import budget
 
     def place(path):
@@ -500,27 +777,42 @@ def unit(message, target):
                 return inside.relative_to(root).as_posix()
         return budget.portable(path)
     settings = message["profile"]
+    executable = message.get("executable")
     return {"kind": message["target"]["kind"], "test": settings["test"], "opt_level": settings["opt_level"],
             "debuginfo": settings["debuginfo"], "debug_assertions": settings["debug_assertions"],
             "overflow_checks": settings["overflow_checks"], "fresh": message["fresh"],
             "metadata_only": all(f.endswith(".rmeta") for f in message["filenames"]),
-            "executable": place(message.get("executable"))}
+            "executable": place(executable),
+            "sha256": digest(Path(executable).read_bytes()) if executable and Path(executable).is_file() else None}
+
+
+def verify(target, binaries, what):
+    """Raise, naming each, unless every binary at its path under target still has the digest it was
+    recorded with."""
+    changed = [f"the {role} binary {entry['path']}" for role, entry in binaries.items()
+               if not (Path(target) / entry["path"]).is_file()
+               or digest((Path(target) / entry["path"]).read_bytes()) != entry["sha256"]]
+    if changed:
+        raise RuntimeError(" and ".join(changed) + f" {'is' if len(changed) == 1 else 'are'} not {what}")
 
 
 def prepare(spec, logs, environment, target, key, records, footprint=None, label=None):
-    """The Rust checks under key: each stage's build directory stamped with its generation, then the
-    stages of STAGES this card needs, each recorded in records as it starts. Returns the binaries by
-    role and the required cases' results. The tests that ran must be the harness the test build
-    made, and the service binary a bin build where cases run it, never that harness."""
+    """The Rust checks under key: each profile's build directories made ready for its generation and
+    this source before its first stage, then the stages of STAGES this card needs, each recorded in
+    records as it starts. Returns the binaries by role, the required cases' results and what each
+    profile's readying did. The tests that ran must be the harness the test build made; the service
+    binary is the bin artifact cargo reported for rust-build, not a test, and the release binary the
+    one it reported for rust-release, each with the bytes it had then, and neither the harness."""
     logs.mkdir(parents=True, exist_ok=True)
     features = spec.get("features", [])
-    outputs = {}
+    outputs, readied = {}, {}
     for name, mode, profile, arguments, timeout in STAGES:
         if name == "rust-release" and not spec.get("release"):
             continue
         command = ["cargo", *arguments]
         if profile:
-            stamp(target, key, profile)
+            if profile not in readied:
+                readied[profile] = ready(target, key, profile, environment, logs)
             command = ["cargo", arguments[0], "--locked", "--offline", "--profile", profile,
                        *(["--features", ",".join(features)] if features else []), *arguments[1:]]
 
@@ -539,28 +831,42 @@ def prepare(spec, logs, environment, target, key, records, footprint=None, label
         raise RuntimeError("the tests that ran are not the harness the test build made")
     cases = {case: "test store::tests::" + case + " ... ok" in outputs["rust-writer-tests"]
              for case in REQUIRED_RUST_CASES}
-    binaries = {"test": dict(binary(target, harness[0]), mode="test-harness")}
+    binaries = {"test": {"path": harness[0]["executable"], "sha256": harness[0]["sha256"], "mode": "test-harness"}}
+    folder = key["target"]["triple"] + "/" if key["target"]["explicit"] else ""
     for name, role, profile in (("rust-build", "service", "ci"), ("rust-release", "release", "release")):
         if name not in stages:
             continue
         built = [a for a in stages[name]["yuki_core"] if a["executable"]]
-        where = profile + "/yuki-core" + (".exe" if os.name == "nt" else "")
+        where = folder + profile + "/yuki-core" + (".exe" if os.name == "nt" else "")
         if [(a["kind"], a["test"], a["executable"]) for a in built] != [(["bin"], False, where)]:
             raise RuntimeError(f"{name} made no {role} binary of its own at {where}")
-        binaries[role] = dict(binary(target, built[0]), mode=stages[name]["mode"])
+        binaries[role] = {"path": where, "sha256": built[0]["sha256"], "mode": stages[name]["mode"]}
         if binaries[role]["sha256"] == binaries["test"]["sha256"]:
             raise RuntimeError(f"the {role} binary is the test executable")
-    return binaries, cases
+    verify(target, binaries, "what cargo reported: bytes changed after their stage")
+    return binaries, cases, readied
 
 
-def binary(target, artifact):
-    return {"path": artifact["executable"], "sha256": digest((Path(target) / artifact["executable"]).read_bytes())}
+def slot_lease(guard):
+    """The build slot this process works in, to reclaim with: the lease it took, one it holds, or the
+    one it inherited, whose token arrives in YUKI_V4_LEASE."""
+    import budget
+    if guard:
+        return guard[0]
+    token = os.environ.get("YUKI_V4_LEASE")
+    held = next((lease for lease in reversed(budget.HELD) if token and lease.token == token), None)
+    if held:
+        return held
+    if not token:
+        raise RuntimeError("a footprint is measured only in the host's build slot")
+    return budget.Inherited(budget.host(budget.load_roots()), budget.load_policy(), token)
 
 
-def work(args, spec, out, manifest, command, prepared):
+def work(args, spec, out, manifest, command, prepared, guard=None):
     """The card itself: its consumer inputs, its Rust checks, prepared or run here, then its case in
     the worker. It runs inside the card's K16 stage, or the stage of the process it inherited the
-    slot from, so a cold download is measured and refused over H like a build."""
+    slot from, so a cold download is measured and refused over H like a build. A Rust card's case
+    finds the binaries this run built or reused through rust-build.json, named in YUKI_RUST_BUILD."""
     import budget
 
     if spec.get("consumer_matrix"):
@@ -572,6 +878,9 @@ def work(args, spec, out, manifest, command, prepared):
         # The suite creates this in memory from a successful card in THIS job, which it reuses only
         # under this card's own build key and only while its binaries are still the ones it built.
         # A standalone card always runs the compiler, lint and writer checks.
+        if spec.get("footprint"):
+            raise RuntimeError("a footprint card measures its own cold and warm prepare; it never reuses "
+                               "another card's build")
         anchor, receipt = prepared
         if receipt["source"] != manifest["source"] or receipt["lock_sha256"] != manifest["lock_sha256"]:
             raise RuntimeError("prepared Rust checks belong to a different checkout")
@@ -581,20 +890,18 @@ def work(args, spec, out, manifest, command, prepared):
         if changed:
             raise RuntimeError("the prepared build's key differs in " + ", ".join(changed))
         target = target_dir(environment)
-        for role, entry in receipt["binaries"].items():
-            if role == "release" and not spec.get("release"):
-                continue
-            path = target / entry["path"]
-            if not path.is_file() or digest(path.read_bytes()) != entry["sha256"]:
-                raise RuntimeError(f"the prepared {role} binary is not the one its build made: {entry['path']}")
+        verify(target, {role: entry for role, entry in receipt["binaries"].items()
+                        if spec.get("release") or role != "release"}, "what its prepared build made")
         stages = [stage for stage in receipt["stages"] if spec.get("release") or stage["name"] != "rust-release"]
         if spec.get("release") and not any(stage["name"] == "rust-release" for stage in stages):
             raise RuntimeError("release build was not prepared")
-        for name in [stage["name"] + ".txt" for stage in stages] + ["rust-test-executable.txt", "rust-build.json"]:
+        for name in [stage["name"] + ".txt" for stage in stages] + ["rust-build.json"]:
             data = (anchor / name).read_bytes()
             if digest(data) != receipt["artifacts"][name]:
                 raise RuntimeError("prepared Rust evidence changed: " + name)
             (out / name).write_bytes(data)
+        (out / "rust-test-executable.txt").write_text(str(target / receipt["binaries"]["test"]["path"]),
+                                                      encoding="utf-8")
         manifest.update(stages=stages, rust_cases=receipt["rust_cases"], binaries=receipt["binaries"],
                         cargo_lock_sha256=receipt["cargo_lock_sha256"], rust_checks_from=receipt["card"],
                         build_key=key, build_key_sha256=receipt["build_key_sha256"])
@@ -610,15 +917,19 @@ def work(args, spec, out, manifest, command, prepared):
         key = build_key(manifest["source"], environment, spec.get("features", []))
         manifest.update(build_key=key, build_key_sha256=key_digest(key), stages=[])
         target = target_dir(environment)
-        # A card that records its footprint prepares twice: cold, once every generation has gone, then
-        # warm. In the suite it reuses the prepared build like any other card and measures nothing.
-        footprint = Footprint(manifest["card"], target, environment) if spec.get("footprint") else None
+        # A card that records its footprint prepares twice, in every run: cold, once every generation
+        # has been emptied, then warm. It never reuses a build, so it never verifies unmeasured.
+        footprint = None
+        if spec.get("footprint"):
+            keep = [inside(target, d) for p in schema()["profiles"] for d in generation_dirs(key, p)]
+            footprint = Footprint(manifest["card"], target, environment, slot_lease(guard), keep)
         try:
             for label in ("cold", "warm") if footprint else (None,):
                 cleared = manifest["generations"] = clear_generations(target, None if label == "cold" else key)
                 manifest["stages"] = []
-                binaries, cases = prepare(spec, out / label if label == "cold" else out, environment, target, key,
-                                          manifest["stages"], footprint, label)
+                binaries, cases, readied = prepare(spec, out / label if label == "cold" else out, environment,
+                                                   target, key, manifest["stages"], footprint, label)
+                cleared["readied"] = readied
                 if footprint:
                     footprint.finish(label, cleared, manifest["stages"], binaries)
         finally:
@@ -633,8 +944,11 @@ def work(args, spec, out, manifest, command, prepared):
             {"card": manifest["card"], "tools": {k: manifest["tools"][k] for k in ("rustc", "cargo")},
              **{k: manifest[k] for k in ("build_key", "build_key_sha256", "stages", "binaries", "generations",
                                           "rust_cases")}}, indent=2) + "\n", encoding="utf-8")
+    environment = clean_environment()
+    if spec.get("rust"):
+        environment["YUKI_RUST_BUILD"] = str(out / "rust-build.json")
     try:
-        process = budget.execute(command, cwd=ROOT, env=clean_environment(),
+        process = budget.execute(command, cwd=ROOT, env=environment,
                                  capture_output=True, timeout=spec["timeout_seconds"])
         manifest["exit_code"] = process.returncode
         (out / "stdout.txt").write_bytes(process.stdout)

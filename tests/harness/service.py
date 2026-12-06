@@ -12,6 +12,7 @@ class Service:
     def __init__(self, ctx, data, profile="ci"):
         self.ctx = ctx
         self.data = data
+        self.profile = profile
         self.binary = cargo_binary(ctx.root, profile=profile)
         self.argv = [str(self.binary), "--data", str(data)]
 
@@ -25,6 +26,7 @@ class Service:
 
     @contextmanager
     def running(self, *, environment=None):
+        cargo_binary(self.ctx.root, profile=self.profile)  # the owner starts only the bytes cargo reported
         server = subprocess.Popen([*self.argv, "run"], stdout=subprocess.PIPE, text=True, env=environment)
         try:
             boot = json.loads(server.stdout.readline())
