@@ -2627,15 +2627,22 @@ def service_tests(ctx, build):
 def footprint_tests(ctx, budget, policy, build, footprint):
     """This run measured its prepare cold, after every build generation was emptied, then warm on
     what cold left, each stage between its own K16 observations, on this host under this run's key,
-    with the warning-line reclaim wherever a stage opened over the warning line."""
+    with the warning-line reclaim wherever a stage opened over the warning line. A pass that rebuilt
+    keeps its superseded attempts: stage order and final artifacts are checked on its effective
+    stages, and peak, time and each post_cleanup on every attempt."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
     names = [s["name"] for s in build["stages"]]
     passes = footprint["passes"]
+    effective = {label: [s for s in passes[label]["stages"] if not s.get("superseded")] for label in ("cold", "warm")}
     ctx.check("the footprint is this run's: this host, this build key",
               footprint["host"] == os.environ.get("YUKI_V4_HOST") and footprint["build_key_sha256"] == build["build_key_sha256"])
     ctx.equal("the cold and warm passes each measure every prepare stage",
-              {label: [s["stage"] for s in passes[label]["stages"]] for label in ("cold", "warm")},
+              {label: [s["stage"] for s in effective[label]] for label in ("cold", "warm")},
               {"cold": names, "warm": names})
+    ctx.check("each pass's peak and time count every attempt, superseded ones included",
+              all(passes[label]["peak_observed"] == max(s["peak_observed"] for s in passes[label]["stages"])
+                  and passes[label]["seconds"] == round(sum(s["seconds"] for s in passes[label]["stages"]), 3)
+                  for label in ("cold", "warm")))
     ctx.check("cold began with no build generation left", passes["cold"]["cleared"]["kept"] == []
               and passes["cold"]["cleared"]["in_use"] == [])
     measured = [s for label in ("cold", "warm") for s in passes[label]["stages"]]
@@ -2651,8 +2658,8 @@ def footprint_tests(ctx, budget, policy, build, footprint):
     ctx.check("every stage that opened over the warning line ran the warning-line reclaim",
               all(s["reclaim"] is not None for s in measured if s["opened"] > warn))
     compiling = [n for n in names if n not in ("rust-format", "rust-writer-tests")]
-    cold = {s["stage"]: s for s in passes["cold"]["stages"]}
-    warm = {s["stage"]: s for s in passes["warm"]["stages"]}
+    cold = {s["stage"]: s for s in effective["cold"]}
+    warm = {s["stage"]: s for s in effective["warm"]}
     ctx.check("cold compiles in every compiling stage", all(cold[n]["units"]["compiled"] > 0 for n in compiling))
     ctx.check("warm compiles nothing", all(warm[n]["units"]["compiled"] == 0 for n in compiling))
     ctx.equal("warm ends with the binaries cold built", passes["warm"]["binaries"], passes["cold"]["binaries"])
