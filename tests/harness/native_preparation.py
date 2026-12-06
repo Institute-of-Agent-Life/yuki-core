@@ -12,7 +12,7 @@ from tests.harness.json_file import read_json
 from tests.peers.chat.recorder import Recorder
 
 
-def run(ctx, sdk, profile="debug"):
+def run(ctx, sdk, profile="ci"):
     owner = Owner(ctx, "native-preparation", 56, profile)
     peer = ctx.working / "preparation-peer"
     peer.mkdir()

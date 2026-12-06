@@ -36,7 +36,7 @@ class Peer:
         self.post({"id": f["id"], "reply": {"ok": True, "data": result}})
 
 
-def exercise(ctx, sdk, profile="debug"):
+def exercise(ctx, sdk, profile="ci"):
     o = Owner(ctx, "terminal-work", 50, profile)
     peers = {n: Peer(o, ctx.working / n) for n in ["manager", "foreign"]}
     p = peers["manager"]

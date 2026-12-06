@@ -82,10 +82,18 @@ def tested_contents(receipt, profile, personal=False, card=None):
     proof = receipt(proof_name)
     data = json.loads(proof)
     sdk = json.loads(receipt("sdk-distributions/candidate.json"))
+    # The binary the card's run built or reused, at the path its build record names: cargo builds
+    # into <profile>, or <triple>/<profile> once a target is named, and only the record says which.
     # cargo ran from ROOT, so a relative CARGO_TARGET_DIR is relative to it.
+    role = {"ci": "service", "release": "release"}[profile]
+    entry = (json.loads(receipt("rust-build.json")).get("binaries") or {}).get(role)
+    if not entry:
+        raise ValueError(f"the card's build record names no {role} binary")
     target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
-    binary = target / profile / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
+    binary = target / entry["path"]
     raw = binary.read_bytes()
+    if digest(raw) != entry["sha256"]:
+        raise ValueError(f"the {role} binary differs from the one its build record names")
     if digest(raw) != data["binary_sha256"]:
         raise ValueError("binary differs from exercised host")
     idl_path = (
@@ -488,7 +496,7 @@ def build(manifest_path, out, development=False):
         "CORE-034": "nested-boundary.json",
     }[m["card"]]
     data = json.loads(receipt(proof_name))
-    files, os_name, arch, host, sdk, idl = tested_contents(receipt, "debug", card=m["card"])
+    files, os_name, arch, host, sdk, idl = tested_contents(receipt, "ci", card=m["card"])
     target = (
         (
             {
@@ -528,7 +536,7 @@ def build(manifest_path, out, development=False):
         "dirty": source["dirty"],
         "os": os_name,
         "arch": arch,
-        "binary_profile": "tested debug",
+        "binary_profile": "tested ci",
         "rust_host": host,
         "host_schema_revision": 2,
         "host_schema_sha256": digest(idl),

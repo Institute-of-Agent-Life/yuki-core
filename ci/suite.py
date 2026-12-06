@@ -38,8 +38,12 @@ def run(out):
         (out / 'suite.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
         return ok
 
-    # Build both profiles before readers start, and retain the original stage logs in every card.
-    anchor = next((c for c, s in cards.items() if s.get('release')), None)
+    # Build both profiles before readers start, and retain the original stage logs in every card. A
+    # card that measures the footprint prepares first: cold, after every generation is emptied, then
+    # warm, in this run on this host; every other Rust card reuses that build under its own key.
+    anchor = next((c for c, s in cards.items() if s.get('footprint')), None)
+    if anchor is None:
+        anchor = next((c for c, s in cards.items() if s.get('release')), None)
     if anchor is None:
         anchor = next((c for c, s in cards.items() if s.get('rust')), None)
     prepared = None

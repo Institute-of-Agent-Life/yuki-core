@@ -154,7 +154,7 @@ def faults(ctx, wire):
     cold=Owner(ctx,'control-work-cold',20)
     with Recorder() as peer:
         cold.config(peer)
-        process=subprocess.Popen([*cold.svc.argv,'run'],stdout=subprocess.PIPE,text=True)
+        process=subprocess.Popen([*cold.svc.checked_argv(),'run'],stdout=subprocess.PIPE,text=True)
         try:
             ctx.equal('crash fixture owner ready',json.loads(process.stdout.readline())['status'],'ready')
             event=cold.human('unknown paid attempt at process death')

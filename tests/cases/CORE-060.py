@@ -1935,6 +1935,17 @@ def linked_temporary_tests(ctx, inventory, clean, base):
               and (repo / ".cache/build").is_dir())
 
 
+def fixture_tool(command):
+    """The program a command runs: a bare name, or on Windows the path check.py found it at."""
+    return Path(str(command[0])).stem
+
+
+def fixture_version(command):
+    """A fixture toolchain's answer to --version, or to rustc -vV, which also names the host a build
+    key reads."""
+    return fixture_tool(command) + " 1.96.0 (fixture)" + ("\nhost: fixture-host" if "-vV" in command else "")
+
+
 def environment_tests(ctx, root):
     sys.path.insert(0, str(root / "ci"))
     check = load(root, "ci/check.py", "check_module")
@@ -2331,21 +2342,31 @@ def build_slot_tests(ctx, root, budget, policy, base):
         cargo_binary = None
     exe = "yuki-core.exe" if os.name == "nt" else "yuki-core"
     elsewhere = work / "elsewhere-target"
+    checkout = resolved(work / "checkout")  # a checkout of its own: nothing is written into root's target
     found = {}
     if cargo_binary:
+        # A build record as ci/check.py writes it: each binary by its path under the target and its bytes.
+        record = work / "rust-build.json"
+        binaries = {"service": {"path": "ci/" + exe, "sha256": hashlib.sha256(b"service").hexdigest()},
+                    "release": {"path": "release/" + exe, "sha256": hashlib.sha256(b"release").hexdigest()}}
+        record.write_text(json.dumps({"binaries": binaries}), encoding="utf-8")
+        for target in (elsewhere, checkout / "rel-target", checkout / "target"):
+            for role, entry in binaries.items():
+                (target / entry["path"]).parent.mkdir(parents=True, exist_ok=True)
+                (target / entry["path"]).write_bytes(role.encode())
         for label, value in (("absolute", str(elsewhere)), ("relative", "rel-target"), ("unset", None)):
-            changed = {"CARGO_TARGET_DIR": value} if value else {}
+            changed = dict({"CARGO_TARGET_DIR": value} if value else {}, YUKI_RUST_BUILD=str(record))
             with mock.patch.dict(os.environ, changed):
                 if value is None:
                     os.environ.pop("CARGO_TARGET_DIR", None)
-                found[label] = cargo_binary(root)
-        found["release"] = cargo_binary(root, profile="release")
+                found[label] = cargo_binary(checkout)
+                found["release " + label] = cargo_binary(checkout, profile="release")
     ctx.check("cases find the binary under an absolute CARGO_TARGET_DIR",
-              found.get("absolute") == elsewhere / "debug" / exe)
+              found.get("absolute") == elsewhere / "ci" / exe)
     ctx.check("a relative CARGO_TARGET_DIR is where cargo, run from the checkout, put it",
-              found.get("relative") == root / "rel-target" / "debug" / exe)
+              found.get("relative") == checkout / "rel-target" / "ci" / exe)
     ctx.check("without CARGO_TARGET_DIR cases use the checkout's target",
-              found.get("unset") == root / "target" / "debug" / exe)
+              found.get("unset") == checkout / "target" / "ci" / exe)
     hardcoded = re.compile(r"""(ctx\.root|ROOT)\s*/\s*['"]target['"]?\s*/\s*profile|ctx\.root\s*/\s*['"]target""")
     stale = sorted(f"{folder}/{p.name}" for folder in ("tests/cases", "tests/harness", "ci")
                    for p in (root / folder).glob("[!.]*.py") if hardcoded.search(p.read_text(encoding="utf-8")))
@@ -3915,8 +3936,8 @@ def business_build_tests(ctx, root, budget, policy, base):
         return real_run(command, *args, **kwargs)
 
     def versions(command, *args, **kwargs):
-        if command[0] in ("cargo", "rustc"):
-            return command[0] + " 1.96.0 (fixture)"
+        if fixture_tool(command) in ("cargo", "rustc"):
+            return fixture_version(command)
         return real_output(command, *args, **kwargs)
 
     def card(name, out, total, extra=None):
@@ -4128,10 +4149,10 @@ def build_registry_tests(ctx, root, budget, policy, base):
         return subprocess.CompletedProcess(command, 0, b"", b"")
 
     def versions(command, *args, **kwargs):
-        if command[0] not in ("cargo", "rustc"):
+        if fixture_tool(command) not in ("cargo", "rustc"):
             return real_output(command, *args, **kwargs)
-        events.append(("run", named(command)))
-        return str(command[0]) + " 1.96.0 (fixture)"
+        events.append(("run", fixture_tool(command)))
+        return fixture_version(command)
 
     def download(*args, **kwargs):
         events.append(("download", "urlopen"))
@@ -4592,9 +4613,9 @@ def interrupt_tests(ctx, root, budget, policy, base):
         raise KeyboardInterrupt
 
     def versions(command, *args, **kwargs):
-        if command[0] not in ("cargo", "rustc"):
+        if fixture_tool(command) not in ("cargo", "rustc"):
             return real_output(command, *args, **kwargs)
-        return str(command[0]) + " 1.96.0 (fixture)"
+        return fixture_version(command)
     real_output = subprocess.check_output
     controlled = set(policy["controlled_env"]) | {"YUKI_V4_LEASE", "YUKI_V4_HOST"}
     values = {k: v for k, v in os.environ.items() if k not in controlled}

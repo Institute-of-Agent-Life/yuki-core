@@ -8,7 +8,7 @@ from tests.harness.compact import Owner
 from tests.peers.chat.recorder import Recorder
 
 
-def exercise(ctx, profile="debug"):
+def exercise(ctx, profile="ci"):
     owner = Owner(ctx, "native-only-profile", 54, profile)
     receipts = {}
     with Recorder("/responses") as model:
@@ -199,7 +199,7 @@ def exercise(ctx, profile="debug"):
         previous = len(model.header_shapes)
 
         failed = subprocess.run(
-            [*owner.svc.argv, "run"],
+            [*owner.svc.checked_argv(), "run"],
             env=env,
             capture_output=True,
             text=True,

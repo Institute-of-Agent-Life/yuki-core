@@ -735,7 +735,7 @@ def run(ctx):
             )
         # Kill the real owner after the HTTP server received a request, before it can persist the response.
         process = subprocess.Popen(
-            [*service.argv, "run"], stdout=subprocess.PIPE, text=True
+            [*service.checked_argv(), "run"], stdout=subprocess.PIPE, text=True
         )
         try:
             ctx.equal(

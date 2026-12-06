@@ -8,6 +8,8 @@
 !native/
 !native/opencc/
 !native/opencc/**
+!native/vec1/
+!native/vec1/**
 !sdk/
 !sdk/rust/
 !sdk/rust/**

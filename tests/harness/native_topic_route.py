@@ -9,7 +9,7 @@ from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
 
-def run(ctx, sdk, profile="debug"):
+def run(ctx, sdk, profile="ci"):
     owner = Owner(ctx, "native-topic", 55, profile)
     peers = {}
     with owner.svc.running():

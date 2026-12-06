@@ -52,7 +52,7 @@ def sha(v):
 
 
 class Owner:
-    def __init__(self, ctx, path, prior_schema=16, profile="debug"):
+    def __init__(self, ctx, path, prior_schema=16, profile="ci"):
         self.ctx = ctx
         self.svc = Service(ctx, ctx.working / path, profile)
         previous_schema(ctx, self.svc.data, prior_schema)

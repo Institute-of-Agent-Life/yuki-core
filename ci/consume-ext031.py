@@ -24,6 +24,10 @@ w.mkdir(exist_ok=False)
 out = w / "proof"
 out.mkdir()
 sys.dont_write_bytecode = True
+# The candidate goes where the snapshot's own harness starts the owner, which frozen_harness learns
+# by reading that harness: 0ef956a9's names its own debug profile's folder, a later one a build record.
+import frozen_harness
+
 sys.path.insert(0, str(source))
 from tests.harness import Context
 from tests.harness.compact import Owner, call, reply
@@ -53,9 +57,8 @@ with zipfile.ZipFile(arc) as z:
     )
     exe = z.read("bin/yuki-core.exe")
     assert H(exe) == c["members"]["bin/yuki-core.exe"]["sha256"]
-    dest = w / "target/debug/yuki-core.exe"
-    dest.parent.mkdir(parents=True)
-    dest.write_bytes(exe)
+    placed = frozen_harness.place(source, w, exe)
+    os.environ.update(placed["environment"])
 prev = json.loads((old / "media-inspection.json").read_bytes())
 pkg = w / "ext-package"
 pkg.mkdir()
