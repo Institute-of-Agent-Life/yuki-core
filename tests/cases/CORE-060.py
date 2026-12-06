@@ -12,7 +12,10 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -2527,6 +2530,111 @@ def driver_tests(ctx, root, budget, policy, base):
             (("waited", waited), ("reclaimed", reclaimed), ("over_h", over), ("card_fails", failed))}
 
 
+def booted_launch(launch, answers_at, stepped=0):
+    """Run the Linux launch script with /bin/sh as a distribution that just booted, on a clock of its
+    own: systemd answers on its private socket at once, and on the system bus only from second
+    answers_at (None: never). A probe the bus does not answer waits out its --timeout, busctl's 25
+    seconds when it gives none. After its first reading the wall clock reads stepped seconds behind,
+    as when WSL steps it back. Reports whether every probe addressed systemd itself, whether
+    systemd-run ran, the launch's exit status, and the second at which it dispatched or gave up."""
+    with tempfile.TemporaryDirectory(prefix="yuki-boot-") as work:
+        work = Path(work)
+        bin_dir = work / "bin"
+        bin_dir.mkdir()
+        clock, calls = work / "clock", work / "bus-args"
+        clock.write_text("1000")
+        answers = f'[ $t -ge {1000 + answers_at} ] && exit 0\n' if answers_at is not None else ""
+        tools = {
+            "systemctl": "exit 0",
+            "date": (f'if [ -e "{work}/read" ]; then echo $(($(cat "{clock}") - {stepped})); '
+                     f'else touch "{work}/read"; cat "{clock}"; fi'),
+            "sleep": f'echo $(($(cat "{clock}") + $1)) > "{clock}"',
+            "busctl": (f'echo "$*" >> "{calls}"; t=$(cat "{clock}")\n' + answers
+                       + 'w=25; for a in "$@"; do case $a in --timeout=*) w=${a#--timeout=}; w=${w%s};; esac; done\n'
+                       + f'echo $((t + w)) > "{clock}"; exit 1'),
+            "systemd-run": f'cat "{clock}" > "{work}/ran"',
+        }
+        for name, body in tools.items():
+            (bin_dir / name).write_text("#!/bin/sh\n" + body + "\n")
+            (bin_dir / name).chmod(0o755)
+        script = work / "launch.sh"
+        script.write_text(launch)
+        done = subprocess.run(["/bin/sh", str(script)], env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+                              capture_output=True, timeout=60)
+        ran = work / "ran"
+        probes = calls.read_text().splitlines() if calls.exists() else []
+        return {"systemd_pinged": bool(probes) and all("org.freedesktop.systemd1" in a for a in probes),
+                "ran": ran.exists(), "exit": done.returncode,
+                "at": int((ran if ran.exists() else clock).read_text()) - 1000}
+
+
+def slot_binding_tests(ctx, budget, policy, base):
+    """A checkout outside the workspace expands {workspace} somewhere else and finds a lock of its
+    own there, while the env root, under {home}, is the one every checkout shares: such a lock once
+    emptied the TMPDIR of a suite running under the real slot. The env root names the one slot that
+    may empty it, so a lock it does not name never takes a slot, makes no lock and empties nothing,
+    also while the slot is free. One slot still guards each platform's env root."""
+    env = base / "binding-env"
+    workspace, outside = base / "binding-workspace", base / "binding-outside"
+    foreign = getattr(budget, "ForeignSlot", type("NotRaised", (Exception,), {}))
+
+    def lease(root, owner, env_root=env):
+        return budget.Lease(root / "lock", owner, policy, {"controlled_root": root, "env_root": env_root})
+
+    def take(held):
+        held.acquire(timeout=0)
+        held.release()
+        return "taken"
+
+    def outcome(held):
+        try:
+            return take(held)
+        except Exception as error:  # the case goes on to its remaining checks
+            return type(error).__name__
+
+    holder = lease(workspace, "core:suite")
+    holder.acquire(timeout=0)
+    try:
+        running = env / "tmp" / "yc-running" / "barrier.ready"
+        running.parent.mkdir(parents=True)
+        running.write_bytes(b"r")
+        ctx.rejects("a lock the env root does not name never takes a slot over it, while its own slot is held",
+                    foreign, lambda: take(lease(outside, "check:outside")))
+        ctx.check("the refused lock is never made", not (outside / "lock").exists())
+        ctx.check("the running stage's temporaries survive the refused lock", running.exists())
+    finally:
+        holder.release()
+    ctx.rejects("a lock the env root does not name is refused while its own slot is free",
+                foreign, lambda: take(lease(outside, "check:outside")))
+    ctx.equal("the env root's own slot is taken again", take(lease(workspace, "core:suite")), "taken")
+    ctx.equal("the same slot guards another platform's env root",
+              take(lease(workspace, "linux", base / "binding-env-linux")), "taken")
+    # Without hard links (exFAT) a slot identity is created, then written: a reader may find it
+    # empty, or cut short by a writer that died (Astra, third review of this thread).
+    damaged, damaged_env = base / "binding-damaged", base / "binding-damaged-env"
+    (damaged / "lock").mkdir(parents=True)
+    (damaged / "lock" / "slot-id").write_bytes(b"x")
+    ctx.equal("a lock whose slot identity is cut short never binds an env root",
+              outcome(lease(damaged, "damaged", damaged_env)), "ForeignSlot")
+    ctx.check("and the cut identity is never published to the env root", not (damaged_env / "slot-id").exists())
+    writing = base / "binding-writing"
+    (writing / "lock").mkdir(parents=True)
+    (writing / "lock" / "slot-id").write_bytes(b"")
+    writer = threading.Timer(0.5, lambda: (writing / "lock" / "slot-id").write_bytes(uuid.uuid4().hex.encode()))
+    writer.start()
+    try:
+        ctx.equal("a slot identity still being written is waited for, not refused",
+                  outcome(lease(writing, "patient", base / "binding-writing-env")), "taken")
+    finally:
+        writer.join()
+
+
+def unit_bytes(text):
+    """A systemd memory size such as 2G or 2560M, in bytes."""
+    units = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+    return int(text[:-1]) * units[text[-1]] if text[-1] in units else int(text)
+
+
 def runner_tests(ctx, root, budget, policy, base):
     """B7 and B3: the Mac side checks the card against the registry before any name or command, names
     run files by a fresh UUID, takes every remote path from roots.json quoted for cmd.exe, deletes
@@ -2640,6 +2748,32 @@ def runner_tests(ctx, root, budget, policy, base):
     launch = next((data.decode("utf-8") for name, data in uploaded.items() if name.endswith("-launch.sh")), "")
     ctx.check("an OOM kill in the Linux unit ends only the killed process; the driver still records and releases",
               "-p OOMPolicy=continue" in launch)
+    # PR #158's CORE-048 on hjw: the run cold-booted the distribution, systemd answered on its private
+    # socket before dbus was up, and systemd-run failed with "Failed to connect to bus".
+    # Each probe that goes unanswered waits out busctl's timeout, so only a deadline on the clock
+    # bounds the wait (Astra, second review of this thread: the dispatch came at 131 s).
+    if os.name == "nt":  # no /bin/sh to run the launcher in; check what it was given instead
+        ctx.check("the launcher pings systemd on the system bus, each probe bounded, and dispatches nothing without it",
+                  "org.freedesktop.systemd1" in launch and "exit 75" in launch and "--timeout=" in launch)
+    else:
+        booted = booted_launch(launch, 4)
+        ctx.check("systemd-run starts once systemd answers on the system bus, after a cold boot",
+                  booted["systemd_pinged"] and booted["ran"] and booted["exit"] == 0)
+        for case, answers_at in (("never answers", None), ("answers only after two minutes", 130)):
+            silent = booted_launch(launch, answers_at)
+            ctx.equal(f"a system bus that {case} dispatches nothing and fails the launch within two minutes",
+                      (silent["ran"], silent["exit"], silent["at"] <= 125), (False, 75, True))
+        stepped = booted_launch(launch, None, stepped=60)
+        ctx.equal("a wall clock stepped back a minute does not stretch the wait past two minutes",
+                  (stepped["ran"], stepped["exit"], stepped["at"] <= 125), (False, 75, True))
+    # PR #158's CORE-039 on hjw: the unit's 2G ceiling OOM-killed the release rustc at 2,132,160,512
+    # bytes of anonymous memory. The VM is shared with the production bot, so the CI unit is the
+    # kernel's first victim should the VM itself run short.
+    hjw_linux = budget.load_roots()["hosts"]["hjw"]["platforms"]["linux"]
+    ctx.check("the Linux unit's ceiling holds the release rustc 2G killed, with a quarter to spare",
+              unit_bytes(hjw_linux["memory_max"]) >= 2132160512 * 5 // 4)
+    ctx.check("the Linux unit is the kernel's first OOM victim, ahead of the production bot",
+              "-p OOMScoreAdjust=1000" in launch)
     fetched = [i for i, c in enumerate(calls) if c[0] == "scp" and c[-1].startswith(str(local))]
     ctx.check("both evidence files are fetched and verified before the remote copy is deleted",
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
@@ -3672,7 +3806,13 @@ def link_root_tests(ctx, root, budget, policy, base):
                 lambda: budget.controlled_env(policy, via))
     env = {name: str(via / relative) for name, relative in policy["controlled_env"].items()}
     ctx.check("check_env refuses a controlled root with a link in its own path", budget.check_env(env, policy, via) != [])
-    host = {"controlled_root": via, "env_root": via}
+    # The slot binds its env root first, writing nothing through a link, so the holder's env root
+    # is real here and its controlled root is the one reached through a link.
+    ctx.rejects("the slot is never taken over an env root with a link in its own path", OSError,
+                lambda: budget.Lease(work / "lock-linked", "binder", policy,
+                                     {"controlled_root": via, "env_root": via}).acquire(timeout=0))
+    ctx.check("and nothing is written behind it", not (real / "controlled" / "slot-id").exists())
+    host = {"controlled_root": via, "env_root": work / "real-env"}
     lease = budget.Lease(work / "lock", "reclaimer", policy, host)
     lease.acquire(timeout=0)
     try:
@@ -5131,6 +5271,7 @@ def run(ctx):
     guards = guard_tests(ctx, budget, policy, base)
     guards.update(review_tests(ctx, ctx.root, budget, policy, base))
     transitions = lease_tests(ctx, ctx.root, budget, policy, base)
+    slot_binding_tests(ctx, budget, policy, base)
     cleanup = cleanup_tests(ctx, ctx.root, inventory, clean, base)
     decision_tests(ctx, inventory, clean, base / "decisions")
     freed_tests(ctx, inventory, clean, base / "freed")

@@ -352,14 +352,22 @@ def main():
                   **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
         (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
         if args.linux:
-            # systemd needs a moment after the distribution boots; the driver runs as the CI user
-            # under a memory ceiling so the shared WSL VM keeps room for the other distributions.
-            # An OOM kill ends only its victim: under the default OOMPolicy=stop it ended the
-            # driver too, which then left no evidence and never released the slot.
+            # systemd needs a moment after the distribution boots, and systemd-run --wait --pipe needs
+            # systemd itself on the system bus, which comes up after systemd answers on its private
+            # socket; without it nothing is dispatched. Thirty probes of at most two seconds, two
+            # seconds apart, bound the wait to two minutes without reading a clock WSL may step. The
+            # driver runs as the CI user under a memory
+            # ceiling so the shared WSL VM keeps room for the other distributions, and is the kernel's
+            # first victim should the VM itself run short. An OOM kill ends only its victim: under the
+            # default OOMPolicy=stop it ended the driver too, which then left no evidence and never
+            # released the slot.
             (local / launch).write_text(
-                "for i in $(seq 60); do systemctl show-environment >/dev/null 2>&1 && break; sleep 1; done\n"
+                "ready=; for i in $(seq 30); do busctl --system --timeout=2 call org.freedesktop.systemd1 "
+                "/org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping >/dev/null 2>&1 && ready=1 && break; "
+                "sleep 2; done\n"
+                '[ -n "$ready" ] || { echo "systemd never answered on the system bus" >&2; exit 75; }\n'
                 f"exec systemd-run --quiet --wait --collect --pipe -p MemoryMax={shlex.quote(spec['memory_max'])} "
-                "-p OOMPolicy=continue "
+                "-p OOMPolicy=continue -p OOMScoreAdjust=1000 "
                 f"-p User={shlex.quote(spec['wsl_user'])} python3.12 {shlex.quote(here + '/' + inputs[1])}\n",
                 encoding="utf-8", newline="\n")
         ssh(args.host, "if not exist " + cmd(windows_path(shared)) + " mkdir " + cmd(windows_path(shared)))
