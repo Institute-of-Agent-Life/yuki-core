@@ -19,12 +19,14 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 
@@ -41,16 +43,26 @@ CORE = "Institute-of-Agent-Life/yuki-core"
 EXTENSIONS = "Institute-of-Agent-Life/yuki-extensions"
 # The extensions main the v4.1 taskbook pins (上游差異與重構裁決表 §1); its locks are read there, never at a moving head.
 EXTENSIONS_PIN = "9388cc1599ff4d96cdb09950fc861b73fe4a8e2c"
+TASKBOOK_PINS = "docs/taskbook/v4.1/DELIVERY-MANIFEST.json"
 # The operator's rule: no release asset over 50 MB is downloaded. The Host archives are about 128 MB.
 LARGEST_DOWNLOAD = 50 << 20
 STABLE = ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0")
 LATEST = STABLE[-1]
 SUPPORT = f"yuki-plugin-base-{LATEST}-support.zip"
+# Each release's signing key, by the SHA-256 of its signer.pub. The receipts and the extensions' source locks
+# name the same keys; a key found here and nowhere else in the records would still be refused.
+SIGNERS = {"1.0.0": "b94f861a2d7a4a53ae689cea4990cbff6387ae9f019bba1780a1f832fadb8541",
+           "1.1.0": "650033c53aebcabfd7e5050a6d7557e0df9db092d942869b7953472ed8930647",
+           "1.2.0": "7c68fbe206dfc8b1d654a68c056f1bab0194023c0e16c5747ef1c564eb391f8e",
+           "1.3.0": "8cb4ca9aaa667ecd97a5a455ec6dcc43ecd969897a289a72da1d3dd4e48945cc",
+           "1.4.0": "42939591ee4ed58535a0e25a9128e3c8e34b0b94a2eff70f20163794d94b58ba"}
+PRINCIPAL, NAMESPACE = "yuki-plugin-base", "yuki-plugin-base-release"
+SIGNATURE = ("SHA256SUMS", "SHA256SUMS.sig", "signer.pub")
 # What fetch downloads per release, every one under LARGEST_DOWNLOAD: 1.0 has no manifest, only its base record.
 DOWNLOADS = {
-    "plugin-base-v1.0.0": ("base-release.json", "SHA256SUMS"),
-    **{f"plugin-base-v{v}": ("manifest.json", "release-receipt.json", "SHA256SUMS") for v in STABLE[1:-1]},
-    f"plugin-base-v{LATEST}": ("manifest.json", "release-receipt.json", "SHA256SUMS", SUPPORT),
+    "plugin-base-v1.0.0": ("base-release.json", *SIGNATURE),
+    **{f"plugin-base-v{v}": ("manifest.json", "release-receipt.json", *SIGNATURE) for v in STABLE[1:-1]},
+    f"plugin-base-v{LATEST}": ("manifest.json", "release-receipt.json", *SIGNATURE, SUPPORT),
 }
 # Documents that look like a method list but are previews; each is refused as the stable set.
 PREVIEWS = ("protocol/plugin/method-index.json",
@@ -169,26 +181,67 @@ def sums(data):
     return found
 
 
+def verify_signature(folder, version):
+    """The lines of folder's SHA256SUMS, once its signer.pub is the key pinned for version and SHA256SUMS.sig is
+    that key's good signature of it."""
+    key = (folder / "signer.pub").read_bytes()
+    require(sha(key) == SIGNERS[version], "signer", f"{folder.name}/signer.pub is not the key pinned for {version}")
+    kind, body = key.decode("ascii").split()[:2]
+    data = (folder / "SHA256SUMS").read_bytes()
+    environment = dict(os.environ)
+    # An sshd session can hand its descriptor table to children on Windows; ssh-keygen must read this stdin.
+    environment.pop("C28FC6F98A2C44ABBBD89D6A3037D0D9_POSIX_FD_STATE", None)
+    with tempfile.TemporaryDirectory() as temporary:
+        allowed = Path(temporary) / "allowed_signers"
+        allowed.write_text(f"{PRINCIPAL} {kind} {body}\n", encoding="ascii")
+        verified = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", PRINCIPAL, "-n", NAMESPACE,
+                                   "-s", str(folder / "SHA256SUMS.sig")], input=data, capture_output=True, env=environment,
+                                  timeout=30)
+    require(verified.returncode == 0, "signature", f"{folder.name}/SHA256SUMS has no good signature by its pinned key")
+    return sums(data)
+
+
+def receipt_digests(version, receipt):
+    """The asset digests a release's own record names, by asset name, its host packages among them, and the
+    signing key it names. 1.0's base record names its three platform archives; later receipts their one package."""
+    if version == "1.0.0":
+        named = {entry["archive"]: entry["sha256"] for entry in receipt["platforms"].values()}
+        named.update({"base-1.0.0-consumer-replay.zip": receipt["consumer_replay_archive_sha256"],
+                      "yuki-plugin-base-1.0.0-support.zip": receipt["support_archive_sha256"]})
+        return named, sorted(entry["archive"] for entry in receipt["platforms"].values()), receipt["signer_pub_sha256"]
+    named = {name: asset_digest(entry) for name, entry in receipt["assets"].items()}
+    return named, [f"yuki-plugin-base-{version}.zip"], receipt["signer"]["pubkey_sha256"]
+
+
 def records(root):
-    """The fetched release index, after every local copy is found to be the bytes GitHub published: each
-    file its asset's digest, each SHA256SUMS line the digest of the asset it names, each extension file its
-    pinned blob."""
+    """The fetched release index, after every local copy is found to be the bytes GitHub published and each
+    release's own signed word: each file its asset's digest, each extension file its blob at the pinned commit,
+    each release's SHA256SUMS signed by the key pinned for it and listing every asset GitHub serves, and each
+    release's receipt naming the digests it signed."""
     index = read(root / INDEX)
     require(index.get("format") == 1, "index", "release/compat/releases.json is not format 1")
-    for name, assets in DOWNLOADS.items():
+    taskbook = read(root / TASKBOOK_PINS)["pinned_sources"]["extensions"]["commit"]
+    require(index["extensions"]["pin"] == EXTENSIONS_PIN == taskbook, "pin",
+            f"the extension files are read at {index['extensions']['pin']}, not the commit the taskbook pins")
+    for version in STABLE:
+        name = tag(version)
         release = index["core"]["releases"].get(name)
         require(release and not release["draft"] and not release["prerelease"], "release",
                 f"{name} is not a published stable release")
-        for asset in assets:
+        for asset in DOWNLOADS[name]:
             path = root / COMPAT / name / asset
             require(path.is_file(), "release-bytes", f"{name}/{asset} is missing")
             require(sha(path.read_bytes()) == release["assets"][asset]["sha256"], "release-bytes",
                     f"{name}/{asset} differs from the asset GitHub published")
-        listed = sums((root / COMPAT / name / "SHA256SUMS").read_bytes())
-        require(listed and all(release["assets"].get(n, {}).get("sha256") == d for n, d in listed.items()),
-                "release-bytes", f"{name}/SHA256SUMS names a digest GitHub does not report")
-        require(set(assets) - {"SHA256SUMS"} <= listed.keys(), "release-bytes",
-                f"{name}/SHA256SUMS does not list every record read from it")
+        signed = verify_signature(root / COMPAT / name, version)
+        served = {asset: entry["sha256"] for asset, entry in release["assets"].items()
+                  if asset not in ("SHA256SUMS", "SHA256SUMS.sig")}
+        require(signed == served, "signature", f"{name}/SHA256SUMS does not sign exactly the assets GitHub serves")
+        record = read(root / COMPAT / name / ("base-release.json" if version == "1.0.0" else "release-receipt.json"))
+        named, packages, signer = receipt_digests(version, record)
+        require(set(packages) <= named.keys() and all(signed.get(asset) == digest for asset, digest in named.items())
+                and signer == SIGNERS[version], "receipt",
+                f"{name}'s receipt names a package or key its signed SHA256SUMS does not")
     for path, entry in index["extensions"]["files"].items():
         data = (root / COMPAT / "extensions" / path).read_bytes()
         require(sha(data) == entry["sha256"] and blob(data) == entry["blob"], "release-bytes",
@@ -374,7 +427,8 @@ def released_plugins(root, index, links, kit, grants):
 
 
 def source_locks(root, index, links):
-    """The extension repository's lock of each stable at the pin, checked against the core records."""
+    """The extension repository's lock of each stable at the pin, checked against the core records: the tag,
+    commit and SDKs, and every asset, package and signing key it names by digest."""
     found = {}
     for link in links:
         version = link["version"]
@@ -383,9 +437,25 @@ def source_locks(root, index, links):
         release = index["core"]["releases"][tag(version)]
         manifest = link["manifest"]
         sdk = link["receipt"]["sdk_versions"]
+        if version == "1.0.0":
+            named = {name: entry["digest"].removeprefix("sha256:") for name, entry in lock["assets"].items()}
+            named.update({f"yuki-plugin-base-1.0.0-{key}.zip": entry["sha256"] for key, entry in lock["platforms"].items()})
+            packages = [f"yuki-plugin-base-1.0.0-{key}.zip" for key in lock["platforms"]]
+            roles = {}
+        else:
+            named = dict(lock["asset_sha256"])
+            packages = [f"yuki-plugin-base-{version}.zip"]
+            roles = {role: entry["sha256"] for role, entry in lock["assets"].items()}
+        if "release_receipt_sha256" in lock:
+            named["release-receipt.json"] = lock["release_receipt_sha256"]
+        signers = {lock.get("signer_sha256"), (lock.get("signer") or {}).get("pubkey_sha256"), named.get("signer.pub")} - {None}
         agree = (lock["tag"] == tag(version) and lock["source_commit"] == release["commit"] and lock["sdk"] == sdk
                  and lock.get("surface_sha256", manifest.get("surface_sha256")) == manifest.get("surface_sha256")
-                 and (version == "1.0.0" or lock["rust_crate_sha256"] == manifest["assets"]["rust-sdk"]["sha256"]))
+                 and (version == "1.0.0" or lock["rust_crate_sha256"] == manifest["assets"]["rust-sdk"]["sha256"])
+                 and set(packages) <= named.keys()
+                 and all(release["assets"].get(name, {}).get("sha256") == digest for name, digest in named.items())
+                 and signers == {SIGNERS[version]}
+                 and all(manifest["assets"][role]["sha256"] == digest for role, digest in roles.items()))
         require(agree, "source-lock", f"extensions {path} disagrees with the {version} release records")
         found[f"stable-{version}"] = {"path": path, "sha256": index["extensions"]["files"][path]["sha256"],
                                       "tag": lock["tag"], "source_commit": lock["source_commit"], "sdk": lock["sdk"]}
@@ -483,7 +553,11 @@ def build_lock(root):
                    "stable_digest": link["digest"],
                    "parent_stable_digest": link["manifest"].get("parent_stable_digest"),
                    "sdk": link["receipt"]["sdk_versions"], "database_reader": link["receipt"]["database_reader"],
-                   "methods": len(link["manifest"]["surface"]["methods"])} for link in links],
+                   "methods": len(link["manifest"]["surface"]["methods"]),
+                   "signer_sha256": SIGNERS[link["version"]],
+                   "sha256sums": index["core"]["releases"][tag(link["version"])]["assets"]["SHA256SUMS"]["sha256"],
+                   "signed": sums((root / COMPAT / tag(link["version"]) / "SHA256SUMS").read_bytes())}
+                  for link in links],
         "increments": steps,
         "previews": previews,
         "consumers": {"source_locks": source_locks(root, index, links),

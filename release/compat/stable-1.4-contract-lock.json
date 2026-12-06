@@ -11,6 +11,17 @@
         "python": "1.0.0",
         "rust": "1.0.0"
       },
+      "sha256sums": "8be3e720618e01dff0d9b869561e34698361d58260648ae09e67a267e428b5ef",
+      "signed": {
+        "base-1.0.0-consumer-replay.zip": "115a70590e717a0b79463c0627f7bc8f860773c515e66fc48acf80a350eeda4d",
+        "base-release.json": "a98fb1e4d36f895f02db8614b88638ed73339f21d03bd42c76719ab54274dabc",
+        "signer.pub": "b94f861a2d7a4a53ae689cea4990cbff6387ae9f019bba1780a1f832fadb8541",
+        "yuki-plugin-base-1.0.0-darwin-arm64.zip": "ed0aef8a02d216133a21dc784c67d2c344f5bd667f168884ae5475ea1465e533",
+        "yuki-plugin-base-1.0.0-linux-arm64.zip": "737d5d0ff9ec8e77adc898f5a6112f742c7785bc395730b65a1e4b13310eb69f",
+        "yuki-plugin-base-1.0.0-support.zip": "f9ffec757b415a745a9bec5c45897c771f22237584e7f78a4513fd0ebd28e317",
+        "yuki-plugin-base-1.0.0-windows-x86_64.zip": "287167dae7b2b1222efd22fa5a0aa58e1c39f7129c7112e5b81cebb6278a7ecd"
+      },
+      "signer_sha256": "b94f861a2d7a4a53ae689cea4990cbff6387ae9f019bba1780a1f832fadb8541",
       "stable_digest": "f99094570de061970e3a21112007d51ed98df042f35060617df104ab05f6c496",
       "tag": "plugin-base-v1.0.0",
       "version": "1.0.0"
@@ -25,6 +36,15 @@
         "python": "1.1.0",
         "rust": "1.1.0"
       },
+      "sha256sums": "4fa4d145a52dd545a186349c270c9699b4cf6608c71586f59b302bcc356b1f98",
+      "signed": {
+        "manifest.json": "28e37974c394cc6ba9caca61175c8c41f7d8dc56f674970d10bab7d948cbcc86",
+        "release-receipt.json": "7260957118eb5f60df6a0178410a9c891629d7a9d6977a9da86dbdb2ccb1bde8",
+        "signer.pub": "650033c53aebcabfd7e5050a6d7557e0df9db092d942869b7953472ed8930647",
+        "yuki-plugin-base-1.1.0-support.zip": "f44bd998e00f8889ca0c9723c60ccfa358173a7c9af02dc3434aecd5d94e768d",
+        "yuki-plugin-base-1.1.0.zip": "90933f039d2aaa19231f03b7ea12dabd0ebfb09cac282d05e8385a8d33738845"
+      },
+      "signer_sha256": "650033c53aebcabfd7e5050a6d7557e0df9db092d942869b7953472ed8930647",
       "stable_digest": "28e37974c394cc6ba9caca61175c8c41f7d8dc56f674970d10bab7d948cbcc86",
       "tag": "plugin-base-v1.1.0",
       "version": "1.1.0"
@@ -39,6 +59,15 @@
         "python": "1.2.0",
         "rust": "1.2.0"
       },
+      "sha256sums": "a558735d5d2ffee887336ef00fea222c6a060835bfcbf3c24ab87e05367d4ea5",
+      "signed": {
+        "manifest.json": "3c0e3a9444a3bdeb14c3a2cba8a94870544dcbe40d9f0a1d0cc4a76e1dea35f3",
+        "release-receipt.json": "7e186d9fe7788b0cc1ca135a14d9e78bafcb9d8e9f18f73722da697bc031d740",
+        "signer.pub": "7c68fbe206dfc8b1d654a68c056f1bab0194023c0e16c5747ef1c564eb391f8e",
+        "yuki-plugin-base-1.2.0-support.zip": "84b2a223d313e67778eddeb0c1f7a162850a9f194eb24cb18c3becd0b41e66dc",
+        "yuki-plugin-base-1.2.0.zip": "c7d4790b19827e9cbd9a2629fa605c417b42700255060cb7eeeb71f24b8df145"
+      },
+      "signer_sha256": "7c68fbe206dfc8b1d654a68c056f1bab0194023c0e16c5747ef1c564eb391f8e",
       "stable_digest": "3c0e3a9444a3bdeb14c3a2cba8a94870544dcbe40d9f0a1d0cc4a76e1dea35f3",
       "tag": "plugin-base-v1.2.0",
       "version": "1.2.0"
@@ -53,6 +82,15 @@
         "python": "1.3.0",
         "rust": "1.3.0"
       },
+      "sha256sums": "7516d986f26d6f74c47bdebecc301818e56815f8469cb888005ff6d0772a92eb",
+      "signed": {
+        "manifest.json": "f67d368955fb7ed7e5fce44572ac1f396acabb414e3d8d4af96cf2de33342cdf",
+        "release-receipt.json": "73bcb6f047615cd2207be7e6401525fa7168e8681d0f0b1f29c8c200e8adb8cd",
+        "signer.pub": "8cb4ca9aaa667ecd97a5a455ec6dcc43ecd969897a289a72da1d3dd4e48945cc",
+        "yuki-plugin-base-1.3.0-support.zip": "7b6cc3241d27d213330457804dbef295595fadd1f3bb6b33f8361399959d3017",
+        "yuki-plugin-base-1.3.0.zip": "5bd115e374b41c6091dde698c3002a77d6687337b71f1eb8d6cf8bad0706d2d3"
+      },
+      "signer_sha256": "8cb4ca9aaa667ecd97a5a455ec6dcc43ecd969897a289a72da1d3dd4e48945cc",
       "stable_digest": "f67d368955fb7ed7e5fce44572ac1f396acabb414e3d8d4af96cf2de33342cdf",
       "tag": "plugin-base-v1.3.0",
       "version": "1.3.0"
@@ -67,6 +105,15 @@
         "python": "1.4.0",
         "rust": "1.4.0"
       },
+      "sha256sums": "d39251d740135bd7fd01aeb27034282fb1f44748b1b5a8b6c6c5dbec059b11e9",
+      "signed": {
+        "manifest.json": "8c1437658664cc6b236d9040ee338d1c80fbb40a88104128c837440ee5b3f922",
+        "release-receipt.json": "2fe0ffcdfb6d1c4664aa920acd6770228de8d4204fa1861a42531b1907873bf0",
+        "signer.pub": "42939591ee4ed58535a0e25a9128e3c8e34b0b94a2eff70f20163794d94b58ba",
+        "yuki-plugin-base-1.4.0-support.zip": "2697d2d605a0ac1a6817b3ef86bfa429e7c4070e0e95151788c27fb2d8775968",
+        "yuki-plugin-base-1.4.0.zip": "fbc6adad3700dac80e9e7a5898dd85605574b5b8eea8c7631462c9b38602bd83"
+      },
+      "signer_sha256": "42939591ee4ed58535a0e25a9128e3c8e34b0b94a2eff70f20163794d94b58ba",
       "stable_digest": "8c1437658664cc6b236d9040ee338d1c80fbb40a88104128c837440ee5b3f922",
       "tag": "plugin-base-v1.4.0",
       "version": "1.4.0"
