@@ -41,6 +41,9 @@
           "controlled_root": "D:/yuki-v41/windows",
           "transfer": "D:/yuki-v41/transfer",
           "tooling_profile": "{home}/yuki-core-tooling/environment.json",
+          "path_prepend": [
+            "D:/yuki-v41/toolchain/node-v22.17.1-win-x64"
+          ],
           "views": {
             "/mnt/d/": "D:/",
             "/": "wsl://yuki-v41-ci/"
@@ -58,7 +61,8 @@
             "CARGO_BUILD_JOBS": "1"
           },
           "path_prepend": [
-            "/opt/yuki-v41/cargo/bin"
+            "/opt/yuki-v41/cargo/bin",
+            "/opt/yuki-v41/node/bin"
           ],
           "views": {
             "D:/": "/mnt/d/"
