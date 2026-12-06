@@ -14,7 +14,8 @@
     "build_script_inputs_sha256",
     "sdk_source_sha256",
     "native_toolchain_sha256",
-    "cargo_config_sha256"
+    "cargo_config_sha256",
+    "native_tools"
   ],
   "field_sources": {
     "source_tree_sha256": "ci/source.py source_identity(): every tracked and untracked, unignored file",
@@ -28,7 +29,8 @@
     "build_script_inputs_sha256": "the files under build_script_inputs.paths and the values of build_script_inputs.environment",
     "sdk_source_sha256": "the files under sdk_source",
     "native_toolchain_sha256": "the values of native_toolchain.environment and of every variable whose name starts with one of native_toolchain.prefixes, but those in native_toolchain.except, in the build's environment",
-    "cargo_config_sha256": "the bytes of each cargo configuration cargo reads from the checkout: .cargo/config and .cargo/config.toml in the checkout and every directory above it, then config and config.toml in CARGO_HOME, each named by its place"
+    "cargo_config_sha256": "the bytes of each cargo configuration cargo reads from the checkout: .cargo/config and .cargo/config.toml in the checkout and every directory above it, then config and config.toml in CARGO_HOME, each named by its place. A configuration that sets include, build.build-dir or build.target-dir is refused before the card builds",
+    "native_tools": "each native tool a build runs, CC, CXX and AR as the cc crate picks them (the variable when set, else cc, c++ and ar; gcc, g++ and ar for windows-gnu; cl, cl and lib for windows-msvc) and LINKER as rustc does (CARGO_TARGET_<TRIPLE>_LINKER when set, else cc; gcc for windows-gnu; link for windows-msvc): the program named, the file it resolves to on the build's PATH, that file's SHA-256 and the first line its --version prints"
   },
   "rustflags": [
     "RUSTFLAGS",
@@ -82,7 +84,8 @@
     "profile",
     "rustflags",
     "native_toolchain_sha256",
-    "cargo_config_sha256"
+    "cargo_config_sha256",
+    "native_tools"
   ],
   "profiles": [
     "ci",
