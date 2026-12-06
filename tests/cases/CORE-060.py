@@ -965,6 +965,11 @@ def hidden_untracked_tests(ctx, inventory, clean, base):
     ctx.equal("and an archived worktree's ignored only copy reaches the archive under that setting",
               (result["result"], kept.read_text(encoding="utf-8") if kept.is_file() else None),
               ("applied", "ignored only copy\n"))
+    source = load(ctx.root, "ci/source.py", "source_module")
+    (repo / "draft.md").write_text("not committed\n", encoding="utf-8")
+    identity = source.source_identity(repo)
+    ctx.check("and a checkout with an untracked file is dirty under that setting, as its snapshot says",
+              "draft.md" in identity["files"] and identity["dirty"] is True)
 
 
 def temporary_index_tests(ctx, inventory, clean, base):
@@ -2549,7 +2554,7 @@ def runner_tests(ctx, root, budget, policy, base):
         hjw["platforms"]["linux"]["transfer"] = wsl_transfer
         (work / "roots.json").write_text(json.dumps(roots), encoding="utf-8")
         calls = []
-        k16 = json.dumps(record).encode()
+        k16 = json.dumps(dict(record, stage=("linux:" if linux else "windows:") + card)).encode()  # this run's
         out = work / ("out-" + uuid.uuid4().hex)
 
         def fake(command, *args, **kwargs):
@@ -2563,7 +2568,9 @@ def runner_tests(ctx, root, budget, policy, base):
                 published_at_delete.append((out / "manifest.json").is_file() and (out / "k16-stage.json").is_file())
             if command[0] == "ssh" and ("driver.py" in text or "launch.sh" in text):
                 digests = {"out": hashlib.sha256(manifest).hexdigest(), "k16": hashlib.sha256(k16).hexdigest()}
-                line = "YUKI-V4-RUN " + json.dumps({"exit_code": 0, "k16": record["status"], "evidence": digests})
+                run_id = re.search(r"([0-9a-f]{32})-(driver\.py|launch\.sh)", text).group(1)
+                line = "YUKI-V4-RUN " + json.dumps({"run_id": run_id, "exit_code": 0, "k16": record["status"],
+                                                    "evidence": digests})
                 return subprocess.CompletedProcess(command, 0, stdout="driver output\n" + line + "\n", stderr="")
             if command[0] == "scp" and str(command[-1]).startswith(str(local)) and fetch:
                 run_id = re.search(r"([0-9a-f]{32})-out\.zip", text).group(1)
