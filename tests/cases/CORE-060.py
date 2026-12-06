@@ -2677,6 +2677,21 @@ def read_only_tests(ctx, budget, base):
             os.chmod(run / "sealed", stat.S_IRWXU)
     ctx.equal("a run directory holding read-only files and directories is removed whole",
               (failure, os.path.lexists(run)), (None, False))
+    if os.name == "nt":  # a local git clone hard-links its objects: one file, a name in the run and one outside
+        shared = base / "outside-object"
+        shared.write_bytes(b"object")
+        os.chmod(shared, stat.S_IREAD)
+        (base / "linked-run").mkdir()
+        os.link(shared, base / "linked-run" / "object")
+        try:
+            budget.inventory_remove(base / "linked-run")
+            failure = None
+        except OSError as error:
+            failure = f"{type(error).__name__}: {error}"
+        ctx.equal("and a read-only file's name in the run goes while its name outside stays read-only",
+                  (failure, os.path.lexists(base / "linked-run"), not os.stat(shared).st_mode & stat.S_IWRITE),
+                  (None, False, True))
+        os.chmod(shared, stat.S_IWRITE)
 
 
 FOREIGN_CHECK = """import json, os, pathlib, sys
@@ -2739,7 +2754,7 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
         work_fn, measure = lasting(counter([10, 10, 10, 0]))
         return json.dumps(budget.stage(name, work_fn, measure, policy, cleanup=lambda: None)).encode()
 
-    def launch(*argv, verdict="PASS", fields=None, stage="windows:EXT-071", answer_for=None):
+    def launch(*argv, verdict="PASS", fields=None, stage="windows:EXT-071", answer_for=None, extra=None):
         """windows.main() with argv, as (exit code, ssh and scp calls, files left here, uploads). The
         fake driver answers for this run, or for answer_for, with a K16 record of stage and a manifest
         of the card's own shape for the snapshot sent, changed by fields."""
@@ -2758,7 +2773,7 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
                 card = next(a for a in argv if "-" in a and not a.startswith("-"))
                 answer.update(manifest=zipped({"manifest.json": json.dumps(dict(
                     {"task": card, "status": verdict, "phase": "acceptance", "source_snapshot_sha256": sent},
-                    **(fields or {}))).encode()}), k16=k16(stage))
+                    **(fields or {}))).encode(), **(extra or {})}), k16=k16(stage))
                 digests = {"out": hashlib.sha256(answer["manifest"]).hexdigest(),
                            "k16": hashlib.sha256(answer["k16"]).hexdigest()}
                 line = "YUKI-V4-RUN " + json.dumps({"run_id": answer_for or run_id, "exit_code": 0, "k16": "pass",
@@ -2808,11 +2823,23 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
                            ("a preparation run's manifest", {"fields": {"phase": "preparation"}}),
                            ("a manifest of another snapshot", {"fields": {"source_snapshot_sha256": "0" * 64}}),
                            ("a K16 record of another stage", {"stage": "fixture"}),
-                           ("evidence the driver reports for another run", {"answer_for": "e" * 32})):
+                           ("evidence the driver reports for another run", {"answer_for": "e" * 32}),
+                           ("a manifest whose declared evidence is missing",
+                            {"fields": {"files": {"proof.json": hashlib.sha256(b"proof").hexdigest()}}}),
+                           ("a manifest whose declared evidence has other bytes",
+                            {"fields": {"files": {"proof.json": hashlib.sha256(b"proof").hexdigest()}},
+                             "extra": {"proof.json": b"other"}}),
+                           ("a manifest declaring evidence outside its output",
+                            {"fields": {"files": {"../proof.json": hashlib.sha256(b"proof").hexdigest()}}})):
         code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext), **options)
         ctx.check(label + " never passes the card", code not in (0, None))
         for name in left:
             (local / name).unlink()
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext), extra={"proof.json": b"proof"},
+                                         fields={"files": {"proof.json": hashlib.sha256(b"proof").hexdigest()}})
+    ctx.check("a manifest whose declared evidence arrived whole passes the card", code == 0)
+    for name in left:
+        (local / name).unlink()
     pin("0" * 64)
     code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
     ctx.check("a pinned file whose bytes are not the lock's refuses the run before any file or command",
@@ -2826,7 +2853,15 @@ def foreign_runner_tests(ctx, root, budget, policy, base):
     ctx.check("a lock whose commit names a tree, not a commit, is refused before any file or command",
               code not in (0, None) and calls == [] and left == [])
     pin(hashlib.sha256(tool).hexdigest())
-    for name in (".yuki-runner/ci/windows.py", ".Yuki-Core-Tools/ci/v4/tool.py", ".YUKI-SOURCE.json"):
+    # A checkout carrying a source record of its own would be read by that record, never by git.
+    (ext / ".yuki-source.json").write_text(json.dumps(windows.source_identity(ext)), encoding="utf-8")
+    code, calls, left, uploaded = launch("EXT-071", "--repo", str(ext))
+    ctx.check("a checkout that carries a source record is refused before any file or command",
+              code not in (0, None) and calls == [] and left == [])
+    (ext / ".yuki-source.json").unlink()
+    # Windows drops a name's trailing dots and spaces: ".yuki-runner./x" unpacks as ".yuki-runner/x".
+    aliases = (".yuki-runner./ci/windows.py",) if os.name != "nt" else ()
+    for name in (".yuki-runner/ci/windows.py", ".Yuki-Core-Tools/ci/v4/tool.py", ".YUKI-SOURCE.json", *aliases):
         planted = ext / name
         planted.parent.mkdir(parents=True, exist_ok=True)
         planted.write_bytes(b"planted\n")
@@ -2904,6 +2939,7 @@ def fetch_tests(ctx, root, budget, policy, base):
     single Rust card on hjw first fetches what its offline cache cannot give, before it runs; a card
     without Rust fetches nothing."""
     import io
+    import zipfile
     from unittest import mock
     if str(root / "ci") not in sys.path:
         sys.path.insert(0, str(root / "ci"))
@@ -2953,6 +2989,59 @@ def fetch_tests(ctx, root, budget, policy, base):
               and seen.index(cargo[-1]) < next((i for i, c in enumerate(seen) if "ci/check.py" in c), -1))
     code, seen = results["CORE-060"]
     ctx.check("a card without Rust fetches nothing", code == 0 and not [c for c in seen if c[0] == "cargo"])
+
+    if os.name != "nt":  # a card whose output folder is a link to a folder elsewhere
+        linked = transfer / "linked.zip"
+        check = (b"import json, os, pathlib, sys\n"
+                 b"out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+                 b"elsewhere = out.parent.parent / 'elsewhere'\n"
+                 b"elsewhere.mkdir(parents=True, exist_ok=True)\n"
+                 b"(elsewhere / 'manifest.json').write_text(json.dumps({'status': 'verified'}))\n"
+                 b"os.symlink(elsewhere, out, target_is_directory=True)\n")
+        own = {"ci/check.py": check, "ci/checks.json": files["ci/checks.json"]}
+        named = {name: hashlib.sha256(data).hexdigest() for name, data in own.items()}
+        record = {"files": named, "tree_sha256": hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()}
+        linked.write_bytes(zipped({**own, ".yuki-source.json": json.dumps(record).encode()}))
+        settings = dict(settings, run_id="linked", snapshot=str(linked), card="CORE-060",
+                        zip_sha256=hashlib.sha256(linked.read_bytes()).hexdigest())
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(budget.inventory, "default_probe",
+                                                                              quiet_probe):
+                windows.drive(settings, roots=roots, policy=policy, measure=counter([10, 10, 10, 0]))
+        except Exception:
+            pass
+        packed = transfer / "linked-out.zip"
+        ctx.check("an output folder that is a link is never packed, so nothing elsewhere reaches the evidence",
+                  packed.is_file() and zipfile.ZipFile(packed).namelist() == [])
+
+    # The suite run directly, as hjw's Linux can, also finds an emptied cargo cache.
+    suite = load(root, "ci/suite.py", "suite_module")
+    host = fixture_roots_host(base, "suite-fetch")
+    cfg = budget.host(json.loads((host / "roots.json").read_text(encoding="utf-8")), "fixture")
+    (cfg["controlled_root"] / "cargo-home/registry").mkdir(parents=True)  # a switch empties it, keeps it
+    work_fn, measure = lasting(counter([0, 10, 10, 0]))
+    seen = []
+
+    def offline_misses(command, *args, **kwargs):
+        seen.append(tuple(map(str, command)))
+        return subprocess.CompletedProcess(command, 1 if "--offline" in command else 0, b"", b"")
+    saved = dict(os.environ)
+    try:
+        with mock.patch.object(budget, "host", return_value=cfg), \
+                mock.patch.object(budget, "observe_host", side_effect=lambda _, m=measure: m()), \
+                mock.patch.object(budget.inventory, "default_probe", quiet_probe), \
+                mock.patch.object(budget, "execute", offline_misses), \
+                mock.patch.object(suite, "run", side_effect=lambda o, w=work_fn: (
+                    o.mkdir(parents=True, exist_ok=True), (o / "suite.json").write_text("{}"), w())[2] or 0):
+            code = suite.guarded(host / "out", "fixture")
+    except Exception as error:
+        code = repr(error)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    ctx.check("and so does the suite run directly, with the empty registry an emptied cache leaves",
+              code == 0 and [c[:4] for c in seen if c[0] == "cargo"] == [("cargo", "fetch", "--locked", "--offline"),
+                                                                         ("cargo", "fetch", "--locked")])
     return {}
 
 
@@ -4484,6 +4573,9 @@ def inactive_tests(ctx, budget, policy, base):
     # Nothing protected and nothing of this platform's own is ever a target.
     for label, spec, protected in (
             ("a protected root", {"controlled_root": str(roots[other])}, [roots[other] / "runs"]),
+            # A Windows drive seen from WSL keeps Windows' case-blind names: /mnt/d/a is /mnt/d/A.
+            ("a protected root written in another case", {"controlled_root": str(roots[other])},
+             [str(roots[other] / "runs").swapcase()]),
             ("this platform's own root", {"controlled_root": str(roots[other]), "env_root": str(roots[mine])}, [])):
         fill(roots[other])
         record, _ = staged(budget.host(entry(spec, protected), "fixture"))
@@ -4554,9 +4646,17 @@ def inactive_tests(ctx, budget, policy, base):
         for name in ("by-cwd", "by-fd", "by-exe", "by-map", "mounted"):
             (target / name).mkdir()
             (target / name / "work.bin").write_bytes(b"w")
+        (target / "home" / "registry").mkdir(parents=True)  # under a mount between the root and it
+        (target / "home" / "registry" / "crate.bin").write_bytes(b"c")
+        (base / "beside" / "inner").mkdir(parents=True)  # under no root the script was given
+        (base / "beside" / "inner" / "f").write_bytes(b"b")
         proc.mkdir()
         lock.mkdir()
-        (lock / "lease.5").write_bytes(b"{}")
+        token = "5" * 32
+
+        def lease(n, holder=token):
+            (lock / f"lease.{n}").write_text(json.dumps({"generation": n, "token": holder}), encoding="utf-8")
+        lease(5)
 
         def process(pid, cwd="/", exe="/bin/sh", fds=(), maps=(), state="S (sleeping)"):
             folder = proc / str(pid)
@@ -4575,12 +4675,14 @@ def inactive_tests(ctx, budget, policy, base):
         # The script itself, which holds each directory it empties open: /proc/self names it.
         process(17, fds=[target / "full"])
         (proc / "self").symlink_to("17")
-        mount = str(target / "mounted" / "inner").replace(" ", "\\040")
-        (proc / "17" / "mountinfo").write_text(f"36 35 98:0 / {mount} rw - ext4 /dev/sdx rw\n", encoding="utf-8")
+        (proc / "17" / "mountinfo").write_text("".join(
+            f"{36 + n} 35 98:0 / {str(point).replace(' ', chr(92) + '040')} rw - ext4 /dev/sdx rw\n"
+            for n, point in enumerate((target / "mounted" / "inner", target / "home"))), encoding="utf-8")
 
-        def run(user, *paths, generation=5):
+        def run(user, *paths, generation=5, holder=token, lock_dir=lock):
             try:
-                ran = subprocess.run([sys.executable, "-", user, str(lock), str(generation), *map(str, paths)],
+                ran = subprocess.run([sys.executable, "-", user, str(lock_dir), str(generation), holder,
+                                      json.dumps([str(target)]), *map(str, paths)],
                                      input=script.encode(), capture_output=True, timeout=60)
                 return json.loads(ran.stdout.decode().strip().splitlines()[-1]) if ran.returncode == 0 else {}
             except (ValueError, IndexError, subprocess.TimeoutExpired):
@@ -4595,6 +4697,12 @@ def inactive_tests(ctx, budget, policy, base):
                   and all((target / name / "work.bin").exists() for name in names[2:6]))
         ctx.check("and a directory something is mounted below",
                   "skipped" in report.get(str(target / "mounted"), {}) and (target / "mounted" / "work.bin").exists())
+        report = run(me, target / "home" / "registry", base / "beside" / "inner")
+        ctx.check("and one below a mount between the root it was given and itself",
+                  "skipped" in report.get(str(target / "home" / "registry"), {})
+                  and (target / "home" / "registry" / "crate.bin").exists())
+        ctx.check("and one under no root it was given",
+                  "skipped" in report.get(str(base / "beside" / "inner"), {}) and (base / "beside" / "inner" / "f").exists())
         ctx.equal("and treats a missing directory as empty", report.get(str(target / "absent")), {"removed": 0})
         (target / "other").mkdir()
         (target / "other" / "f").write_bytes(b"1")
@@ -4603,11 +4711,26 @@ def inactive_tests(ctx, budget, policy, base):
         ctx.check("it empties only a directory the CI user owns",
                   stranger is not None and "skipped" in report.get(str(target / "other"), {})
                   and (target / "other" / "f").exists())
-        (lock / "lease.6").write_bytes(b"{}")
+        lease(6, "6" * 32)
         report = run(me, target / "other")
         ctx.check("and nothing once a newer generation took the slot",
                   "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
+        (lock / "lease.5").unlink()  # pruned, as later generations prune ended ones
         (lock / "lease.6").unlink()
+        lease(7, "7" * 32)
+        lease(8, "8" * 32)
+        report = run(me, target / "other")
+        ctx.check("and nothing once its generation was pruned and later ones hold the slot",
+                  "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
+        for n in (7, 8):
+            (lock / f"lease.{n}").unlink()
+        lease(5)
+        report = run(me, target / "other", holder="4" * 32)
+        ctx.check("and nothing when the generation's lease names another holder",
+                  "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
+        report = run(me, target / "other", lock_dir=base / "no-lock")
+        ctx.check("and nothing when the slot's lock cannot be read",
+                  "skipped" in report.get(str(target / "other"), {}) and (target / "other" / "f").exists())
         if os.getuid() != 0:  # root reads every process; anyone else can be shut out of one
             process(16)
             (proc / "16" / "fd").chmod(0)

@@ -21,12 +21,21 @@ def k16_record(stage, suite_bytes, peak=10, h=3221225472, first=10, switched=Non
         seen.insert(1, ('pre_stage_after_switch', switched, 0.2))
     observations = [{'at': at, 'bytes': value, 'start': start, 'end': start + 0.1} for at, value, start in seen]
     top = max(peak, first, 10, switched or 0)
+    if switched is not None:
+        bound.setdefault('switch', {'windows': {'removed': 1, 'skipped': {}}})
     return {'stage': stage, 'h_bytes': h, 'warning_bytes': POLICY['warning_bytes'], 'observations': observations,
             'pre_stage': first if switched is None else switched, 'post_stage': 10, 'post_cleanup': 0,
             'work': {'start': 0.5, 'end': 1.5},
             'peak_observed': top, 'over_h': top > h, 'problems': [], 'status': 'fail' if top > h else 'pass',
             'reclaimed': False, 'exit_code': 0, 'suite_sha256': digest(suite_bytes),
             'policy_sha256': RULES['policy_sha256'], 'roots_sha256': RULES['roots_sha256'], **bound}
+
+
+def twice_switched(record):
+    """record with a second measurement after its switch, over the warning line, which it then states."""
+    second = dict(record['observations'][1], bytes=POLICY['warning_bytes'] + 1)
+    record['observations'].insert(2, second)
+    return dict(record, pre_stage=second['bytes'], peak_observed=max(record['peak_observed'], second['bytes']))
 
 
 class LocalMatrix(unittest.TestCase):
@@ -110,7 +119,13 @@ class LocalMatrix(unittest.TestCase):
                                   ('other roots', k16_record('linux:suite', suite, roots_sha256='x' * 64)),
                                   ('no reclaim over W', k16_record('linux:suite', suite, first=2684354561)),
                                   ('no reclaim over W after the switch',
-                                   k16_record('linux:suite', suite, first=10, switched=2684354561))]:
+                                   k16_record('linux:suite', suite, first=10, switched=2684354561)),
+                                  ('a switch that emptied without the host measured after it',
+                                   k16_record('linux:suite', suite, switch={'windows': {'removed': 1, 'skipped': {}}})),
+                                  ('a measurement after a switch that never ran',
+                                   k16_record('linux:suite', suite, switched=10, switch={})),
+                                  ('two measurements after the switch, the last over W',
+                                   twice_switched(k16_record('linux:suite', suite, switched=10)))]:
                 stage.write_text(json.dumps(record))
                 with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'K16'):
                     verify_suite(root, 'linux', source, registry, RULES)
