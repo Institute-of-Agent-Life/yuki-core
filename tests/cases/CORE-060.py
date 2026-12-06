@@ -12,6 +12,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from unittest import mock
@@ -2527,6 +2528,35 @@ def driver_tests(ctx, root, budget, policy, base):
             (("waited", waited), ("reclaimed", reclaimed), ("over_h", over), ("card_fails", failed))}
 
 
+def booted_launch(launch):
+    """Run the Linux launch script as a distribution that just booted: systemd answers at once,
+    the system bus only from its third probe. Reports how many bus probes systemd-run waited for."""
+    with tempfile.TemporaryDirectory(prefix="yuki-boot-") as work:
+        return booted_in(Path(work), launch)
+
+
+def booted_in(work, launch):
+    bin_dir = work / "bin"
+    bin_dir.mkdir()
+    state = bin_dir.parent / "bus-calls"
+    state.write_text("0")
+    tools = {
+        "systemctl": "exit 0",
+        "sleep": "exit 0",
+        "busctl": f'n=$(($(cat "{state}") + 1)); echo $n > "{state}"; [ $n -ge 3 ]',
+        "systemd-run": f'echo "$(cat "{state}")" > "{bin_dir.parent}/ran"',
+    }
+    for name, body in tools.items():
+        (bin_dir / name).write_text("#!/bin/sh\n" + body + "\n")
+        (bin_dir / name).chmod(0o755)
+    script = bin_dir.parent / "launch.sh"
+    script.write_text(launch)
+    subprocess.run(["/bin/sh", str(script)], env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+                   capture_output=True, timeout=60)
+    ran = bin_dir.parent / "ran"
+    return {"bus_calls_before_run": int(ran.read_text()) if ran.exists() else 0, "ran": ran.exists()}
+
+
 def runner_tests(ctx, root, budget, policy, base):
     """B7 and B3: the Mac side checks the card against the registry before any name or command, names
     run files by a fresh UUID, takes every remote path from roots.json quoted for cmd.exe, deletes
@@ -2640,6 +2670,10 @@ def runner_tests(ctx, root, budget, policy, base):
     launch = next((data.decode("utf-8") for name, data in uploaded.items() if name.endswith("-launch.sh")), "")
     ctx.check("an OOM kill in the Linux unit ends only the killed process; the driver still records and releases",
               "-p OOMPolicy=continue" in launch)
+    # PR #158's CORE-048 on hjw: the run cold-booted the distribution, systemd answered on its private
+    # socket before dbus was up, and systemd-run failed with "Failed to connect to bus".
+    ctx.equal("systemd-run starts only once the system bus answers, after a cold boot",
+              booted_launch(launch), {"bus_calls_before_run": 3, "ran": True})
     fetched = [i for i, c in enumerate(calls) if c[0] == "scp" and c[-1].startswith(str(local))]
     ctx.check("both evidence files are fetched and verified before the remote copy is deleted",
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
