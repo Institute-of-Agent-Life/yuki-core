@@ -1569,7 +1569,7 @@ def lsof_name_tests(ctx, inventory, base):
     with open(odd / "out.log", "wb") as held_open:
         held_open.write(b"x")
         held_open.flush()
-        with mock.patch.object(inventory, "identities", lambda paths: ({}, [], [])):
+        with mock.patch.object(inventory, "identities", lambda paths: ({}, {})):
             found = inventory.posix_probe([odd])
     ctx.check("this Mac's lsof name for a file below a target with odd characters holds it by name alone",
               bool(found["held"]))
