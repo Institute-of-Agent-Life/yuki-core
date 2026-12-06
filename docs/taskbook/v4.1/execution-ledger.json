@@ -727,7 +727,11 @@
       "notes": [
         "Dev runs before the PR: macOS 0b562c1 verified 180; hjw Linux 8a77bba verified 180 (peak 3,048,468,480); hjw Windows 8a77bba failed K16 (peak 4,541,967,264) on tools before the platform switch. The merge-commit suites decide.",
         "Finding, pending a decision before EXT-075 and DESK-003 start: the taskbook says connector wire 4, while A1 reads PROTOCOL_VERSION = 5 and CONNECTOR_PROTOCOL = 5.",
-        "Astra reviewed three rounds; every item was verified and adopted."
+        "Astra reviewed three rounds; every item was verified and adopted.",
+        "K16 hard-line breach on the Mac (recorded, its result void): #159's suite on 939e661 began at 1,114,927,104 and peaked at 3,529,834,496 for one observation at 12:01:23 UTC, inside CORE-062's run. The case kept every probe copy (about 3.6 MB each) until it ended, and its four nested whole-case runs made about 51 more each: its own temp peak, sampled each second in a dedicated TMPDIR, was 925,917,184 bytes.",
+        "Fixed in K00 order: fd003f9 (red), 7da34dc (whole-case runs remove their copies once counted; green 181/181, temp peak 368,619,520), c448e16 (red), 14469fb (a new probe replaces the case's previous one; green 182/182, temp peak 6,803,456). On 9939f49 the Mac suite kept the host flat through CORE-062 (2.757-2.764 GB) and peaked at 2,994,675,712 from 1,185,325,056; that run is void only because the head moved on.",
+        "Astra, new thread on the K16 fix, round 1: no blocker; no live probe is removed early and no assertion passes vacuously. Its one suggestion, guarding rmtree on Windows against read-only copies and WinError 32, was declined: the case never changes modes and all 109 copied files are 100644, so copies are writable; the hjw Windows gate run checks it for real.",
+        "This PR also carries the Desktop re-pin DESK-001's card requires when Yuki-Desktop main moves (「remote若前進則記新SHA與差異後更新單一lock」): f962c33 (red self-test), 286c969 (the validator accepts the lock's Desktop commit only at the end of an unbroken drift chain from the baseline 8db78d3), 80e3dae (CORE-059's source lock is held to the baseline). The lock now pins ec1502e (#103) with one drift entry; card texts, Desktop evidence and desktop_source_pin stay at 8db78d3. Self-test PASS with 73 negative and 15 positive cases; CORE-059 314/314 and CORE-062 182/182 at 80e3dae."
       ]
     },
     "CORE-063": {
@@ -3774,7 +3778,9 @@
         "Stage A only: a dry-run plan that deletes nothing and sends seven units to review; the apply gate was subtracted in round 3, so a later card that applies a Desktop plan designs its own gate inside one held lease. Astra round 3 is the last.",
         "Stage B: green-b-04 (8706a99) verified 316/316: cold peak 1,939,222,528, warm 1,735,483,392, packaging --dir 2,335,244,288, back to the 1,088,196,608 base.",
         "K16 BREACH on the Mac, recorded: green-b-01 and green-b-02 peaked at 3,403,075,584 and 3,445,657,600 bytes, over H. Both cold builds started near 2.55 GB, left by core merge suites' cargo target, and nothing reclaims below W while a cold npm build adds about 0.85 GB, more than H minus W. Both runs failed K16. Since then a K16 precheck refuses stage B without room, and the operator reclaims after every core suite.",
-        "Astra's first review of stage B: REVISE with 11 blockers, all adopted; the fix round also runs the single-platform hdiutil probe that card line 80 assigns to DESK-001."
+        "Astra's first review of stage B: REVISE with 11 blockers, all adopted; the fix round also runs the single-platform hdiutil probe that card line 80 assigns to DESK-001.",
+        "Yuki-Desktop main moved to ec1502e (#103, merged 2026-12-06 11:50 UTC by another contributor): the liquid glass moved into the git dependency meniscus-glass#v0.1.1, whose prepare runs at npm ci. The branch merged it (73b5f82) and pinned core tools at yuki-core 7c8ab64 (ffe4052); its gate refuses with stale-pin until it pins the yuki-core commit that carries the re-pinned lock.",
+        "Astra's second review of stage B: REVISE. Round 1's 35 K00 checks had turned green; B1-B12 new. The operator reran six repros (B2, B3, B6, B8, B10, B12) with Astra's outputs and adopted B1-B12; S1 (the stale pin) became the re-pin carried by PR #159; S2 is adopted only if dmgbuild can count sectors offline. A fix agent works on round 3, the thread's last Astra round."
       ]
     },
     "DESK-002": {
@@ -3937,7 +3943,7 @@
   },
   "taskbook": {
     "path": "docs/taskbook/v4.1",
-    "delivery_manifest_sha256": "79b45002d3d255799b0ea1c2bc2fc476fb2126385a23f462680b3479feecbc10"
+    "delivery_manifest_sha256": "334e744a12d4282277908afb8ccd35fffcd2cacf3a8a8716171959e612a1c940"
   },
   "waves": [
     [
@@ -4067,5 +4073,5 @@
       "CORE-047"
     ]
   ],
-  "updated_at": "2026-12-06T12:00:00Z"
+  "updated_at": "2026-12-06T12:50:00Z"
 }
