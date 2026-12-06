@@ -12,8 +12,8 @@ writes for each registered card, on each platform it has a counted run on, the a
 counted run of it there passed, each with the fewest times one of them passed it. A name whose text
 varies with the run is therefore not required. "cards" holds what a platform without a counted run
 falls back to: the names every platform's entry requires, each at its fewest count. "derived_from"
-records the runs behind each entry, by the run directory's name and the manifest's path below it,
-with the commit they ran and the manifest's digest. A run counts whose card verified, or whose only
+records the runs behind each entry, by the manifest's path below the directory holding every run
+directory given, with the commit they ran and the manifest's digest. A run counts whose card verified, or whose only
 failure is that this file had no entry for it yet. --only CARD rewrites those cards' entries and
 keeps the others as they are."""
 
@@ -21,6 +21,7 @@ import argparse
 import collections
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -42,10 +43,12 @@ def platform_of(manifest):
 
 
 def runs(folders):
-    """Each counted run: its card, platform, passed assertions counted by name, and where it came from."""
+    """Each counted run: its card, platform, passed assertions counted by name, and where it came from,
+    by its manifest's path below the directory that holds every run directory given."""
     found = []
+    folders = [Path(folder).absolute() for folder in folders]
+    base = Path(os.path.commonpath([folder.parent for folder in folders])) if folders else None
     for folder in folders:
-        folder = Path(folder)
         for path in sorted(folder.rglob("manifest.json")):
             try:
                 data = path.read_bytes()
@@ -62,7 +65,7 @@ def runs(folders):
             if counted and manifest.get("card") and platform:
                 passed = collections.Counter(a["name"] for a in manifest["assertions"] if a.get("passed") is True)
                 found.append({"card": manifest["card"], "platform": platform, "passed": passed, "from": {
-                    "run": (Path(folder.name) / path.relative_to(folder)).as_posix(),
+                    "run": path.relative_to(base).as_posix(),
                     "commit": (manifest.get("source") or {}).get("commit"),
                     "manifest_sha256": hashlib.sha256(data).hexdigest()}})
     return found
