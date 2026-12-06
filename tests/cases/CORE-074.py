@@ -166,6 +166,12 @@ def edit_json(path, change):
     path.write_bytes(dump(value))
 
 
+def regenerate(sc, root):
+    """Write both SDKs as protocol/plugin/generate.py makes them from root's IDL, as a developer would."""
+    for path, data in sc.generator(root).generate(root).items():
+        path.write_bytes(data)
+
+
 def portable(text):
     return text.replace(str(Path.home()), "{home}")
 
@@ -437,14 +443,46 @@ def run(ctx):
     ctx.equal("regenerating only the Rust SDK after an IDL change leaves the Python SDK stale, and the check names it",
               sorted(row["path"] for row in sc.generated_diff(planted) if not row["equal"] and row["sdk"]),
               ["sdk/python/yuki_plugin_sdk/host-preview.json"])
+    planted = planter.copy()
+    group = planted / "protocol/plugin/fixture-group/methods.json"
+    group.parent.mkdir()
+    group.write_bytes(dump({"methods": {"fixture.extra": sc.canonical(root)[0]["methods"]["forget.ack"]}}))
+    ctx.equal("a new IDL group directory leaves both SDK projections stale until they are regenerated",
+              sorted(row["path"] for row in sc.generated_diff(planted) if not row["equal"] and row["sdk"]),
+              ["sdk/python/yuki_plugin_sdk/host-preview.json", "sdk/rust/src/host-preview.json"])
+    regenerate(sc, planted)
+    ctx.check("regenerated, both SDK projections carry the new group's method, and the IDL and the SDKs agree",
+              all("fixture.extra" in read(planted / p)["methods"] for p in ("sdk/rust/src/host-preview.json",
+                                                                           "sdk/python/yuki_plugin_sdk/host-preview.json"))
+              and "fixture.extra" in sc.canonical(planted)[0]["methods"] and sc.check(planted) == [])
+    for label, relative, change in (
+            ("another wire", "gateway/host-preview.json", lambda v: v.update(wire="stdio-jsonrpc-fixture")),
+            ("another host schema revision", "gateway/host-preview.json", lambda v: v.update(schema_revision=3)),
+            ("the released initialize feature removed", "handshake.schema.json", lambda v: v["x-yuki"].update(features=[])),
+            ("another initialize schema", "handshake.schema.json",
+             lambda v: v["$defs"]["Initialized"]["required"].remove("grants"))):
+        planted = planter.copy()
+        edit_json(planted / "protocol/plugin" / relative, change)
+        regenerate(sc, planted)
+        problems = rules(sc.check(planted))
+        ctx.check(f"{label} in the IDL, both SDKs regenerated, is breaking, and the check says it needs a major",
+                  "breaking" in problems and "sdk-stale" not in problems)
+    planted = planter.copy()
+    edit_json(planted / "protocol/plugin/handshake.schema.json", lambda v: v["x-yuki"]["features"].append("fixture.feature"))
+    regenerate(sc, planted)
+    ctx.equal("a feature added to the initialize contract, both SDKs regenerated, is additive: the check passes",
+              sc.check(planted), [])
+    featured = Path(shutil.copytree(planted, ctx.working / "featured-root"))  # the planter replaces its copies
 
     # -- what a retirement or a candidate may do to 1.4 ---------------------------------------------------------
     links = sc.chain(root, sc.records(root))
     released = links[-1]["manifest"]["surface"]
-    current = sc.canonical(root)[0]
-    verdict = sc.classify(released, current)
+    stable_contract, current = sc.released_contract(root), sc.checkout_contract(root)
+    verdict = sc.classify(stable_contract, current)
     ctx.equal("the checkout's IDL keeps every 1.4 method, extending some only by optional fields",
               (verdict["breaking"], sorted(verdict["kept"] + verdict["extended"])), ([], sorted(released["methods"])))
+    ctx.equal("the checkout keeps 1.4's wire, schema revisions and initialize contract, adding no feature",
+              (verdict["breaking"], verdict["features"], current["handshake"] == stable_contract["handshake"]), ([], [], True))
     for label, change in (
             ("removing a stable method", lambda v: v["methods"].pop("participation.feedback")),
             ("changing a stable method's grant", lambda v: v["methods"]["participation.feedback"].update(grant="llm.complete")),
@@ -454,16 +492,17 @@ def run(ctx):
         edit_json(planted / "protocol/plugin/participation/methods.json", change)
         ctx.check(f"{label} in the IDL is breaking, and the check says it needs a major",
                   "breaking" in rules(sc.check(planted))
-                  and sc.classify(released, sc.canonical(planted)[0])["verdict"] == "breaking-major")
+                  and sc.classify(stable_contract, sc.checkout_contract(planted))["verdict"] == "breaking-major")
     spare = next(n for n in verdict["candidate_only"] if n.startswith("code.")) if any(
         n.startswith("code.") for n in verdict["candidate_only"]) else verdict["candidate_only"][0]
     dropped = copy.deepcopy(current)
-    dropped["methods"].pop(spare)
+    dropped["surface"]["methods"].pop(spare)
     ctx.equal("a method no release made stable, a Code one where any is left, drops from the candidate without "
-              "breaking 1.4", sc.classify(released, dropped)["breaking"], [])
-    retired = sc.classify(released, current, retired={"tool.call", spare})
+              "breaking 1.4", sc.classify(stable_contract, dropped)["breaking"], [])
+    retired = sc.classify(stable_contract, current, retired={"tool.call", spare})
     ctx.equal("retiring a stable method to a permanent refusal is breaking; retiring a candidate-only one is not",
-              ([b["method"] for b in retired["breaking"]], retired["retired_candidate_only"]), (["tool.call"], [spare]))
+              ([(b["part"], b["name"]) for b in retired["breaking"]], retired["retired_candidate_only"]),
+              ([("method", "tool.call")], [spare]))
 
     # -- released plugins on the released 1.4 ----------------------------------------------------------------------
     plugins = lock["consumers"]["released_plugins"]
@@ -567,7 +606,8 @@ def run(ctx):
     for label, change, rule in (
             ("published", lambda r: r.update(published=True), "schema"),
             ("qualified with its evidence pending", lambda r: r.update(status="qualified"), "schema"),
-            ("additive with a broken stable method", lambda r: r["breaking"].append({"method": "tool.call", "change": "removed"}), "schema"),
+            ("additive with a broken stable method",
+             lambda r: r["breaking"].append({"part": "method", "name": "tool.call", "change": "removed"}), "schema"),
             ("breaking without a deployment profile", lambda r: r.update(classification="breaking-major"), "schema"),
             ("extending 1.3 instead of the locked 1.4", lambda r: r["parent"].update(version="1.3.0", tag="plugin-base-v1.3.0"), "parent"),
             ("whose Python SDK carries other IDL", lambda r: r["sdks"]["python"].update(host_projection_sha256="0" * 64), "idl-hash"),
@@ -592,6 +632,12 @@ def run(ctx):
     ctx.check("a candidate that retires a stable method is a breaking-major handoff, needing a deployment profile",
               breaking["classification"] == "breaking-major" and breaking["candidate"]["next_version"] == "2.0.0"
               and "deployment_profile" in breaking and sc.handoff_problems(breaking, root) == [])
+    target = ctx.working / "featured"
+    target.mkdir()
+    featured_record, _, _ = sc.handoff(featured, target, SELECTION)
+    ctx.equal("a candidate whose initialize contract adds a feature hands it over as its feature increment, still a minor",
+              (featured_record["increment"]["features"], featured_record["classification"],
+               featured_record["candidate"]["next_version"]), (["fixture.feature"], "additive-minor", "1.5.0"))
 
     # -- the candidate's new capability is refused wherever it is not declared --------------------------------------
     candidate_rust, candidate_build = rust_probe(ctx, work / "candidate/sdk/rust", steps + probe, "candidate")
