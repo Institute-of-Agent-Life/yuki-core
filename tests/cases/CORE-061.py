@@ -154,7 +154,8 @@ elif args[0] == "test":
         for case in config["tests"]:
             print("test store::tests::" + case + " ... ok")
 elif args[0] == "build":
-    service = harness.read_bytes() if "test-as-service" in config["faults"] else b"service " + version + source
+    service = (harness.read_bytes() if "test-as-service" in config["faults"]
+               else name.encode() + b" service " + version + source)  # each profile's binary its own bytes
     emit(["bin"], False, folder / ("yuki-core" + exe), service)
     if profile == "release" and "swap-service-during-release" in config["faults"]:
         ((target / triple / "ci") if triple else target / "ci").joinpath("yuki-core" + exe).write_bytes(
@@ -805,7 +806,7 @@ def layout_tests(ctx, check, base, evidence):
     ctx.check("the build key names the target the configuration sets",
               TRIPLE in json.dumps((built.get("build_key") or {}).get("target")))
     ctx.equal("the cleaner finds an expired generation under <target>/<profile> and empties it", tree(stale),
-              [".cargo-lock"])
+              LOCKS)  # B1 (second review): the lock files cargo would open, made where missing
 
 
 def config_scope_tests(ctx, check, base, evidence):
@@ -1039,11 +1040,12 @@ def generation_tests(ctx, check, base, evidence):
                                "statuses": [first["status"], second["status"], third["status"]]}
     ctx.check("the active generation keeps its fingerprints", active.is_file())
     ctx.check("an expired generation is emptied whole, its lock file and directory kept",
-              verified(second) and tree(target / "debug") == [".cargo-lock"])
+              verified(second) and tree(target / "debug") == LOCKS)
     ctx.check("an expired generation a running cargo holds stays whole, and is reported in use",
-              held_during == held_before and "release" in (second.get("generations") or {}).get("in_use", []))
+              set(held_before) <= set(held_during or []) and set(held_during or []) - set(held_before) <= set(LOCKS)
+              and "release" in (second.get("generations") or {}).get("in_use", []))  # B1: only lock files made
     ctx.check("once the cargo has finished, it is emptied whole",
-              verified(third) and tree(target / "release") == [".cargo-lock"]
+              verified(third) and tree(target / "release") == LOCKS
               and "release" in (third.get("generations") or {}).get("removed", []))
 
 
@@ -1100,9 +1102,9 @@ def unlock_tests(ctx, check, budget, base, evidence):
     ctx.check("the cleaner empties the generation while a cargo waits on its lock",
               waiter.get("opened") == "opened" and "release" in cleared["removed"])
     ctx.check("the waiting cargo gets the lock only once the generation is empty",
-              seen is not None and seen["listing"] == [".cargo-build-lock", ".cargo-lock"])
+              seen is not None and seen["listing"] == LOCKS)
     ctx.check("cargo's lock files and the build directory stay: never deleted or made again",
-              folder.is_dir() and all(kept.values()) and tree(folder) == [".cargo-build-lock", ".cargo-lock"])
+              folder.is_dir() and all(kept.values()) and tree(folder) == LOCKS)
     ctx.check("the waiting cargo locked the file at the lock's path, so no later cargo can lock another beside it",
               seen is not None and seen["same_file"] and exclusive is True)
 
@@ -1821,6 +1823,7 @@ def bench_tests(ctx, budget, base, evidence):
             matrix = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(matrix)
             out = resolved(base / "retrieval")
+            (out / "report.json").write_text(json.dumps({"rows": []}), encoding="utf-8")  # vec1_matrix.py's rows
             with mock.patch.object(matrix, "Owner", owner_class), \
                     mock.patch.object(matrix.tempfile, "mkdtemp", lambda **kw: str(resolved(base / "retrieval-data"))):
                 try:
