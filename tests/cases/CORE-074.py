@@ -19,10 +19,11 @@ from pathlib import Path
 FIXTURE = "tests/fixtures/CORE-074"
 COMPAT = "release/compat"
 # What a copy needs for the contract to judge it: the release records, the IDL and its generator, the SDKs,
-# and the two preview documents the taskbook pins.
+# the two preview documents the taskbook pins, and the taskbook's pin of the extensions.
 INPUTS = (COMPAT, "protocol/plugin", "sdk",
           "docs/taskbook/v4.1/audit/source/yuki-core-current/protocol-method-index.json",
-          "docs/taskbook/v4.1/audit/source/yuki-extensions-current/contracts.lock")
+          "docs/taskbook/v4.1/audit/source/yuki-extensions-current/contracts.lock",
+          "docs/taskbook/v4.1/DELIVERY-MANIFEST.json")
 # The minimal increment the round trip hands over: one method and one optional field, both in the IDL and in
 # no release. Neither is promoted here: the card that owns each supplies its producer and consumer evidence.
 SELECTION = {"forget.ack": {"new_method": True},
@@ -101,6 +102,33 @@ def forge(root, release, name, data):
     index["core"]["releases"][release]["assets"]["SHA256SUMS"] = {"size": sums.stat().st_size,
                                                                   "sha256": sha(sums.read_bytes())}
     (root / COMPAT / "releases.json").write_bytes(dump(index))
+
+
+def resign(root, release, key):
+    """Sign release's SHA256SUMS again with key, as a forger holding another key would, and record the new
+    signature's digest in the release index."""
+    folder = root / COMPAT / release
+    (folder / "SHA256SUMS.sig").unlink()
+    subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "yuki-plugin-base-release",
+                    str(folder / "SHA256SUMS")], check=True, capture_output=True, timeout=30)
+    data = (folder / "SHA256SUMS.sig").read_bytes()
+    index = read(root / COMPAT / "releases.json")
+    index["core"]["releases"][release]["assets"]["SHA256SUMS.sig"] = {"size": len(data), "sha256": sha(data)}
+    (root / COMPAT / "releases.json").write_bytes(dump(index))
+
+
+def other_key(ctx):
+    key = ctx.working / "other-signer"
+    if not key.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "other-signer", "-f", str(key)],
+                       check=True, capture_output=True, timeout=30)
+    return key
+
+
+def checkout_bytes(root, paths, autocrlf):
+    """Each path's bytes as a checkout with core.autocrlf set to autocrlf writes them, from the index."""
+    return {path: subprocess.run(["git", "-c", "core.autocrlf=" + autocrlf, "cat-file", "--filters", ":" + path],
+                                 cwd=root, check=True, capture_output=True, timeout=30).stdout for path in paths}
 
 
 def forge_extension(root, path, data):
@@ -289,7 +317,70 @@ def run(ctx):
         refused.append(rules(sc.check(planted)) == {"release-bytes"})
         path.write_bytes(kept)
     ctx.equal("a changed byte in any released record, core or extension, is refused on its bytes",
-              (len(refused), all(refused)), (len(index["extensions"]["files"]) + 15, True))
+              (len(refused), all(refused)),
+              (len(index["extensions"]["files"]) + sum(map(len, sc.DOWNLOADS.values())), True))
+
+    # -- each release as its signer signed it ---------------------------------------------------------------------
+    pinned = read(root / "docs/taskbook/v4.1/DELIVERY-MANIFEST.json")["pinned_sources"]["extensions"]["commit"]
+    ctx.equal("the extension files are read at the extensions commit the taskbook pins",
+              (index["extensions"]["pin"], sc.EXTENSIONS_PIN), (pinned, pinned))
+    planted = planter.copy()
+    edit_json(planted / COMPAT / "releases.json", lambda v: v["extensions"].update(pin="0" * 40))
+    ctx.equal("an extensions pin of forty zeros is refused", rules(sc.check(planted)), {"pin"})
+    planted = planter.copy()
+    main = "yuki-plugin-base-1.4.0.zip"
+    sums = planted / COMPAT / "plugin-base-v1.4.0/SHA256SUMS"
+    real = index["core"]["releases"]["plugin-base-v1.4.0"]["assets"][main]["sha256"]
+    sums.write_bytes(sums.read_bytes().replace(real.encode(), b"0" * 64))
+    edit_json(planted / COMPAT / "releases.json", lambda v: v["core"]["releases"]["plugin-base-v1.4.0"]["assets"].update({
+        main: {"size": 1, "sha256": "0" * 64}, "SHA256SUMS": {"size": sums.stat().st_size, "sha256": sha(sums.read_bytes())}}))
+    ctx.equal("a 1.4 main package digest zeroed in the index and in SHA256SUMS is refused on the release's signature",
+              rules(sc.check(planted)), {"signature"})
+    planted = planter.copy()
+    key = other_key(ctx)
+    forge(planted, "plugin-base-v1.4.0", "signer.pub", (key.with_suffix(".pub")).read_bytes())
+    resign(planted, "plugin-base-v1.4.0", key)
+    ctx.equal("a release signed again by another key, its signer.pub and every digest rewritten, is refused: the key is "
+              "not the one pinned for it", rules(sc.check(planted)), {"signer"})
+    planted = planter.copy()
+    other = sha(key.with_suffix(".pub").read_bytes())
+    forged_receipt = read(planted / COMPAT / "plugin-base-v1.4.0/release-receipt.json")
+    forged_receipt["assets"][main] = "0" * 64
+    forged_receipt["signer"]["pubkey_sha256"] = other
+    forge(planted, "plugin-base-v1.4.0", "release-receipt.json", dump(forged_receipt))
+    forge(planted, "plugin-base-v1.4.0", "signer.pub", key.with_suffix(".pub").read_bytes())
+    resign(planted, "plugin-base-v1.4.0", key)
+    original_signers = dict(sc.SIGNERS)
+    sc.SIGNERS["1.4.0"] = other
+    try:
+        problems = sc.check(planted)
+    finally:
+        sc.SIGNERS.update(original_signers)
+    ctx.equal("a 1.4 receipt naming another main package than its signed SHA256SUMS is refused, even under a trusted key",
+              rules(problems), {"receipt"})
+    planted = planter.copy()
+    path = "compat/stable-1.4/source.lock.json"
+    source_lock = read(planted / COMPAT / "extensions" / path)
+    source_lock["asset_sha256"][main] = "0" * 64
+    forge_extension(planted, path, dump(source_lock))
+    ctx.equal("the extensions' 1.4 source lock forged to name another main package, its blob rewritten, is refused",
+              rules(sc.check(planted)), {"source-lock"})
+    signed = {link["version"]: link for link in lock["chain"]}
+    ctx.equal("each release's SHA256SUMS is signed by the key pinned for that release, and the lock names it",
+              {v: (link["signer_sha256"], link["sha256sums"]) for v, link in signed.items()},
+              {v: (sc.SIGNERS[v], index["core"]["releases"][f"plugin-base-v{v}"]["assets"]["SHA256SUMS"]["sha256"])
+               for v in sc.STABLE})
+    ctx.equal("each signed SHA256SUMS lists every asset GitHub serves for its release but itself and its signature",
+              {v: link["signed"] for v, link in signed.items()},
+              {v: {n: e["sha256"] for n, e in index["core"]["releases"][f"plugin-base-v{v}"]["assets"].items()
+                   if n not in ("SHA256SUMS", "SHA256SUMS.sig")} for v in sc.STABLE})
+    ctx.equal("the 1.4 main package digest the lock holds is the one its release signed",
+              stable["packages"]["yuki-plugin-base-1.4.0.zip"]["sha256"], signed["1.4.0"]["signed"]["yuki-plugin-base-1.4.0.zip"])
+    tracked = subprocess.run(["git", "ls-files", "-z", "--", *INPUTS], cwd=root, check=True, capture_output=True,
+                             timeout=60).stdout.decode().split("\0")[:-1]
+    windows, committed = checkout_bytes(root, tracked, "true"), checkout_bytes(root, tracked, "false")
+    ctx.equal("a Windows checkout (core.autocrlf=true) writes every file the contract reads with its committed bytes",
+              (len(tracked) > 50, sorted(p for p in tracked if windows[p] != committed[p])), (True, []))
 
     # -- both SDKs from one IDL -------------------------------------------------------------------------------
     rows = sc.generated_diff(root)
