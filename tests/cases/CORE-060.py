@@ -2426,9 +2426,11 @@ sys.exit(CODE)
 
 
 def fake_snapshot(path, code):
-    """A source snapshot whose ci/check.py writes a manifest and exits with code."""
+    """A source snapshot whose ci/check.py writes a manifest and exits with code, with the registry
+    every yuki-core snapshot carries."""
     files = {"ci/check.py": RUN_CHECK.replace("STATUS", repr("verified" if code == 0 else "failed"))
-             .replace("CODE", str(code)).encode()}
+             .replace("CODE", str(code)).encode(),
+             "ci/checks.json": json.dumps({"cards": {"CORE-060": {"builds": True}}}).encode()}
     listed = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     source = {"files": listed, "tree_sha256": hashlib.sha256(json.dumps(listed, sort_keys=True).encode()).hexdigest()}
     path.write_bytes(zipped({**files, ".yuki-source.json": json.dumps(source).encode()}))
@@ -2946,7 +2948,8 @@ def fetch_tests(ctx, root, budget, policy, base):
     code, seen = results["CORE-005"]
     cargo = [c for c in seen if c[0] == "cargo"]
     ctx.check("a Rust card on the test host fetches what its offline cargo cache cannot give, before it runs",
-              code == 0 and cargo == [["cargo", "fetch", "--locked", "--offline"], ["cargo", "fetch", "--locked"]]
+              code == 0 and [tuple(c) for c in cargo] == [("cargo", "fetch", "--locked", "--offline"),  # tuples: the
+                                                          ("cargo", "fetch", "--locked")]  # card runs no cargo itself
               and seen.index(cargo[-1]) < next((i for i, c in enumerate(seen) if "ci/check.py" in c), -1))
     code, seen = results["CORE-060"]
     ctx.check("a card without Rust fetches nothing", code == 0 and not [c for c in seen if c[0] == "cargo"])
