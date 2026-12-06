@@ -24,11 +24,10 @@ w.mkdir(exist_ok=False)
 out = w / "proof"
 out.mkdir()
 sys.dont_write_bytecode = True
-# The snapshot's harness starts the binary a build record names, under CARGO_TARGET_DIR; this
-# witness's record names the candidate's own executable, by its bytes.
-target = w / "target"
-os.environ["CARGO_TARGET_DIR"] = str(target)
-os.environ["YUKI_RUST_BUILD"] = str(w / "rust-build.json")
+# The candidate goes where the snapshot's own harness starts the owner, which frozen_harness learns
+# by reading that harness: 0ef956a9's names its own debug profile's folder, a later one a build record.
+import frozen_harness
+
 sys.path.insert(0, str(source))
 from tests.harness import Context
 from tests.harness.compact import Owner, call, reply
@@ -58,15 +57,8 @@ with zipfile.ZipFile(arc) as z:
     )
     exe = z.read("bin/yuki-core.exe")
     assert H(exe) == c["members"]["bin/yuki-core.exe"]["sha256"]
-    dest = target / "ci/yuki-core.exe"
-    dest.parent.mkdir(parents=True)
-    dest.write_bytes(exe)
-    (w / "rust-build.json").write_text(
-        json.dumps(
-            {"binaries": {"service": {"path": "ci/yuki-core.exe", "sha256": H(exe)}}}
-        ),
-        encoding="utf-8",
-    )
+    placed = frozen_harness.place(source, w, exe)
+    os.environ.update(placed["environment"])
 prev = json.loads((old / "media-inspection.json").read_bytes())
 pkg = w / "ext-package"
 pkg.mkdir()
