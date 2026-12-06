@@ -2609,9 +2609,6 @@ def runner_tests(ctx, root, budget, policy, base):
     code, calls, left = scenario("CORE 060", "ok")
     ctx.check("a card outside the registry is refused before any file or command",
               code not in (0, None) and calls == [] and left == [])
-    code, calls, left = scenario("CORE-060", "ok", noise=True)
-    ctx.check("a driver whose output is not UTF-8, as a Windows tool's localized message is, still reports its run",
-              code == 0)
     code, calls, left = scenario("CORE-060", "ok", linux=True)
     uploads = [c for c in calls if c[0] == "scp" and not c[-1].startswith(str(local))]
     names = sorted(Path(a).name for c in uploads for a in c[2:-1])
@@ -2646,6 +2643,9 @@ def runner_tests(ctx, root, budget, policy, base):
               code == 0 and fetched and deletes_evidence(calls) and min(deletes_evidence(calls)) > fetched[0])
     ctx.check("the remote evidence is deleted only once the local output is published whole",
               published_at_delete == [True])
+    code, calls, left = scenario("CORE-060", "ok", noise=True)
+    ctx.check("a driver whose output is not UTF-8, as a Windows tool's localized message is, still reports its run",
+              code == 0)
     for fetch, label in ((None, "a failed fetch"), ("changed", "a fetched file that differs from the driver's digest")):
         code, calls, left = scenario("CORE-060", fetch)
         ctx.check(label + " keeps the remote evidence and fails the run",
