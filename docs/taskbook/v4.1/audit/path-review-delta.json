@@ -1,0 +1,170 @@
+[
+  {
+    "card": "CORE-069",
+    "v40_broken_location": "src/memory/{facts",
+    "expanded_and_checked": [
+      {
+        "card": "CORE-069",
+        "expression": "src/memory/{facts,evidence,scope,search_tool}.rs",
+        "location": "src/memory/facts.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      },
+      {
+        "card": "CORE-069",
+        "expression": "src/memory/{facts,evidence,scope,search_tool}.rs",
+        "location": "src/memory/evidence.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      },
+      {
+        "card": "CORE-069",
+        "expression": "src/memory/{facts,evidence,scope,search_tool}.rs",
+        "location": "src/memory/scope.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      },
+      {
+        "card": "CORE-069",
+        "expression": "src/memory/{facts,evidence,scope,search_tool}.rs",
+        "location": "src/memory/search_tool.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      }
+    ]
+  },
+  {
+    "card": "CORE-070",
+    "v40_broken_location": "src/memory/{retrieve",
+    "expanded_and_checked": [
+      {
+        "card": "CORE-070",
+        "expression": "src/memory/{retrieve,rank,selectors,search_tool}.rs",
+        "location": "src/memory/retrieve.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      },
+      {
+        "card": "CORE-070",
+        "expression": "src/memory/{retrieve,rank,selectors,search_tool}.rs",
+        "location": "src/memory/rank.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      },
+      {
+        "card": "CORE-070",
+        "expression": "src/memory/{retrieve,rank,selectors,search_tool}.rs",
+        "location": "src/memory/selectors.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      },
+      {
+        "card": "CORE-070",
+        "expression": "src/memory/{retrieve,rank,selectors,search_tool}.rs",
+        "location": "src/memory/search_tool.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      }
+    ]
+  },
+  {
+    "card": "CORE-072",
+    "v40_broken_location": "src/social/{send",
+    "expanded_and_checked": [
+      {
+        "card": "CORE-072",
+        "expression": "src/social/{send,split,native_content}.rs",
+        "location": "src/social/send.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      },
+      {
+        "card": "CORE-072",
+        "expression": "src/social/{send,split,native_content}.rs",
+        "location": "src/social/split.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      },
+      {
+        "card": "CORE-072",
+        "expression": "src/social/{send,split,native_content}.rs",
+        "location": "src/social/native_content.rs",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-core-current/repo-tree-origin-main.txt"
+      }
+    ]
+  },
+  {
+    "card": "EXT-072",
+    "v40_broken_location": "plugins/{telegram",
+    "expanded_and_checked": [
+      {
+        "card": "EXT-072",
+        "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+        "location": "plugins/telegram/Cargo.toml",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+      },
+      {
+        "card": "EXT-072",
+        "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+        "location": "plugins/feishu/Cargo.toml",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+      },
+      {
+        "card": "EXT-072",
+        "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+        "location": "plugins/web-fetch/Cargo.toml",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+      },
+      {
+        "card": "EXT-072",
+        "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+        "location": "plugins/participation/Cargo.toml",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+      },
+      {
+        "card": "EXT-072",
+        "expression": "plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml",
+        "location": "plugins/memory-maintenance/Cargo.toml",
+        "role": "responsibility_locator",
+        "status": "present_in_supplied_snapshot",
+        "match_kind": "file",
+        "evidence": "yuki-extensions-current/units-and-cases.txt + unit-manifests.txt"
+      }
+    ]
+  }
+]

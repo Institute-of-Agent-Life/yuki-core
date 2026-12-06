@@ -1,0 +1,1063 @@
+{
+  "scope": "offline_document_coverage_dag_path_policy_and_validator_tests_only; no_product_builds_or_live_tests",
+  "edition": "v4.1-three-repository-2026-12-05",
+  "status": "PASS",
+  "generated_at": "2026-12-05T12:01:34.984915+00:00",
+  "summary": {
+    "primary_documents": 6,
+    "commit_rows": 159,
+    "migration_rows": 15,
+    "old_cards": 126,
+    "inherited_v40_new_cards": 30,
+    "execution_cards": 90,
+    "core_execution_cards": 25,
+    "extension_execution_cards": 60,
+    "desktop_execution_cards": 5,
+    "desktop_source_commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "desktop_contract_oracle": "930292c762b8746b8c80baa3be3af9691b406e25",
+    "desktop_handoffs_and_pins": "PASS",
+    "e2e_scenarios_planned_not_run": 24,
+    "dependency_waves": 18,
+    "dependency_edges": 188,
+    "redundant_transitive_edges": 0,
+    "reduction_reachability_preserved": true,
+    "retired_cards": [
+      "CORE-034",
+      "EXT-023",
+      "EXT-024",
+      "EXT-029",
+      "EXT-064"
+    ],
+    "old_status_counts": {
+      "DONE": 65,
+      "RETIRED": 5,
+      "UPDATED": 21,
+      "REASSIGNED-LANG": 34,
+      "SUPERSEDED": 1
+    },
+    "historical_completions": {
+      "core": 51,
+      "extensions_unique": 16
+    },
+    "required_fields_per_execution_card": 10,
+    "field_occurrences_checked": 900,
+    "reassigned_cards_with_new_paths": 34,
+    "python_backend_service_cards": 11,
+    "path_review_rows": 388,
+    "brace_bug_expanded_paths": 16,
+    "budget_hard_limit_bytes": 3221225472,
+    "budget_warning_bytes": 2684354560,
+    "soft_guidance_sum_bytes_not_a_quota": 4563402752,
+    "cold_build_measurements": "pending; not run by this document validator",
+    "source_file_checks": [
+      {
+        "path": "00-PROMPT-FOR-GPTPRO.md",
+        "pass": true
+      },
+      {
+        "path": "diagnostics/disk-bloat-report-2026-12-05.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/Yuki-Rust重寫總任務書-v3.2.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/audit-README.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/全量文檔覆蓋與裁決表.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/擴展倉庫-提交級任務書.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/核心倉庫-提交級任務書.md",
+        "pass": true
+      },
+      {
+        "path": "taskbook-v3.2/跨倉庫依賴與驗收矩陣.md",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/README.md",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/compare-329ca7c-to-HEAD.json",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/connector-pyproject.toml",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/docs-architecture-README.md",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/pyproject.toml",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/structure-and-migrations.txt",
+        "pass": true
+      },
+      {
+        "path": "upstream-yuki-delta/tool-kernel.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/Cargo.toml",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/README.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/ci-check.py",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/ci-checks.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/deploy-core.Dockerfile",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/implementation-handoff-2026-11-08.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/implementation-progress.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/protocol-method-index.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/recent-50-commits.txt",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/releases.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/repo-tree-origin-main.txt",
+        "pass": true
+      },
+      {
+        "path": "yuki-core-current/rust-toolchain.toml",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/README.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/catalog-verified.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/contracts.lock",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/implementation-progress.md",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/readiness-snapshots.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/releases.json",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/unit-manifests.txt",
+        "pass": true
+      },
+      {
+        "path": "yuki-extensions-current/units-and-cases.txt",
+        "pass": true
+      }
+    ],
+    "unchanged_v40_file_checks": [
+      {
+        "path": "audit/completion-count-source-excerpts.md",
+        "pass": true
+      },
+      {
+        "path": "audit/input-validation.json",
+        "pass": true
+      },
+      {
+        "path": "audit/migration-map.json",
+        "pass": true
+      },
+      {
+        "path": "audit/remote-observations.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source-index.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/00-PROMPT-FOR-GPTPRO.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/MANIFEST.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/SHA256SUMS.txt",
+        "pass": true
+      },
+      {
+        "path": "audit/source/diagnostics/disk-bloat-report-2026-12-05.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/taskbook-v3.2/Yuki-Rust重寫總任務書-v3.2.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/taskbook-v3.2/audit-README.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/taskbook-v3.2/全量文檔覆蓋與裁決表.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/taskbook-v3.2/擴展倉庫-提交級任務書.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/taskbook-v3.2/核心倉庫-提交級任務書.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/taskbook-v3.2/跨倉庫依賴與驗收矩陣.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/upstream-yuki-delta/README.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/upstream-yuki-delta/compare-329ca7c-to-HEAD.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/upstream-yuki-delta/connector-pyproject.toml",
+        "pass": true
+      },
+      {
+        "path": "audit/source/upstream-yuki-delta/docs-architecture-README.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/upstream-yuki-delta/pyproject.toml",
+        "pass": true
+      },
+      {
+        "path": "audit/source/upstream-yuki-delta/structure-and-migrations.txt",
+        "pass": true
+      },
+      {
+        "path": "audit/source/upstream-yuki-delta/tool-kernel.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/Cargo.toml",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/README.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/ci-check.py",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/ci-checks.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/deploy-core.Dockerfile",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/implementation-handoff-2026-11-08.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/implementation-progress.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/protocol-method-index.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/recent-50-commits.txt",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/releases.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/repo-tree-origin-main.txt",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-core-current/rust-toolchain.toml",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-extensions-current/README.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-extensions-current/catalog-verified.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-extensions-current/contracts.lock",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-extensions-current/implementation-progress.md",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-extensions-current/readiness-snapshots.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-extensions-current/releases.json",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-extensions-current/unit-manifests.txt",
+        "pass": true
+      },
+      {
+        "path": "audit/source/yuki-extensions-current/units-and-cases.txt",
+        "pass": true
+      }
+    ],
+    "negative_self_tests": 68,
+    "retained_v40_negative_tests": 12,
+    "positive_self_tests": 14
+  },
+  "errors": [],
+  "adversarial_self_tests": [
+    {
+      "name": "duplicate_commit",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "commit_unique",
+      "expected_check_triggered": true,
+      "detected_error_count": 3,
+      "sample_error": "commit_unique"
+    },
+    {
+      "name": "missing_commit",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "commit_count",
+      "expected_check_triggered": true,
+      "detected_error_count": 4,
+      "sample_error": "commit_count"
+    },
+    {
+      "name": "altered_original_title",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "commit_metadata",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "commit_metadata: ebc580f8c225c3f25ad7fe21f9736c0054653ea0"
+    },
+    {
+      "name": "missing_migration",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "migration_set",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "migration_set"
+    },
+    {
+      "name": "missing_old_card",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "old_card_set",
+      "expected_check_triggered": true,
+      "detected_error_count": 7,
+      "sample_error": "old_card_set"
+    },
+    {
+      "name": "duplicate_EXT028",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "registry_unique",
+      "expected_check_triggered": true,
+      "detected_error_count": 4,
+      "sample_error": "registry_unique"
+    },
+    {
+      "name": "missing_K00_field",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "card_field_once",
+      "expected_check_triggered": true,
+      "detected_error_count": 3,
+      "sample_error": "card_field_once: CORE-040/先設失敗驗收（K00）"
+    },
+    {
+      "name": "retired_prerequisite",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "prerequisite_active",
+      "expected_check_triggered": true,
+      "detected_error_count": 8,
+      "sample_error": "prerequisite_active: CORE-059"
+    },
+    {
+      "name": "dependency_cycle",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "dag_cycle_or_missing",
+      "expected_check_triggered": true,
+      "detected_error_count": 7,
+      "sample_error": "dag_cycle_or_missing: ['CORE-040', 'CORE-041', 'CORE-042', 'CORE-043', 'CORE-046', 'CORE-047', 'CORE-054', 'CORE-059', 'CORE-060', 'CORE-061', 'CORE-062', 'CORE-063', 'CORE-064', 'CORE-065', 'CORE-066', 'CORE-067', 'CORE-068', 'CORE-069', 'CORE-070', 'CORE-071', 'CORE-072', 'CORE-073', 'CORE-074', 'CORE-075', 'CORE-076', 'DESK-001', 'DESK-002', 'DESK-003', 'DESK-004', 'DESK-005', 'EXT-004', 'EXT-011', 'EXT-012', 'EXT-013', 'EXT-014', 'EXT-015', 'EXT-016', 'EXT-017', 'EXT-018', 'EXT-020', 'EXT-021', 'EXT-022', 'EXT-027', 'EXT-030', 'EXT-031', 'EXT-032', 'EXT-033', 'EXT-034', 'EXT-035', 'EXT-037', 'EXT-038', 'EXT-039', 'EXT-040', 'EXT-041', 'EXT-042', 'EXT-044', 'EXT-045', 'EXT-046', 'EXT-047', 'EXT-048', 'EXT-049', 'EXT-050', 'EXT-051', 'EXT-052', 'EXT-053', 'EXT-054', 'EXT-055', 'EXT-056', 'EXT-057', 'EXT-058', 'EXT-059', 'EXT-060', 'EXT-061', 'EXT-062', 'EXT-066', 'EXT-068', 'EXT-069', 'EXT-070', 'EXT-071', 'EXT-072', 'EXT-073', 'EXT-074', 'EXT-075', 'EXT-076', 'EXT-077', 'EXT-078', 'EXT-079', 'EXT-080', 'EXT-081', 'EXT-082']"
+    },
+    {
+      "name": "quota_plus_one_byte",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_hard_limit",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_hard_limit"
+    },
+    {
+      "name": "wrong_wave",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "dag_waves",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "dag_waves"
+    },
+    {
+      "name": "missing_full_card",
+      "retained_from_v40": true,
+      "invalid_fixture_rejected": true,
+      "expected_check": "rendered_card_set",
+      "expected_check_triggered": true,
+      "detected_error_count": 22,
+      "sample_error": "rendered_card_set"
+    },
+    {
+      "name": "redundant_transitive_edge",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "redundant_transitive_edges",
+      "expected_check_triggered": true,
+      "detected_error_count": 6,
+      "sample_error": "redundant_transitive_edges: [['CORE-063', 'CORE-059']]"
+    },
+    {
+      "name": "unmatched_open_brace_path",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "path_brace_unexpanded",
+      "expected_check_triggered": true,
+      "detected_error_count": 2,
+      "sample_error": "path_brace_unexpanded: CORE-040:src/memory/{facts"
+    },
+    {
+      "name": "unmatched_close_brace_path",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "path_brace_unexpanded",
+      "expected_check_triggered": true,
+      "detected_error_count": 2,
+      "sample_error": "path_brace_unexpanded: CORE-040:src/memory/facts}.rs"
+    },
+    {
+      "name": "unexpanded_balanced_brace_path",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "path_brace_unexpanded",
+      "expected_check_triggered": true,
+      "detected_error_count": 2,
+      "sample_error": "path_brace_unexpanded: CORE-040:src/memory/{facts,evidence}.rs"
+    },
+    {
+      "name": "reassigned_rs_only",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "reassigned_new_language_paths",
+      "expected_check_triggered": true,
+      "detected_error_count": 4,
+      "sample_error": "reassigned_new_language_paths: EXT-015"
+    },
+    {
+      "name": "reassigned_test_path_only",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "reassigned_new_language_paths",
+      "expected_check_triggered": true,
+      "detected_error_count": 3,
+      "sample_error": "reassigned_new_language_paths: EXT-015"
+    },
+    {
+      "name": "node_backend_runtime",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "backend_runtime",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "backend_runtime: EXT-015"
+    },
+    {
+      "name": "node_backend_implementation",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "no_node_backend_implementation",
+      "expected_check_triggered": true,
+      "detected_error_count": 2,
+      "sample_error": "no_node_backend_implementation: EXT-018"
+    },
+    {
+      "name": "mandatory_os_quota",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_optional_os_quota",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_optional_os_quota"
+    },
+    {
+      "name": "cross_machine_lease",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_no_cross_machine_lease",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_no_cross_machine_lease"
+    },
+    {
+      "name": "hard_category_quota",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_category_soft",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_category_soft:core_target"
+    },
+    {
+      "name": "desktop_excluded_from_aggregate",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_desktop_included",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_desktop_included"
+    },
+    {
+      "name": "missing_env_whitelist",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_env_whitelist",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_env_whitelist"
+    },
+    {
+      "name": "missing_stage_measurement",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_measurements",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_measurements"
+    },
+    {
+      "name": "restored_core041_performance_dependency",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "import_independent_of_performance",
+      "expected_check_triggered": true,
+      "detected_error_count": 8,
+      "sample_error": "import_independent_of_performance"
+    },
+    {
+      "name": "delayed_core062",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "oracle_early_w1",
+      "expected_check_triggered": true,
+      "detected_error_count": 99,
+      "sample_error": "oracle_early_w1"
+    },
+    {
+      "name": "superseded_card_rescheduled",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "superseded_not_scheduled",
+      "expected_check_triggered": true,
+      "detected_error_count": 11,
+      "sample_error": "superseded_not_scheduled"
+    },
+    {
+      "name": "document_dependency_drift",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "rendered_field_sync",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "rendered_field_sync: CORE-040/前置依賴（僅列未完成先決）"
+    },
+    {
+      "name": "core064_migration_typo",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "migration_typo",
+      "expected_check_triggered": true,
+      "detected_error_count": 2,
+      "sample_error": "migration_typo: CORE-064"
+    },
+    {
+      "name": "desktop_source_pin_mismatch",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_repository_pin",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_repository_pin: desktop"
+    },
+    {
+      "name": "desktop_card_pin_drift",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_card_pin_sync",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_card_pin_sync: DESK-003"
+    },
+    {
+      "name": "desktop_api_rev14",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_api_revision",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_api_revision"
+    },
+    {
+      "name": "invented_admin_api_revision",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_api_revision",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_api_revision"
+    },
+    {
+      "name": "desktop_contract_hash_tampered",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_contract_pin",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_contract_pin: admin"
+    },
+    {
+      "name": "desktop_contract_missing",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_dual_contract_handoff",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_dual_contract_handoff"
+    },
+    {
+      "name": "desktop_legacy_exporter_required",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_no_monolith_exporter_required",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_no_monolith_exporter_required"
+    },
+    {
+      "name": "desktop_connector_wrong_wire",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_connector_version",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_connector_version"
+    },
+    {
+      "name": "desktop_deploy_wrong_producer",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_deploy_handoff",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_deploy_handoff"
+    },
+    {
+      "name": "desktop_missing_EXT078_dependency",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_cross_repo_dependency",
+      "expected_check_triggered": true,
+      "detected_error_count": 9,
+      "sample_error": "desktop_cross_repo_dependency: DESK-002<-EXT-078"
+    },
+    {
+      "name": "desktop_missing_EXT075_dependency",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_cross_repo_dependency",
+      "expected_check_triggered": true,
+      "detected_error_count": 9,
+      "sample_error": "desktop_cross_repo_dependency: DESK-003<-EXT-075"
+    },
+    {
+      "name": "desktop_missing_EXT040_dependency",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_cross_repo_dependency",
+      "expected_check_triggered": true,
+      "detected_error_count": 9,
+      "sample_error": "desktop_cross_repo_dependency: DESK-004<-EXT-040"
+    },
+    {
+      "name": "desktop_missing_EXT044_dependency",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_cross_repo_dependency",
+      "expected_check_triggered": true,
+      "detected_error_count": 11,
+      "sample_error": "desktop_cross_repo_dependency: DESK-005<-EXT-044"
+    },
+    {
+      "name": "desktop_final_release_bypasses_witness",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_cross_repo_dependency",
+      "expected_check_triggered": true,
+      "detected_error_count": 8,
+      "sample_error": "desktop_cross_repo_dependency: CORE-046<-DESK-005"
+    },
+    {
+      "name": "desktop_phase0_waits_all_extensions",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_phase0_parallel",
+      "expected_check_triggered": true,
+      "detected_error_count": 111,
+      "sample_error": "desktop_phase0_parallel"
+    },
+    {
+      "name": "desktop_fake_success_candidate",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_candidate_not_fabricated",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_candidate_not_fabricated"
+    },
+    {
+      "name": "desktop_mock_e2e_accepted",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_real_e2e_required",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_real_e2e_required"
+    },
+    {
+      "name": "desktop_required_skip_accepted",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_real_e2e_required",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_real_e2e_required"
+    },
+    {
+      "name": "desktop_node_server_role",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_client_not_backend",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_client_not_backend: DESK-002"
+    },
+    {
+      "name": "desktop_second_build_slot",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_single_active_slot",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_single_active_slot"
+    },
+    {
+      "name": "desktop_multiple_os_targets",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_single_desktop_target",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_single_desktop_target"
+    },
+    {
+      "name": "desktop_npm_cache_escape_unchecked",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_env_whitelist",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_env_whitelist"
+    },
+    {
+      "name": "desktop_installed_copy_omitted",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_desktop_copies_counted",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_desktop_copies_counted"
+    },
+    {
+      "name": "desktop_sparseimage_after_only_cleanup",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_sparseimage_preflight",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_sparseimage_preflight"
+    },
+    {
+      "name": "desktop_calibration_owner_omitted",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "budget_calibration_owners",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "budget_calibration_owners"
+    },
+    {
+      "name": "desktop_release_tag_treated_immutable",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_release_tag_not_immutable",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_release_tag_not_immutable"
+    },
+    {
+      "name": "desktop_local_scan_fabricated",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_observation_boundary",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "desktop_observation_boundary"
+    },
+    {
+      "name": "desktop_missing_EXT016_dependency",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "desktop_requires_client_history_sse",
+      "expected_check_triggered": true,
+      "detected_error_count": 7,
+      "sample_error": "desktop_requires_client_history_sse"
+    },
+    {
+      "name": "stale_ts_backend_prose",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "no_stale_ts_backend_prose",
+      "expected_check_triggered": true,
+      "detected_error_count": 2,
+      "sample_error": "no_stale_ts_backend_prose: EXT-046"
+    },
+    {
+      "name": "observed_total_H_plus_one_even_after_cleanup",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "receipt_observed_over_hard_limit",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "receipt_observed_over_hard_limit",
+      "scope": "synthetic receipt; no filesystem measurement"
+    },
+    {
+      "name": "missing_observed_post_stage",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "receipt_missing_measurement",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "receipt_missing_measurement",
+      "scope": "synthetic receipt; no filesystem measurement"
+    },
+    {
+      "name": "understated_observed_peak",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "receipt_understated_peak",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "receipt_understated_peak",
+      "scope": "synthetic receipt; no filesystem measurement"
+    },
+    {
+      "name": "effective_environment_escape",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "receipt_environment_controlled",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "receipt_environment_controlled",
+      "scope": "synthetic receipt; no filesystem measurement"
+    },
+    {
+      "name": "residual_worktree_receipt",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "receipt_worktrees_clean",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "receipt_worktrees_clean",
+      "scope": "synthetic receipt; no filesystem measurement"
+    },
+    {
+      "name": "residual_sparseimage_receipt",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "receipt_sparseimages_clean",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "receipt_sparseimages_clean",
+      "scope": "synthetic receipt; no filesystem measurement"
+    },
+    {
+      "name": "desktop_bytes_omitted_receipt",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "receipt_desktop_accounted",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "receipt_desktop_accounted",
+      "scope": "synthetic receipt; no filesystem measurement"
+    },
+    {
+      "name": "concurrent_build_slots_receipt",
+      "retained_from_v40": false,
+      "invalid_fixture_rejected": true,
+      "expected_check": "receipt_single_active_slot",
+      "expected_check_triggered": true,
+      "detected_error_count": 1,
+      "sample_error": "receipt_single_active_slot",
+      "scope": "synthetic receipt; no filesystem measurement"
+    }
+  ],
+  "positive_self_tests": [
+    {
+      "name": "soft_guidance_not_hard_quota_or_fixed_sum",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "valid_local_receipt_without_os_quota",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "observed_core_above_1536MiB_guidance_below_total_H_passes",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "ordinary_local_mode_without_os_quota",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "independent_hosts_no_cross_machine_lease",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "desktop_in_same_per_host_budget",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "brace_nested_and_successive_expansion",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "top_level_comma_split_preserves_braces",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "brace_parser_rejects_malformed_expressions",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "transitive_reduction_preserves_edited_graph_reachability",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "trirepo_handoffs_and_pins",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "electron_client_allowed_without_node_backend",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "desktop_phase0_does_not_wait_consumer_packaging",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    },
+    {
+      "name": "admin_revision_not_invented",
+      "pass": true,
+      "scope": "validator specification fixture, not product execution"
+    }
+  ]
+}

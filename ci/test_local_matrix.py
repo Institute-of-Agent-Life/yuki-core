@@ -9,6 +9,48 @@ import local_matrix
 from local_matrix import verify_suite
 from source import digest
 
+POLICY = {'hard_limit_bytes': 3221225472, 'warning_bytes': 2684354560}
+RULES = {'policy': POLICY, 'policy_sha256': 'p' * 64, 'roots_sha256': 'r' * 64}  # the checkout's
+
+
+def k16_record(stage, suite_bytes, peak=10, h=3221225472, first=10, switched=None, **bound):
+    """A passing K16 stage record of a suite run, bound to that run's suite.json and the checkout's
+    policy and roots; switched is the host after the stage emptied its other platforms."""
+    seen = [('pre_stage', first, 0.0), ('during', peak, 1.0), ('post_stage', 10, 2.0), ('post_cleanup', 0, 3.0)]
+    if switched is not None:
+        seen.insert(1, ('pre_stage_after_switch', switched, 0.2))
+    observations = [{'at': at, 'bytes': value, 'start': start, 'end': start + 0.1} for at, value, start in seen]
+    top = max(peak, first, 10, switched or 0)
+    if switched is not None:
+        bound.setdefault('switch', {'windows': {'removed': 1, 'skipped': {}}})
+    return {'stage': stage, 'h_bytes': h, 'warning_bytes': POLICY['warning_bytes'], 'observations': observations,
+            'pre_stage': first if switched is None else switched, 'post_stage': 10, 'post_cleanup': 0,
+            'work': {'start': 0.5, 'end': 1.5},
+            'peak_observed': top, 'over_h': top > h, 'problems': [], 'status': 'fail' if top > h else 'pass',
+            'reclaimed': False, 'exit_code': 0, 'suite_sha256': digest(suite_bytes),
+            'policy_sha256': RULES['policy_sha256'], 'roots_sha256': RULES['roots_sha256'], **bound}
+
+
+def twice_switched(record):
+    """record with a second measurement after its switch, over the warning line, which it then states."""
+    second = dict(record['observations'][1], bytes=POLICY['warning_bytes'] + 1)
+    record['observations'].insert(2, second)
+    return dict(record, pre_stage=second['bytes'], peak_observed=max(record['peak_observed'], second['bytes']))
+
+
+def reclaimed(record, after):
+    """record whose stage reclaimed right after its opening measurement, leaving the host at after."""
+    at = 2 if record['observations'][1]['at'] == 'pre_stage_after_switch' else 1
+    record['observations'].insert(at, {'at': 'pre_stage_after_reclaim', 'bytes': after, 'start': 0.3, 'end': 0.4})
+    return dict(record, reclaim={'removed': 1}, reclaimed=True, pre_stage=after)
+
+
+def measured_last(record):
+    """record with its measurement after the reclaim moved to the end, after the work."""
+    after = next(o for o in record['observations'] if o['at'] == 'pre_stage_after_reclaim')
+    record['observations'] = [o for o in record['observations'] if o is not after] + [dict(after, start=3.5, end=3.6)]
+    return record
+
 
 class LocalMatrix(unittest.TestCase):
     def test_hosted_windows_receipt_requires_the_successful_run_for_this_merge(self):
@@ -67,18 +109,58 @@ class LocalMatrix(unittest.TestCase):
             root = Path(tmp)
             folder = root / 'CORE-001/ci'
             folder.mkdir(parents=True)
-            (root / 'suite.json').write_text(json.dumps(dict(verified=True, registered=1, failed=[],
-                not_finished=[], seconds=1, cards={'CORE-001': {'exit_code': 0}})))
             artifact = folder / 'proof.json'
             artifact.write_bytes(b'{}')
             manifest = dict(card='CORE-001', platform='Linux-aarch64', source=source,
                 lock_sha256=digest(registry), exit_code=0, status='verified', failure=None,
                 assertions=[{'passed': True}], artifacts={'proof.json': digest(b'{}')})
             (folder / 'manifest.json').write_text(json.dumps(manifest))
-            self.assertEqual(verify_suite(root, 'linux', source, registry)['cards'], 1)
+            (root / 'suite.json').write_text(json.dumps(dict(verified=True, registered=1, failed=[],
+                not_finished=[], seconds=1, cards={'CORE-001': {
+                    'exit_code': 0, 'manifest_sha256': digest((folder / 'manifest.json').read_bytes())}})))
+            suite = (root / 'suite.json').read_bytes()
+            stage = root / 'k16-stage.json'  # where hjw's runner puts it
+            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
             for platform, expected in [('macos', source), ('linux', dict(source, commit='other'))]:
                 with self.assertRaises(ValueError):
-                    verify_suite(root, platform, expected, registry)
+                    verify_suite(root, platform, expected, registry, RULES)
+            for label, record in [('another platform', k16_record('windows:suite', suite)),
+                                  ('another run', k16_record('linux:suite', suite + b' ')),
+                                  ('another H', k16_record('linux:suite', suite, h=4 * 2 ** 30)),
+                                  ('over H', k16_record('linux:suite', suite, peak=3221225473)),
+                                  ('another policy', k16_record('linux:suite', suite, policy_sha256='x' * 64)),
+                                  ('other roots', k16_record('linux:suite', suite, roots_sha256='x' * 64)),
+                                  ('no reclaim over W', k16_record('linux:suite', suite, first=2684354561)),
+                                  ('no reclaim over W after the switch',
+                                   k16_record('linux:suite', suite, first=10, switched=2684354561)),
+                                  ('a switch that emptied without the host measured after it',
+                                   k16_record('linux:suite', suite, switch={'windows': {'removed': 1, 'skipped': {}}})),
+                                  ('a measurement after a switch that never ran',
+                                   k16_record('linux:suite', suite, switched=10, switch={})),
+                                  ('two measurements after the switch, the last over W',
+                                   twice_switched(k16_record('linux:suite', suite, switched=10))),
+                                  ('a reclaim stated over W without its result or the host measured after it',
+                                   k16_record('linux:suite', suite, first=2684354561, reclaimed=True)),
+                                  ('a reclaim measured only after the work began',
+                                   measured_last(reclaimed(k16_record('linux:suite', suite, first=2684354561), 10)))]:
+                stage.write_text(json.dumps(record))
+                with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'K16'):
+                    verify_suite(root, 'linux', source, registry, RULES)
+            # The stage reclaims only above the warning line, so a start exactly on it needs none.
+            stage.write_text(json.dumps(k16_record('linux:suite', suite, first=POLICY['warning_bytes'])))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
+            # A stage that began over the warning line reclaims first, and measures the host right after.
+            stage.write_text(json.dumps(reclaimed(k16_record('linux:suite', suite, first=2900000000), 10)))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
+            # The platform switch empties the host's other platform first; the own reclaim follows what is left.
+            stage.write_text(json.dumps(k16_record('linux:suite', suite, first=2900000000, switched=10)))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
+            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
+            (folder / 'manifest.json').write_text(json.dumps(dict(manifest, assertions=[{'passed': True}] * 2)))
+            with self.assertRaises(ValueError):  # a manifest the suite did not record
+                verify_suite(root, 'linux', source, registry, RULES)
+            (folder / 'manifest.json').write_text(json.dumps(manifest))
             artifact.write_bytes(b'changed')
             with self.assertRaises(ValueError):
-                verify_suite(root, 'linux', source, registry)
+                verify_suite(root, 'linux', source, registry, RULES)

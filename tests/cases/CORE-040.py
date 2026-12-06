@@ -9,6 +9,7 @@ from bench.compare import equivalent, trial_schedule
 from bench.native_arrivals import freeze, load, sha
 from bench.native_contract import differences, request_fields, send_fields
 from bench.rust_slice import run as replay
+from tests.harness.cargo_target import cargo_binary
 
 
 def run(ctx):
@@ -28,9 +29,7 @@ def run(ctx):
         lambda: load(frames, "0" * 64, plan),
     )
     binary = (
-        ctx.root
-        / "target/debug"
-        / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
+        cargo_binary(ctx.root)
     )
     proof = ctx.output / "rust-replay"
     observed = replay(binary, ctx.working / "owner", proof, frames, digest, 4)

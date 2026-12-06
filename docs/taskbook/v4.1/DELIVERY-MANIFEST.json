@@ -1,0 +1,488 @@
+{
+  "artifact": "Yuki-v4.1-taskbook-suite-2026-12-05",
+  "version": "4.1",
+  "edition": "v4.1-three-repository-2026-12-05",
+  "date": "2026-12-05",
+  "generated_at": "2026-12-05T12:01:35.020080+00:00",
+  "supersedes": {
+    "zip": "Yuki-v4.1-taskbook-suite-2026-12-05.zip (preceding two-repository edition)",
+    "sha256": "7062c6853bef0b7464270e2c507c78b403055f3819965b11d0632ac350b192b3"
+  },
+  "original_v40": {
+    "zip": "Yuki-v4.0-taskbook-suite-2026-12-05.zip",
+    "sha256": "3e808ea1f552f405dfa30f5acaab4a2f409f8d3b9918f1dcb928e00157dd283e"
+  },
+  "original_handoff_sha256": "5bedd57c4989c7284d9b7383071265815a885a23d0df57d2deedb435c8fe96f0",
+  "scope": "six taskbooks, fresh read-only Desktop source inspection, offline specification validation; no product execution or cleanup",
+  "pinned_sources": {
+    "core": {
+      "repository": "Institute-of-Agent-Life/yuki-core",
+      "commit": "c440e69af09a09baa2409f5a6f0b261593891d3a"
+    },
+    "extensions": {
+      "repository": "Institute-of-Agent-Life/yuki-extensions",
+      "commit": "9388cc1599ff4d96cdb09950fc861b73fe4a8e2c"
+    },
+    "desktop": {
+      "repository": "Institute-of-Agent-Life/Yuki-Desktop",
+      "branch": "main",
+      "commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+      "version": "1.0.0-beta.9",
+      "license": "AGPL-3.0-only"
+    },
+    "oracle": {
+      "repository": "YuanYeYouTao/Yuki",
+      "desktop_contract_commit": "930292c762b8746b8c80baa3be3af9691b406e25",
+      "current_reference_commit": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+      "intervening_commits": 10
+    },
+    "fresh_remote_query_this_round": [
+      "desktop only; other source pins inherited"
+    ]
+  },
+  "primary_documents": [
+    "Yuki-多語言重構總任務書-v4.1.md",
+    "上游差異與重構裁決表-v4.1.md",
+    "核心倉庫-提交級任務書-v4.1.md",
+    "擴展倉庫-提交級任務書-v4.1.md",
+    "桌面端倉庫-提交級任務書-v4.1.md",
+    "跨倉庫依賴、語言選型與3GB產物預算矩陣-v4.1.md"
+  ],
+  "validation": {
+    "report": "audit/validation-report.json",
+    "sha256": "416c22f017901c16192edf970e181163885537ef3d7eb243ada07ceb30b6b225",
+    "status": "PASS",
+    "execution_cards": 90,
+    "core_execution_cards": 25,
+    "extension_execution_cards": 60,
+    "desktop_execution_cards": 5,
+    "field_occurrences_checked": 900,
+    "dependency_edges": 188,
+    "dependency_waves": 18,
+    "redundant_transitive_edges": 0,
+    "negative_self_tests": 68,
+    "retained_v40_negative_tests": 12,
+    "positive_self_tests": 14,
+    "original_files_verified": 35,
+    "unchanged_v40_files_verified": 42
+  },
+  "budget": {
+    "scope": "per_host_three_repository_active_builds",
+    "hard_limit_bytes": 3221225472,
+    "warning_bytes": 2684354560,
+    "categories": "soft_guidance",
+    "desktop_included": true,
+    "max_active_slots": 1,
+    "calibration": "pending",
+    "packaging_calibration": "pending DESK-005",
+    "optional_os_quota": true,
+    "cross_machine_lease": false
+  },
+  "product_branch_created": null,
+  "product_commit_created": null,
+  "file_listing_scope": "all payload files except DELIVERY-MANIFEST.json and root SHA256SUMS.txt; root SHA256SUMS includes this manifest",
+  "listed_file_count": 78,
+  "files": [
+    {
+      "path": "Yuki-多語言重構總任務書-v4.1.md",
+      "bytes": 38512,
+      "sha256": "09a5ace13ae0f58a8957c0fbe27d9de25e8ed14cb11a05325e85ecbcc6228434"
+    },
+    {
+      "path": "audit/README.md",
+      "bytes": 5821,
+      "sha256": "9022521ce7b4a21e190125f37d297dc40efade6c244ca8bb2fb6ce4afc579249"
+    },
+    {
+      "path": "audit/archive/previous-two-repo-v41/previous-v41-revision-report.json",
+      "bytes": 3487,
+      "sha256": "f6fcd8b4c819bd61592ab5509a830be893492495df3605b81c3a5bd891ba8dfd"
+    },
+    {
+      "path": "audit/archive/previous-two-repo-v41/previous-v41-sha256-check.txt",
+      "bytes": 3192,
+      "sha256": "be37cbbd2d58638d19a317f04acdac5737a9f09089c4f3a7901ffc5c7b8d7ca9"
+    },
+    {
+      "path": "audit/archive/previous-two-repo-v41/previous-v41-validation.json",
+      "bytes": 23403,
+      "sha256": "06d1ebbc55edcb8567cc559f29d8333780a9162e737c4181262bdae28d7263c2"
+    },
+    {
+      "path": "audit/archive/previous-two-repo-v41/validate-previous-v41-reference.py.txt",
+      "bytes": 32170,
+      "sha256": "96049c9e9d4703630fcfa693d6278d63d7dffd9bc3eb6d48bdba97f4ca079110"
+    },
+    {
+      "path": "audit/budget-policy.json",
+      "bytes": 6033,
+      "sha256": "a1b9a6e5574a34e917d0ee4b2ed91237d93950c423b656bcd8eeed4b7a0c67e6"
+    },
+    {
+      "path": "audit/card-registry.json",
+      "bytes": 68002,
+      "sha256": "039c67b28be28465b1cf393ba26a2c1657b0ec4e98f5005d06751816798168b8"
+    },
+    {
+      "path": "audit/commit-dispositions.json",
+      "bytes": 98194,
+      "sha256": "9fed925761b896e0e60ce93659c4f40c61d56df14612543a3cf573c4230de48b"
+    },
+    {
+      "path": "audit/completion-count-source-excerpts.md",
+      "bytes": 9154,
+      "sha256": "25c4c354c200619ceadd293c4d4fb749240e66ba78fa43fcd1c696dcfefb1471"
+    },
+    {
+      "path": "audit/dependency-reduction.json",
+      "bytes": 11450,
+      "sha256": "f9dc27139454a9253aaa537507d8deb014d75bc3b87be7f38c822b45fbb8ae7a"
+    },
+    {
+      "path": "audit/dependency-v4.0-reference.json",
+      "bytes": 8478,
+      "sha256": "db5b3b33cb59bb6c4ef97d15a5993ba2d2d027979d108786148b4f5695f9712d"
+    },
+    {
+      "path": "audit/dependency-waves.json",
+      "bytes": 7182,
+      "sha256": "370371b3eba9b9a89a650f5d92876d4265c063208b6233a6fd1bd421b4587f91"
+    },
+    {
+      "path": "audit/desktop-integration-lock.json",
+      "bytes": 3866,
+      "sha256": "b0d137fbfad596c3f71e52a0ef866c2b8f77dae11b8e5bc6a4a6f9f0f33662c3"
+    },
+    {
+      "path": "audit/desktop-paths.json",
+      "bytes": 729,
+      "sha256": "341138968ce0d9b478839aff3fa463c937ab6f0f6b2e3d5ae52c2bd6b656a1eb"
+    },
+    {
+      "path": "audit/desktop-remote-observations.json",
+      "bytes": 8489,
+      "sha256": "cedf29b561b5b9ec1d4604b3b6cf468ef42f5a5f1202edf311ca31496c012a1c"
+    },
+    {
+      "path": "audit/desktop-upstream-tail.json",
+      "bytes": 6427,
+      "sha256": "b8900dd761969d3afc35759a5c36dfcedf100ccc61a8196acefee3b527b85233"
+    },
+    {
+      "path": "audit/desktop-user-request.txt",
+      "bytes": 15743,
+      "sha256": "195bc69241a675a20e7721842b08443ccb2f6ba62402598db9c176086a3e558d"
+    },
+    {
+      "path": "audit/document-map.json",
+      "bytes": 1086,
+      "sha256": "e6972380bb305cc0b2f1bbf1b63fc6cdb110e15d43d17cbca45051187634a9fc"
+    },
+    {
+      "path": "audit/e2e-matrix.json",
+      "bytes": 11024,
+      "sha256": "5b13aeb5bac47314d563114bdcae3f56d81c1f78abcd3a128d9239d941c87409"
+    },
+    {
+      "path": "audit/execution-cards.json",
+      "bytes": 212399,
+      "sha256": "6ca9a749d6380b726050a2dc0bee5e683f3331a473a7ddd0198a7947e0693a27"
+    },
+    {
+      "path": "audit/input-validation.json",
+      "bytes": 10358,
+      "sha256": "2d78450cf8e6df8acf7f1338e1d812aa41c3cbc20ea462e0d661d1cc639f2814"
+    },
+    {
+      "path": "audit/migration-map.json",
+      "bytes": 7235,
+      "sha256": "6f4dd831a191464389bb8823cbdbc3626389e91b2d8e02c0d93caf54c61a0c10"
+    },
+    {
+      "path": "audit/path-review-delta.json",
+      "bytes": 6397,
+      "sha256": "569ac18a04b376cb9ab8276ec2ea0ddaa3550113b360390b87e0775e8f330a7f"
+    },
+    {
+      "path": "audit/path-review.json",
+      "bytes": 126973,
+      "sha256": "63bf346ffce09ad916c220be7411051ccf8b29eb6cbbd1ad3aab9e80de691a3e"
+    },
+    {
+      "path": "audit/path_tools.py",
+      "bytes": 4784,
+      "sha256": "37b984cbe074e9c79027c1986faabff23f1a88e0ce51551a6e43266b8beb4fca"
+    },
+    {
+      "path": "audit/preservation-report.json",
+      "bytes": 12501,
+      "sha256": "0557b7158cea5a9179da39cc1fbc02d257952e7220d701ed2d6fb24ac181839b"
+    },
+    {
+      "path": "audit/remote-observations.json",
+      "bytes": 2449,
+      "sha256": "acb1d3dbce90ba568f28440494151eab30972d810718474735cf92e7ec123c19"
+    },
+    {
+      "path": "audit/revision-report.json",
+      "bytes": 9153,
+      "sha256": "500526fad592031dfba29c7ff02a2a3b9128d6571da0f38435ab2d1677b31a73"
+    },
+    {
+      "path": "audit/source-index.json",
+      "bytes": 6593,
+      "sha256": "490ea24f471219f40c0aa76c7a692f55df183c8d65fd2e3b0837832090caa03d"
+    },
+    {
+      "path": "audit/source/00-PROMPT-FOR-GPTPRO.md",
+      "bytes": 15034,
+      "sha256": "3d89fa2e189d4aa928e9d2c2c4059cc4f694ca0e1105a86da2384cc5fce617b1"
+    },
+    {
+      "path": "audit/source/MANIFEST.json",
+      "bytes": 7482,
+      "sha256": "80176a29c9a01cbb2fcc4891904fd8c1e48b4d28807e4ee16a30b9c28ca236b4"
+    },
+    {
+      "path": "audit/source/SHA256SUMS.txt",
+      "bytes": 3747,
+      "sha256": "45392868df4d19eb385a2a189205f63f727cf1e48a051dc8f61c8fd377b82227"
+    },
+    {
+      "path": "audit/source/diagnostics/disk-bloat-report-2026-12-05.md",
+      "bytes": 5112,
+      "sha256": "f1b9de11ac25e2d638ceb6a52c29252ee1fe7b02c00889b2c66ed07f621699da"
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/Yuki-Rust重寫總任務書-v3.2.md",
+      "bytes": 70170,
+      "sha256": "3599085dd5d9719273c06374fe211afb2122fa4a62a0fcee0dc924327de738d7"
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/audit-README.md",
+      "bytes": 8371,
+      "sha256": "541432522dc9c83eb71b24786e02547ad40c0a4b23fb780919c01266790d09fe"
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/全量文檔覆蓋與裁決表.md",
+      "bytes": 155709,
+      "sha256": "e78b7880dab6d38eab2023e4b80f7b72c891826a17d332dac180f354ec04bfe8"
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/擴展倉庫-提交級任務書.md",
+      "bytes": 166746,
+      "sha256": "853458026422dd21edcf3bc4907cd23a2ac993d48d4dd8e91e6be26e86d4d6c5"
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/核心倉庫-提交級任務書.md",
+      "bytes": 154628,
+      "sha256": "8a8d20b21cad5335e1ffe32fa551c9b90feaf011ae19ebbd067abf2abc0a2f50"
+    },
+    {
+      "path": "audit/source/taskbook-v3.2/跨倉庫依賴與驗收矩陣.md",
+      "bytes": 90767,
+      "sha256": "fadb19740c323356edb2365744675bc85ca322da7949393324321156d12553fc"
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/README.md",
+      "bytes": 12942,
+      "sha256": "b93ea03977d3b51cc8f778508dccbcb29ea431223c6e41e5a635a0ef9476f1e9"
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/compare-329ca7c-to-HEAD.json",
+      "bytes": 84892,
+      "sha256": "fb494c55370ccc0de6606490c5b5e8f9d707577b8c316356817d495d0ab6b602"
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/connector-pyproject.toml",
+      "bytes": 1828,
+      "sha256": "8c13e3f5c0d964accaf154180d73fe07f688e3701f0c5aa04b21e44d626498b3"
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/docs-architecture-README.md",
+      "bytes": 50079,
+      "sha256": "853099e025ec5b080d17325b922118a2815b8cb3fcf1105112e8822eabac1225"
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/pyproject.toml",
+      "bytes": 3366,
+      "sha256": "eca5b5d4d136a792c6016300ba4873c604ffa9f7aba7e07b34eb1c7d718d686c"
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/structure-and-migrations.txt",
+      "bytes": 1393,
+      "sha256": "c09b47dcca068ec2e191d6cb32e763c3e6115c322a5733c8816d7c71ab5ee57a"
+    },
+    {
+      "path": "audit/source/upstream-yuki-delta/tool-kernel.md",
+      "bytes": 38562,
+      "sha256": "fc10ed5211dff2c873a893c75d780fba6a3ffb4d264978b31c5c4fad22c016f0"
+    },
+    {
+      "path": "audit/source/yuki-core-current/Cargo.toml",
+      "bytes": 1799,
+      "sha256": "bb3f0659e44ee89da4e06de2878c4d3081c4da668af2b97692b963568e342166"
+    },
+    {
+      "path": "audit/source/yuki-core-current/README.md",
+      "bytes": 7151,
+      "sha256": "07db647505929d9fe344be7fae66cd67e4cbd9519981fd36e03f2a2577cc5355"
+    },
+    {
+      "path": "audit/source/yuki-core-current/ci-check.py",
+      "bytes": 11269,
+      "sha256": "e45497ccd61dadb631cf99efbaff7ccaa7fa3327cfa8efdfea5801133615df9f"
+    },
+    {
+      "path": "audit/source/yuki-core-current/ci-checks.json",
+      "bytes": 14016,
+      "sha256": "0c53993e8661b32a55d9111d20dcd34d69f7bb8fd9d63abe620f365d63b05ce8"
+    },
+    {
+      "path": "audit/source/yuki-core-current/deploy-core.Dockerfile",
+      "bytes": 973,
+      "sha256": "f4a1a891d3650285ea26cc29ee07e04c7063de17d18cef2363e733a1c9f82142"
+    },
+    {
+      "path": "audit/source/yuki-core-current/implementation-handoff-2026-11-08.md",
+      "bytes": 16796,
+      "sha256": "a85c63cf83e759a4d91c4c369c3bfd8a163bcdc6f0845651e25681153288a73e"
+    },
+    {
+      "path": "audit/source/yuki-core-current/implementation-progress.md",
+      "bytes": 72092,
+      "sha256": "16b307a099f240502b33f67fc619110defe274853b3f8f7519148a4b96965bef"
+    },
+    {
+      "path": "audit/source/yuki-core-current/protocol-method-index.json",
+      "bytes": 366,
+      "sha256": "1327e974788b4200c8e9b9aef9a784233a665776f057d50dd5705e2385de0c1a"
+    },
+    {
+      "path": "audit/source/yuki-core-current/recent-50-commits.txt",
+      "bytes": 5221,
+      "sha256": "fc1c5568a92b04adab53467b4edc05614d903c943ac59d41c624f895e4327e50"
+    },
+    {
+      "path": "audit/source/yuki-core-current/releases.json",
+      "bytes": 10327,
+      "sha256": "574ba2c7b9c58e66c6c91a6d2343ca48e0be14ada4cf671e69dac1258385fe62"
+    },
+    {
+      "path": "audit/source/yuki-core-current/repo-tree-origin-main.txt",
+      "bytes": 33791,
+      "sha256": "58e91176e872a4ceb33c76d4b66a8f642a07ac93316ba19608e294d05981d051"
+    },
+    {
+      "path": "audit/source/yuki-core-current/rust-toolchain.toml",
+      "bytes": 86,
+      "sha256": "2c388180d0d5476ed0d69975b382feaf709bb072d51a342add3030cfb3d1bdb2"
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/README.md",
+      "bytes": 2183,
+      "sha256": "4882327489bfe43dcaeeb759953ab428d15beb83b44f206823f55dcae5a5f585"
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/catalog-verified.json",
+      "bytes": 3717,
+      "sha256": "820d5564074c3410739c1867fbc2065bf912a9edd2c711a5f489fc61ed5ba0f5"
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/contracts.lock",
+      "bytes": 1842,
+      "sha256": "201aaf9791cb3f051fe9732748984f267c6a3a0baa20426f23c298391ae1241a"
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/implementation-progress.md",
+      "bytes": 138173,
+      "sha256": "b45af58dfbdbffb991afaad8972eaa9114ec9f2c8c2b608a6b27f2764c2efcaf"
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/readiness-snapshots.json",
+      "bytes": 5294,
+      "sha256": "93471c5d860496c506c288aa96aab71376c8415e0de247b94e0434b0a5cbb301"
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/releases.json",
+      "bytes": 8978,
+      "sha256": "b5da25c6196abb9c749debf759a3182e051789277759a079a1027be5efa22186"
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/unit-manifests.txt",
+      "bytes": 6498,
+      "sha256": "0ee5cf8dc238a53356c7877e3f29ad5160540ecd42556f90cfaa8466cd910c70"
+    },
+    {
+      "path": "audit/source/yuki-extensions-current/units-and-cases.txt",
+      "bytes": 18319,
+      "sha256": "16e6a8c1f2c86c01d24d13a44550f983d531e577efc687537a44e765a7960b5d"
+    },
+    {
+      "path": "audit/superseded-cards.json",
+      "bytes": 2865,
+      "sha256": "7588a42c49f7a0f10bab30e8a4a4198ed651c6a9dcba6d0f23435d79c3640a13"
+    },
+    {
+      "path": "audit/v4.0-baseline-validation.json",
+      "bytes": 7428,
+      "sha256": "17e3008ce59aa7866a9832d64dea124f25244139f7411e245a023f0482c346b2"
+    },
+    {
+      "path": "audit/v4.0-sha256-check.txt",
+      "bytes": 2847,
+      "sha256": "0e3a5b034ce58e67b39dccdd0f8b477048472349e2f3c564323faff3b3cde1d3"
+    },
+    {
+      "path": "audit/validate-v4.0-reference.py.txt",
+      "bytes": 13491,
+      "sha256": "6abc5f0531dcc01f500669a8f2d5e9d64a1c97bb88be504093f5341c426ee794"
+    },
+    {
+      "path": "audit/validate.py",
+      "bytes": 45243,
+      "sha256": "7d6f946668a4de6146f53e7d1cf5d0a3818c433b326bcb2726b0a979424475b7"
+    },
+    {
+      "path": "audit/validation-report.json",
+      "bytes": 34773,
+      "sha256": "416c22f017901c16192edf970e181163885537ef3d7eb243ada07ceb30b6b225"
+    },
+    {
+      "path": "上游差異與重構裁決表-v4.1.md",
+      "bytes": 103707,
+      "sha256": "5b0bfa870b82b18762f6dd2a3f818b4f4acb2c6a0eca2975cb5224536091a884"
+    },
+    {
+      "path": "擴展倉庫-提交級任務書-v4.1.md",
+      "bytes": 141377,
+      "sha256": "ff061afab69db45067eafa60ea855d76cf87de0183cde45e4ad2345c52684af3"
+    },
+    {
+      "path": "核心倉庫-提交級任務書-v4.1.md",
+      "bytes": 67285,
+      "sha256": "354726400499962274e656d5e358677eef909f65604c0d4171532ae9e209a6c7"
+    },
+    {
+      "path": "桌面端倉庫-提交級任務書-v4.1.md",
+      "bytes": 27423,
+      "sha256": "0402228e5387a862badb5a2f6486354881fc799e285f5fa8033607ab3a02d67d"
+    },
+    {
+      "path": "跨倉庫依賴、語言選型與3GB產物預算矩陣-v4.1.md",
+      "bytes": 39522,
+      "sha256": "6d2b98a3e1deec792a17b10e70d144262c68e9a5bd7e630225387d41fb6c4d1a"
+    }
+  ],
+  "local_errata_patch": {
+    "applied_at": "2026-12-05T12:01:35.020080+00:00",
+    "base_zip_sha256": "1490fdd06ae99dfc7e84c83b5d3c9d60e15b33c658a7ac84e0ae45f7e4051814",
+    "changes": [
+      "EXT-046 -> EXT-016 missing DAG edge added (193 -> 188 edges, 0 redundant, 18 waves)",
+      "DESK-001 two internal sub-stages + Phase 0 single-OS packaging footprint probe",
+      "DESK-005 three serial micro-stages + re-downloadable backend cache eviction under H=3.0 GiB",
+      "Fixed 4 stale v4.0 prose remnants & typo (EXT-046, EXT-045, EXT-052, upstream L414, EXT-081)",
+      "Single canonical source of truth for ci/v4/budget-policy.json & roots.json in yuki-core; archived 4 previous-two-repo-v41 files"
+    ]
+  }
+}

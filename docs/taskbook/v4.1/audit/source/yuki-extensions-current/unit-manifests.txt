@@ -1,0 +1,279 @@
+=== connector/pyproject.toml ===
+[project]
+name = "yuki-agent-connector"
+version = "0.4.4.dev1"
+description = "Connect local native coding agents to Yuki"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "AGPL-3.0-only"
+dependencies = [
+  "websockets>=16,<17",
+  "platformdirs>=4,<5",
+  "python-socks[asyncio]>=2.7,<3",
+  "httpx[socks]>=0.28.1,<1",
+  "agent-client-protocol==0.12.1",
+  "claude-agent-sdk==0.2.172",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3,<9", "pytest-asyncio>=0.24,<1", "mypy>=1.13,<2", "ruff>=0.8,<1"]
+
+[project.scripts]
+yuki-agent-connector = "yuki_agent_connector.cli:main"
+
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/yuki_agent_connector"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+=== plugins/character/Cargo.toml ===
+[package]
+name = "yuki-character"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+yuki-plugin-sdk = "=1.0.0-alpha.11"
+serde_json = "=1.0.145"
+
+=== plugins/client/Cargo.toml ===
+[package]
+name = "yuki-client"
+version = "0.1.0-alpha.2"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+serde_json = "=1.0.145"
+yuki-plugin-sdk = "=1.0.0-alpha.12"
+tiny_http = "=0.12.0"
+ureq = { version = "=3.1.2", default-features = false }
+
+=== plugins/codemode/Cargo.toml ===
+[package]
+name = "yuki-codemode"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+yuki-plugin-sdk = "=1.0.0-alpha.5"
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
+base64 = "=0.22.1"
+tempfile = "=3.23.0"
+
+=== plugins/env/Cargo.toml ===
+[package]
+name = "yuki-env"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+yuki-plugin-sdk = "=1.0.0-alpha.2"
+serde_json = "=1.0.145"
+
+=== plugins/feishu/Cargo.toml ===
+[package]
+name = "yuki-feishu"
+version = "0.1.0-alpha.8"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+yuki-plugin-sdk = "=1.0.0-alpha.21"
+prost = "=0.14.1"
+tungstenite = { version="=0.28.0", features=["native-tls"] }
+url = "=2.5.7"
+native-tls = "=0.2.18"
+data-encoding = "=2.11.1"
+percent-encoding = "=2.3.2"
+sha2 = "=0.10.9"
+
+=== plugins/local-agent/Cargo.toml ===
+[package]
+name = "yuki-local-agent"
+version = "0.1.0-alpha.2"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+serde_json = "=1.0.145"
+yuki-plugin-sdk = "=1.0.0-alpha.12"
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+tiny_http = "=0.12.0"
+ureq = { version = "=3.1.2", default-features = false }
+tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+tempfile = "=3.23.0"
+
+=== plugins/media/Cargo.toml ===
+[package]
+name = "yuki-media"
+version = "0.1.0-alpha.2"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+yuki-plugin-sdk = "=1.0.0-alpha.21"
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
+base64 = "=0.22.1"
+tempfile = "=3.23.0"
+
+=== plugins/memory-maintenance/Cargo.toml ===
+[package]
+name = "yuki-memory-maintenance"
+version = "0.1.0-alpha.10"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["serde"] }
+yuki-plugin-sdk = "=1.0.0-alpha.8"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+
+=== plugins/participation/Cargo.toml ===
+[package]
+name = "yuki-participation"
+version = "0.1.0-alpha.9"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+yuki-plugin-sdk = "=1.0.0-alpha.37"
+
+=== plugins/subscription-monitor/Cargo.toml ===
+[package]
+name = "yuki-subscription-monitor"
+version = "0.1.0-alpha.6"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+html5gum = "=0.9.0"
+roxmltree = { version = "=0.21.1", default-features = false, features = ["std", "positions"] }
+url = "=2.5.7"
+yuki-plugin-sdk = "=1.0.0-alpha.10"
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
+
+=== plugins/telegram/Cargo.toml ===
+[package]
+name = "yuki-telegram"
+version = "0.1.0-alpha.9"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+yuki-plugin-sdk = "=1.0.0-alpha.17"
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
+base64 = "=0.22.1"
+
+=== plugins/trace/Cargo.toml ===
+[package]
+name = "yuki-trace"
+version = "0.1.0-alpha.2"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+yuki-plugin-sdk = "=1.0.0-alpha.11"
+serde_json = "=1.0.145"
+
+=== plugins/web-fetch/Cargo.toml ===
+[package]
+name = "yuki-web-fetch"
+version = "0.1.0-alpha.4"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+yuki-plugin-sdk = "=1.0.0-alpha.14"
+serde_json = "=1.0.145"
+html5gum = "=0.9.0"
+url = "=2.5.7"
+if-addrs = "=0.14.0"
+sha2 = "=0.10.9"
+
+=== tools/yuki-setup/Cargo.toml ===
+[package]
+name = "yuki-setup"
+version = "0.1.0-alpha.6"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+getrandom = "=0.4.3"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
+ssh-key = { version = "=0.6.7", default-features = false, features = ["std", "ed25519"] }
+tar = { version = "=0.4.46", default-features = false }
+tempfile = "=3.27.0"
+toml = "=0.9.8"
+zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }

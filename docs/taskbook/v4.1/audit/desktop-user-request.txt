@@ -1,0 +1,146 @@
+`SHA256SUMS.txt`。這版整體非常紮實：包含糾正 `EXT-028` 重複計數（確認擴展為 16 個唯一完成卡號）、直接核讀遠端 `0171`／沙箱三檔／超管
+    A1–A7、正確處理 `#749/#752` 撤回與 `#657/#660` 委派預設、拆分 `memory-maintenance`（Rust 既發衛生＋Python 新工作流）以及 12
+    項負例自測，都請**完整保留**。
+
+    現在需要補充一個**先前未提供給你的關鍵一級倉庫**：**`https://github.com/Institute-of-Agent-Life/Yuki-Desktop`**（我們自己組織下的正式桌面端），並同
+    步修正審計檢出的 **6 項工程現實衝突與結構瑕疵**。請在現有 `v4.0` 基礎上做一輪精準修訂，產出 **`v4.1`
+    三倉聯合任務書套件（`Yuki-v4.1-taskbook-suite-2026-12-05.zip`）**，不要推倒重寫，請逐一落實以下 **7 項修訂**：
+
+    ---
+
+    ### 修訂 1（新增一級範圍）：正式納入 `Institute-of-Agent-Life/Yuki-Desktop` 並實測釘版（不再當「未知另倉」）
+
+    以下是我已核實的 `Yuki-Desktop` 遠端與本地現況（請直接引用並視需要透過 GitHub 覆核）：
+    - **倉庫與最新狀態**：`https://github.com/Institute-of-Agent-Life/Yuki-Desktop`
+      - 遠端 `main` HEAD（截至 2026-12-03）：**`8db78d3bac1f`**（`移除「結構化處理」模型用途：合同固定到後端 930292c7（Yuki #745） (#102)`），套件版本
+      `1.0.0-beta.9`，授權 `AGPL-3.0-only`。
+      - 既有 GitHub Pre-release：`desktop-v1.0.0-beta.8`（2026-10-29，含 macOS/Linux/Windows 21 個資產；單一 macOS `.dmg` 為 `320,322,027 bytes` ≈
+      305.5 MiB、Linux `.AppImage` 為 `353,261,463 bytes` ≈ 336.9 MiB）。
+      - 技術棧：**Electron 42 + React 19 + TypeScript 5.9 + electron-vite 6 + electron-builder 26 + Playwright E2E + `better-sqlite3` + `ssh2` +
+      `@novnc/novnc`**，要求 Node `>=22.12.0`（保留現有 Electron/TypeScript 技術棧，**不重寫桌面端**）。
+      - **已高度對齊最新上游 `YuanYeYouTao/Yuki`**：
+        - `contracts/source.json` 已釘至 `YuanYeYouTao/Yuki @ 930292c762b8746b8c80baa3be3af9691b406e25`（`serverVersion: "4.0.2"`、**`apiRevision:
+        15`**）：`client-api.openapi.json`（276,448 bytes，SHA-256 `79b31085e0a6dca4c1530643f2adcb9cd7fc8067324d3655795f864ff606f1f4`）與
+        `admin-api.openapi.json`（172,287 bytes，SHA-256 `854285a284855af68f97a054511803c26b97626a8ff8caae296990b55f7113a6`）。
+        - 已實作 UI 與整合包含：外部 Agent 委派二期（Client API 14，`#87`）、整機快照與閒置休眠面板（`#82`）、Computer Use 與連接器 `0.7.0 →
+        0.10.0`（含本機 ACP Agent 自動尋找 `#101`）、模型 fallback 鏈與連線逾時欄位（`#92`/`#94`）、刪除已撤銷裝置（`#96`）、移除
+        `utility_structured`（`#102`）。距 `b4d04bf93715` 僅剩極小增量（如連接器 `0.10.0 → 0.10.1` 離開顯示器修正 `#753`）。
+      - **本地磁碟現況（同樣存在歷史囤積！）**：`/Volumes/huawei/項目實戰/Yuki-Desktop` 總佔 **28 GB**（其中 `dist/` 佔 **25 GB**：含 11 GB＋6.0
+      GB＋5.4 GB 三份歷史 `.sparseimage` 與十多份 133–180 MB 歷史候選 ZIP；`docs/驗證證據/` 佔 **2.1 GB**；源碼 `src/` 僅 70 MB）。本地目前 checkout
+      停在 `a5687a6`（2026-11-15，`#83`），落後遠端 `main`（需先 `git pull --ff-only` 對齊遠端 `8db78d3bac1f`）。
+    - **已核實的四大跨倉實質耦合點（v4.1 必須逐一拆成具體可審查任務卡，例如 `DESK-001`～`DESK-005` 並寫入跨倉矩陣與獨立交付章節／文檔）**：
+      1. **Phase 0 清理與對齊（`DESK-001`）**：同步本地 `Yuki-Desktop` 至遠端 `main`（`8db78d3bac1f`），安全盤點並清理 `dist/` 25 GB 歷史
+      `.sparseimage`／候選 ZIP 與 `docs/驗證證據/` 2.1 GB（保留不可替代回執雜湊），納入三倉共同的零囤積治理與單一活躍打包槽位。
+      2. **OpenAPI 契約雙向驗證適配（`DESK-002`）**：現有 `build-tools/check-backend-contract.mjs` 硬編碼呼叫舊 Python 單體 `from
+      yuki.{client,admin}_api.openapi import export_openapi`，且 `check-contract.mjs` 比對 `contracts/source.json` 的單一 `repository +
+      commit`。需改為支援消費 **`yuki-core` + `yuki-extensions` 輸出的不可變 `client-api.openapi.json` (rev 15) 與 `admin-api.openapi.json` 契約包及
+      digest**，確保 `npm run check:contract` 與生成型別 `contract.gen.ts` / `admin-contract.gen.ts` 零漂移。
+      3. **隨附本機連接器來源切換（`DESK-003`）**：現有 `build-tools/prepare-connector.mjs` 硬編碼讀取 `<backend>/packages/yuki-agent-connector` 並執行
+      `scripts/build_runtime.py` 產出 `.cache/connector-runtime` 與 `.source.json`。需改造為從 **`yuki-extensions/connector`（同步至 `0.10.1`）**
+      或其不可變 release digest 建置／鎖定可攜 runtime，維持原有簽名校驗（`test:release` / `connector-signing.mjs`）。
+      4. **本機／SSH 一鍵部署範本切換（`DESK-004`）**：現有 `build-tools/prepare-local-bot.mjs` 硬編碼從舊 Python `Yuki` 複製
+      `docker-compose*.yml`、預設映像 `ghcr.io/yuanyeyoutao/yuki:desktop-<rev>` 並呼叫 `scripts.build_release_bundle` 打包 `install.sh` +
+      `yuki-<ver>-deploy.tar.gz` 到 `resources/local-bot/server/`。需改造為消費 **`yuki-core` + `yuki-extensions`（`yuki-setup`）的新版部署包與 Compose
+      範本**，讓桌面端「在本機部署 Yuki」與「部署到我的伺服器（SSH）」能真正啟動 Rust 核心＋選裝插件。
+      5. **三倉真端到端驗收與打包（`DESK-005`，對接 `EXT-044` / `CORE-047`）**：以 `Yuki-Desktop` 真實 Electron 應用＋Playwright E2E（遵循
+      `Yuki-Desktop/AGENTS.md` 的 E2E 優先原則）對接新版 Rust `yuki-core`＋Python 擴展服務＋`connector 0.10.1`，逐頁驗聊天／Work／外部 Agent
+      委派／電腦快照／模型設定／撤銷並刪除裝置／本機與 SSH 部署，取代 v4.0 中把 Desktop 視作「未知另倉」的模糊寫法。
+
+    ---
+
+    ### 修訂 2：`K16`（3.0 GiB 硬控）改為務實可落地模型，並納入 `Yuki-Desktop` 的真實體積物理邊界
+    v4.0 的總硬線 `H = 3.0 GiB (3,221,225,472 bytes)` 與零囤積原則正確，但以下兩處在實戰 Phase 0 會直接自爆或造成極高工程摩擦：
+    1. **分項配額與物理現實衝突**：
+       - 本地現有 `.cache/cargo` 下載的 crate 源碼快取本身就已達 `281 MB`，v4.0 將 `shared_cache_and_temp` 寫死為 `320 MiB`，一加上 `pip/uv`
+       快取與暫存就會直接超配紅燈；
+       - `yuki-core` 含 `sqlx`/`axum`/`reqwest`/`rustls`/`jsonschema`/`OpenCC C++` 共 234 檔，`core_target = 1,280 MiB` 在未經實測前過緊；
+       - 我們已實測 `Yuki-Desktop` 單一個正式 `.dmg` 就是 **305.5 MiB**、`.AppImage` 是 **336.9 MiB**（加上 `node_modules`＋`out/`＋隨附可攜 Python
+       connector runtime，單次桌面打包過程輕鬆佔 600–900 MiB），v4.0 把 `Electron 任務產物`＋`node_modules`＋`dist` 塞進 `web_build = 256 MiB`
+       物理上不可能成立！
+       - **修訂要求**：
+         - **維持「任意時刻本地活躍編譯產物總量嚴格控制在 ~3.0 GiB（`H = 3,221,225,472 bytes`，警戒線 `2.5 GiB`）」為唯一不可退讓的總硬紅線**；
+         - 在 Phase 0（`CORE-061`、`EXT-072`、`EXT-073`、`DESK-001`）完成首次真實冷建置實測前，各分項數值改標為 **軟參考初值（`soft_guidance`）**，由
+         Phase 0 實測後鎖定並寫入 `ci/v4/budget-policy.json`；
+         - **明確引入「三倉活躍建置槽位互斥回收（Active-Build-Slot Mutual Eviction）」機制**：
+           - 開發／驗證 `yuki-core`＋`yuki-extensions` 時，清除 `Yuki-Desktop` 的暫存 `dist/`／`.cache/connector-runtime`（只保留已簽署單一候選或
+           GitHub Release 參考）；
+           - 執行 `Yuki-Desktop` 單平台打包／E2E（`DESK-005`）時，自動暫時回收非活躍的 Rust 編譯中間檔（只保留全局 `latest`
+           執行檔），且每次只打包一個目標 OS／架構並即刻清理舊 `.sparseimage`／unpacked 目錄，確保**即使含 `Yuki-Desktop`
+           打包，任意時刻三倉合計活躍編譯產物仍嚴控在 `≤ 3.0 GiB`**！
+    2. **簡化執行門檻，取消過度官僚化的跨機串行與強制 OS 掛載卷要求**：
+       - 取消「沒有作業系統級強制容量掛載卷／quota 就只能判 `sampled_only`、不能 `strict_pass`」以及「Mac／Linux／Windows 三端必須搶同一把跨機全域
+       lease 串行驗證」的要求。
+       - **修訂要求**：改採務實的單機硬門禁——**單機本地互斥鎖＋每個 stage 前後精確計算受控根目錄實際總位元組數（`pre_stage` / `post_stage` /
+       `peak_observed` / `post_cleanup`）＋環境變數外逃檢查（驗證
+       `CARGO_TARGET_DIR`、`CARGO_HOME`、`UV_CACHE_DIR`、`PIP_CACHE_DIR`、`npm_config_cache`、`TMPDIR` 全部落在白名單受控根內且無殘留
+       worktree／`.sparseimage`）**；OS 級掛載容量卷改列為**可選進階加固模式（optional hardened mode）**，不作為常規 CI 通過門檻。
+    
+    ---
+
+    ### 修訂 3：服務端執行時嚴格收斂為「Rust + Python 雙語言」，取消 Node.js 伺服器層（TypeScript 專注於 `Yuki-Desktop` 與純靜態前端）
+    v4.0 把 `client` 薄 API、`admin-web` 後端與 `ACP A`（共 11 張卡：`EXT-015`–`018`、`039`、`046`、`048`–`050`、`052`、`078`）改派為
+    TypeScript／Node.js 服務，造成後端膨脹成「Rust + Python + Node.js 三套伺服器執行時」，徒增維護與體積成本。
+    - **修訂要求**：
+      - **伺服器端與本機代理執行時嚴格收斂為兩種：Rust 1.96.0 ＋ Python 3.12**。
+      - 將 `client`（HTTP／SSE／WSS 薄 API 路由）、`admin-web` 後端薄 API、`ACP A`
+      適配器（`EXT-015`–`018`、`039`、`046`、`048`–`050`、`052`、`078`）的服務端全部改派為 **Python 3.12**（或針對極薄 HTTP 層明確評估沿用核心既有
+      `axum` 邊界，不引入 Node.js 伺服器進程）。
+      - **TypeScript / React / Electron 專注於它最適配的客戶端領域**：
+        1. **`Yuki-Desktop`**（既有 Electron 42 + React 19 + TS 5.9 桌面應用，保留既有架構並透過 `DESK-001`～`005` 接軌新版後端）；
+        2. **`admin-web` 純靜態前端頁面**（僅輸出靜態 `dist/` 資源交由 Python／Rust 薄 API 託管，零常駐 Node 伺服器）。
+
+    ---
+
+    ### 修訂 4：修復 `CORE-040` 與 `CORE-063` / `CORE-041` 的 DAG 邏輯矛盾，並縮短 Phase 0 串行瓶頸
+    1. **解開 `CORE-040` 依賴矛盾**：
+       - v4.0 中 `CORE-040` 排在 W7（與 `CORE-063` 並列），卡內卻寫「未補齊 27 工具差分前只能交 hold」，而 27 工具在 `CORE-063`（同 W7）才做，同時
+       `CORE-041`（進而串住 `042→054→043→046→047`）又把 `CORE-040` 列為強先決。
+       - **修訂要求**：(a) **移除 `CORE-041` 對 `CORE-040` 的前置依賴**；(b) **`CORE-040` 改為依賴核心功能對齊（至少
+       `CORE-063`–`067`，與切片所需卡）**，確保能對拍真實 0171 27 工具切片。
+    2. **解耦 `CORE-062` 並縮短 Phase 0 串行深度**：
+       - `CORE-062`（純唯讀抓取上游 `0171` 遷移 DDL 與行為 oracle）不依賴磁碟清理與 Workspace 改造，改為僅依賴 `CORE-059`（版本鎖定），提前至 `W1` 與
+       `CORE-060` 並行；`DESK-001` 亦可在 `CORE-060` 守衛就緒後即刻執行，不必等擴展全清完。
+       - 減輕 `CORE-062` 瓶頸：只鎖定 15 份遷移實際 DDL 語義映射＋頂層能力清單＋共用 fixture，各領域細部 diff 核對下放給對應領域增量卡開工前就地核實。
+    3. **精簡重疊卡**：
+       - 將 `EXT-067`（舊 B0 基底見證）標記為 `SUPERSEDED / MERGED INTO EXT-082`（保留歷史證據，不再單獨重複排程）。
+
+    ---
+
+    ### 修訂 5：執行 DAG 傳遞歸約（清除 111 條冗餘邊）、補實改派語言卡的新路徑、去重壓縮樣板噪音
+    1. **DAG 傳遞歸約（Transitive Reduction）**：
+       - 徹底清除 `execution-cards.json` 與所有依賴表中的全部 **111 條冗餘傳遞依賴邊**（每張卡「前置依賴」**嚴格只保留直接先決邊，冗餘傳遞邊數 =
+       0**）。
+    2. **補實全部 `REASSIGNED-LANG` 卡的新語言路徑**：
+       - 每張改派卡的「變更面」必須明確分兩行寫出：`退役／替代原原型`（原 `.rs` 路徑，保留有用 fixtures）與 `v4.1 規劃新路徑`（明確的 Python
+       套件結構，如
+       `plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/...`、`plugins/memory-maintenance-workflows/pyproject.toml`、`plugins/ad
+       min-web/frontend/` 等），不可只列舊 `.rs` 路徑。
+    3. **大幅去重壓縮卡片樣板噪音**：
+       - 將 86 張卡重複貼上 86 遍的通用 `K16` 配額說明、`重現命令` 免責詞、`提交邊界` 制式句與 `具名輕量產物` 通用檔名抽離至每份任務書第 2
+       節「共用執行與 K16 規約」統一聲明一次；**每張卡的這些欄位只保留本卡專屬資訊**（本卡專屬預算注意事項、實際命令、專屬產物名、專屬分支名），維持 10
+       個固定欄位但讓文檔大幅瘦身、可讀性翻倍。
+
+    ---
+
+    ### 修訂 6：修復已實測定位的 3 處腳本與文檔瑕疵
+    1. **修復 `audit/path-review.json` 花括號解析 Bug**：先正確展開 `{a,b,c}` 花括號語法再比對檔案樹，消滅
+    `src/memory/{facts`、`src/memory/{retrieve`、`src/social/{send`、`plugins/{telegram` 四條斷裂誤報。
+    2. **修正 `CORE-064` 遷移段筆誤**：將 `016 strand` 修正為正確的版本號（`0156`／`0158/0159`）。
+    3. **強化 `audit/validate.py` 自動檢查項**（並新增對應負例自測）：
+       - `redundant_transitive_edges == 0`；
+       - `path-review.json` 不得含未閉合 `{` 或 `}`；
+       - 所有 `REASSIGNED-LANG` 卡的變更面必須包含具體新語言路徑（`.py` / `pyproject.toml` / `frontend/`），不可僅列舊 `.rs` 路徑；
+       - 所有後端服務卡不得出現 Node.js 伺服器執行時（TS/Electron 僅限 `Yuki-Desktop` 與 `admin-web` 純靜態前端）；
+       - `DESK-*` 卡與 `EXT-044` / `EXT-078` / `EXT-075` / `EXT-040` 的跨倉依賴與契約 pin 一致無斷鏈。
+
+    ---
+
+    ### 修訂 7：交付物結構（`Yuki-v4.1-taskbook-suite-2026-12-05.zip`）
+    - 延續 v4.0 高標準打包結構，輸出 **`Yuki-v4.1-taskbook-suite-2026-12-05.zip`**，包含：
+      1. `Yuki-多語言重構總任務書-v4.1.md`（開頭新增 **「v4.0 → v4.1 修訂核對表」**，逐項對應上述 7 點修訂）；
+      2. `上游差異與重構裁決表-v4.1.md`（補入 `Yuki-Desktop @ 8db78d3bac1f` 狀態與四大耦合點裁決）；
+      3. `核心倉庫-提交級任務書-v4.1.md`；
+      4. `擴展倉庫-提交級任務書-v4.1.md`；
+      5. **`桌面端倉庫-提交級任務書-v4.1.md`**（完整收錄 `DESK-001`～`DESK-005` 及既有 `Yuki-Desktop` 資產保留邊界）；
+      6. `跨倉庫依賴、語言選型與3GB產物預算矩陣-v4.1.md`（更新為三倉聯合 DAG、三倉活躍槽位互斥 3.0 GiB 預算模型與三倉 E2E 矩陣）；
+      7. 更新後的 `audit/`（含強化版 `validate.py`、`validation-report.json`、`DELIVERY-MANIFEST.json`、`SHA256SUMS.txt`）。

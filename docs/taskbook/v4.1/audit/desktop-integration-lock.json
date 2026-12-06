@@ -1,0 +1,144 @@
+{
+  "format": 1,
+  "kind": "taskbook_source_and_handoff_plan_not_product_release_lock",
+  "pin_id": "desktop-rev15-at-930292c7",
+  "repositories": {
+    "core": {
+      "repository": "Institute-of-Agent-Life/yuki-core",
+      "commit": "c440e69af09a09baa2409f5a6f0b261593891d3a"
+    },
+    "extensions": {
+      "repository": "Institute-of-Agent-Life/yuki-extensions",
+      "commit": "9388cc1599ff4d96cdb09950fc861b73fe4a8e2c"
+    },
+    "desktop": {
+      "repository": "Institute-of-Agent-Life/Yuki-Desktop",
+      "branch": "main",
+      "commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+      "version": "1.0.0-beta.9",
+      "license": "AGPL-3.0-only"
+    }
+  },
+  "oracle": {
+    "repository": "YuanYeYouTao/Yuki",
+    "desktop_contract_commit": "930292c762b8746b8c80baa3be3af9691b406e25",
+    "current_reference_commit": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    "intervening_commits": 10
+  },
+  "baseline_contracts": {
+    "client": {
+      "file": "client-api.openapi.json",
+      "bytes": 276448,
+      "sha256": "79b31085e0a6dca4c1530643f2adcb9cd7fc8067324d3655795f864ff606f1f4",
+      "serverVersion": "4.0.2",
+      "apiRevision": 15
+    },
+    "admin": {
+      "file": "admin-api.openapi.json",
+      "bytes": 172287,
+      "sha256": "854285a284855af68f97a054511803c26b97626a8ff8caae296990b55f7113a6",
+      "serverVersion": "4.0.2"
+    }
+  },
+  "digest_evidence": "SHA256 declarations read from pinned contracts/source.json; byte lengths verified via GitHub contents metadata; full bodies not rehashed",
+  "connector": {
+    "target_version": "0.10.1",
+    "wire_revision": 4,
+    "producer": "EXT-075",
+    "consumer": "DESK-003",
+    "planned_source": "yuki-extensions/connector"
+  },
+  "contract_handoff": {
+    "producer": "EXT-078",
+    "consumer": "DESK-002",
+    "files": [
+      "client-api.openapi.json",
+      "admin-api.openapi.json"
+    ],
+    "manifest": "contract-bundle.json",
+    "requires_same_producer_tuple": true,
+    "client_api_revision": 15,
+    "requires_legacy_python_import": false,
+    "digest_rule": "sha256 of exact payload bytes; bundle manifest hash external, never self-inclusive"
+  },
+  "deploy_handoff": {
+    "producer": "EXT-040",
+    "consumer": "DESK-004",
+    "owner": "yuki-setup",
+    "manifest": "deployment-bundle.json",
+    "image_pins": "immutable digest; no floating latest or legacy desktop-<rev> default"
+  },
+  "e2e_handoff": {
+    "provider": "EXT-044",
+    "consumer": "DESK-005",
+    "final_owner": "CORE-047",
+    "requires_real_electron": true,
+    "required_missing_is_skip_pass": false
+  },
+  "candidate": {
+    "status": "pending",
+    "core_source_commit": null,
+    "extensions_source_commit": null,
+    "desktop_source_commit": null,
+    "contract_bundle_sha256": null,
+    "connector_runtime_sha256": null,
+    "deployment_bundle_sha256": null,
+    "desktop_package_sha256": null,
+    "e2e_receipt_sha256": null
+  },
+  "required_reachability": [
+    [
+      "DESK-001",
+      "CORE-060"
+    ],
+    [
+      "DESK-002",
+      "EXT-078"
+    ],
+    [
+      "DESK-003",
+      "EXT-075"
+    ],
+    [
+      "DESK-004",
+      "EXT-040"
+    ],
+    [
+      "EXT-044",
+      "DESK-002"
+    ],
+    [
+      "EXT-044",
+      "DESK-003"
+    ],
+    [
+      "DESK-005",
+      "EXT-044"
+    ],
+    [
+      "DESK-005",
+      "DESK-004"
+    ],
+    [
+      "CORE-046",
+      "DESK-005"
+    ],
+    [
+      "CORE-047",
+      "DESK-005"
+    ]
+  ],
+  "server_runtimes": [
+    "Rust 1.96.0",
+    "Python 3.12"
+  ],
+  "desktop_runtime": "Electron 42 / TypeScript 5.9 (client only)",
+  "typescript_other_scope": "admin-web static frontend only",
+  "runtime_gate": [
+    "complete producer/consumer source and artifact digests",
+    "same contract bundle for both APIs",
+    "same connector/deployment tuple as tested",
+    "no missing required real-E2E case",
+    "per-host three-repository K16 pass"
+  ]
+}

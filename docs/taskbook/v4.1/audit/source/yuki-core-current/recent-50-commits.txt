@@ -1,0 +1,50 @@
+c440e69 2026-11-15 16:15:49 +0800 Merge pull request #156 from Institute-of-Agent-Life/codex/plugin-base-14-publication-progress
+432746a 2026-11-14 23:39:39 -0800 docs(release): record the published 1.4.0 handoff
+3cec59a 2026-11-15 14:54:50 +0800 Merge pull request #155 from Institute-of-Agent-Life/codex/core-053-self-qualification
+5fb7f8c 2026-11-14 22:17:08 -0800 Merge verified SELF source guard main before qualification CI
+34716ed 2026-11-14 22:17:05 -0800 docs(release): bind the installed SDK and release signature evidence
+e8da966 2026-11-15 14:15:37 +0800 Merge pull request #154 from Institute-of-Agent-Life/codex/core-036-self-source-guard
+4515c5c 2026-11-14 21:46:00 -0800 Merge main into SELF source guard branch
+a72bdab 2026-11-15 13:38:59 +0800 Merge pull request #153 from Institute-of-Agent-Life/codex/core-036-self-receipts
+de2337c 2026-11-14 21:37:13 -0800 docs(release): record the three-platform SELF candidate and artifact hashes
+8d38857 2026-11-14 21:17:21 -0800 ci(release): qualify the restricted SELF candidate and prior participation
+a7f633f 2026-11-14 21:08:23 -0800 test(maintenance): wait for the original tool erasure acknowledgement
+3b68f6e 2026-11-14 20:53:54 -0800 fix(release): witness optional fields inside array items
+0af5c75 2026-11-15 12:37:39 +0800 Merge pull request #152 from Institute-of-Agent-Life/codex/core-036-self-generation
+399f666 2026-11-14 20:36:26 -0800 feat(participation): validate the source guard for SELF opportunities
+ebb24ab 2026-11-14 20:13:02 -0800 feat(participation): enforce one SELF owner and report confirmed send time
+a7ea2d2 2026-11-14 19:58:28 -0800 test(gateway): wait for the native preparation reply to become readable
+eecd82e 2026-11-15 11:31:30 +0800 Merge pull request #151 from Institute-of-Agent-Life/codex/core-053-windows-participation
+98650b8 2026-11-14 19:24:28 -0800 feat(participation): bind new SELF proposals to the current generation
+0bb83f7 2026-11-14 18:55:43 -0800 Record the Plugin Base 1.3.0 release on current main
+504072e 2026-11-14 18:30:55 -0800 ci: replay the original Windows consumers on the selected host
+4cbb0a7 2026-11-15 10:21:16 +0800 Merge pull request #150 from Institute-of-Agent-Life/codex/core-036-prior-context
+04727c3 2026-11-14 18:16:41 -0800 ci: replay participation against the exact Windows candidate
+ed49569 2026-11-14 17:57:34 -0800 ci: build the selected participation host on Windows
+5757f99 2026-11-14 17:38:19 -0800 docs: record prior-context candidates and verified consumers
+32838c9 2026-11-14 17:37:25 -0800 Merge remote-tracking branch 'origin/main' into codex/core-036-prior-context
+1d642ac 2026-11-15 09:27:22 +0800 Merge pull request #149 from Institute-of-Agent-Life/codex/core-036-delivery-origin
+c90451c 2026-11-14 16:53:13 -0800 docs(progress): record confirmed send candidates
+52023d7 2026-11-14 16:51:50 -0800 Merge remote-tracking branch 'origin/main' into codex/core-036-delivery-origin
+245994b 2026-11-15 08:51:41 +0800 Merge pull request #148 from Institute-of-Agent-Life/codex/core-036-original-quiet
+c7f7c92 2026-11-14 16:50:04 -0800 feat(participation): verify earlier context before admitting a continuation
+df20fd2 2026-11-14 16:34:48 -0800 feat(participation): expose original confirmed send provenance
+7fd4c9b 2026-11-14 16:21:27 -0800 docs(progress): record the Main engagement candidates
+63a6ea7 2026-11-14 16:20:24 -0800 Merge remote-tracking branch 'origin/main' into codex/core-036-original-quiet
+d62dc72 2026-11-15 08:19:56 +0800 Merge pull request #147 from Institute-of-Agent-Life/codex/core-036-conditional-reply
+d4d97b8 2026-11-14 16:10:43 -0800 feat(participation): retain original Main engagement reports
+aaa40f2 2026-11-14 15:48:58 -0800 docs(progress): record the conditional reply candidates
+5404fbf 2026-11-14 15:43:07 -0800 feat(participation): bind review admission to the original reply
+2c5f203 2026-11-15 07:41:51 +0800 Merge pull request #146 from Institute-of-Agent-Life/codex/core-050-jev-self-context
+136aa0a 2026-11-14 15:10:29 -0800 docs(progress): record the original SELF candidate and consumer
+b893da1 2026-11-15 07:08:59 +0800 Merge pull request #145 from Institute-of-Agent-Life/codex/core-036-source-self
+05b69d5 2026-11-14 14:26:11 -0800 feat(host): retain original SELF context in Jev reviews
+749fdc5 2026-11-14 14:02:42 -0800 feat(participation): expose confirmed SELF reply sources
+a5f36b7 2026-11-15 05:51:04 +0800 Merge pull request #144 from Institute-of-Agent-Life/codex/core-050-jev-wire
+b60e901 2026-11-14 13:20:37 -0800 feat(host): meter native Jev participation reviews
+e3056b0 2026-11-14 21:19:00 +0800 Merge pull request #143 from Institute-of-Agent-Life/codex/core-036-source-mentions
+5a51abd 2026-11-14 04:47:24 -0800 feat(participation): expose original native mentions
+bb89f0d 2026-11-14 19:58:21 +0800 Merge pull request #142 from Institute-of-Agent-Life/codex/core-036-source-reply
+31fc832 2026-11-14 03:20:56 -0800 feat(participation): expose original human reply references
+eef1026 2026-11-14 19:13:28 +0800 Merge pull request #141 from Institute-of-Agent-Life/codex/core-036-observation-origin
+662aeb5 2026-11-14 18:36:29 +0800 Merge pull request #140 from Institute-of-Agent-Life/codex/core-035-reflection-continuity

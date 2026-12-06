@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tests.harness.compact import Owner, reply
 from tests.peers.chat.recorder import Recorder
+from tests.harness.cargo_target import cargo_binary
 
 
 def install(
@@ -478,9 +479,7 @@ def run(ctx):
                 "negotiated_session_methods": negotiated,
                 "binary_sha256": hashlib.sha256(
                     (
-                        ctx.root
-                        / "target/debug"
-                        / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
+                        cargo_binary(ctx.root)
                     ).read_bytes()
                 ).hexdigest(),
                 "host_idl_sha256": hashlib.sha256(

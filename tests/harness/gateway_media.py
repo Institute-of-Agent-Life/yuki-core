@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from tests.harness.compact import Owner, call, reply
+from tests.harness.json_file import read_json
 from tests.peers.chat.recorder import Recorder
 
 
@@ -46,7 +47,7 @@ def run(ctx, sdk):
         old=folder/"probed.json"
         if old.exists():old.unlink()
         t=folder/"probe.tmp";t.write_text(json.dumps({"method":"gateway.inbound","params":request}));t.replace(folder/"probe.json")
-        o.until(old.exists);out=json.loads(old.read_bytes())
+        o.until(old.exists);out=read_json(old)  # Windows may still hold the just-renamed file
         ctx.equal("inbound original identity accepted or rejected as specified",out["denied"],deny)
         return out["result"]
 

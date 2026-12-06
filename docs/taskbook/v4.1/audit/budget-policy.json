@@ -1,0 +1,168 @@
+{
+  "schema_version": 4,
+  "kind": "soft_guidance_pending_phase0_measurement",
+  "scope": "per_host_three_repository_active_builds",
+  "hard_limit_bytes": 3221225472,
+  "warning_bytes": 2684354560,
+  "hard_limits": [
+    "aggregate_bytes"
+  ],
+  "categories": {
+    "core_target": {
+      "label": "核心活躍target（ci／必要release）",
+      "soft_guidance_bytes": 1610612736,
+      "enforcement": "soft_guidance",
+      "measurement_status": "pending"
+    },
+    "ext_target": {
+      "label": "擴展保留Rust共享Workspace target",
+      "soft_guidance_bytes": 671088640,
+      "enforcement": "soft_guidance",
+      "measurement_status": "pending"
+    },
+    "python_build": {
+      "label": "venv、wheel、build隔離環境",
+      "soft_guidance_bytes": 268435456,
+      "enforcement": "soft_guidance",
+      "measurement_status": "pending"
+    },
+    "web_build": {
+      "label": "admin-web純靜態建置暫存依賴及dist；不含Electron",
+      "soft_guidance_bytes": 67108864,
+      "enforcement": "soft_guidance",
+      "measurement_status": "pending"
+    },
+    "latest": {
+      "label": "本機單一候選集合：當期Host/SDK/插件＋至多一個OS/arch的Desktop候選",
+      "soft_guidance_bytes": 268435456,
+      "enforcement": "soft_guidance",
+      "measurement_status": "pending"
+    },
+    "evidence": {
+      "label": "全部本機薄證據",
+      "soft_guidance_bytes": 67108864,
+      "enforcement": "soft_guidance",
+      "measurement_status": "pending"
+    },
+    "shared_cache_and_temp": {
+      "label": "三倉Cargo/uv/pip/npm/Electron/Playwright共用cache、下載與暫存",
+      "soft_guidance_bytes": 536870912,
+      "enforcement": "soft_guidance",
+      "measurement_status": "pending"
+    },
+    "desktop_build": {
+      "label": "Desktop node_modules/out/connector runtime/unpacked/安裝測試副本與打包暫存（同機計入）",
+      "soft_guidance_bytes": 1073741824,
+      "enforcement": "soft_guidance",
+      "measurement_status": "pending"
+    }
+  },
+  "calibration": {
+    "status": "pending",
+    "owners": [
+      "CORE-061",
+      "EXT-072",
+      "EXT-073",
+      "DESK-001"
+    ],
+    "runtime_policy_path": "ci/v4/budget-policy.json",
+    "measured_at": null,
+    "measurement_refs": [],
+    "required_context": [
+      "host_id",
+      "os_arch",
+      "source_tuple",
+      "toolchain_hashes",
+      "roots_manifest_sha256",
+      "cold_warm_stage_receipts"
+    ],
+    "category_enforcement_after_calibration": "soft_guidance",
+    "packaging_revalidation_owner": "DESK-005",
+    "phase0_desktop_scope": "sub-stage A (W2 parallel with EXT-071): git align + 28GB safe cleanup; sub-stage B (once 3-repo host total < H): npm ci + build cold/warm + single-OS dry-run packaging footprint probe; full tri-repo packaging/E2E peak remains pending until DESK-005",
+    "policy_single_source_of_truth": "yuki-core/ci/v4/budget-policy.json",
+    "roots_single_source_of_truth": "yuki-core/ci/v4/roots.json",
+    "cross_repo_consumption": "extensions and desktop read canonical files via YUKI_V4_POLICY_PATH/YUKI_V4_ROOTS_PATH or hash-pinned read-only copy; never maintain hand-edited divergent forks"
+  },
+  "gate": {
+    "mode": "local_stage_gate",
+    "requires_os_quota": false,
+    "requires_cross_machine_lease": false,
+    "lock_scope": "host_three_repos_build_clean",
+    "required_measurements": [
+      "pre_stage",
+      "post_stage",
+      "peak_observed",
+      "post_cleanup"
+    ],
+    "required_controlled_env": [
+      "CARGO_TARGET_DIR",
+      "CARGO_HOME",
+      "UV_CACHE_DIR",
+      "PIP_CACHE_DIR",
+      "TMPDIR",
+      "npm_config_cache"
+    ],
+    "platform_aliases": [
+      "TEMP",
+      "TMP",
+      "ELECTRON_CACHE",
+      "ELECTRON_BUILDER_CACHE",
+      "PLAYWRIGHT_BROWSERS_PATH",
+      "YUKI_E2E_OUTPUT"
+    ],
+    "peak_claim": "observed_not_continuous_proof",
+    "fail_on_observed_total_over_hard_limit": true,
+    "fail_on_soft_guidance_exceeded": false,
+    "requires_no_residual_worktree": true,
+    "optional_hardened_mode": true,
+    "requires_no_residual_sparseimage": true
+  },
+  "active_target_policy": {
+    "mode": "active_build_slot_mutual_eviction",
+    "slots": [
+      "core",
+      "extensions",
+      "desktop"
+    ],
+    "max_active_build_slots": 1,
+    "preserve": [
+      "active_target",
+      "global_latest",
+      "immutable_receipts",
+      "source_and_user_data"
+    ],
+    "evict": "inactive_repo_rebuildable_intermediates_after_lock_and_reference_check",
+    "desktop_target_os_arch_per_stage": 1,
+    "before_backend_build": [
+      "desktop/dist temporary outputs",
+      "desktop/.cache/connector-runtime and connector-downloads when no live reader",
+      "desktop/out and node_modules when not needed"
+    ],
+    "before_desktop_build": [
+      "inactive Rust targets and obsolete profiles",
+      "unneeded Python build isolation; keep executable candidate tuple in latest",
+      "re-downloadable backend caches (CARGO_HOME registry/uv/pip) when needed for desktop packaging under H"
+    ],
+    "after_desktop_package": [
+      "temporary sparseimage",
+      "obsolete unpacked directory",
+      "temporary node_modules/downloads unless next stage needs them and aggregate remains under H"
+    ],
+    "forbid_known_oversized_sparseimage_creation": true,
+    "desktop_packaging_micro_stages": [
+      "1_source_electron_e2e_without_unpacked_or_installer",
+      "2_single_os_package_move_installer_to_latest_and_reclaim_unpacked_and_connector_runtime",
+      "3_installed_copy_smoke_then_unmount_and_reclaim_test_copy"
+    ]
+  },
+  "optional_oci_hard_bytes": 12884901888,
+  "snapshot_initial_policy_bytes": 21474836480,
+  "desktop": {
+    "repository": "Institute-of-Agent-Life/Yuki-Desktop",
+    "included_in_aggregate": true,
+    "scope": "build_cache_packaging_test_copies_on_same_host",
+    "package_staging_and_installed_test_copy_counted": true,
+    "candidate_retention": "one signed current candidate or immutable release reference",
+    "release_reference_requires_digest": true
+  }
+}

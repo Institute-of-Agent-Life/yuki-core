@@ -1,0 +1,153 @@
+{
+  "scope": "fresh_read_only_GitHub_inspection; not_checkout_build_or_E2E",
+  "observed_at": "2026-12-05T11:29:07.051924+00:00",
+  "repository": "Institute-of-Agent-Life/Yuki-Desktop",
+  "branch": "main",
+  "commit": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+  "commit_date": "2026-12-03T06:56:50Z",
+  "tree": "5e235b158d11579d197e8d30abe4659c11de013d",
+  "matches_user_prefix": true,
+  "branch_api": "https://api.github.com/repos/Institute-of-Agent-Life/Yuki-Desktop/branches/main",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "git_blob_sha1": "4a222530a4b436e7a4bb39d343a7ea0cb4486050",
+      "coverage": "full",
+      "finding": "E2E優先、修改前先列失敗；先fetch，dirty不覆寫；單電腦單Yuki配對。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/AGENTS.md"
+    },
+    {
+      "path": "package.json",
+      "git_blob_sha1": "ce015ecc828016d9073e2bbddb3324088fe4db6e",
+      "coverage": "full",
+      "finding": "1.0.0-beta.9；AGPL-3.0-only；Node>=22.12.0；Electron42.11.15、React19.3.1、TS5.9.3、electron-vite6.0.0、electron-builder26.15.6、Playwright1.64.1；保現有npm腳本。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/package.json"
+    },
+    {
+      "path": "contracts/source.json",
+      "git_blob_sha1": "8d89bc71dd80379c430aa0d9419bd0aa89ac12c4",
+      "coverage": "full",
+      "finding": "client/admin同釘930292c7，serverVersion4.0.2；client apiRevision15；兩個SHA256是來源manifest聲明，非本輪重新hash完整OpenAPI位元組。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/contracts/source.json"
+    },
+    {
+      "path": "build-tools/check-backend-contract.mjs",
+      "git_blob_sha1": "2a36d4c5811ca3909a62ca61a4c6073ce653afdd",
+      "coverage": "full",
+      "finding": "YUKI_BACKEND_TEST_ROOT/PYTHON；from yuki.${api}_api.openapi import export_openapi；與兩份contracts逐bytes相等。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/build-tools/check-backend-contract.mjs"
+    },
+    {
+      "path": "build-tools/check-contract.mjs",
+      "git_blob_sha1": "270cd8ade1433b81b5b9c23a84144dfb3f9fab7c",
+      "coverage": "full",
+      "finding": "client/admin repository+commit必相同；驗SHA256、serverVersion、apiRevision，再以openapi-typescript生成兩份gen.ts比較。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/build-tools/check-contract.mjs"
+    },
+    {
+      "path": "build-tools/prepare-connector.mjs",
+      "git_blob_sha1": "7ac0b972ae37659bed27a7233d4948ff208f0dbf",
+      "coverage": "full",
+      "finding": "--backend→packages/yuki-agent-connector；uv run --frozen scripts/build_runtime.py；.cache/connector-runtime、connector-downloads與旁車.source.json。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/build-tools/prepare-connector.mjs"
+    },
+    {
+      "path": "build-tools/prepare-local-bot.mjs",
+      "git_blob_sha1": "faabd6512843aa33c3bb0b97754115a70caa53f0",
+      "coverage": "full",
+      "finding": "讀舊pyproject版本與git SHA、複製Compose/.env/SOUL；預設ghcr.io/yuanyeyoutao/yuki:desktop-${revision}；執行scripts.build_release_bundle。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/build-tools/prepare-local-bot.mjs"
+    },
+    {
+      "path": "build-tools/builder-config.mjs",
+      "git_blob_sha1": "99b173915092f26571d1ee37642441face0b775b",
+      "coverage": "full",
+      "finding": "beforePack核connector pin/source及native prebuild；afterPack完成Windows簽署與Linux launcher；不撤銷這些hook。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/build-tools/builder-config.mjs"
+    },
+    {
+      "path": "build-tools/connector-signing.mjs",
+      "git_blob_sha1": "9aabe2f1d99029736d8e16b2dc69064fc0996df2",
+      "coverage": "full",
+      "finding": "checkConnectorPin將runtime來源commit與舊contracts/source.json.commit綁定；Windows簽署後只refresh實際signed files。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/build-tools/connector-signing.mjs"
+    },
+    {
+      "path": "docs/architecture/development-contract.md",
+      "git_blob_sha1": "7a40168e821ca0d6a530ca99b5e82ed46911f084",
+      "coverage": "full",
+      "finding": "簡化優先；不凍結路徑或固定呼叫數；先失敗後實作；E2E要可重現artifact。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/docs/architecture/development-contract.md"
+    },
+    {
+      "path": "playwright.config.ts",
+      "git_blob_sha1": "afd26a7b7a58ca6f5fc2ee62f7a1384a78f24c1b",
+      "coverage": "full",
+      "finding": "workers1；YUKI_E2E_OUTPUT預設tmpdir；trace:on；若干native/windows測試被testIgnore排除；Vite只供測試頁。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/playwright.config.ts"
+    },
+    {
+      "path": "tests/e2e/backend.spec.ts",
+      "git_blob_sha1": "d016d2f3e05f2ef93bc528f1ea40963f1e05a8f9",
+      "coverage": "lines 1-130",
+      "finding": "真Electron配對、原request/event、遺失回應、cold recovery、draft與不可讀引用。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/tests/e2e/backend.spec.ts"
+    },
+    {
+      "path": "tests/fixtures/backend.ts",
+      "git_blob_sha1": "2a6354b4a595e746d83a132d06bcfea94963a0d5",
+      "coverage": "lines 1-170,200-410",
+      "finding": "yukiFixture仍spawn舊Python tests.support.desktop_reference_server；缺env在非CI test.skip、CI報錯；新三倉required套件不得沿此skip或換mock。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/tests/fixtures/backend.ts"
+    },
+    {
+      "path": "contracts/client-api.openapi.json",
+      "git_blob_sha1": "36f6788a8cf0ed942a707285faf96f904f2c8c5a",
+      "coverage": "metadata only",
+      "finding": "276448 bytes；目錄API核實存在與bytes；未讀完整schema。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/contracts/client-api.openapi.json"
+    },
+    {
+      "path": "contracts/admin-api.openapi.json",
+      "git_blob_sha1": "d687c2f99cdf6c276299decaded5e83fa398d7f9",
+      "coverage": "metadata only",
+      "finding": "172287 bytes；目錄API核實存在與bytes；未讀完整schema。",
+      "url": "https://github.com/Institute-of-Agent-Life/Yuki-Desktop/blob/8db78d3bac1f7454b5227dfe3840e82a058c7a1e/contracts/admin-api.openapi.json"
+    }
+  ],
+  "release_metadata": {
+    "tag": "desktop-v1.0.0-beta.8",
+    "release_id": 428347567,
+    "target_commitish": "e9ed2f59b6b86959c2cacbb953ed458645e9a159",
+    "published_at": "2026-10-29T20:25:49Z",
+    "prerelease": true,
+    "immutable": false,
+    "binary_downloaded": false,
+    "assets_count_user_reported": 21,
+    "user_reported_sample_asset_bytes": {
+      "mac_dmg": 320322027,
+      "linux_AppImage": 353261463
+    },
+    "note": "release tag與prerelease/發行時間已查API；21件與兩個樣本體積沿使用者現場查證；未重新下載或簽名驗證全部二進位。tag不可當不可變證據，需asset digest。"
+  },
+  "local_user_report": {
+    "root": "/Volumes/huawei/項目實戰/Yuki-Desktop",
+    "checkout": "a5687a6",
+    "repo_GB": 28,
+    "dist_GB": 25,
+    "evidence_GB": 2.1,
+    "src_MB": 70,
+    "sparseimage_GB": [
+      11,
+      6.0,
+      5.4
+    ],
+    "verified_in_this_runtime": false
+  },
+  "limitations": [
+    "新桌面倉只讀釘版關鍵源碼及元資料，非全倉逐行審查",
+    "未讀完整OpenAPI、未重算其內容SHA256；digest與大小的證據層分列",
+    "未存取使用者Mac/Windows本機、未清理現場、未跑Electron或冷建置",
+    "核心／擴展／上游沿先前已鎖快照，不把舊觀察標為本輪最新查詢"
+  ]
+}

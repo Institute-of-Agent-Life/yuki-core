@@ -1,12 +1,15 @@
 """Run every registered card on one native checkout. Only case processes overlap."""
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
 import time
 
+sys.dont_write_bytecode = True  # a formal run writes nothing into the checkout
 from check import ROOT, run_card
 
 
@@ -22,7 +25,9 @@ def run(out):
         print('Starting ' + card, flush=True)
         clock = time.monotonic()
         rc = run_card(argparse.Namespace(card=card, out=out / card / 'ci', fault=None), prepared)
-        return {'exit_code': rc, 'seconds': round(time.monotonic() - clock, 3)}
+        manifest = out / card / 'ci' / 'manifest.json'  # the evidence this run, and its K16 record, cover
+        return {'exit_code': rc, 'seconds': round(time.monotonic() - clock, 3),
+                'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None}
 
     def save():
         pending = sorted(cards.keys() - results.keys())
@@ -50,14 +55,23 @@ def run(out):
             raise ValueError('no verified native build')
         prepared = path, receipt
 
-    # Start the slowest observed Windows cases first; new cards are always included.
+    # Start the slowest observed Windows cases first; new cards are always included. Outside a held
+    # slot a card that builds takes the host's slot itself, which also sets this process's
+    # environment, so it runs alone: the cards that build go first, one at a time, then the rest.
     heavy = ['CORE-051', 'CORE-050', 'CORE-034', 'CORE-037', 'CORE-058', 'CORE-035', 'CORE-023']
-    queue = iter(sorted(cards.keys() - results.keys(), key=lambda c: (heavy.index(c) if c in heavy else len(heavy), c)))
+    alone = not os.environ.get('YUKI_V4_LEASE')
+    builds = {card: alone and bool(cards[card].get('builds')) for card in cards}
+    queue = sorted(cards.keys() - results.keys(),
+                   key=lambda c: (not builds[c], heavy.index(c) if c in heavy else len(heavy), c))
+
+    def fits(card):
+        return not active if builds[card] else len(active) < 2 and not any(builds[c] for c in active.values())
     failed = False
     with ThreadPoolExecutor(max_workers=2) as pool:
         active = {}
         while True:
-            while not failed and len(active) < 2 and (card := next(queue, None)) is not None:
+            while not failed and queue and fits(queue[0]):
+                card = queue.pop(0)
                 active[pool.submit(one, card, prepared)] = card
             if not active:
                 break
@@ -70,11 +84,69 @@ def run(out):
     return 0 if save() else 1
 
 
+def guarded(out, host_name):
+    """Run the suite in this host's build slot with the controlled environment and K16 observations.
+    Everything checkable without side effects is checked before the slot is taken. Exits 0 only
+    when the suite and the K16 stage both pass."""
+    import os
+    sys.path.insert(0, str(ROOT / 'ci/v4'))
+    import budget
+    if out.exists():
+        print('output exists; choose a new attempt directory', file=sys.stderr)
+        return 2
+    if not json.loads((ROOT / 'ci/checks.json').read_bytes())['cards']:
+        raise ValueError('empty registry')
+    policy = budget.load_policy()
+    cfg = budget.host(budget.load_roots(), host_name)
+    root = cfg['controlled_root']
+    result = {}
+    emptied = [Path(cfg['env_root']) / policy['controlled_env'][name] for name in budget.REGENERABLE]
+    if any(out.resolve().is_relative_to(Path(path).resolve()) for path in emptied + [Path(root) / 'runs']):
+        print('the output lies where the stage cleanup or reclaim empties; choose another', file=sys.stderr)
+        return 2
+    bound = {name + '_sha256': hashlib.sha256(path().read_bytes()).hexdigest()
+             for name, path in (('policy', budget.policy_path), ('roots', budget.roots_path))}
+
+    def stage():
+        budget.fetch_crates(ROOT, dict(os.environ))  # a switch may have emptied the cache's downloads
+        result['exit_code'] = run(out)
+        if result['exit_code']:
+            raise RuntimeError('the suite exited ' + str(result['exit_code']))
+
+    def save(record):  # also when Ctrl-C ends the stage
+        record['exit_code'] = result.get('exit_code')
+        summary = out / 'suite.json'  # binds the record to this run, its policy and roots for the merge gate
+        try:
+            record['suite_sha256'] = hashlib.sha256(summary.read_bytes()).hexdigest()
+        except OSError:
+            record['suite_sha256'] = None
+        record.update(bound)
+        record['validation'] = budget.validate(record, policy)
+        out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
+        (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n',
+                                                                 encoding='utf-8')
+
+    env_root = cfg['env_root']
+    with budget.Lease(cfg['lock'], 'core:suite', policy, cfg) as lease:
+        os.environ.update(budget.controlled_env(policy, root, env_root), **budget.toolchain_env(cfg),
+                          YUKI_V4_HOST=cfg['name'], YUKI_V4_LEASE=lease.token)
+        name = {'macos': 'mac'}.get(cfg['platform'], cfg['platform'])  # as the merge gate and windows.py name it
+        record = budget.stage(name + ':suite', stage, lambda: budget.observe_host(cfg), policy,
+                              reclaim=lease.reclaim, lease=lease, save=save, switch=lease.reclaim_inactive,
+                              cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
+    print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
+                      'post_cleanup': record['post_cleanup'], 'problems': record['problems']}))
+    return 0 if (record['exit_code'] == 0 and record['status'] == 'pass' and not record['validation']
+                 and record.get('suite_sha256')) else 1
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, type=Path)
-    output = parser.parse_args().out.resolve()
+    parser.add_argument('--k16', metavar='HOST', help='run in HOST\'s build slot under the K16 guard (mac, hjw)')
+    arguments = parser.parse_args()
+    output = arguments.out.resolve()
     tests = unittest.defaultTestLoader.discover(str(ROOT / "ci"), pattern="test_*.py")
     if not unittest.TextTestRunner().run(tests).wasSuccessful():
         sys.exit(1)
-    sys.exit(run(output))
+    sys.exit(guarded(output, arguments.k16) if arguments.k16 else run(output))

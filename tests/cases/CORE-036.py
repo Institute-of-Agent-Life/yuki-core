@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from tests.harness.compact import reply, call
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer as QQ
+from tests.harness.cargo_target import cargo_binary
 
 
 def load(ctx, card):
@@ -1000,9 +1001,7 @@ def run(ctx):
     )
     proofs["binary_sha256"] = hashlib.sha256(
         (
-            ctx.root
-            / "target/debug"
-            / ("yuki-core.exe" if os.name == "nt" else "yuki-core")
+            cargo_binary(ctx.root)
         ).read_bytes()
     ).hexdigest()
     proofs["host_idl_sha256"] = hashlib.sha256(

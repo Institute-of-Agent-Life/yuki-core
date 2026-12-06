@@ -7,10 +7,11 @@ import os
 import signal
 import subprocess
 import sys
+from tests.harness.cargo_target import cargo_binary
 
 
 def run(ctx):
-    binary = ctx.root / "target/debug" / ("yuki-core.exe" if sys.platform == "win32" else "yuki-core")
+    binary = cargo_binary(ctx.root)
     data = ctx.working / "data"
     observations = []
 

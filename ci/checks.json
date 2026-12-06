@@ -8,15 +8,17 @@
     "CORE-053": {
       "case": "tests/cases/CORE-053.py", "artifact": "minor-promotion.json",
       "timeout_seconds": 180,
+      "builds": true,
       "capabilities": ["additive-surface-projection", "same-candidate-consumer-gates", "immutable-minor-race-requalification"]
     },
-    "CORE-057": {"case":"tests/cases/CORE-057.py","artifact":"offline-config-reconciliation.json","timeout_seconds":240,"rust":true,"capabilities":["offline-original-model-bundles","versioned-legacy-retirement"]},
-    "CORE-055": {"case":"tests/cases/CORE-055.py","artifact":"usage-field-coverage.json","timeout_seconds":180,"rust":true,"capabilities":["original-attempt-usage-coverage","same-attempt-cache-denominator","retained-only-usage"]},
-    "CORE-037": {"case":"tests/cases/CORE-037.py","artifact":"control-grants.json","timeout_seconds":300,"rust":true,"capabilities":["current-original-management-authority", "atomic-character-soul", "offline-plugin-configuration", "approved-plugin-lifecycle", "original-work-management", "bounded-trace-projection", "safe-original-notification-retry"]},
+    "CORE-057": {"case":"tests/cases/CORE-057.py","artifact":"offline-config-reconciliation.json","timeout_seconds":240,"builds":true,"rust":true,"capabilities":["offline-original-model-bundles","versioned-legacy-retirement"]},
+    "CORE-055": {"case":"tests/cases/CORE-055.py","artifact":"usage-field-coverage.json","timeout_seconds":180,"builds":true,"rust":true,"capabilities":["original-attempt-usage-coverage","same-attempt-cache-denominator","retained-only-usage"]},
+    "CORE-037": {"case":"tests/cases/CORE-037.py","artifact":"control-grants.json","timeout_seconds":300,"builds":true,"rust":true,"capabilities":["current-original-management-authority", "atomic-character-soul", "offline-plugin-configuration", "approved-plugin-lifecycle", "original-work-management", "bounded-trace-projection", "safe-original-notification-retry"]},
     "CORE-048": {
       "case": "tests/cases/CORE-048.py",
       "artifact": "profile-apply-matrix.json",
       "timeout_seconds": 360,
+      "builds": true,
       "rust": true,
       "capabilities": ["original-profile-files", "scoped-model-configuration", "paid-profile-pinning", "recoverable-profile-save"]
     },
@@ -24,6 +26,7 @@
       "case": "tests/cases/CORE-058.py",
       "artifact": "notification-publication.json",
       "timeout_seconds": 420,
+      "builds": true,
       "rust": true,
       "capabilities": [
         "original-notification-publications",
@@ -35,6 +38,7 @@
       "case": "tests/cases/CORE-051.py",
       "artifact": "isolated-session-replay.json",
       "timeout_seconds": 420,
+      "builds": true,
       "rust": true,
       "capabilities": ["isolated-plugin-sessions", "original-paid-session-recovery", "session-source-erasure"]
     },
@@ -42,6 +46,7 @@
       "case": "tests/cases/CORE-035.py",
       "artifact": "maintenance-grants.json",
       "timeout_seconds": 360,
+      "builds": true,
       "rust": true,
       "capabilities": [
         "scoped-maintenance-reads",
@@ -56,6 +61,7 @@
       "case": "tests/cases/CORE-036.py",
       "artifact": "promotion-vs-self.json",
       "timeout_seconds": 360,
+      "builds": true,
       "rust": true,
       "capabilities": ["original-human-promotion", "scene-bound-self", "original-send-feedback", "original-native-mentions", "confirmed-self-reply", "conditional-reply-promotion", "original-main-self-report", "confirmed-delivery-origin", "conditional-context-promotion", "generation-bound-self", "exclusive-self-scene", "original-self-send-time", "versioned-self-support"]
     },
@@ -63,6 +69,7 @@
       "case": "tests/cases/CORE-034.py",
       "artifact": "nested-boundary.json",
       "timeout_seconds": 420,
+      "builds": true,
       "rust": true,
       "capabilities": ["original-code-child-identities", "shared-tool-budget", "source-bound-vm-checkpoints"]
     },
@@ -70,36 +77,42 @@
       "case": "tests/cases/CORE-001.py",
       "artifact": "harness-selftest.json",
       "timeout_seconds": 60,
+      "builds": false,
       "capabilities": ["offline-python-replay", "loopback-http-recorder"]
     },
     "CORE-002": {
       "case": "tests/cases/CORE-002.py",
       "artifact": "v4-oracle-index.json",
       "timeout_seconds": 90,
+      "builds": false,
       "capabilities": ["v4-transcript-replay", "legacy-wire4", "client9-admin-openapi", "A-load-evidence"]
     },
     "CORE-003": {
       "case": "tests/cases/CORE-003.py",
       "artifact": "inventory.json",
       "timeout_seconds": 90,
+      "builds": false,
       "capabilities": ["read-only-v4-inventory", "wal-snapshot", "owner-file-closure"]
     },
     "CORE-004": {
       "case": "tests/cases/CORE-004.py",
       "artifact": "qq-key-decision.json",
       "timeout_seconds": 30,
+      "builds": false,
       "capabilities": ["qq-deployment-key-decision", "single-designated-ingress"]
     },
     "CORE-049": {
       "case": "tests/cases/CORE-049.py",
       "artifact": "profile-evidence-register.json",
       "timeout_seconds": 90,
+      "builds": false,
       "capabilities": ["offline-profile-grid", "explicit-bounded-probe"]
     },
     "CORE-005": {
       "case": "tests/cases/CORE-005.py",
       "artifact": "owner-probes.json",
       "timeout_seconds": 90,
+      "builds": true,
       "rust": true,
       "capabilities": ["rust-process", "single-sqlite-writer", "private-local-operator", "health-surfaces"]
     },
@@ -107,6 +120,7 @@
       "case": "tests/cases/CORE-006.py",
       "artifact": "person-before-after.json",
       "timeout_seconds": 90,
+      "builds": true,
       "rust": true,
       "capabilities": ["original-person", "current-family", "device-original-authorization"]
     },
@@ -114,6 +128,7 @@
       "case": "tests/cases/CORE-007.py",
       "artifact": "assignment-timeline.json",
       "timeout_seconds": 90,
+      "builds": true,
       "rust": true,
       "capabilities": ["dated-assignment", "scoped-entry", "original-private-history"]
     },
@@ -121,6 +136,7 @@
       "case": "tests/cases/CORE-008.py",
       "artifact": "ingress-barriers.json",
       "timeout_seconds": 150,
+      "builds": true,
       "rust": true,
       "capabilities": ["recorded-ingress", "durable-admission", "unique-execution"]
     },
@@ -128,6 +144,7 @@
       "case": "tests/cases/CORE-009.py",
       "artifact": "qq-frames.json",
       "timeout_seconds": 120,
+      "builds": true,
       "rust": true,
       "capabilities": ["reverse-onebot-ws", "receiver-bound-routing", "private-typing"]
     },
@@ -135,21 +152,23 @@
       "case": "tests/cases/CORE-010.py",
       "artifact": "effects-ledger.json",
       "timeout_seconds": 120,
+      "builds": true,
       "rust": true,
       "capabilities": ["immutable-effect-results", "exclusive-dispatch", "original-operation-recovery"]
     },
     "CORE-038":{
-      "case":"tests/cases/CORE-038.py","artifact":"media-handle-bridge.json","timeout_seconds":360,"rust":true,
+      "case":"tests/cases/CORE-038.py","artifact":"media-handle-bridge.json","timeout_seconds":360,"builds":true,"rust":true,
       "capabilities":["scoped-media-byte-bridge","immutable-plugin-publication","presentation-independent-effects"]
     },
     "CORE-033": {
-      "case":"tests/cases/CORE-033.py","artifact":"personal-handoff.json","timeout_seconds":360,"rust":true,
+      "case":"tests/cases/CORE-033.py","artifact":"personal-handoff.json","timeout_seconds":360,"builds":true,"rust":true,
       "capabilities":["purpose-bound-device-auth","private-work-input-receipts","generation-bound-native-notify"]
     },
     "CORE-039": {
       "case": "tests/cases/CORE-039.py",
       "artifact": "candidate-manifest.json",
       "timeout_seconds": 420,
+      "builds": true,
       "rust": true,
       "release": true,
       "capabilities": ["signed-native-release","pinned-sdk-fixtures","minimal-linux-oci"]
@@ -158,6 +177,7 @@
       "case": "tests/cases/CORE-032.py",
       "artifact": "host-delegation.json",
       "timeout_seconds": 300,
+      "builds": true,
       "rust": true,
       "capabilities": ["scoped-bidirectional-host","durable-gateway-parts","offline-command-routing","instance-bound-metadata","original-forget-ack"]
     },
@@ -165,63 +185,68 @@
       "case": "tests/cases/CORE-031.py",
       "artifact": "sdk-crosswire.json",
       "timeout_seconds": 300,
+      "builds": true,
       "capabilities": ["handshake-preview", "python-sdk", "rust-sdk", "stdio-conformance-peer"]
     },
     "CORE-056": {
       "case": "tests/cases/CORE-056.py",
       "artifact": "native-group-recovery.json",
       "timeout_seconds": 140,
+      "builds": true,
       "rust": true,
       "capabilities": ["authenticated-native-group-recovery","session-bound-membership-proof"]
     },
     "CORE-030": {
-      "case":"tests/cases/CORE-030.py","artifact":"forget-canaries.json","timeout_seconds":360,"rust":true,
+      "case":"tests/cases/CORE-030.py","artifact":"forget-canaries.json","timeout_seconds":360,"builds":true,"rust":true,
       "capabilities":["historical-person-closure","scoped-source-publication-fence","recoverable-owner-cleanup"]
     },
     "CORE-029": {
-      "case":"tests/cases/CORE-029.py","artifact":"authorized-topk.json","timeout_seconds":300,"rust":true,
+      "case":"tests/cases/CORE-029.py","artifact":"authorized-topk.json","timeout_seconds":300,"builds":true,"rust":true,
       "capabilities":["authorized-exact-hybrid-ranking","scoped-result-freshness","event-time-memory-filter"]
     },
     "CORE-028": {
       "case":"tests/cases/CORE-028.py", "artifact":"vector-coverage.json",
-      "timeout_seconds":240, "rust":true,
+      "timeout_seconds":240,"builds":true, "rust":true,
       "capabilities":["profile-scoped-document-vectors","immutable-embedding-attempts","privacy-bounded-query-cache"]
     },
     "CORE-027": {
-      "case":"tests/cases/CORE-027.py","artifact":"extraction-batches.json","timeout_seconds":330,"rust":true,
+      "case":"tests/cases/CORE-027.py","artifact":"extraction-batches.json","timeout_seconds":330,"builds":true,"rust":true,
       "capabilities":["scoped-live-extraction","paid-batch-recovery","atomic-extraction-watermark"]
     },
     "CORE-026": {
       "case": "tests/cases/CORE-026.py",
       "artifact": "fact-evidence-acl.json",
       "timeout_seconds": 210,
+      "builds": true,
       "rust": true,
       "capabilities": ["subject-scoped-structured-facts","independent-original-evidence","conditional-fact-corrections"]
     },
     "CORE-018": {
       "case": "tests/cases/CORE-018.py", "artifact":"schedule-occurrences.json",
-      "timeout_seconds":360,"rust":true,
+      "timeout_seconds":360,"builds":true,"rust":true,
       "capabilities":["original-due-occurrence","recoverable-human-self-schedule","timezone-cron"]
     },
     "CORE-017": {
       "case": "tests/cases/CORE-017.py",
       "artifact": "wait-match.json",
       "timeout_seconds": 300,
+      "builds": true,
       "rust": true,
       "capabilities": ["persistent-any-all-waits","source-bound-private-answers","coalesced-progress"]
     },
     "CORE-025": {
-      "case":"tests/cases/CORE-025.py","artifact":"media-versions.json","timeout_seconds":360,"rust":true,
+      "case":"tests/cases/CORE-025.py","artifact":"media-versions.json","timeout_seconds":360,"builds":true,"rust":true,
       "capabilities":["source-bound-media-slots","descriptor-rooted-input","immutable-transfer-version"]
     },
     "CORE-023": {
-      "case":"tests/cases/CORE-023.py","artifact":"compact-exec-next-wire.json","timeout_seconds":420,"rust":true,
+      "case":"tests/cases/CORE-023.py","artifact":"compact-exec-next-wire.json","timeout_seconds":420,"builds":true,"rust":true,
       "capabilities":["original-observation-round","recoverable-private-checkpoints","portable-native-receipts"]
     },
     "CORE-022": {
       "case": "tests/cases/CORE-022.py",
       "artifact": "compact-public-next-wire.json",
       "timeout_seconds": 360,
+      "builds": true,
       "rust": true,
       "capabilities": ["original-public-fragment-cuts","recoverable-paid-public-checkpoint","manual-public-only"]
     },
@@ -229,6 +254,7 @@
       "case": "tests/cases/CORE-016.py",
       "artifact": "work-tree.json",
       "timeout_seconds": 240,
+      "builds": true,
       "rust": true,
       "capabilities": ["durable-work-tree","private-work-inbox","ordered-work-settlement"]
     },
@@ -236,6 +262,7 @@
       "case": "tests/cases/CORE-015.py",
       "artifact": "tool-result-pages.json",
       "timeout_seconds": 240,
+      "builds": true,
       "rust": true,
       "capabilities": ["frozen-tool-views","read-barriers","immutable-result-pages","expiring-short-state"]
     },
@@ -243,6 +270,7 @@
       "case": "tests/cases/CORE-014.py",
       "artifact": "literal-search-gold.json",
       "timeout_seconds": 240,
+      "builds": true,
       "rust": true,
       "capabilities": ["source-authorized-history","literal-ngrams","durable-search-anchors","original-query-chat-history","canonical-event-keyset-pages"]
     },
@@ -250,6 +278,7 @@
       "case": "tests/cases/CORE-013.py",
       "artifact": "social-parts.json",
       "timeout_seconds": 240,
+      "builds": true,
       "rust": true,
       "capabilities": ["original-qq-part-delivery","durable-image-intent","original-recall"]
     },
@@ -257,6 +286,7 @@
       "case": "tests/cases/CORE-021.py",
       "artifact": "gemini-wire.json",
       "timeout_seconds": 240,
+      "builds": true,
       "rust": true,
       "capabilities": ["generate-content-parts","local-only-pairing-keys","native-search-profile"]
     },
@@ -264,6 +294,7 @@
       "case": "tests/cases/CORE-020.py",
       "artifact": "messages-wire.json",
       "timeout_seconds": 240,
+      "builds": true,
       "rust": true,
       "capabilities": ["messages-signed-replay","messages-logical-choice","root-budgeted-pause"]
     },
@@ -271,6 +302,7 @@
       "case": "tests/cases/CORE-019.py",
       "artifact": "responses-wire.json",
       "timeout_seconds": 240,
+      "builds": true,
       "rust": true,
       "capabilities": ["responses-stateless-replay","original-item-order","explicit-responses-dialect"]
     },
@@ -278,6 +310,7 @@
       "case": "tests/cases/CORE-012.py",
       "artifact": "main-wire.json",
       "timeout_seconds": 360,
+      "builds": true,
       "rust": true,
       "capabilities": ["chat-completions-main","internal-source-runner","structured-modes","turn-steering"]
     },
@@ -285,6 +318,7 @@
       "case": "tests/cases/CORE-024.py",
       "artifact": "search-attempts.json",
       "timeout_seconds": 240,
+      "builds": true,
       "rust": true,
       "capabilities": ["isolated-native-search","native-source-proof","scoped-success-cache"]
     },
@@ -292,6 +326,7 @@
       "case": "tests/cases/CORE-011.py",
       "artifact": "attempts-and-budget.json",
       "timeout_seconds": 120,
+      "builds": true,
       "rust": true,
       "capabilities": ["logical-root-reservation", "physical-attempt-accounting", "paid-response-recovery"]
     },
@@ -299,30 +334,46 @@
       "case": "tests/cases/CORE-052.py",
       "artifact": "source-erasure-obligations.json",
       "timeout_seconds": 150,
+      "builds": true,
       "rust": true,
       "capabilities": ["source-publication-fence", "durable-owner-erasure"]
     },
     "CORE-045": {
       "case": "tests/cases/CORE-045.py", "artifact": "compat-cells.json",
-      "timeout_seconds": 360, "rust": true, "release": true, "consumer_matrix": true,
+      "timeout_seconds": 360, "builds": true, "rust": true, "release": true, "consumer_matrix": true,
       "capabilities": ["published-stable-consumer", "four-native-version-cells", "isolated-version-rejection", "required-field-negative-replay"]
     },
     "CORE-044": {
       "case": "tests/cases/CORE-044.py", "artifact": "frozen-wire.json",
-      "timeout_seconds": 300, "rust": true, "release": true,
+      "timeout_seconds": 300, "builds": true, "rust": true, "release": true,
       "capabilities": ["witnessed-base-six-methods", "isolated-plugin-negotiation", "two-installed-stable-sdks"]
     },
     "CORE-040": {
       "case": "tests/cases/CORE-040.py", "artifact": "slice-decision.json",
-      "timeout_seconds": 180, "rust": true,
+      "timeout_seconds": 180, "builds": true, "rust": true,
       "capabilities": ["four-native-qq-control-inputs", "model-visible-agent-mention", "two-public-checkpoints", "rejected-public-summary-retains-history"]
     },
     "CORE-050": {
       "case": "tests/cases/CORE-050.py",
       "artifact": "aux-attempts.json",
       "timeout_seconds": 360,
+      "builds": true,
       "rust": true,
       "capabilities": ["scoped-auxiliary-model", "original-model-attempts", "native-jev-wire"]
+    },
+    "CORE-059": {
+      "case": "tests/cases/CORE-059.py",
+      "artifact": "inventory-before.json",
+      "timeout_seconds": 1800,
+      "builds": false,
+      "capabilities": ["phase0-inventory", "dry-run-cleanup-plan", "source-lock", "historical-card-ledger"]
+    },
+    "CORE-060": {
+      "case": "tests/cases/CORE-060.py",
+      "artifact": "budget-guard-tests.json",
+      "timeout_seconds": 600,
+      "builds": false,
+      "capabilities": ["k16-host-budget", "single-build-slot", "controlled-environment", "approved-cleanup"]
     }
   }
 }

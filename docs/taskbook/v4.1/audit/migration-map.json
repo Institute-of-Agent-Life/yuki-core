@@ -1,0 +1,191 @@
+[
+  {
+    "version": "0157",
+    "filename": "0157_qq_official_messages.py",
+    "semantics": "QQ官方Bot接入的訊息定位與欄位",
+    "cards": [
+      "CORE-072",
+      "CORE-041",
+      "EXT-081"
+    ],
+    "failure_acceptance": "同message ID不同Bot/平台不可碰撞；舊OneBot事件不補造官方ID。",
+    "rollback": "保原事件與native namespace；不能以新增欄位推斷已上線。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0158",
+    "filename": "0158_closed_work_protocol_refs.py",
+    "semantics": "終態Work協議引用釋放與禁止重新掛載",
+    "cards": [
+      "CORE-064",
+      "CORE-042"
+    ],
+    "failure_acceptance": "先commit closed再到late callback，refs不得復活；GC不刪仍有owner的已付結果。",
+    "rollback": "先核reader與清理閉包，不能靠恢復已刪blob當downgrade。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0159",
+    "filename": "0159_external_agent_delegation.py",
+    "semantics": "外部Agent委派資料與子任務路徑",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013",
+      "EXT-051"
+    ],
+    "failure_acceptance": "同native session＋不同source不得相互接管；control提交原子、重啟不再派。",
+    "rollback": "保原native ID、關係、scope、原journal；無法接管保持舊owner。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0160",
+    "filename": "0160_watchdog_proactive_turns.py",
+    "semantics": "看門狗主動輪事實及來源",
+    "cards": [
+      "CORE-071",
+      "EXT-080"
+    ],
+    "failure_acceptance": "探測零付費；報告派發有root預算；SELF無真人授權不能跨域取消。",
+    "rollback": "舊report-only說明由#667修正，不把過期描述當最終狀態。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0161",
+    "filename": "0161_model_invocation_request_kind.py",
+    "semantics": "模型呼叫用途request_kind",
+    "cards": [
+      "CORE-065",
+      "EXT-049",
+      "EXT-037"
+    ],
+    "failure_acceptance": "未知原用途不能補成main；每physical attempt有自己的用途與費用來源。",
+    "rollback": "新欄位無證則unknown，不把fallback鏈合成一筆費用。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0162",
+    "filename": "0162_memory_resident_sets.py",
+    "semantics": "常駐段P1等集合及版本",
+    "cards": [
+      "CORE-068",
+      "CORE-041",
+      "EXT-079"
+    ],
+    "failure_acceptance": "私有來源不入群system；Dream收尾與水位一致，失敗交易不半套用。",
+    "rollback": "原facts不改身份；衍生集合可重建，不復活忘記來源。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0163",
+    "filename": "0163_memory_episode_title.py",
+    "semantics": "經歷標題與目錄需求",
+    "cards": [
+      "CORE-068",
+      "EXT-035"
+    ],
+    "failure_acceptance": "改標題/敘事保同episode；不得當新經歷重買或重入候選池。",
+    "rollback": "歷史無標題不得造原話，依新版derive有標示地補。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0164",
+    "filename": "0164_memory_profiles.py",
+    "semantics": "P4公共／私人人物畫像",
+    "cards": [
+      "CORE-069",
+      "CORE-041",
+      "EXT-079"
+    ],
+    "failure_acceptance": "public/private及來源逐條驗ACL；合併人物不擴張私人可見。",
+    "rollback": "資料與衍生profile版本分離，來源消失拒讀並清閉包。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0165",
+    "filename": "0165_memory_episode_memorable.py",
+    "semantics": "經歷印象／P2.1目錄選取",
+    "cards": [
+      "CORE-068",
+      "EXT-035",
+      "EXT-079"
+    ],
+    "failure_acceptance": "最近15離池比較一次，至多10印象，月份不跨受眾漏數。",
+    "rollback": "原批次與paid checkpoint保留，不對舊庫整體重抽取。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0166",
+    "filename": "0166_memory_profile_topics.py",
+    "semantics": "畫像可查話題、版本與查詢來源",
+    "cards": [
+      "CORE-069",
+      "CORE-070"
+    ],
+    "failure_acceptance": "無權profile不得進詞法/IDF候選池；topic數量及改版對拍原合同。",
+    "rollback": "話題是衍生索引，不成第二身份真源；重建不增加權限。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0167",
+    "filename": "0167_retire_code_composition_indexes.py",
+    "semantics": "Code composition專用索引退役",
+    "cards": [
+      "CORE-063",
+      "EXT-074",
+      "CORE-042"
+    ],
+    "failure_acceptance": "新工具不可達VM；歷史unknown讀取不觸發execute；通用效果順序仍在。",
+    "rollback": "只刪Code專用機制，已付／未知保唯讀；不回滾成可執行alias。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0168",
+    "filename": "0168_self_initiative_without_group.py",
+    "semantics": "SELF不再強制依附群",
+    "cards": [
+      "CORE-071",
+      "EXT-080",
+      "EXT-054"
+    ],
+    "failure_acceptance": "無group仍可正確SELF；timer預設關；無群不偽造groupId。",
+    "rollback": "保原accepted initiative及seed，停用群不抹去原Work。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0169",
+    "filename": "0169_uniform_outbound_projection.py",
+    "semantics": "曾改自有發言投影至user，已由0170撤回",
+    "cards": [
+      "CORE-067",
+      "CORE-041"
+    ],
+    "failure_acceptance": "導入該歷史schema不將user當現行正例；不雙重翻轉新事件。",
+    "rollback": "僅接受歷史輸入解碼；新程式不單獨啟用已撤方案。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0170",
+    "filename": "0170_own_lines_assistant_again.py",
+    "semantics": "撤回#749並恢復assistant投影",
+    "cards": [
+      "CORE-067",
+      "CORE-041"
+    ],
+    "failure_acceptance": "0169輸入正確轉至當期assistant；無新增send或模型付費。",
+    "rollback": "投影可以失效重建，原事件／已付請求不改。",
+    "evidence_level": "bundle_index_and_contract; exact_DDL_pending"
+  },
+  {
+    "version": "0171",
+    "filename": "0171_event_render_purity.py",
+    "semantics": "純函數事件呈現、刪selected表/trigger、重建公開窗口",
+    "cards": [
+      "CORE-067",
+      "CORE-076"
+    ],
+    "failure_acceptance": "有效投影reason=event_render_purity；paid journals不變；群文件未有nativeID索引按原會話/方向過濾。",
+    "rollback": "downgrade只建空selected表/索引/trigger，不能還原已刪選擇；已忘quote不可復活。",
+    "evidence_level": "direct_0171_source_read"
+  }
+]

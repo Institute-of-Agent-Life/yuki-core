@@ -1,0 +1,2380 @@
+{
+  "CORE-040": {
+    "id": "CORE-040",
+    "title": "用當期等價切片裁決剩餘優化，保留既有Rust投資",
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-067",
+      "CORE-070",
+      "CORE-071",
+      "CORE-075"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`bench/compare.py`、`bench/controls/`、`docs/benchmarks/slice.md`、`tests/cases/CORE-040.py`。",
+    "fail": "讓測試版略過一段 send，必須被判不等功能；冷暖交錯保留全部失敗；若 C 無可辨優勢回到 B/混合，不用少做工作冒充勝出。",
+    "impl": "1. 凍結A0歷史與A1當期兩份oracle，不混合功能。\n2. 先跑當期核心等價負例，再量相同完成輸出的A1/B1/C1切片。\n3. 公開B1精確patch、冷暖交錯次序、全部失敗與未知費用。\n4. 給continue/hold/retain-mixed裁決，只裁決尚未做的優化，不推翻已發51卡或強制擴寫Rust。\n\n**保留／修訂的 v4 增量：** v4.0不是重投Rust改寫公投。A0僅留舊歷史，當期效能比較用A1=0171，B1為同樹最小可審查熱點patch，C1為多語言當期切片。已觀測14,400 QQ輸出是包內歷史證據，未補齊27工具差分前不推整體速度／TCO。以進度L87較新的「7項缺少、4項不同」為原等價裁決，L260較早的8缺/4異/5增只留歷史；按0171重新列當期映射，不沿用任一舊數字作最新差分，退休Code不算性能優勢；功能比不齊本卡交hold而不冒充勝出。\nv4.1排程：27工具／Work／fallback／Compact／純呈現（CORE-063–067）與本切片Memory檢索／抽取、SELF（CORE-070/071/075）沿先決閉包就緒後才跑比較。未通等價則hold，但不得阻塞獨立的CORE-041導入對賬；本卡裁決由CORE-046消費。",
+    "evidence": "slice-decision.json",
+    "rollback": "不涉及持久格式遷移。相同存量資料沿既有 reader；撤回本次程式或測試不刪原事實。",
+    "source_ref": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1008起之同卡全文；當期進度台帳。",
+    "budget": "core_target：交錯量A1/B1/C1切片，一次只留活躍比較組；另記release與測試DB的觀測峰值。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 8,
+    "branch": "codex/v4.1-core-040",
+    "command": "python ci/check.py CORE-040 --out artifacts/CORE-040/v4.1-01"
+  },
+  "CORE-041": {
+    "id": "CORE-041",
+    "title": "新庫可對賬原身份、所有會話及可證 Memory",
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-076"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`src/import/identity.rs`、`src/import/content.rs`、`docs/import-map.md`、`protocol/import/map.schema.json`、`tests/cases/CORE-041.py`。",
+    "fail": "重複導入不增行；原無帳號 owner/歷史撤回不丟；壞 FK/已忘人有具體分類；每類全量計數與引用閉包，非只抽 20 人。",
+    "impl": "1. 將 0156 或 0171 各自識別的一致副本作唯讀輸入，建立舊 ID→新 ID 唯一映射，可保原 ID 優先。\n2. 階段/作者/mention/ASR/歷史 membership/可見性、非 active 事實與證據逐筆映射。\n3. 不明時間保 NULL。\n4. 重建衍生索引，向量可證一致才沿用。\n5. 發行去內容的原 ID 映射、schema hash 與授權使用說明，擴展導入器僅讀此公開交接物。\n6. 0155 舊欄分流：origin_key 為信封；native_message_id 可空。只有已證實的真原生定位可用於引用；無平台號的本機發送仍有內部回執。缺階段端點不猜時刻。\n\n**保留／修訂的 v4 增量：** 輸入分0156和0171兩個獨立版本，不用同一SQL猜。新增QQ官方原生鍵、resident/profile/topic/episode-index、SELF來源、外部quote與被撤設備的歷史引用。先按CORE062實際schema映射；原歷史與衍生可重建件分欄，profile私有範圍不可擴張，已忘來源不可復活。\nv4.1：本卡不依賴CORE-040的效能裁決；只按資料、reader與forget先決開工。",
+    "evidence": "import-identity-diff.json",
+    "rollback": "涉及導入／交接。只讀舊源、另寫具清單的隔離目標；未接管可丟棄該試算目標。接管後以 K14 保留增量與去內容鍵，禁止用舊快照倒灌。",
+    "source_ref": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1550起之同卡全文；當期進度台帳。",
+    "budget": "core_target＋導入試算暫存：身份／Memory全量對賬DB計入受控根；原唯讀使用者源另登帳。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 9,
+    "branch": "codex/v4.1-core-041",
+    "command": "python ci/check.py CORE-041 --out artifacts/CORE-041/v4.1-01"
+  },
+  "CORE-042": {
+    "id": "CORE-042",
+    "title": "既有付費和 unknown 在換庫後仍可查，不會被重新派發",
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-041"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`src/import/work.rs`、`src/import/legacy_reader.rs`、`docs/work-handoff.md`、`tests/cases/CORE-042.py`。",
+    "fail": "原 paid response 有兼容 reader 才可接純 DB 收尾；舊不透明未知不被當待執行；已確認 1/3 部分送不重送；指紋無法證明列未接管。",
+    "impl": "1. 導入 root/已用預算、來源、step/ref、occurrence、每段 receipt、原目標/設備用途。\n2. 比對 frozen contract 決定 native 可恢復或 legacy-readonly。\n3. 產逐 Work owner 清冊。\n4. 保存同鍵拒重做的最小事實與授權查詢。\n5. 為舊庫 reader 套用新版 forget 遮蔽，不能讀出已刪舊私料。\n\n發布離線交接格式與合成樣本：以 CORE-041 的 snapshot_id 串上 Work/occurrence/attempt/part 的原鍵映射和 reader 狀態，實例映射不外傳。\n6. 舊 Memory source hash 中原 wire 鍵可叫 platform_message_id 而取信封值；維持已付來源與 fingerprint 的實際編碼，不用重命名後的 nullable 原生號重算。舊 codec2 無足夠證明時，只保原預算與回執；新 codec 不重簽舊付款憑據。\n\n**保留／修訂的 v4 增量：** 新增fallback physical_attempt/request_kind、D已配對尾、外部Agent委派、閉合refs及已退役Code的legacy-readonly分類。已付未套用可DB收尾但不得新買；不相容的provider opaque只可查原件；不能替舊Code腳本編譯新工具計畫。",
+    "evidence": "import-execution-diff.json",
+    "rollback": "涉及導入／交接。只讀舊源、另寫具清單的隔離目標；未接管可丟棄該試算目標。接管後以 K14 保留增量與去內容鍵，禁止用舊快照倒灌。",
+    "source_ref": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1640起之同卡全文；當期進度台帳。",
+    "budget": "core_target＋試算DB：paid／unknown／partial-send合成樣本逐批回收，保去內容owner清冊。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 10,
+    "branch": "codex/v4.1-core-042",
+    "command": "python ci/check.py CORE-042 --out artifacts/CORE-042/v4.1-01"
+  },
+  "CORE-043": {
+    "id": "CORE-043",
+    "title": "切換及回退都不能覆蓋新資料",
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "EXT-041"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`ops/handoff/`、`ci/rehearse_cutover.py`、`docs/recovery.md`、`tests/cases/CORE-043.py`。",
+    "fail": "切換中斷、舊程序自啟、重跑導入、切換後兩筆消息/一個 unknown；外部假台計數不增、新資料與刪除均不逆轉，舊端不得拿同一 writer。",
+    "impl": "1. 停止接入並取跨庫/檔案一致快照及最後增量。\n2. 封存原 owner 的憑據/排程。\n3. 以隔離假網關切換到新端，插入新事實、發送與 forget。\n4. 依 K14 分有無新寫回退，驗舊可查或新格式相容 reader。\n5. 無 reader 時走向前修復。\n6. 執行前先檢查舊 reader 的隱私遮蔽可用，否則連原歷史查詢也停止。\n\n**保留／修訂的 v4 增量：** 對owner清冊做cutover rehearsed，不以「所有插件都安裝」為條件。最小新裝與有真歷史的整組移交分開；跨庫快照同一snapshot_id。Core、Python工作流、connector原本機journal、Manager卷各有停止／freeze／接回責任人，退役VM只讀不重新派發。",
+    "evidence": "handoff-rehearsal.json",
+    "rollback": "涉及導入／交接。只讀舊源、另寫具清單的隔離目標；未接管可丟棄該試算目標。接管後以 K14 保留增量與去內容鍵，禁止用舊快照倒灌。",
+    "source_ref": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1788起之同卡全文；當期進度台帳。",
+    "budget": "latest＋切換暫存：新舊reader同時存在的演練峰值入帳，完成後僅留選定tuple與回退定位。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 14,
+    "branch": "codex/v4.1-core-043",
+    "command": "python ci/check.py CORE-043 --out artifacts/CORE-043/v4.1-01"
+  },
+  "CORE-046": {
+    "id": "CORE-046",
+    "title": "按同能力與正確交付計算速度、資源及總成本",
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-040",
+      "DESK-005",
+      "EXT-045"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`bench/full/`、`docs/benchmarks/full.md`、`tests/cases/CORE-046.py`。",
+    "fail": "少做當期必需 Desktop／27工具或禁用 embedding 的跑次不可對比原等功能組；缺 token 不填零；端點未授權時照交離線結果，現金收益列未驗。",
+    "impl": "1. 重跑 A1/B1/C1 的核心、典型、全功能矩陣。\n2. 核 feature manifest 與實際成功/未知。\n3. 量前臺、長 Work、資料庫/映像/各程序及快取。\n4. 價目情境與零網 mock、另授權實際帳單分欄。\n5. 按成功率與預定判讀規則產 deploy/hold/retain-original 建議，沒有換租用規格不報主機現金節省。\n6. 分報 host/SDK/Connector/第三方、測試、遷移、生成檔、操作工具的實際檔與實體行。TCO 依 CORE-055 真實覆蓋；輸入與輸出分母不同不可補算 total。失敗與 unknown 的費用不歸零。\n\n**保留／修訂的 v4 增量：** 刪舊「少Code即不等功能」條文，改為對A1/B1/C1相同當期feature manifest判定；本來已決定退役的Code/Tavily單列範圍變動，不放入語言節省分母。Rust主核＋Python工作流＋TS前端＋原生工具一起計CPU/RSS/磁碟/API/Embedding/搜尋。3GiB計編譯，運行卷及OCI另報，不能偷換資源指標。\nDesktop資源／端到端成功分母取DESK-005的同tuple實際回條；EXT-044只是接線就緒，不單獨充作完整客戶端綠燈。",
+    "evidence": "tco-report.json",
+    "rollback": "不涉及持久格式遷移。相同存量資料沿既有 reader；撤回本次程式或測試不刪原事實。",
+    "source_ref": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1822起之同卡全文；當期進度台帳。",
+    "budget": "core_target＋latest：效能／TCO測試使用同功能樣本，按切片測CPU/RSS與磁碟，不常駐三套target。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 16,
+    "branch": "codex/v4.1-core-046",
+    "command": "python ci/check.py CORE-046 --out artifacts/CORE-046/v4.1-01"
+  },
+  "CORE-047": {
+    "id": "CORE-047",
+    "title": "運維拿到明確可執行或不可切換的版本組",
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-046"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`release/bundles/`、`docs/runbook.md`、`docs/upgrade.md`、`README.md`、`README.en.md`、`tests/cases/CORE-047.py`。",
+    "fail": "清空快取從鎖檔安裝再重啟原卷；缺任一必要能力/來源對賬即拒將該部署標為可替代；rollback 文檔能保新寫而非要求還原舊庫。",
+    "impl": "1. 根據核對後的 hash、能力清單、原 Work ownership 和 cutover 演練建立部署 BOM。\n2. 標註可用/留舊/環境待採/停用。\n3. 生成安裝、離線查詢、停止及前向修復指令。\n4. 以條件分發不冒充全量上線。\n\n**保留／修訂的 v4 增量：** BOM同時列core／extensions／Desktop三個實作倉實讀SHA及獨立upstream參照、Host/SDK/plugin/connector/Desktop pin、工具合同41、Client rev15、Rust reader實值與上游輸入schema。按Linux/Mac/Windows及deployment profile逐格寫可替代、保留原組、待實機；所有未實測欄不得標已部署。\n只有DESK-005同tuple已驗的OS/arch/profile可標桌面整組可替代；缺格保pending。產品候選source SHA另記，不能直接引用本書基線SHA當新增實作commit。",
+    "evidence": "release-decision.json",
+    "rollback": "不改業務資料格式。新增並列分發/證據清單；撤回推薦指標而不刪歷史 digest。已有新寫的實例僅可選有相容 reader 的舊套件。",
+    "source_ref": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1856起之同卡全文；當期進度台帳。",
+    "budget": "latest＋evidence：候選封裝暫存先計容量，再原子替換單latest；發布回條不夾帶二進位。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 17,
+    "branch": "codex/v4.1-core-047",
+    "command": "python ci/check.py CORE-047 --out artifacts/CORE-047/v4.1-01",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json"
+  },
+  "CORE-054": {
+    "id": "CORE-054",
+    "title": "隔離會話舊資料只導回原插件命名空間",
+    "language": "Rust 1.96.0；Python 3.12 僅驗證／離線對賬",
+    "deps": [
+      "CORE-042"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`src/import/plugin_sessions.rs`、`fixtures/import/plugin-sessions/`、`tests/cases/CORE-054.py`。",
+    "fail": "兩插件有同外顯號、含已忘作者；連跑兩次不多一條、不呼叫模型；缺原 owner 或原操作只列不可認領。",
+    "impl": "1. 從唯讀舊 plugin_agent_messages 與 session owner/個人映射讀原序號、原訊息與失效狀態。\n2. 離線寫 CORE-051 的 Host 格式，不能借插件線上接口讀別人的歷史；原影射未證明則 legacy-readonly/blocked。\n3. 回讀與逐 namespace 對賬；只匯出脫敏 key/hash、可讀狀態與缺件給對賬者。\n\n**保留／修訂的 v4 增量：** 0171隔離session與原plugin namespace一對一，保原失效／forget遮蔽；不把main/SELF/人物畫像導進插件私聊。新增候選SDK無權改寫已發SDK的序號編碼。",
+    "evidence": "isolated-session-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/核心倉庫-提交級任務書.md:L1732起之同卡全文；當期進度台帳。",
+    "budget": "core_target＋導入暫存：按plugin namespace分批比對私有會話，完成即清合成隔離庫。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 11,
+    "branch": "codex/v4.1-core-054",
+    "command": "python ci/check.py CORE-054 --out artifacts/CORE-054/v4.1-01"
+  },
+  "CORE-059": {
+    "id": "CORE-059",
+    "title": "Phase 0：鎖定三個實作倉與上游參照、歷史回條及清理白名單",
+    "language": "Rust 核心倉；Python 3.12 盤點",
+    "deps": [],
+    "surface": "原責任域定位：ci/check.py、ci/checks.json、artifacts、.cache、Git worktree 清冊；[新增規劃] ci/v4/inventory.py、baseline/v4/source-lock.json。",
+    "fail": "植入 dirty／untracked／未合併 worktree、仍有程序開檔的 target、失效連結與缺失回條；dry-run 不得刪一位元組。對 EXT-028 重複增量，唯一卡號統計應少一而不是補造 EXT-004。",
+    "impl": "先重算原35件雜湊及core／extensions／Desktop三個實作倉及獨立upstream參照的完整SHA。按實體路徑、owner、用途、大小、發行物 hash／可重取位置分類。對舊 artifacts 提取必要回條；未證可重取的原件保留並列阻塞，不清使用者卷、原登入 HOME 或未提交程式。建立歷史51及擴展16唯一卡清冊，獨立記原摘要17。此提交只盤點和產清理計畫，不執行 rm。\nDesktop固定main 8db78d3bac1f7454b5227dfe3840e82a058c7a1e，來源見desktop-integration-lock.json；其本機28GB/a5687a6是使用者報告，重新盤點由DESK-001負責。版本鎖定只讀，不等清理。",
+    "evidence": "inventory-before.json；cleanup-plan.json；historical-card-ledger.json；source-lock.json",
+    "rollback": "只讀。任何不可辨識路徑標 needs_review；只阻塞該路徑清理，不把待採樣當不存在。",
+    "source_ref": "MANIFEST.json；diagnostics/disk-bloat-report-2026-12-05.md；兩倉 implementation-progress.md。",
+    "budget": "bootstrap 只讀例外：記現況總量，不能簽 K16 PASS；新增盤點證據仍限額。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 0,
+    "branch": "codex/v4.1-core-059",
+    "command": "python ci/check.py CORE-059 --out artifacts/CORE-059/v4.1-01"
+  },
+  "CORE-060": {
+    "id": "CORE-060",
+    "title": "Phase 0：三倉本機容量守衛與核心零囤積清理",
+    "language": "Python 3.12 守衛；Rust 主程式不改",
+    "deps": [
+      "CORE-059"
+    ],
+    "surface": "原責任域定位：ci/check.py 的前後置與 .cache/artifacts；[新增規劃] ci/v4/budget.py、ci/v4/budget-policy.json、ci/v4/clean.py。",
+    "fail": "2.5GiB警戒後先回收再排stage；任一觀測總量H+1 byte即紅，即使事後清低亦不翻綠。測本機三倉build/clean搶鎖、stage前後缺測、SIGKILL遺留、白名單外cache/TMPDIR、symlink外逃、dirty worktree與過期清理計畫；不同主機不共搶鎖。用合成計數fixture驗H+1，不要求實寫滿3GiB。",
+    "impl": "部署本機三倉共用互斥鎖與白名單根清冊（以yuki-core/ci/v4/budget-policy.json與roots.json為唯一真源，其餘兩倉經YUKI_V4_POLICY_PATH／YUKI_V4_ROOTS_PATH或按hash核對唯讀引用，不手抄三份），先dry-run並核approved plan hash，再回收可再生核心產物。常規門禁精確記pre_stage/post_stage/peak_observed/post_cleanup，核實子程序有效環境的CARGO_TARGET_DIR、CARGO_HOME、UV_CACHE_DIR、PIP_CACHE_DIR、TMPDIR及Windows TEMP/TMP全部在受控根；npm_config_cache是必查項；Electron/Playwright及builder快取與YUKI_E2E_OUTPUT同樣受控。逐項軟指引不作FAIL條件；唯一建置容量硬線是本機三倉合計H。CORE-060先交可用守衛；EXT-071與DESK-001在W2並行清理，受控根合計達線下才准業務build；不是要求其他機器也完成。切活躍target前核無程序/引用，回收非活躍倉可再生中間檔，原Host/SDK/插件所需執行檔留本機單一latest；不能刪唯一回條。失敗留manifest並finally清理，SIGKILL下一次取得鎖先恢復掃描與清理。OS quota可選，沒有quota仍可常規PASS，不聲稱觀測證明連續瞬間峰值。\nDesktop打包前回收非活躍Rust target；後端建置前回收無引用的Desktop dist/connector-runtime。保單一latest中實際啟動所需的執行檔。預檢已知超H的sparseimage尺寸，不能先產11GB邏輯盤再清掉；常規四階段量測與觀測中止沿K16，不增加跨機鎖。",
+    "evidence": "budget-guard-tests.json；cleanup-before-after.json；protected-paths.json；budget-policy.json；three-repo-slot-transitions.json",
+    "rollback": "刪掉的是已證可重建或可按雜湊取回的產物，不恢復無證私料。回退守衛不得重新開放無上限建置；停在只讀／清理模式。",
+    "source_ref": "診斷報告；既有 CI 清潔環境及 artifacts 語義。",
+    "budget": "治理期允許記over_cap，僅清理不作穩態PASS。新增本機互斥、環境外逃與target切換清理；不建立跨機lease或強制容量卷。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 1,
+    "branch": "codex/v4.1-core-060",
+    "command": "python ci/check.py CORE-060 --out artifacts/CORE-060/v4.1-01"
+  },
+  "CORE-061": {
+    "id": "CORE-061",
+    "title": "Phase 0：固定 Rust profile、同批次複用與瘦身實測",
+    "language": "Rust 1.96.0；Python 3.12 CI",
+    "deps": [
+      "DESK-001",
+      "EXT-071"
+    ],
+    "surface": "原責任域定位：Cargo.toml、Cargo.lock、rust-toolchain.toml、ci/check.py、ci/checks.json、deploy/core.Dockerfile；[新增規劃] ci/v4/build-key.json schema。",
+    "fail": "換 source／lock／features／toolchain／target 任一鍵，舊 prepared 必失效；串兩張相同卡只準備一次；測試可執行檔不能冒充服務 binary；刪 assertion 後即使共享 build 也紅。並發 cleaner 不可移除正在用的 fingerprint。",
+    "impl": "在根 manifest 加本文 K16 profiles，CI 環境白名單顯式加入受控 CARGO_TARGET_DIR、CARGO_INCREMENTAL=0、CARGO_BUILD_JOBS=1 與快取根。沿用 run_card(prepared) 的成功回條驗雜湊，不另造編譯快取服務。clippy、test harness、服務 binary 的不同 compiler mode 如實記錄，均用 ci profile；只打包／基準／發布跑 release。清過期完整 build-key 世代，不能手工刪活躍 .fingerprint。Docker 多階段中編譯 target 仍計3GiB，不借映像例外藏 Rust。冷／暖各跑並記各階段峰值；超額本卡失敗，不能刪測試換綠。\nv4.1校準：按真實core冷建置記階段全量與peak_observed；core_target參考值1536MiB不是硬分項額度。必要時先清inactive extensions target，保latest真Host/SDK。與EXT-072/073、DESK-001合併形成實測校準policy，寫ci/v4/budget-policy.json及來源回條hash；未收齊四卡前標calibration_pending，不填實測數字。",
+    "evidence": "profile-matrix.json；prepared-reuse.json；build-key.json；cold-warm-footprint.json",
+    "rollback": "不更動已發布二進位或 tag。panic 預設維持 unwind，只有針對釋放／FFI／故障恢復證明成立才允許另卡改 abort。opt s→z 或 codegen1→4 要附實測，不保證更小更快。",
+    "source_ref": "yuki-core-current/Cargo.toml；ci-check.py: run_card(prepared)、clean_environment；ci-checks.json。",
+    "budget": "core_target參考1536MiB、共用快取參考512MiB均為soft_guidance；冷建置以實測更新，總H不變。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 3,
+    "branch": "codex/v4.1-core-061",
+    "command": "python ci/check.py CORE-061 --out artifacts/CORE-061/v4.1-01"
+  },
+  "CORE-062": {
+    "id": "CORE-062",
+    "title": "固定 0171 行為 oracle、遷移對照與當期能力清單",
+    "language": "Rust 核心倉；Python 3.12 比對",
+    "deps": [
+      "CORE-059"
+    ],
+    "surface": "原責任域定位：baseline、fixtures、protocol 與 migrations；[新增規劃] baseline/v4/upstream-0171.lock.json、baseline/v4/delta-oracles/。",
+    "fail": "把 #749 user 投影、Code execute_code 或 rev9 DTO 放回當期 oracle，必紅；缺 provider 實錄只能列待採；把 API compare 的300檔當完整樹應被覆蓋檢查拒絕。",
+    "impl": "固定A0=329ca7c與A1=b4d04bf。唯讀取得0157–0171共15份實際DDL，記path/blob SHA/行範圍與語義映射、資料owner、可重建件及回退；0171沿已核原文補完整索引。交付當期頂層能力清單（27工具、Client rev15、Plugin API9、connector0.10.1/wire4）及跨領域通用fixture，不承擔159個commit的全量diff審查。Rust reader63與上游0171各自編號，不照號加15。只依賴CORE-059版本鎖定，W1與CORE-060並行；只取所需blob與小fixture，不checkout全倉、不啟動Rust prepare。缺某DDL記待核，不簽該映射完成；不阻擋其他領域已證工作。CORE-063–073各自在開工時核對本領域producer/consumer/test與細部diff，未證部分不得簽等價。",
+    "evidence": "delta-oracle-index.json；migration-semantic-map.json；feature-parity-baseline.json；source-coverage.json",
+    "rollback": "只新增當期比對，不覆寫A0證據。後續遠端main前進只增新候選鎖，不暗換本輪基線。",
+    "source_ref": "上游 compare159列、架構索引、tool-kernel、structure-and-migrations；#756 已合併事實優先於索引舊描述。",
+    "budget": "唯讀採證並行；復用受控evidence暫存，不產target或大checkout。若同機處於超額bootstrap，記現況只交oracle結果，不簽K16穩態PASS；寫小證據前仍取得本機鎖。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 1,
+    "branch": "codex/v4.1-core-062",
+    "command": "python ci/check.py CORE-062 --out artifacts/CORE-062/v4.1-01"
+  },
+  "CORE-063": {
+    "id": "CORE-063",
+    "title": "Tool Kernel 41：27工具、單 target，退出 Code composition",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "surface": "原責任域定位：src/tools、src/work/v4-declarations.json、src/memory/v4-declarations.json、src/runtime/main；CORE-034 現有 Code 分派與索引；新測試 fixtures 規劃。",
+    "fail": "enumeration 恰27且無 execute_code／lookup_tools／舊外部Agent工具；混給兩種 target 或舊形參必拒；讀原歷史 Code 回條不得執行；同參兩個真操作仍兩筆。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n宣告、驗證、dispatcher、說明、輸出形狀與 caller 一次切換，內部呼叫改 typed result 不透過模型工具名。統一 copy_file 的來源device與to_device方向，target單鍵、self範圍、limit/cursor與時區規則依合同41。移除 Code註冊、VM派發與只為組合存在的索引，保留通用operation/parent ordinal、已付證據及隱私reader。既有 CORE-034 仍有歷史驗收，新增刪除提交不把它再標待實作。 當期27內置工具逐名驗：send、recall_message、read_chat、find_contacts、get_members；search_memory、save_memory、edit_memory、set_short_note；web_search、read_webpage；view_file、copy_file、read_result；run_command、read_command、control_command、get_environment、computer、browser；get_tasks、manage_task、start_subtask、message_task、wait；get_schedules、manage_schedule。工具名稱/形參/說明的golden以包內合同41及釘版實際definitions對拍，名單相等不是schema已等價。",
+    "evidence": "tool-contract-41.json；tool-name-retirement.json；copy-direction-cases.json；domain-source-review.json",
+    "rollback": "舊工具名僅保唯讀歷史解碼，不當可執行 alias。Code 未決操作保 legacy-readonly/unknown；不自動轉成新的27工具逐個重跑。 對Plugin Base正式面先由CORE-074的stable surface對照裁決；本卡可先移除當期模型宣告與內部VM，但發布不可把破壞舊stable行為包成相容minor。",
+    "source_ref": "上游 tool-kernel.md；#576/#579/#580/#583/#600/#717及0167。",
+    "budget": "core_target：只重建27工具核與差分case；移除Code相關可再生編譯件，不刪歷史reader。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 4,
+    "branch": "codex/v4.1-core-063",
+    "command": "python ci/check.py CORE-063 --out artifacts/CORE-063/v4.1-01"
+  },
+  "CORE-064": {
+    "id": "CORE-064",
+    "title": "普通 Work 連續性與外部委派的核心事務邊界",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-063",
+      "CORE-074"
+    ],
+    "surface": "原責任域定位：src/runtime/main、src/work/control.rs、src/work/mailbox.rs、src/work/wait.rs；Host外部Agent適配、protocol_refs 與匯入 reader。",
+    "fail": "私聊Host接納→中斷→重投只一Work；控制回條寫成但 control input 未提交時崩潰需整體回滾；有未答permission仍 wait 必回 run_waiting_for_you；observe不得steer；closed Work不能新掛refs。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n刪段機制並保原input/Work/root/occurrence；自主接納旗標交Client而非新聊天。start_subtask executor/session/cwd/relationship/scope 對接真委派；session原生ID僅在agent已固定時解碼。控制結果與發起Work的control輸入同交易；完成重算、turn_end送達與晚到事件分流。按#637非阻塞派發、#712歸續接方；terminal refs／GC只釋放無owner對象，不刪已付讀者。只做核心語義，不在Rust重寫Codex/Claude/ACP driver。",
+    "evidence": "work-continuity.json；delegation-host-contract.json；control-commit-barriers.json；protocol-ref-gc.json；domain-source-review.json",
+    "rollback": "0156 與 0158/0159 類舊資料依來源版本解碼；在途無法證明接管的native會話留原owner，unknown不當failed。新代碼 rollback 要保控制回條原鍵。",
+    "source_ref": "#577/#616/#637/#639/#656/#658/#659/#670/#672/#712/#725/#740；tool-kernel。",
+    "budget": "core_target＋Work fixture DB：委派／resume競態逐案回收，不複製完整原生Agent會話。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 5,
+    "branch": "codex/v4.1-core-064",
+    "command": "python ci/check.py CORE-064 --out artifacts/CORE-064/v4.1-01"
+  },
+  "CORE-065": {
+    "id": "CORE-065",
+    "title": "用途級顯式 fallback、request_kind 與真實額度分類",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-074"
+    ],
+    "surface": "原責任域定位：src/model/profile_store、src/model/attempt.rs、四模型adapter、usage與watchdog事實出口。",
+    "fail": "明確連接前未受理可轉下一profile；送出後斷線／付費不明不得切；quota_exhausted不得當ratelimit反覆重試；Gemini STOP無parts與其他協議完成空回應合法。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\nfallback預設空，按用途明選有序Profile並在單logical請求內逐physical_attempt記profile/revision/request_kind/chain/usage來源；每次真的派發消耗同root預算，不能一條鏈重置額度。維持原回應schema與capability相容；上游確定未受理分類按oracle，不因內容品質自行換模型。刪無caller utility_structured route，保仍有consumer的structured輸出。Responses tool optional args、history output text及cache boundary沿現行合同。",
+    "evidence": "fallback-physical-attempts.json；quota-empty-wire.json；request-kind-coverage.json；domain-source-review.json",
+    "rollback": "配置無fallback保持原行為；已付Work凍結舊route，不從新settings重算鏈。既有unknown費用仍unknown，連接timeout不冒充整體timeout。",
+    "source_ref": "0161；#627–#633/#665/#697/#713/#744/#745/#748。",
+    "budget": "core_target＋有界wire：逐physical_attempt保存hash和分類，付費原文不放編譯回條。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 5,
+    "branch": "codex/v4.1-core-065",
+    "command": "python ci/check.py CORE-065 --out artifacts/CORE-065/v4.1-01"
+  },
+  "CORE-066": {
+    "id": "CORE-066",
+    "title": "輪中先公共壓縮 P，已配對 Work 採方案 D",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-064",
+      "CORE-065"
+    ],
+    "surface": "原責任域定位：Compact P/E、context projection、execution journal、四協議續接；[新增規劃] D配對fixture。",
+    "fail": "有native continuation輪中越線也須先嘗試一次P；同次工具輪不得反覆買E；E壓不下觸發值不得無效付費；D後原效果ID/回條/預算一致，未知paid先恢復原請求。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n更新K06舊「native continuation阻P」限制：使用已存在portable轉換邊界；一輪P嘗試有明確標誌，失敗理由可查，E僅有預期有效縮減才派發。D只對已配對、可安全重組的Work採當前公共前綴，私有尾與收件位置沿原Work，未配對續接維持原鏈。非ASCII估值按#702對拍，估值不冒充provider實際token。正常下一次Main驗wire，不拿手工拼裝prompt替代。",
+    "evidence": "compact-p-first.json；work-d-rebase.json；next-main-prefix.json；capacity-estimator.json；domain-source-review.json",
+    "rollback": "不重簽舊compact receipts或已付請求；未符合D前件保原continuation。D不回放工具、不把隱私尾放公共前綴。",
+    "source_ref": "#642/#700/#702/#725/#732/#746/#750；K06增量。",
+    "budget": "core_target＋Compact樣本：P/D成對fixture與投影DB計量，不能以裁掉語義樣本來縮峰值。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 6,
+    "branch": "codex/v4.1-core-066",
+    "command": "python ci/check.py CORE-066 --out artifacts/CORE-066/v4.1-01"
+  },
+  "CORE-067": {
+    "id": "CORE-067",
+    "title": "事件純呈現與0171投影重建，恢復 assistant 語義",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-066",
+      "CORE-072"
+    ],
+    "surface": "原責任域定位：src/context、event renderer、Social/native附件定位與projection/privacy；[新增規劃] pure-render遷移。",
+    "fail": "同一事件先作trigger後進歷史，在引用已壓縮、附件快取變動後字節仍同；名字或時區明改才重建；忘記帳外quote後不可回讀；私聊file有message_id、群file按file_id不串事件。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n最終自有發言為assistant，#749僅歷史中間版本。純文字只依immutable事件及renderer_settings；觸發按純形凍結，本輪引用正文、附件索引、語音提示置current_inputs尾；reply只含事件ID。群文件引用需以原會話/方向/未有nativeID約束file_id查詢。移除selected table及其專用trigger/ORM/guard/replay；失效有效公開投影並重建，不改paid journals、checkpoint summaries、model_invocations。以actualcaller確認Rust不存在相應冗餘時不創再刪。",
+    "evidence": "pure-event-bytes.json；projection-invalidation.json；file-quote-identity.json；paid-journal-invariance.json；domain-source-review.json",
+    "rollback": "0171 upstream downgrade只重建空舊表，不能還原刪去selection。新寫後不以舊庫覆蓋；相容reader或前向修復。renderer設定改動是顯式失效，不暗凍結別版本。",
+    "source_ref": "#749/#752/#756；已直接核讀 migrations/versions/0171_event_render_purity.py。",
+    "budget": "core_target＋0171試算庫：純呈現／投影重建逐庫演練，保hash，不常駐多份重建庫。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 7,
+    "branch": "codex/v4.1-core-067",
+    "command": "python ci/check.py CORE-067 --out artifacts/CORE-067/v4.1-01"
+  },
+  "CORE-068": {
+    "id": "CORE-068",
+    "title": "P1／P2.1 常駐前綴與經歷目錄的核心資料合同",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-074"
+    ],
+    "surface": "原責任域定位：src/memory、src/context、operator memory入口、SQLite遷移；新增resident/index語義依oracle。",
+    "fail": "群前綴不得載入私人事實；跨日但Dream未收尾不得擅進水位；第16條離開最近15池只比較一次，改寫版本不變新經歷；lock後generate不得直接apply。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\nP1常駐段置system穩定尾；P2.1每受眾維持最近15、至多10印象及月份計數，已歸檔不重新競爭；水位後內容放current inputs。保存來源與版本，在唯一writer原子更新集合；episodes show/set/lock/unlock/generate/apply沿owner/revision查驗。0162/0163/0165語義映射，supersedes與已忘來源聯動，UTC pending時間。不要把舊可選開關重新引回。",
+    "evidence": "resident-prefix-by-audience.json；episode-index-state-machine.json；memory-migration-counts.json；domain-source-review.json",
+    "rollback": "衍生目錄可從有權來源重建，原fact/episode ID不變；不能還原已忘內容。升級後舊不識字段reader不得寫。",
+    "source_ref": "0162/0163/0165；#685/#687/#689/#699/#739；架構索引第23行。",
+    "budget": "core_target＋resident/episode索引fixture：分批建衍生索引，峰值含SQLite暫存。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 5,
+    "branch": "codex/v4.1-core-068",
+    "command": "python ci/check.py CORE-068 --out artifacts/CORE-068/v4.1-01"
+  },
+  "CORE-069": {
+    "id": "CORE-069",
+    "title": "P4 公私人物畫像、版本話題與 fact_id 證據回查",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-068"
+    ],
+    "surface": "原責任域定位：src/memory/{facts,evidence,scope,search_tool}.rs、operator與context；[新增規劃] profile/topic儲存語義。",
+    "fail": "同Person公共/私人畫像不可互代；群只看已選活躍成員公共子集；回查可見fact卻含私證據時只回可見excerpt並標hidden，只保合同明定 evidence_hidden 計數，不洩漏隱藏證據ID／作者／原文。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n人物核心集改public/private profiles並留版本史、來源簽名與明確owner；群按Dream收尾選出的最多5名、各前5條公開條目，全有或全無呈現。至多4個可查話題與profile同次產生、同ACL。search_memory(fact_id)與query路徑分支互斥、逐證據核可見。人名合併不改來源歷史資格；提供受權profile CLI。",
+    "evidence": "profile-visibility.json；profile-history-topics.json；fact-evidence-redaction.json；domain-source-review.json",
+    "rollback": "0164/0166語義轉換不把private畫像擴成public；舊人物核心集只做可查來源，不能由名字猜owner。",
+    "source_ref": "#692/#694/#703；0164/0166；tool-kernel。",
+    "budget": "core_target＋profile/topic fixture：公私ACL與證據鏈合成庫計入，不夾真人畫像原文。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 6,
+    "branch": "codex/v4.1-core-069",
+    "command": "python ci/check.py CORE-069 --out artifacts/CORE-069/v4.1-01"
+  },
+  "CORE-070": {
+    "id": "CORE-070",
+    "title": "CJK 字組與候選池 IDF：保 ACL 的混合召回",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-069"
+    ],
+    "surface": "原責任域定位：src/memory/{retrieve,rank,selectors,search_tool}.rs；固定中英查詢fixtures。",
+    "fail": "短中文精確詞不能被向量分檔壓沒；私有候選不得進IDF母數；只改候選順序不改tie結果；空query列舉與fact_id回查不誤走相似排序。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n沿當期上游的查詢側1/2/3字組、候選池IDF、字段權重及人名候選；刪舊向量分檔，不建立常駐倒排或另引詞典服務。先按授權形成候選再算詞法統計，保既有embedding、freshness、exact來源；具體公式/常數由本卡釘源碼轉錄並對拍，CORE-062僅供頂層能力與通用fixture，不自編新排名。移除生產專用離線評估腳本及舊short-query fallback開關不等於刪測試。",
+    "evidence": "cjk-ranking-oracle.json；candidate-acl-idf.json；retrieval-resource-delta.json；domain-source-review.json",
+    "rollback": "只是衍生檢索行為變更，可回舊ranking但不能回舊可見性；已付抽取與向量不重算。",
+    "source_ref": "#589/#703/#707；原CORE029混合檢索。",
+    "budget": "core_target＋檢索索引：OpenCC/CJK編譯與召回樣本暫存分列，不能把下載依賴排除。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 7,
+    "branch": "codex/v4.1-core-070",
+    "command": "python ci/check.py CORE-070 --out artifacts/CORE-070/v4.1-01"
+  },
+  "CORE-071": {
+    "id": "CORE-071",
+    "title": "SELF、看門狗與 failed Work 的窄範圍管理授權",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-064"
+    ],
+    "surface": "原責任域定位：participation Host、work management、scheduler、operator、proactive私聊路由；watchdog資料模型。",
+    "fail": "無群SELF仍可明選；定時喚醒預設零派發；同故障不重報；工具失敗僅成結果不毀輪；非本人直接私聊、非當前超管、舊revision任一條不符均不能跨範圍放棄failed。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n0160/0168分開遷移，主動私聊按當前超管路由；只讀watchdog觀測不花模型費，報告輪可用已授權工具，不能沿早期report-only限制或自動cancel。failed→cancelled固定superuser_abandoned；七項逐一驗：A1原actor與root均啟用且當前超管；A2 principal_kind=person、origin=user_message、trigger_event_id非空；A3本人private同人族；A4 Main且lease.work_id及current均空；A5 target仍failed且動作cancel；A6當前lease有效；A7先比較observed revision（未讀過用writer現讀revision）再核failed，競態回version_conflict。只在原local路徑找不到目標時走此分支，writer內再核A1/A5/A6/A7，不新增目標owner限制。新SELF不限群；角色名呼叫與@沿同授權鏈，關閉普通參與停止無consumer維護。",
+    "evidence": "self-and-watchdog.json；abandon-seven-facts.json；proactive-delivery-dedup.json；domain-source-review.json",
+    "rollback": "不自動補喚醒停機期間時鐘；不把failed當可重跑。存量watchdog只按上游初始化規則記首次通知，不洗掉原Work。",
+    "source_ref": "#664/#667/#671/#674/#676/#716/#726/#736/#748；0160/0168。；已讀超管任務書§3.1–3.2 A1–A7，blob 97b2effb3aee27fbe8b8bac443114570c632bcf6。",
+    "budget": "core_target＋SELF/權限競態fixture：A1–A7各案共用準備產物，不為每種角色建獨立target。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 6,
+    "branch": "codex/v4.1-core-071",
+    "command": "python ci/check.py CORE-071 --out artifacts/CORE-071/v4.1-01"
+  },
+  "CORE-072": {
+    "id": "CORE-072",
+    "title": "QQ 官方／OneBot 路由、憑據熱切換與逐圖出站",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-063",
+      "CORE-074"
+    ],
+    "surface": "原責任域定位：src/gateway、src/social/{send,split,native_content}.rs、settings；QQ官方接入適配為新增規劃，不捏造現有模組名。",
+    "fail": "同Bot憑據更換不接納舊連線晚到事件；官方Bot與OneBot相似ID不碰撞；文字/圖片/文字拆3個效果，中圖unknown不得整包重送；停用群後插件命令/新發送也拒。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n憑據由單一配置owner供路由，hot swap先核新連線身份後換generation，原在途回條仍原Bot。0157官方原生定位依來源命名空間接入，未具備官方平台真樣本只留該分支待實測而保OneBot。所有平台圖片單獨成條，序列號/引用/附件handle不靠caption合併。私聊文件send_private_msg取原message_id；群file_id留在原事件，供CORE067純呈現引用。",
+    "evidence": "credential-switch-races.json；qq-native-namespace.json；image-part-effects.json；disabled-group-denials.json；domain-source-review.json",
+    "rollback": "保既有雙Bot designated-ingress裁決，不猜跨Bot指紋；失敗換鍵不漂移原sender。新秘密不能進artifact；相容舊payload需按固定schema識別而非靜默改參數。",
+    "source_ref": "#619/#715/#734/#738/#756；0157。",
+    "budget": "core_target＋媒體fixture：逐圖／原生引用使用有界合成圖片，發送暫存亦入帳。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 5,
+    "branch": "codex/v4.1-core-072",
+    "command": "python ci/check.py CORE-072 --out artifacts/CORE-072/v4.1-01"
+  },
+  "CORE-073": {
+    "id": "CORE-073",
+    "title": "Client API rev15 的身份／事件／設備合同",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-071",
+      "CORE-072"
+    ],
+    "surface": "原責任域定位：Host client/credential、operator/domain、個人Work輸入、ChatDevice撤權；[新增規劃] client-rev15核心授權schema。",
+    "fail": "只刪已撤銷chat device；刪後原event/receipt仍可查且不能恢復token；connector token不可用chat route，管理資格不得借用本人電腦控制權；requestUUID重投只一input。",
+    "impl": "開工就地核對本領域釘版diff、producer/consumer/test（依source_ref）；寫domain-source-review.json，未核實處保待核，不回推CORE-062全量審查。\n本卡就地核對真Client consumer列表，沿CORE-062頂層清單定rev9→15差異，保sourceUUID/entry/Work.input原交易；host自行接納Work旗標、角色/sticker/設定生效狀態、撤設備語義提供受權領域方法。OpenAPI輸出只包含實際可服務路由，不用DTO存在宣稱全rev15；新版欄位按capability協商。Rust仍唯一身份與ACL真源。",
+    "evidence": "client-rev15-domain-contract.json；device-delete-history.json；credential-purpose-matrix.json；domain-source-review.json",
+    "rollback": "支援的舊consumer只保明示相容子集；未支持路由回確切unsupported，不起第二Python身份庫。",
+    "source_ref": "#616/#617/#619/#735；現行Client rev15；原CORE033/037/056/057/058。",
+    "budget": "core_target＋契約fixture：rev15 DTO及設備拒絕對拍留小檔，本卡不建Electron。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 7,
+    "branch": "codex/v4.1-core-073",
+    "command": "python ci/check.py CORE-073 --out artifacts/CORE-073/v4.1-01"
+  },
+  "CORE-074": {
+    "id": "CORE-074",
+    "title": "核定已發1.4底座與增量 Host／SDK 不可變交接",
+    "language": "Rust／Python SDK；Rust Host",
+    "deps": [
+      "CORE-061",
+      "CORE-062"
+    ],
+    "surface": "原責任域定位：protocol、sdk/rust、sdk/python、release/compat source locks；根 protocol-method-index.json的舊preview定位；不另建第三套TS SDK。",
+    "fail": "把僅initialize的preview索引當1.4全集必紅；更改任一schema而SDK未更新必紅；現行已發插件在1.4原包可重跑，新能力未宣告時須明拒而非默認。",
+    "impl": "取已發布1.0–1.4的原manifest/source.lock而非main的alpha Cargo當穩定包；產method/direction/schema/grant/feature增量表及雙SDK生成校驗。沿CORE031/044/045/053既有流程發不可變候選，功能卡自己提供producer實測與對應consumer見證才升minor；本卡只修證據／索引與一條最小增量生成往返，不等整體所有插件。不能在本任務書虛定新minor已發布。 退役前逐一比對實際1.4 stable profile而非根preview索引：僅未晉級Code面可從候選直接移除；若某已承諾stable方法會被刪除、改義或從原成功變永久拒絕，必判破壞性並另發明示major／部署profile，不偽裝minor。舊發行物不改，舊資料唯讀reader不等於舊執行能力仍受支持。",
+    "evidence": "stable-1.4-contract-lock.json；sdk-generated-diff.json；capability-handoff-schema.json",
+    "rollback": "保舊正式tag及hash，不全倉替換所有alpha依賴。consumer pin在新tuple驗證前不動；不以public索引落後倒退Host功能。",
+    "source_ref": "core protocol-method-index.json；ext contracts.lock/catalog-verified；兩倉releases及進度。",
+    "budget": "latest＋shared_cache_and_temp：Host/SDK封裝簽署峰值入帳，既發B0不重編或重發。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 4,
+    "branch": "codex/v4.1-core-074",
+    "command": "python ci/check.py CORE-074 --out artifacts/CORE-074/v4.1-01"
+  },
+  "CORE-075": {
+    "id": "CORE-075",
+    "title": "v8 抽取收緊與可審閱的存量品質計畫",
+    "language": "Rust 1.96.0；Python 3.12 離線驗證",
+    "deps": [
+      "CORE-065",
+      "CORE-069"
+    ],
+    "surface": "原責任域定位：src/memory/extract、extract/source、extract/writer；凍結prompt/schema、operator quality計畫；不改已付內容。",
+    "fail": "本輪一次性任務命令不能被抽成長期人物偏好；kind生成分類；schema錯誤只按上游有界重試一次，已付unknown不能重買；未審閱計畫不得批量失效。",
+    "impl": "對齊memory-v2-extraction-v8/schema8與原來源過濾，P1/P2/P3不再靠舊開關；同一角色名辨識SELF。生成具source hash、plan hash、expected revision的存量候選，owner審閱後按項apply，禁止按年齡一刀切刪除。保dry-run/已付checkpoint、失效與forget區分；Dream叢集24的workflow設定由EXT033實作，不在核心重造Dream。",
+    "evidence": "extraction-v8-parity.json；reviewed-quality-plan.json；schema-retry-bounds.json",
+    "rollback": "舊override未知鍵忽略要給診斷，不回寫假設定。原fact仍有版本/失效原因，沒有審閱不批處理。",
+    "source_ref": "#641/#690/#705；原CORE027/035/050。",
+    "budget": "core_target＋抽取樣本：v8去內容驗證與品質計畫分批，舊付費回條只保hash及必要reader索引。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 7,
+    "branch": "codex/v4.1-core-075",
+    "command": "python ci/check.py CORE-075 --out artifacts/CORE-075/v4.1-01"
+  },
+  "CORE-076": {
+    "id": "CORE-076",
+    "title": "把新畫像、目錄、引用與插件狀態納入 forget 閉包",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-067",
+      "CORE-070",
+      "CORE-075"
+    ],
+    "surface": "原責任域定位：src/privacy與owner erasure、memory派生層、帳外quote、late model callback、plugin義務表。",
+    "fail": "以唯一合成canary放進private profile/topic/episode index/quote/排隊trace；forget後各reader與延後apply都不得再讀；離線owner不回ACK必顯待清，不能總體PASS。",
+    "impl": "沿已完成CORE030/052補來源依賴，不再建平行隱私框架。先核source epoch再寫衍生層；投影、向量、profile/topic/index/quote及插件暫存逐owner對賬。共享blob分邏輯拒讀與最後有權引用後實體回收；歷史hash回條去內容保留，不拿不可逆hash當可讀私料。",
+    "evidence": "v4-erasure-closure.json；late-callback-denials.json；offline-owner-obligations.json",
+    "rollback": "forget不可回滾復活；舊reader必接遮蔽層或停止提供。未連線是待確認，不宣稱已不存在。",
+    "source_ref": "K10；0171帳外quote；P1–P4來源與歷史證據。",
+    "budget": "core_target＋forget試算庫：同一閉包各owner按順序驗證，不複製全量生產資料作fixture。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 8,
+    "branch": "codex/v4.1-core-076",
+    "command": "python ci/check.py CORE-076 --out artifacts/CORE-076/v4.1-01"
+  },
+  "EXT-004": {
+    "id": "EXT-004",
+    "title": "TG 發送/撤回/附件及 typing 沿原 Bot",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-072",
+      "EXT-072"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`plugins/telegram/src/social.rs`、`plugins/telegram/src/media.rs`、`tests/cases/EXT-004.py`。",
+    "fail": "多段發送第二段超時不重送；群話題內引用正確，改 Bot 取原件不被接受；typing 失敗不影響成功回執。",
+    "impl": "1. 將文字/caption/文件限制映成無 I/O 派發計畫。\n2. 逐項回傳原 native ID。\n3. 原事件的 Bot 才可解析 file_id。\n4. typing 非阻塞，在停用時不發新效果。\n5. typing 只由原 chat/topic 送 chat action，背景結束停止續期，不發虛構的 stop API；同時確認業務投遞回執未受 UI 請求失敗影響。\n\n**保留／修訂的 v4 增量：** 保正式Telegram0.1.0現有資產與22例／其他partial證據，補缺的原安裝native quote、撤回、正向附件、typing及冷啟見證後才整卡DONE。不因EXT028第二次發布驗收而把本卡補進17。",
+    "evidence": "telegram-delivery.json",
+    "rollback": "不涉及持久格式遷移。相同存量資料沿既有 reader；撤回本次程式或測試不刪原事實。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L365起之同卡全文；當期進度台帳。",
+    "budget": "ext_target：telegram共享Workspace增量；附件／typing有界fixture另計暫存。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 6,
+    "branch": "codex/v4.1-ext-004",
+    "command": "python ci/check.py EXT-004 --out artifacts/EXT-004/v4.1-01"
+  },
+  "EXT-011": {
+    "id": "EXT-011",
+    "title": "伺服器插件可識別原設備及實例、不偽造聊天入口",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-075"
+    ],
+    "surface": "退役／替代原原型：`plugins/local-agent/src/server.rs`、`plugins/local-agent/migrations/001_catalog.sql`、`tests/cases/EXT-011.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/local-agent/pyproject.toml`、`plugins/local-agent/src/yuki_plugin_local_agent/server.py`、`plugins/local-agent/src/yuki_plugin_local_agent/auth.py`。新路徑屬待實作規劃。",
+    "fail": "chat token 被拒；A→B 合併不改 namespace；帳號換人不轉設備；舊連線晚到 catalog 不覆新；無 instance 的設備仍在目錄。",
+    "impl": "1. 在 /agents/v1 維持 WSS wire4。\n2. 向核心交換 purpose=connector 憑據與撤權狀態。\n3. plugin 庫持內部 device→instance/current connection，hello/catalog 全量快照。\n4. 斷線與刪除不同，保原 journal namespace。\n\n**保留／修訂的 v4 增量：** 把未發布Rust local-agent alpha橋遷為Python，WSS wire4與設備撤權留同原語義；本機connector仍原Python獨立程序。Server橋可持自己的pending事件journal，但不得複製核心Person/ACL或本機登入。",
+    "evidence": "device-catalog.json",
+    "rollback": "沿用既有後端／設備資料與 wire，不覆寫原 journal、卷或登入。先用原資料副本演練；退回已釘相容驅動/後端，若已產生新格式事實則只前向修復。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L576起之同卡全文；當期進度台帳。",
+    "budget": "python_build：local-agent服務wheel與設備身份fixture共用venv，不複製原daemon。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 7,
+    "legacy_paths": [
+      "plugins/local-agent/src/server.rs",
+      "plugins/local-agent/migrations/001_catalog.sql",
+      "tests/cases/EXT-011.py"
+    ],
+    "planned_paths": [
+      "plugins/local-agent/pyproject.toml",
+      "plugins/local-agent/src/yuki_plugin_local_agent/server.py",
+      "plugins/local-agent/src/yuki_plugin_local_agent/auth.py"
+    ],
+    "branch": "codex/v4.1-ext-011",
+    "command": "python ci/check.py EXT-011 --out artifacts/EXT-011/v4.1-01"
+  },
+  "EXT-012": {
+    "id": "EXT-012",
+    "title": "本機委託、補充、答覆、取消、監督有原操作",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-011"
+    ],
+    "surface": "退役／替代原原型：`plugins/local-agent/src/operations.rs`、`plugins/local-agent/migrations/002_operations.sql`、`tests/cases/EXT-012.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/local-agent/pyproject.toml`、`plugins/local-agent/src/yuki_plugin_local_agent/operations.py`、`plugins/local-agent/src/yuki_plugin_local_agent/scope.py`。新路徑屬待實作規劃。",
+    "fail": "同鍵重送只一個 native prompt；permission_id 對錯 session 拒；detach 只解監督；刪 instance 不令原回執失效；另一人知道 ID 不能操作。",
+    "impl": "1. 綁真正 owner、Work 及原狀態。\n2. 映射 list/get/prompt/steer/respond/cancel/watch/queue/detach。\n3. 跨界前持久操作，原生接受與完成分開。\n4. 未知只查原 journal，能力不支援不偽造替代。\n\n**保留／修訂的 v4 增量：** 對齊外部Agent二期：observe僅觀察、delegate按聲明範圍、takeover需原session能力；scope省略保持上游已批准的native full-access預設，介面明示，不擅自改回早期禁止fullaccess。普通本人電腦的localfull_access開關不由此打開。非* commands按&&、||、;逐段核命令前綴＋ASCII空格，cd只入write_paths的絕對目錄；pipe/redirect/$/newline視範圍外。Codex移動目的地與本turn permission、Claude MCP ask、ACP scope跨detach與release deny逐驅動測；使用者allow規則不能擴大scope。",
+    "evidence": "native-operations.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L959起之同卡全文；當期進度台帳。",
+    "budget": "python_build：原生委派操作fixture計量；復用Connector，不下載第二份Agent工具鏈。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 8,
+    "legacy_paths": [
+      "plugins/local-agent/src/operations.rs",
+      "plugins/local-agent/migrations/002_operations.sql",
+      "tests/cases/EXT-012.py"
+    ],
+    "planned_paths": [
+      "plugins/local-agent/pyproject.toml",
+      "plugins/local-agent/src/yuki_plugin_local_agent/operations.py",
+      "plugins/local-agent/src/yuki_plugin_local_agent/scope.py"
+    ],
+    "branch": "codex/v4.1-ext-012",
+    "command": "python ci/check.py EXT-012 --out artifacts/EXT-012/v4.1-01"
+  },
+  "EXT-013": {
+    "id": "EXT-013",
+    "title": "插件 ACK 後中斷仍可通知原 Work",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-012"
+    ],
+    "surface": "退役／替代原原型：`plugins/local-agent/src/relay.rs`、`plugins/local-agent/migrations/003_event_relay.sql`、`tests/cases/EXT-013.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/local-agent/pyproject.toml`、`plugins/local-agent/src/yuki_plugin_local_agent/relay.py`、`plugins/local-agent/src/yuki_plugin_local_agent/journal.py`。新路徑屬待實作規劃。",
+    "fail": "3 先於 2；在插件 commit/網路 ACK/核心 commit/清 pending 間逐個 kill；問題及終態各一次、進度可合併；終態 Work 不公開 late private。",
+    "impl": "1. 原事件與 needs_host_ack 同交易，再 ACK connector。\n2. 按 device/op＋原 event ID 重送。\n3. 核心持久接納回 ACK 之後才清 pending。\n4. 亂序按已見實際鍵、連續水位，不跳過缺號。\n5. 進度與重要問題分流。\n\n**保留／修訂的 v4 增量：** 加入control receipt與Work control input同交易、permission問答remaining、turn_end送達與native事件亂序。確定未啟動才failed；送出未知不以事件缺號猜未執行。",
+    "evidence": "relay-barriers.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1190起之同卡全文；當期進度台帳。",
+    "budget": "python_build：ACK恢復journal合成樣本逐案清理，只保游標／結果hash。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 9,
+    "legacy_paths": [
+      "plugins/local-agent/src/relay.rs",
+      "plugins/local-agent/migrations/003_event_relay.sql",
+      "tests/cases/EXT-013.py"
+    ],
+    "planned_paths": [
+      "plugins/local-agent/pyproject.toml",
+      "plugins/local-agent/src/yuki_plugin_local_agent/relay.py",
+      "plugins/local-agent/src/yuki_plugin_local_agent/journal.py"
+    ],
+    "branch": "codex/v4.1-ext-013",
+    "command": "python ci/check.py EXT-013 --out artifacts/EXT-013/v4.1-01"
+  },
+  "EXT-014": {
+    "id": "EXT-014",
+    "title": "無 Agent 實例也能在本人授權下使用本機電腦",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-011"
+    ],
+    "surface": "退役／替代原原型：`plugins/local-agent/src/computer.rs`、`connector/tests/test_full_access.py`、`tests/cases/EXT-014.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/local-agent/pyproject.toml`、`plugins/local-agent/src/yuki_plugin_local_agent/computer.py`。新路徑屬待實作規劃。",
+    "fail": "關閉開關後舊 run 可查/定向停止，不可新命令或 stdin；撤設備後只讀伺服器既存收據；傳輸中斷查原 key 不覆寫別檔。",
+    "impl": "1. 沿用 terminal/files，full_access 只讀本機開關。\n2. 新 exec/stdin/file 逐次核。\n3. read/精確 cancel 走原 run。\n4. 分塊位元組不進 LLM JSON，固定來源版本交核心，再由 send 投遞。\n\n這張卡的 Shell/檔案不需要原生 Agent 的監督事件轉送；用無 instance 的已授權設備驗 run 和原傳輸回執。整合終態由 E10 另驗。\n\n**保留／修訂的 v4 增量：** 此卡只接本人terminal/files及普通localfull_access，GUI由EXT076；固定device來源與copy_file to_device目的地。不能以已裝Agent或superuser身分取代本機授權。",
+    "evidence": "computer-byte-cursors.json",
+    "rollback": "沿用既有後端／設備資料與 wire，不覆寫原 journal、卷或登入。先用原資料副本演練；退回已釘相容驅動/後端，若已產生新格式事實則只前向修復。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L991起之同卡全文；當期進度台帳。",
+    "budget": "python_build：本人電腦授權與無Agent實例fixture；桌面原生程式不另封裝。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 8,
+    "legacy_paths": [
+      "plugins/local-agent/src/computer.rs",
+      "connector/tests/test_full_access.py",
+      "tests/cases/EXT-014.py"
+    ],
+    "planned_paths": [
+      "plugins/local-agent/pyproject.toml",
+      "plugins/local-agent/src/yuki_plugin_local_agent/computer.py"
+    ],
+    "branch": "codex/v4.1-ext-014",
+    "command": "python ci/check.py EXT-014 --out artifacts/EXT-014/v4.1-01"
+  },
+  "EXT-015": {
+    "id": "EXT-015",
+    "title": "同一 App 入口可由多台裝置共享",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-078"
+    ],
+    "surface": "退役／替代原原型：`plugins/client/src/auth.rs`、`plugins/client/src/http.rs`、`tests/cases/EXT-015.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/auth.py`、`plugins/client/src/yuki_plugin_client/http.py`。新路徑屬待實作規劃。",
+    "fail": "手機與桌面共用來源 UUID 重放只有一條；相同人不同原入口不碰撞；不同內容同號 conflict；碼用過不能取回 secret；停用入口不等於撤設備。",
+    "impl": "1. 保留 /client/v1 及原 request namespace，憑據兌換委託核心、本機不另存 Person 真源。\n2. 傳 X-Yuki-Entry／ACP conversation 選既有入口。\n3. 訊息 UUID/附件規範化提交後才 ACK。\n4. 平台私聊可綁同人關聯。\n5. 本機出站沿核心本地 Social 原子發表後才 SSE 提示，不讓核心用舊裝置在線作確認。\n\n**保留／修訂的 v4 增量：** 改Python 3.12薄API，透過Rust領域方法完成UUID/entry/ACK，不另建身份／事件DB。client_input外部名稱與核心授權origin=user_message映射要有來源，不能讓模型自填。",
+    "evidence": "personal-entries.json",
+    "rollback": "涉及公用介面或其消費者，資料不做破壞性遷移。先發布可 coexist 的生產者，再釘消費端；退回上一個相容 tuple，不就地覆寫舊標籤/已付清單。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L604起之同卡全文；當期進度台帳。",
+    "budget": "python_build：client HTTP/SSE/WSS共用一套venv，量多設備fixture；不建伺服器node_modules。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 9,
+    "legacy_paths": [
+      "plugins/client/src/auth.rs",
+      "plugins/client/src/http.rs",
+      "tests/cases/EXT-015.py"
+    ],
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/auth.py",
+      "plugins/client/src/yuki_plugin_client/http.py"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "branch": "codex/v4.1-ext-015",
+    "command": "python ci/check.py EXT-015 --out artifacts/EXT-015/v4.1-01"
+  },
+  "EXT-016": {
+    "id": "EXT-016",
+    "title": "離線可再讀本人歷史及原件，而非依賴最後一個推送",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-015"
+    ],
+    "surface": "退役／替代原原型：`plugins/client/src/stream.rs`、`plugins/client/src/files.rs`、`tests/cases/EXT-016.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/stream.py`、`plugins/client/src/yuki_plugin_client/files.py`。新路徑屬待實作規劃。",
+    "fail": "最後一次 SSE 丟失仍可同步；完整下載的 ETag 與實際版本匹配；不要求伺服器 Range/206；忘記/撤權發生在開檔與回傳間拒絕；其他人的文件無法枚舉。",
+    "impl": "1. 提供 home/events/activity/stream、授權上傳、按 event/版本下載及 artifacts。\n2. SSE 只發 sync/變動提示，重連按 GET 游標重讀。\n3. 封存已確認本地出站的核心事實再通知，不為離線建立第二份聊天歷史。\n\n**保留／修訂的 v4 增量：** rev15游標、下載、SSE消費對拍；device刪除不刪歷史，不以重連自動回配新憑據。靜態前端快取不得保存無法失效的私有長期副本。",
+    "evidence": "client-resync.json",
+    "rollback": "不涉及持久格式遷移。相同存量資料沿既有 reader；撤回本次程式或測試不刪原事實。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1025起之同卡全文；當期進度台帳。",
+    "budget": "python_build：歷史分頁／原件存取小fixture，離線快取資料與建置快取分帳。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 10,
+    "legacy_paths": [
+      "plugins/client/src/stream.rs",
+      "plugins/client/src/files.rs",
+      "tests/cases/EXT-016.py"
+    ],
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/stream.py",
+      "plugins/client/src/yuki_plugin_client/files.py"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "branch": "codex/v4.1-ext-016",
+    "command": "python ci/check.py EXT-016 --out artifacts/EXT-016/v4.1-01"
+  },
+  "EXT-017": {
+    "id": "EXT-017",
+    "title": "在桌面補充 QQ 工作，不另開 App 輪",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-015"
+    ],
+    "surface": "退役／替代原原型：`plugins/client/src/works.rs`、`plugins/client/src/requests.rs`、`tests/cases/EXT-017.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/works.py`、`plugins/client/src/yuki_plugin_client/requests.py`。新路徑屬待實作規劃。",
+    "fail": "斷線重送同一輸入僅一次；換設備仍讀原 ID；另一群友不可見私參數；原 QQ 目標不變；已終態不復活。",
+    "impl": "1. 查本人 Work 卡片/steps/目標交付位置。\n2. HTTP input 帶原 request_id、入口、正文及可選 agent_target；精確 cancel 另帶 expected_revision，不給 input 新加 CAS 前提。\n3. 同交易綁 input event、mailbox 及回執。\n4. 群工作僅呈本人可讀投影。\n\n以兩台設備及同一原 entry 跑 Work.input；不依賴 SSE 離線同步的實作，讀回用原請求/Work 收件證據。\n\n**保留／修訂的 v4 增量：** Host自行接納Work的旗標要反映在聊天UI，原QQ工作補充不新增App主輪。維持input無新CAS前提、cancel原expected_revision；這兩者不可為了統一HTTP形狀而混成一個接口。",
+    "evidence": "cross-entry-input.json",
+    "rollback": "不涉及持久格式遷移。相同存量資料沿既有 reader；撤回本次程式或測試不刪原事實。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1062起之同卡全文；當期進度台帳。",
+    "budget": "python_build：App補充原QQ Work的session fixture；本卡交後端回條，真Desktop逐頁由DESK-005驗且計同機desktop槽。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 10,
+    "legacy_paths": [
+      "plugins/client/src/works.rs",
+      "plugins/client/src/requests.rs",
+      "tests/cases/EXT-017.py"
+    ],
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/works.py",
+      "plugins/client/src/yuki_plugin_client/requests.py"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "branch": "codex/v4.1-ext-017",
+    "command": "python ci/check.py EXT-017 --out artifacts/EXT-017/v4.1-01"
+  },
+  "EXT-018": {
+    "id": "EXT-018",
+    "title": "ACP A 將 Yuki 提供給編輯器",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-016",
+      "EXT-017"
+    ],
+    "surface": "退役／替代原原型：`plugins/client/acp/`、`plugins/client/src/acp_sessions.rs`、`tests/cases/EXT-018.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/acp/__main__.py`、`plugins/client/src/yuki_plugin_client/acp/sessions.py`。新路徑屬待實作規劃。",
+    "fail": "同設備開兩 session 歷史不串；load 物理模型請求為零；斷 stdio 不取消；unsupported MCP/方法明示，不代啟任意 server。",
+    "impl": "1. 建立獨立 session/conversation、原 prompt namespace。\n2. stdio 經個人 HTTP 消費 EXT-016 的 events keyset 與 EXT-017 的原請求／Work 投影；prompt 不等待 SSE 才能結束。\n3. load 只回放本人帳本，prompt 只交確認出站，cancel 命中精確 prompt/其工作，cwd 不升權。\n\n**保留／修訂的 v4 增量：** ACP A與本機driver ACP B是兩個方向。本卡是Python 3.12 stdio→Yuki個人HTTP的薄adapter；不引入第二個agent loop，也不因上游ACP掃描改用未批准v2。",
+    "evidence": "editor-acp-load.json",
+    "rollback": "不涉及持久格式遷移。相同存量資料沿既有 reader；撤回本次程式或測試不刪原事實。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1221起之同卡全文；當期進度台帳。",
+    "budget": "python_build：ACP A適配器與編輯器合同樣本；直接沿Python入口，不封裝Node伺服器。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 11,
+    "legacy_paths": [
+      "plugins/client/acp/",
+      "plugins/client/src/acp_sessions.rs",
+      "tests/cases/EXT-018.py"
+    ],
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/acp/__main__.py",
+      "plugins/client/src/yuki_plugin_client/acp/sessions.py"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "branch": "codex/v4.1-ext-018",
+    "command": "python ci/check.py EXT-018 --out artifacts/EXT-018/v4.1-01"
+  },
+  "EXT-020": {
+    "id": "EXT-020",
+    "title": "以原 Manager/execd 執行，保留 PTY 與持久 HOME",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-063",
+      "EXT-073"
+    ],
+    "surface": "退役／替代原原型：`plugins/env/src/manager.rs`、`plugins/env/backend/`、`deploy/env/`、`tests/cases/EXT-020.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/env/pyproject.toml`、`plugins/env/src/yuki_plugin_env/manager.py`。新路徑屬待實作規劃。",
+    "fail": "超過視窗輸出分頁可連接，輪轉報缺口；取消 read 不終端；Bot 重啟原命令仍在，非零退出不否定已寫文件；無後端只讓 env 不可用。",
+    "impl": "1. 固定來源/版本包裝原 Manager+gVisor+execd，不將 Docker socket 給 core、插件或環境。\n2. 宿主受權服務獨佔控制。\n3. 按原 request/run 對賬，terminal read 只讀位元組，input/interrupt/cancel 明確。\n\n**保留／修訂的 v4 增量：** Python只封裝原Manager/execd協議，保PTY、原run、byte cursor和HOME。三檔/快照另由EXT077，不能在此用docker exec示範命令替代原持久execd驗收。",
+    "evidence": "env-terminal-log.json",
+    "rollback": "沿用既有後端／設備資料與 wire，不覆寫原 journal、卷或登入。先用原資料副本演練；退回已釘相容驅動/後端，若已產生新格式事實則只前向修復。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L274起之同卡全文；當期進度台帳。",
+    "budget": "python_build＋Manager測試暫存：沿原execd/PTY協議；使用者HOME與持久卷獨立保護。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 6,
+    "legacy_paths": [
+      "plugins/env/src/manager.rs",
+      "plugins/env/backend/",
+      "deploy/env/",
+      "tests/cases/EXT-020.py"
+    ],
+    "planned_paths": [
+      "plugins/env/pyproject.toml",
+      "plugins/env/src/yuki_plugin_env/manager.py"
+    ],
+    "branch": "codex/v4.1-ext-020",
+    "command": "python ci/check.py EXT-020 --out artifacts/EXT-020/v4.1-01"
+  },
+  "EXT-021": {
+    "id": "EXT-021",
+    "title": "服務按真實 restart 政策重啟，原工作文件能交付",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-020"
+    ],
+    "surface": "退役／替代原原型：`plugins/env/src/services.rs`、`plugins/env/src/files.rs`、`images/env/`、`tests/cases/EXT-021.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/env/pyproject.toml`、`plugins/env/src/yuki_plugin_env/services.py`、`plugins/env/src/yuki_plugin_env/files.py`。新路徑屬待實作規劃。",
+    "fail": "容器重建 vs 程序重啟分開；顯式停止不自動啟動；send 後改檔不影響原版本；連宿主/私網被拒，普通合法公網按原政策；symlink 不能逃逸。",
+    "impl": "1. 固定 HOME/workspace/唯讀媒體掛載，控 egress 禁宿主/私網，不掛主庫。\n2. 實作 service register/start/stop/logs 及普通套件安裝。\n3. 以安全 FD 將 workspace 具體版本交 core 並記 digest。\n\n**保留／修訂的 v4 增量：** 補瀏覽器按需重啟、DNS就緒後補裝與服務restore語義；Manager升級保resolver。文件橋要保版本，不能把現場volume當編譯清理根。",
+    "evidence": "environment-isolation.json",
+    "rollback": "沿用既有後端／設備資料與 wire，不覆寫原 journal、卷或登入。先用原資料副本演練；退回已釘相容驅動/後端，若已產生新格式事實則只前向修復。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L424起之同卡全文；當期進度台帳。",
+    "budget": "python_build：restart/job交付fixture；環境映像與真工作卷另登帳，不搬compiler產物進映像。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 7,
+    "legacy_paths": [
+      "plugins/env/src/services.rs",
+      "plugins/env/src/files.rs",
+      "images/env/",
+      "tests/cases/EXT-021.py"
+    ],
+    "planned_paths": [
+      "plugins/env/pyproject.toml",
+      "plugins/env/src/yuki_plugin_env/services.py",
+      "plugins/env/src/yuki_plugin_env/files.py"
+    ],
+    "branch": "codex/v4.1-ext-021",
+    "command": "python ci/check.py EXT-021 --out artifacts/EXT-021/v4.1-01"
+  },
+  "EXT-022": {
+    "id": "EXT-022",
+    "title": "人能查看遠程桌面、取得/歸還控制、不與 Agent 搶輸入",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-021"
+    ],
+    "surface": "退役／替代原原型：`plugins/env/src/desktop.rs`、`images/env-desktop/`、`deploy/env-desktop/`、`tests/cases/EXT-022.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/env/pyproject.toml`、`plugins/env/src/yuki_plugin_env/desktop.py`。新路徑屬待實作規劃。",
+    "fail": "觀察者不能注入按鍵；持有人撤權/斷線時原租約按 owner 歸還；丟最後一條 UI 提示亦收斂；畫面不可用不使聊天失敗。",
+    "impl": "1. 包原受權 Manager 畫面及控制租約。\n2. 短效 ticket 綁原設備/Person。\n3. proxy WSS、不直開公網 noVNC。\n4. 撤權先停止輸入再按原 release key 釋放。\n5. 截圖走受權 handle。\n\n**保留／修訂的 v4 增量：** TS viewer僅放admin-web靜態前端或正式Desktop，租約仍在原Manager；Python env負責短票ticket。快照/恢復/休眠請求要明示目標為Yuki自己的機器，本人機器不共用控制租約。",
+    "evidence": "desktop-control-trace.json",
+    "rollback": "沿用既有後端／設備資料與 wire，不覆寫原 journal、卷或登入。先用原資料副本演練；退回已釘相容驅動/後端，若已產生新格式事實則只前向修復。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1252起之同卡全文；當期進度台帳。",
+    "budget": "python_build：控制權互斥fixture；畫面測試只留小截圖hash，不保存錄屏全集。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 8,
+    "legacy_paths": [
+      "plugins/env/src/desktop.rs",
+      "images/env-desktop/",
+      "deploy/env-desktop/",
+      "tests/cases/EXT-022.py"
+    ],
+    "planned_paths": [
+      "plugins/env/pyproject.toml",
+      "plugins/env/src/yuki_plugin_env/desktop.py"
+    ],
+    "branch": "codex/v4.1-ext-022",
+    "command": "python ci/check.py EXT-022 --out artifacts/EXT-022/v4.1-01"
+  },
+  "EXT-027": {
+    "id": "EXT-027",
+    "title": "移植訂閱插件而不放開全站歷史",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-071",
+      "EXT-073"
+    ],
+    "surface": "退役／替代原原型：`plugins/subscription-monitor/pyproject.toml`、`plugins/subscription-monitor/src/`、`tests/cases/EXT-027.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 原書已列Python路徑；本輪替代的是快照中Rust alpha，實際檔名開工核對，不補造.rs。\nv4.1 規劃新路徑：`plugins/subscription-monitor/pyproject.toml`、`plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/feed.py`、`plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/notifications.py`。新路徑屬待實作規劃。",
+    "fail": "重抓同一 feed 只通知一次；同內容不同訂閱依真 ID 區分；撤權後不再發；無維護 grant 的 history.page 被拒。",
+    "impl": "1. 從插件自己的儲存讀取來源設定、命令、目標與游標，再讀對應來源的公共更新。\n2. 按明示的 plugin 通知語義發布；僅 ask_agent=true 時請 Main 評估，以 plugin 身份接納，持久原 notification key 與投遞目標。\n3. 後臺 worker 不使用真人超管權，關鍵通知沿原筆查證。\n\n**保留／修訂的 v4 增量：** 保原subscription游標與notification key，移植到Python而不新增LLM feed摘要熱路；ask_agent授權沿既有公開notification方法。定時關閉／群停用後停止新通知，未發義務按原鍵處理。",
+    "evidence": "subscription-deliveries.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L696起之同卡全文；當期進度台帳。",
+    "budget": "python_build：訂閱游標／通知fixture，保原來源邊界；下載body樣本有界。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 7,
+    "legacy_paths": [
+      "plugins/subscription-monitor/pyproject.toml",
+      "plugins/subscription-monitor/src/",
+      "tests/cases/EXT-027.py"
+    ],
+    "planned_paths": [
+      "plugins/subscription-monitor/pyproject.toml",
+      "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/feed.py",
+      "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/notifications.py"
+    ],
+    "branch": "codex/v4.1-ext-027",
+    "command": "python ci/check.py EXT-027 --out artifacts/EXT-027/v4.1-01"
+  },
+  "EXT-030": {
+    "id": "EXT-030",
+    "title": "選裝語音轉寫可供首輪及歷史，不阻塞純文字",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-065",
+      "EXT-073"
+    ],
+    "surface": "退役／替代原原型：`plugins/media/src/asr.rs`、`plugins/media/packaging/`、`tests/cases/EXT-030.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/media/pyproject.toml`、`plugins/media/src/yuki_plugin_media/asr.py`。新路徑屬待實作規劃。",
+    "fail": "普通文字不等慢 ASR；原語音重投不重購已存回應；forget 後遲到結果不索引；服務故障不假裝聽見。",
+    "impl": "1. 按 MIME/原件雜湊與 ASR Profile 選需轉碼的 SILK/AMR。\n2. 以原受權 handle 在插件處轉碼/派發，將有來源 transcript 交核心。\n3. 只讓實際需要的語音等候，超時標未就緒。\n\n**保留／修訂的 v4 增量：** Python轉碼編排直接呼叫固定FFmpeg，不用Rust重新包codec；依用途原Profile、fallback及paid checkpoint核帳。只有真的需要語音的輸入等候，文字不排隊。",
+    "evidence": "asr-source.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L451起之同卡全文；當期進度台帳。",
+    "budget": "python_build：ASR小音訊fixture與wheel計量；模型權重獨立登帳，不內嵌分發包。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 6,
+    "legacy_paths": [
+      "plugins/media/src/asr.rs",
+      "plugins/media/packaging/",
+      "tests/cases/EXT-030.py"
+    ],
+    "planned_paths": [
+      "plugins/media/pyproject.toml",
+      "plugins/media/src/yuki_plugin_media/asr.py"
+    ],
+    "branch": "codex/v4.1-ext-030",
+    "command": "python ci/check.py EXT-030 --out artifacts/EXT-030/v4.1-01"
+  },
+  "EXT-031": {
+    "id": "EXT-031",
+    "title": "依使用者或模型選讀影片、PDF，不把文件自動貼進前綴",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-063",
+      "EXT-073"
+    ],
+    "surface": "退役／替代原原型：`plugins/media/src/inspect.rs`、`plugins/media/packaging/codecs.lock`、`tests/cases/EXT-031.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/media/pyproject.toml`、`plugins/media/src/yuki_plugin_media/inspect.py`。新路徑屬待實作規劃。",
+    "fail": "僅讀第二附件時第一份不被解碼；損壞文件返回未讀；原件到期不重抓；抽幀不額外叫 vision。",
+    "impl": "1. 固定 FFmpeg/解析器版本，對所選 handle 轉 frame 或頁段文字。\n2. 保持頁號、frame 時間、來源及權限。\n3. 讓原模型讀可用像素。\n4. 無內容／加密／碼流未知如實回報。\n\n用獨立媒體候選包和測試文件，只實作本次按需解碼；ASR 與 PDF/影片在同一插件的共用 manifest 合流時重測，互不作開工門檻。\n\n核授權附件原件/到期與 codec 暫存。共用已發表 transcript 由核心導，插件不另複製、不付費重算。 本卡附 `owner-disposition.json`（合成舊資料與空私庫各一份）；部署有額外資料而無原 reader 時列 blocked，不宣稱空庫。EXT-041 用 CORE-041 實例映射重驗，不要求此開發提交等整庫導入。\n\n**保留／修訂的 v4 增量：** Python按需解析原handle；wheel依賴及解碼暫存同樣計K16。FFmpeg為已安裝固定原生工具但任務另下載/複製的版本必計入；不把解析依賴全塞OCI逃預算。",
+    "evidence": "media-inspection.json",
+    "rollback": "不涉及持久格式遷移。相同存量資料沿既有 reader；撤回本次程式或測試不刪原事實。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L480起之同卡全文；當期進度台帳。",
+    "budget": "python_build：影片/PDF原生CLI沿部署依賴，小合成媒體與轉碼暫存入帳。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 6,
+    "legacy_paths": [
+      "plugins/media/src/inspect.rs",
+      "plugins/media/packaging/codecs.lock",
+      "tests/cases/EXT-031.py"
+    ],
+    "planned_paths": [
+      "plugins/media/pyproject.toml",
+      "plugins/media/src/yuki_plugin_media/inspect.py"
+    ],
+    "branch": "codex/v4.1-ext-031",
+    "command": "python ci/check.py EXT-031 --out artifacts/EXT-031/v4.1-01"
+  },
+  "EXT-032": {
+    "id": "EXT-032",
+    "title": "原件收藏、挑選與異步配圖均有來源",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-072",
+      "EXT-073"
+    ],
+    "surface": "退役／替代原原型：`plugins/sticker/src/library.rs`、`plugins/sticker/src/delivery.rs`、`tests/cases/EXT-032.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 包內無sticker獨立Rust crate，此處不宣稱原.rs已存在。\nv4.1 規劃新路徑：`plugins/sticker/pyproject.toml`、`plugins/sticker/src/yuki_plugin_sticker/library.py`、`plugins/sticker/src/yuki_plugin_sticker/delivery.py`。新路徑屬待實作規劃。",
+    "fail": "服務重啟不複製同收藏；已送補圖不觸發無窮補圖；原暫存到期收藏仍可用，forget 依原範圍處理；未送不冒稱已補。",
+    "impl": "1. 以穩定附件和權限收藏原件、可選背景描述。\n2. 選圖查本地索引，不每次叫視覺模型。\n3. 顯式意圖與已確認出站觸發區分，排除本次補發回聲。\n4. 補發沿核心 Social 原鍵。\n\n**保留／修訂的 v4 增量：** 本包無sticker獨立Rust Cargo，故是Python新生產實作，不宣稱已刪某個不存在的crate。復用原圖收藏與既有partial證據；跨平台收藏目錄供rev15選圖，異步補圖和一般send都按圖片單條合同。",
+    "evidence": "sticker-effects.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L512起之同卡全文；當期進度台帳。",
+    "budget": "python_build：收藏/配圖fixture與小原件暫存，不把使用者收藏庫複製進artifact。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 6,
+    "legacy_paths": [
+      "plugins/sticker/src/library.rs",
+      "plugins/sticker/src/delivery.rs",
+      "tests/cases/EXT-032.py"
+    ],
+    "planned_paths": [
+      "plugins/sticker/pyproject.toml",
+      "plugins/sticker/src/yuki_plugin_sticker/library.py",
+      "plugins/sticker/src/yuki_plugin_sticker/delivery.py"
+    ],
+    "branch": "codex/v4.1-ext-032",
+    "command": "python ci/check.py EXT-032 --out artifacts/EXT-032/v4.1-01"
+  },
+  "EXT-033": {
+    "id": "EXT-033",
+    "title": "Dream 可保留及套用原已付整理結果",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-079"
+    ],
+    "surface": "退役／替代原原型：`plugins/memory-maintenance/src/dream.rs`、`plugins/memory-maintenance/migrations/001_preview.sql`、`tests/cases/EXT-033.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 只替代未發工作流；已發Rust hygiene保留。\nv4.1 規劃新路徑：`plugins/memory-maintenance-workflows/pyproject.toml`、`plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/dream.py`。新路徑屬待實作規劃。",
+    "fail": "模型已付後插件重啟不重購；來源改但筆數相同不能套；未知 commit 先查原操作；滿額允許合法 DB 收尾。",
+    "impl": "1. 沿原獲准分區/稀疏精確選簇、保順序 tie，內容與證據指紋固定。\n2. 先存 ready preview、核當前來源後依原 operation apply。\n3. 已套用與空 actions 都能查回。\n\n**保留／修訂的 v4 增量：** 用EXT079 Python工作流，重用已付preview與Host apply；Dream候選簇上限對齊24，整理後挑P1/P4及P2.1目錄是明確子步驟，各有source fingerprint，不把整批重啟當再生成理由。",
+    "evidence": "dream-preview.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L725起之同卡全文；當期進度台帳。",
+    "budget": "python_build：Dream已付預覽與結算fixture，Rust衛生插件保持原Workspace。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 9,
+    "legacy_paths": [
+      "plugins/memory-maintenance/src/dream.rs",
+      "plugins/memory-maintenance/migrations/001_preview.sql",
+      "tests/cases/EXT-033.py"
+    ],
+    "planned_paths": [
+      "plugins/memory-maintenance-workflows/pyproject.toml",
+      "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/dream.py"
+    ],
+    "branch": "codex/v4.1-ext-033",
+    "command": "python ci/check.py EXT-033 --out artifacts/EXT-033/v4.1-01"
+  },
+  "EXT-034": {
+    "id": "EXT-034",
+    "title": "歷史重建按來源審閱、續處理並可只接受一部分",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-079"
+    ],
+    "surface": "退役／替代原原型：`plugins/memory-maintenance/src/rebuild.rs`、`plugins/memory-maintenance/migrations/002_rebuild.sql`、`tests/cases/EXT-034.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 只替代未發工作流；已發Rust hygiene保留。\nv4.1 規劃新路徑：`plugins/memory-maintenance-workflows/pyproject.toml`、`plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/rebuild.py`。新路徑屬待實作規劃。",
+    "fail": "commit 已成而插件游標落盤前 kill 不重寫；拒絕項不進正式記憶；forget 中途使對應候選失效；舊已付結果存在才不重買。",
+    "impl": "1. 按明示範圍分頁、共用 core extraction dry-run，不把上下文當來源。\n2. 保存候選/來源/審閱水位，pause/resume/cancel。\n3. 按原 candidate ID 提交批准子集，未決留 REVIEW。\n\n只依受權 extraction preview/apply，不用 Dream 的選簇、已付 preview 或組裝 UI；與 Dream 可分支驗收。\n\n**保留／修訂的 v4 增量：** Python保原審閱候選/進度，使用核心v8 extraction dry-run。P2.1 lock/generate/apply與Rebuild候選審閱是不同操作，不用一個UI按鈕自動同時套用。",
+    "evidence": "rebuild-subset.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L752起之同卡全文；當期進度台帳。",
+    "budget": "python_build：分批rebuild fixture與來源審閱索引，用完清試算DB。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 9,
+    "legacy_paths": [
+      "plugins/memory-maintenance/src/rebuild.rs",
+      "plugins/memory-maintenance/migrations/002_rebuild.sql",
+      "tests/cases/EXT-034.py"
+    ],
+    "planned_paths": [
+      "plugins/memory-maintenance-workflows/pyproject.toml",
+      "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/rebuild.py"
+    ],
+    "branch": "codex/v4.1-ext-034",
+    "command": "python ci/check.py EXT-034 --out artifacts/EXT-034/v4.1-01"
+  },
+  "EXT-035": {
+    "id": "EXT-035",
+    "title": "自省由本批真實事件/工具回執生成 SELF",
+    "language": "Python 3.12",
+    "deps": [
+      "EXT-079"
+    ],
+    "surface": "退役／替代原原型：`plugins/memory-maintenance/src/reflection.rs`、`tests/cases/EXT-035.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 只替代未發工作流；已發Rust hygiene保留。\nv4.1 規劃新路徑：`plugins/memory-maintenance-workflows/pyproject.toml`、`plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/reflection.py`。新路徑屬待實作規劃。",
+    "fail": "私聊證據不能外溢到 global；額滿後可套已付 checkpoint；無事可寫正常；撤權/遺忘後晚返不得回填。",
+    "impl": "1. 選本批新來源及必要銜接、獨立 Profile/週期預算。\n2. 凍結 source/tool map，模型後寫 checkpoint。\n3. 沿原批次寫 SELF subject/visibility，不回灌舊全庫。\n4. 前臺有真人工作時退讓。\n\n用輔助模型與維護 grant，驗原 tool evidence；不以 Dream 流程代產自省 checkpoint。\n\n**保留／修訂的 v4 增量：** 同一段SELF活動只寫一條經歷，維持事件／工具來源及私有可見；P2.1壓縮不是定期重買全庫敘事。保存原付費checkpoint，週期費用未知分欄；Rustalpha現有前臺退讓與context fixture要移植。",
+    "evidence": "reflection-scope.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L781起之同卡全文；當期進度台帳。",
+    "budget": "python_build：自省批次／SELF來源fixture，回條不保存全量事件正文。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 9,
+    "legacy_paths": [
+      "plugins/memory-maintenance/src/reflection.rs",
+      "tests/cases/EXT-035.py"
+    ],
+    "planned_paths": [
+      "plugins/memory-maintenance-workflows/pyproject.toml",
+      "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/reflection.py"
+    ],
+    "branch": "codex/v4.1-ext-035",
+    "command": "python ci/check.py EXT-035 --out artifacts/EXT-035/v4.1-01"
+  },
+  "EXT-037": {
+    "id": "EXT-037",
+    "title": "可查執行、模型和工具時間線，不是效果真源",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-065",
+      "CORE-071",
+      "EXT-073"
+    ],
+    "surface": "退役／替代原原型：`plugins/trace/src/store.rs`、`plugins/trace/src/query.rs`、`tests/cases/EXT-037.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/trace/pyproject.toml`、`plugins/trace/src/yuki_plugin_trace/store.py`、`plugins/trace/src/yuki_plugin_trace/query.py`。新路徑屬待實作規劃。",
+    "fail": "背壓故意丟事件仍可查原核心效果；無全文權限看不到 body；已排隊 trace 在 forget 後不能復活；/ai trace export 不公開他人私料。",
+    "impl": "1. 訂閱時預設最少元資料，全文須額外 grant、限時保留。\n2. 不記 token/機密，依 scope 讀及匯出。\n3. drop 計數如實報。\n4. forget 清私庫及等待寫入的臨時副本。\n\n需匯出版本化檔案時走既有工具結果/artifact 讀取，不借用媒體 codec。管理讀權與 trace 事件來源是 CORE-037。\n\n**保留／修訂的 v4 增量：** Python trace是可丟診斷投影而非效果真源；納request_kind、chain、Work/physical attempt與quota分類，不把raw大dump永久放artifacts。壓縮合成wire與真私料去識別、TTL分開，不把hash當授權。",
+    "evidence": "trace-erasure.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1281起之同卡全文；當期進度台帳。",
+    "budget": "python_build：有界時間線／wire樣本，超長診斷轉hash索引，不累積全量log。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 7,
+    "legacy_paths": [
+      "plugins/trace/src/store.rs",
+      "plugins/trace/src/query.rs",
+      "tests/cases/EXT-037.py"
+    ],
+    "planned_paths": [
+      "plugins/trace/pyproject.toml",
+      "plugins/trace/src/yuki_plugin_trace/store.py",
+      "plugins/trace/src/yuki_plugin_trace/query.py"
+    ],
+    "branch": "codex/v4.1-ext-037",
+    "command": "python ci/check.py EXT-037 --out artifacts/EXT-037/v4.1-01"
+  },
+  "EXT-038": {
+    "id": "EXT-038",
+    "title": "同一角色 SOUL、公開名稱、頭像及各平台狀態可管理",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-067",
+      "EXT-073"
+    ],
+    "surface": "退役／替代原原型：`plugins/character/src/profile.rs`、`plugins/character/src/avatar.rs`、`tests/cases/EXT-038.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/character/pyproject.toml`、`plugins/character/src/yuki_plugin_character/profile.py`、`plugins/character/src/yuki_plugin_character/avatar.py`。新路徑屬待實作規劃。",
+    "fail": "空 SOUL 合法；保存成功但重載失敗分兩欄；兩平台一成功一不支持，不覆蓋共用原圖；普通人看公開角色但不能改。",
+    "impl": "1. 共享設定走受權 core.control。\n2. 原圖保存為有版本資產，沿 gateway 發平台暱稱/頭像並分別記成功/不支持。\n3. 登出或改名不動已付模型合同。\n4. 新讀取顯示實際生效狀態。\n\n發布頭像資產走 CORE-038 受權檔案橋；套用角色與平台能力走 CORE-037/基礎 Gateway。\n\n**保留／修訂的 v4 增量：** Python處理SOUL/頭像工作流，Rust核心持設定真源；名字或時區改動需顯式觸發CORE067 renderer重建，不重寫事件事實。平台頭像不支持可報，不拖累已成功的平台。",
+    "evidence": "character-application.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1313起之同卡全文；當期進度台帳。",
+    "budget": "python_build：角色檔與小頭像fixture，平台下載暫存計入共用根。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 8,
+    "legacy_paths": [
+      "plugins/character/src/profile.rs",
+      "plugins/character/src/avatar.rs",
+      "tests/cases/EXT-038.py"
+    ],
+    "planned_paths": [
+      "plugins/character/pyproject.toml",
+      "plugins/character/src/yuki_plugin_character/profile.py",
+      "plugins/character/src/yuki_plugin_character/avatar.py"
+    ],
+    "branch": "codex/v4.1-ext-038",
+    "command": "python ci/check.py EXT-038 --out artifacts/EXT-038/v4.1-01"
+  },
+  "EXT-039": {
+    "id": "EXT-039",
+    "title": "管理者可安全管理群、資料、Work、排程、用量",
+    "language": "Python 3.12 服務端；TypeScript 僅瀏覽器靜態前端",
+    "deps": [
+      "EXT-034",
+      "EXT-078"
+    ],
+    "surface": "退役／替代原原型：`plugins/admin-web/src/login.rs`、`plugins/admin-web/src/views.rs`、`tests/cases/EXT-039.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/admin-web/pyproject.toml`、`plugins/admin-web/src/yuki_plugin_admin_web/login.py`、`plugins/admin-web/src/yuki_plugin_admin_web/api.py`、`plugins/admin-web/src/yuki_plugin_admin_web/static.py`、`plugins/admin-web/frontend/package.json`、`plugins/admin-web/frontend/src/`、`plugins/admin-web/frontend/dist/`。新路徑屬待實作規劃。",
+    "fail": "普通人/偽造 ID 不登入；撤權後原 browser 下一寫拒；同鍵改 payload 拒；個人資料仍核 owner，管理者不借原人的本機權限。",
+    "impl": "1. 用受信私聊控制回覆兌一次性登入，不記公開訊息。\n2. 使用 HttpOnly/session、CSRF 防護，綁原 Person 非 root 字串。\n3. 管理操作皆走核心受權方法。\n4. 顯示每項執行結果/已修改與已載入設定。\n\n移交只辨穩定管理資料的真正領域 owner；舊或無從核實的瀏覽器登入不換新權限，要求重新認證。列已撤/缺資料/明示不遷移的原因給 EXT-041。\n\n在本卡產物目錄另交 `owner-disposition.json`：已證可丟的快取/過期狀態、另有權威 owner、現場待核三類分列。沒有原始證據不能填「無資料」。\n\n**保留／修訂的 v4 增量：** TS瀏覽器靜態UI＋Python 3.12薄API，只走Rust個人／管理授權。原admin登入token依原權限驗而非重新簽root。UI要顯示pending/unknown/blocked及改了配置尚未生效；不以新重建JS前端自行代管模型。\n前端只輸出dist，由Python或既有Rust靜態路由供檔；沒有SSR、Node服務、Node啟動腳本或伺服器node_modules。",
+    "evidence": "admin-session.json",
+    "rollback": "涉及插件專屬資料／回執。先在副本測正向 schema 與上版可讀性，唯一鍵見本卡；停新效果保原狀態/reader，無法讀回時留檔前向修復，不重設水位。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1343起之同卡全文；當期進度台帳。",
+    "budget": "python_build＋web_build：Python API與純靜態frontend分stage；清node_modules後只保dist。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 10,
+    "legacy_paths": [
+      "plugins/admin-web/src/login.rs",
+      "plugins/admin-web/src/views.rs",
+      "tests/cases/EXT-039.py"
+    ],
+    "planned_paths": [
+      "plugins/admin-web/pyproject.toml",
+      "plugins/admin-web/src/yuki_plugin_admin_web/login.py",
+      "plugins/admin-web/src/yuki_plugin_admin_web/api.py",
+      "plugins/admin-web/src/yuki_plugin_admin_web/static.py",
+      "plugins/admin-web/frontend/package.json",
+      "plugins/admin-web/frontend/src/",
+      "plugins/admin-web/frontend/dist/"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "static_frontend",
+    "branch": "codex/v4.1-ext-039",
+    "command": "python ci/check.py EXT-039 --out artifacts/EXT-039/v4.1-01"
+  },
+  "EXT-040": {
+    "id": "EXT-040",
+    "title": "獨立安裝工具能生成並保留部署者既有設定",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "EXT-077",
+      "EXT-078",
+      "EXT-082"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`tools/yuki-setup/`、`deploy/compose/`、`docs/install/`、`tests/cases/EXT-040.py`。",
+    "fail": "全新部署即使無 QQ 也可 ready 接連線；SnowLuma 等服務 ready 不死鎖；第二次修改保留註釋；不輸出明文密鑰；缺選配不影響其他平台。",
+    "impl": "1. 選核心版本、插件、profiles、時區與外部入口。\n2. 依包 digest 生成 Compose/.env/SOUL 示例。\n3. 保註釋與人工密鑰引用。\n4. 預設只執行 offline doctor，網路發現、付費 probe 另旗標/授權。\n5. 部署不要求所有插件。\n6. 在不提供 env 或桌面套件的離線目錄上運行；未選能力不拉鏡像，不索取 Docker socket。安裝 env 的全組升級由 EXT-045 實測。\n\n7. 把 `direct` 不含 Monty、沒有配置 QQ 的安裝、舊 `.env` 含 NapCat 殘留列成三個獨立 fixture；向導不清登入 HOME、不簽第三方條款、不自啟其他網關。\n\n**保留／修訂的 v4 增量：** 保已驗yuki-setup alpha.6與1.1–1.4離線包安裝，不重做。補相容SnowLuma來源與登入前ready、三檔Compose選配、原設定保留及配對碼；目前未監聽端口是歷史現場結果，執行時重新確認，不能推成服務不存在。\n向DESK-004交deployment-bundle.json、受控Compose/.env/SOUL範本、installer與部署壓縮包及全檔digest。列core/extension/Host/SDK/plugin/connector tuple、profile與OS/arch、所需OCI digest和reader。桌面端不再執行舊scripts.build_release_bundle或拼舊desktop-<rev>image。輸出生成器仍屬yuki-setup；Desktop只消費，不拷一份安裝邏輯。",
+    "evidence": "setup-install.json；deployment-bundle.json；desktop-deploy-consumer-contract.json",
+    "rollback": "不改業務資料格式。新增並列分發/證據清單；撤回推薦指標而不刪歷史 digest。已有新寫的實例僅可選有相容 reader 的舊套件。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L544起之同卡全文；當期進度台帳。",
+    "budget": "ext_target：installer既有Rust單位共用Workspace；安裝設定fixture保小，不打包所有插件。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 9,
+    "branch": "codex/v4.1-ext-040",
+    "command": "python ci/check.py EXT-040 --out artifacts/EXT-040/v4.1-01",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json"
+  },
+  "EXT-041": {
+    "id": "EXT-041",
+    "title": "只對賬並演練，不再實作任何插件的導入器",
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "EXT-031",
+      "EXT-039",
+      "EXT-051",
+      "EXT-052",
+      "EXT-053",
+      "EXT-054",
+      "EXT-055",
+      "EXT-056",
+      "EXT-057",
+      "EXT-058",
+      "EXT-059",
+      "EXT-060",
+      "EXT-061",
+      "EXT-062",
+      "EXT-066",
+      "EXT-074"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`compat/handoff/reconcile.py`、`compat/handoff/fixtures/`、`docs/data-ownership.md`、`tests/cases/EXT-041.py`。",
+    "fail": "同一批次故意缺卷、交換兩個 snapshot、漏計一個 unknown、重複認領同一 effect、復活已忘來源；各自在對應 owner 清單報錯。未安裝且無歷史持有資料不構成缺件。",
+    "impl": "1. 從 CORE-003 資料清冊辨識本實例 owner，包括已停用但仍有資料者。只執行各自公開的離線工具／reader，不在此加 SQL decoder、不開生產憑據。\n2. 鎖相同副本、水位與映射版本；按原鍵核數量、FK、檔案 hash、已忘與已付；可重建/已排除/未定位/無歷史資料分列；原生登入及本機 journal 仍在原 owner。\n3. 在隔離目標重導，讀 owner 回報、監看外部 fake；輸出 blocked、legacy-readonly 或可移交的逐項證據。場景有新寫後的真正回切由 CORE-043 演練。\n4. 一份導入結果不能證明整個舊卷完整；逐 owner 比引用閉包與刪除後不可讀的負例，無法取得本機 journal 僅列範圍外，不報空。\n\n**保留／修訂的 v4 增量：** 退役Code從輸入資料owner清單保留為legacy-readonly，只取消其可執行匯入器依賴；Tavily原資料持有者如仍在現場須分類，不以出scope證明無私料。完整profile依所有owner；僅Telegram新裝不等未安裝的Python/桌面遷移完成。",
+    "evidence": "extension-import-diff.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1911起之同卡全文；當期進度台帳。",
+    "budget": "python_build＋對賬暫存：逐owner導入演練後回收試算庫，不複製七套完整快照。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 13,
+    "branch": "codex/v4.1-ext-041",
+    "command": "python ci/check.py EXT-041 --out artifacts/EXT-041/v4.1-01"
+  },
+  "EXT-042": {
+    "id": "EXT-042",
+    "title": "驗證當期完整能力組，而非固定16插件或已退役Code",
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "EXT-018",
+      "EXT-027",
+      "EXT-030",
+      "EXT-031",
+      "EXT-032",
+      "EXT-033",
+      "EXT-035",
+      "EXT-037",
+      "EXT-039",
+      "EXT-040",
+      "EXT-046",
+      "EXT-047",
+      "EXT-068",
+      "EXT-069",
+      "EXT-074",
+      "EXT-080",
+      "EXT-081"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`compat/candidate/`、`ci/real-consumers.py`、`tests/cases/EXT-042.py`。",
+    "fail": "移除某條必要 RPC 必須在使用它的真插件失敗；斷在 notify 前原任務仍能恢復；只有假 peer 或無 worker 的情況不能宣告已驗。",
+    "impl": "1. 鎖定同tuple之core、雙SDK、Rust插件、Python插件、TS介面與connector。\n2. 跑當期QQ→Desktop→外部Agent/受權env→原群交付、forget與崩潰流程。\n3. 每個啟用能力均以真包／假上游驗，無worker不能PASS。\n4. 各功能stable資格與全組可部署資格分開，輸出逐方法/逐OS的缺口。\n\n**保留／修訂的 v4 增量：** 刪固定16個插件計數與Code子效果；當期全量profile以language/BOM矩陣列實際啟用能力。主線改QQ→Desktop補充→外部Agent提問／答覆→受權env文件→原群逐圖回覆；涵fallback/CompactD/純呈現/forget。單插件獨立release不被全組未完成擋住。",
+    "evidence": "consumer-transcripts.json",
+    "rollback": "不改業務資料格式。新增並列分發/證據清單；撤回推薦指標而不刪歷史 digest。已有新寫的實例僅可選有相容 reader 的舊套件。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1941起之同卡全文；當期進度台帳。",
+    "budget": "python_build＋latest：以當期能力清單逐組測consumer，切組可清inactive target，不能刪驗收項。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 12,
+    "branch": "codex/v4.1-ext-042",
+    "command": "python ci/check.py EXT-042 --out artifacts/EXT-042/v4.1-01"
+  },
+  "EXT-044": {
+    "id": "EXT-044",
+    "title": "Desktop 後端驗收接線與真套件就緒，完整UI見證交DESK-005",
+    "language": "Python 3.12 契約／後端驗證；TypeScript 僅 Desktop 測試接線",
+    "deps": [
+      "DESK-002",
+      "DESK-003",
+      "EXT-017",
+      "EXT-039",
+      "EXT-046",
+      "EXT-070"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`compat/desktop/run-packaged.py`、`compat/desktop/platforms.json`、`docs/desktop-upgrade.md`、`tests/cases/EXT-044.py`。",
+    "fail": "聊天成功但管理端缺 route 時不得標全功能；視窗最小化/退出、取消一條原 run、設備更新前停止狀態不改；跳過平台不得標綠。",
+    "impl": "保留原真Desktop責任，不再當未知外部倉：基線8db78d3bac1f7454b5227dfe3840e82a058c7a1e；本卡負責擴展端ready、隔離測試資料、實際Host＋Python服務進程清冊、原Work/設備/授權操作探針，以及供Desktop沿用的故障注入與receipt查詢。與DESK-002契約和DESK-003 connector tuple一致；沿原main/preload/UI與原requestUUID，不以網頁demo替代。\n先交backend-readiness.json及同tuple最小真Electron接線smoke，再由DESK-005在Desktop倉跑完整逐頁與打包矩陣；兩者引用同一回條，不重建第二個E2E框架、不重複計數。不得依賴DESK-005的最終綠燈才能交本卡接線產物，以免成環。原tests/fixtures/backend.ts的Python reference server不能代表新Rust核心；新版以選定latest tuple起真核心和Python擴展，診斷端點只在隔離測試受權開啟。\n本卡關閉只表示擴展端ready與接線smoke已驗，不代表完整Desktop可替代；DESK-005結果由CORE-046/047使用。候選未測OS明列pending；所有本機Electron/測試安裝副本與trace計K16。",
+    "evidence": "backend-readiness.json；desktop-wiring-smoke.json；desktop-case-provider-map.json",
+    "rollback": "不改業務資料格式。新增並列分發/證據清單；撤回推薦指標而不刪歷史 digest。已有新寫的實例僅可選有相容 reader 的舊套件。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1971起之同卡全文；當期進度台帳。",
+    "budget": "desktop_build＋evidence：與DESK-005共用同一候選與薄回條；不另保第二套Electron安裝或Rust target。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 12,
+    "branch": "codex/v4.1-ext-044",
+    "command": "python ci/check.py EXT-044 --out artifacts/EXT-044/v4.1-01",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json"
+  },
+  "EXT-045": {
+    "id": "EXT-045",
+    "title": "插件按需安裝、卸載後仍能查原效果及清私料",
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "CORE-043",
+      "EXT-042"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`ci/install-matrix.py`、`deploy/locks/`、`docs/uninstall.md`、`tests/cases/EXT-045.py`。",
+    "fail": "停止插件中有 pending forget 必須列待清再對賬；刪包不等刪資料；少載入任一實際能力不得算等價；回退後不重買或重送。",
+    "impl": "1. 分 core-only、常用、完整、停用後有殘留資料。\n2. 載入釘版產物、先禁新效果再停插件，留已發回執 reader、清除回調/受控清理工具。\n3. 離線演練原地升級與上版 reader。\n4. 保留運維結果。\n\n**保留／修訂的 v4 增量：** 卸載Python工作流、Rust hygiene、Python thin API與靜態前端分別看owner義務；關程序不等刪私庫。更改worktree/target清理不能碰用戶運行卷。每個OS串行原包見證，停機後保reader與最小效果回條。",
+    "evidence": "install-restore-matrix.json",
+    "rollback": "不改業務資料格式。新增並列分發/證據清單；撤回推薦指標而不刪歷史 digest。已有新寫的實例僅可選有相容 reader 的舊套件。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L2003起之同卡全文；當期進度台帳。",
+    "budget": "python_build＋latest：安裝/卸載組合按序演練，只保當期候選與原效果reader定位。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 15,
+    "branch": "codex/v4.1-ext-045",
+    "command": "python ci/check.py EXT-045 --out artifacts/EXT-045/v4.1-01"
+  },
+  "EXT-046": {
+    "id": "EXT-046",
+    "title": "同一個 Desktop 位址分派到原領域擁有者",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-016",
+      "EXT-048",
+      "EXT-049",
+      "EXT-050"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`deploy/routes/`、`compat/desktop/endpoint-inventory.json`、`tests/cases/EXT-046.py`。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/routes.py`。",
+    "fail": "由相同 TLS 位址，用舊客户端完成資料更正、管理、電腦查詢；錯用途 token 拒，未安裝 env 不影響其餘路由；強制關閉一個後端不出現第二次效果。",
+    "impl": "1. 取三個已驗收的服務 surface，配置 /client/v1、/admin/v1、/agents/v1 及 WebSocket Upgrade。\n2. 逐條對固定 OpenAPI/實際 Desktop 呼叫做路由與權限核對，無選裝功能以實際 capability 呈現。\n3. 驗同一公網前綴及不同 path prefix，核對代理不紀錄私密 ticket 或 header，服務停止不改投其他 owner。\n\n**保留／修訂的 v4 增量：** Python 3.12 薄路由／靜態前端代理，保持/client/v1、/admin/v1、/agents/v1及WSS原路由。不能為遷到Python把所有端點轉成新URL；錯owner只回不支持，不悄悄改投另一後端。\n路由膠水由Python 3.12執行；已存在且可直接復用的極薄axum路由不搬家、不再加一層代理，逐端點只留一位owner。新寫路由的預設語言仍是Python。",
+    "evidence": "desktop-route-contracts.json",
+    "rollback": "涉及公用介面或其消費者，資料不做破壞性遷移。先發布可 coexist 的生產者，再釘消費端；退回上一個相容 tuple，不就地覆寫舊標籤/已付清單。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1855起之同卡全文；當期進度台帳。",
+    "budget": "python_build：單位址Python分派fixture，復用client venv；不引入額外Node路由進程。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 11,
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/routes.py"
+    ],
+    "branch": "codex/v4.1-ext-046",
+    "command": "python ci/check.py EXT-046 --out artifacts/EXT-046/v4.1-01"
+  },
+  "EXT-047": {
+    "id": "EXT-047",
+    "title": "獨立插件有可驗證的升級路徑，不冒充已替第三方發布",
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "EXT-082"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`examples/scoped-session/`、`compat/external-plugins/`、`docs/sdk-migration.md`、`tests/cases/EXT-047.py`。",
+    "fail": "獨立遊戲對話不入 Main/Memory；raw QQ extension 無真 QQ scope 拒；舊 API9 載入新宿主失敗可診斷，舊系統仍可用；未取得第三方結果不宣稱移植。",
+    "impl": "1. 用真實消費者清單核對工具、命令、通知、獨立 AI session、配置/secret 與自有 KV。\n2. 用可發布的小型隔離遊戲/監看插件作端到端範例。\n3. 釘外部插件可得版本/授權與 API9 斷點，交維護者差異。\n4. 無可認領者列舊版本。\n5. 需要原生 QQ 特權的真插件先由維護者對應受權 gateway 操作。\n6. 沒有現實消費者不建通用 OneBot 反射 API。\n7. 盤點舊 MESSAGE_NORMALIZED（可尚無 event_id）與已接納事件的真實消費者；拒以入賬後通知偽裝同一時序。外部插件仍依賴舊時序時標不相容、保留原宿主，核實遷移後才升版，不在主路新增無人使用的同步 hook。\n\n**保留／修訂的 v4 增量：** 保既有Lighthouse／GitHubMonitor等實證consumer線索；用公開Rust/Python SDK選最小真範例，不要求第三方改寫語言。外部API9插件與Plugin Base1.x非同一版本號，逐方法列可轉/留舊，沒有維護者見證不宣稱替其發布。",
+    "evidence": "external-consumer-ledger.json",
+    "rollback": "涉及公用介面或其消費者，資料不做破壞性遷移。先發布可 coexist 的生產者，再釘消費端；退回上一個相容 tuple，不就地覆寫舊標籤/已付清單。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L845起之同卡全文；當期進度台帳。",
+    "budget": "python_build＋latest：第三方升級握手用小fixture，原不可變發行物不拷入每張卡artifact。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 7,
+    "branch": "codex/v4.1-ext-047",
+    "command": "python ci/check.py EXT-047 --out artifacts/EXT-047/v4.1-01"
+  },
+  "EXT-048": {
+    "id": "EXT-048",
+    "title": "本人可從桌面修改事實與維護自己的安排",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "CORE-069",
+      "EXT-015",
+      "EXT-038"
+    ],
+    "surface": "退役／替代原原型：`plugins/client/src/personal_records.rs`、`plugins/client/src/schedules.rs`、`tests/cases/EXT-048.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/personal_records.py`、`plugins/client/src/yuki_plugin_client/schedules.py`。新路徑屬待實作規劃。",
+    "fail": "兩設備同 UUID 重試更正只寫一次；舊 revision 明確衝突；他人共同群事實可讀但不可改；積壓的個人更正不喚起 Main；刪掉資料後不能重放舊內容。",
+    "impl": "1. 從原 App 憑據取原人物、entry 與 UUID，只接受該本人 fact ID 及 revision，生成真實更正來源而不進 Main。\n2. 按原命令/變更結果恢復。\n3. 安排查詢、暫停與繼續交核心 creator 授權，不以讀到全群工作作為管理資格。\n4. 角色頁引用既有公開頭像與獲授權的編輯方法。\n\n沿 CORE-035 已公開的具作用域 fact 讀寫，接 CORE-033 的本人 scope 與 CORE-026 領域；不以背景維護 grant 代本人。排程沿 CORE-018，角色資產用 EXT-038。\n\n**保留／修訂的 v4 增量：** 本人可修改fact及安排，不意味可改P4全體畫像或私人來源。新profiles/episodes頁僅暴露真實授權且已有方法的內容；UI不自行推斷模型提取結果已生效。",
+    "evidence": "desktop-personal-mutations.json",
+    "rollback": "涉及公用介面或其消費者，資料不做破壞性遷移。先發布可 coexist 的生產者，再釘消費端；退回上一個相容 tuple，不就地覆寫舊標籤/已付清單。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1436起之同卡全文；當期進度台帳。",
+    "budget": "python_build：本人事實／安排CRUD授權fixture，沿client共用依賴。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 10,
+    "legacy_paths": [
+      "plugins/client/src/personal_records.rs",
+      "plugins/client/src/schedules.rs",
+      "tests/cases/EXT-048.py"
+    ],
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/personal_records.py",
+      "plugins/client/src/yuki_plugin_client/schedules.py"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "branch": "codex/v4.1-ext-048",
+    "command": "python ci/check.py EXT-048 --out artifacts/EXT-048/v4.1-01"
+  },
+  "EXT-049": {
+    "id": "EXT-049",
+    "title": "Desktop `/admin/v1` 依原憑據管理模型、用量和操作",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "CORE-065",
+      "EXT-015"
+    ],
+    "surface": "退役／替代原原型：`plugins/client/src/admin_http.rs`、`compat/desktop/admin_cases/`、`tests/cases/EXT-049.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/admin_http.py`。新路徑屬待實作規劃。",
+    "fail": "一般設備和 connector token 不得改 route；已提交後斷網可查同一操作；變更配置後舊已付 Work 仍封存原 Profile；舊端省略必要版本參數收到原校驗錯，不製造新預設。",
+    "impl": "1. 按固定 admin OpenAPI 的實際消費者輸入解碼原 UUID、expected_revision 與職能。\n2. 交 core.control 的原回執與設定服務，按 caller 區分 operator、Person chat device 及未授權設備。\n3. 輸出當前個人資格、磁碟/已載入及可輪替的配置內容，去除 secrets。\n4. 不足能力回明確拒絕，不發備用操作。\n5. 從 CORE-055 的逐欄 coverage 產生 DTO。以 200、403、撤權後 403、撤設備 401 對拍；論證 all 只查保留記錄，跟組態/帳單總額不是同義。\n\n**保留／修訂的 v4 增量：** 顯式fallback鏈、connect_timeout與使用量physical_attempt/unknown來源按實際DTO呈現。移除utility_structured選項但保其他有效structured Profile；變更route不改已付Work。",
+    "evidence": "desktop-admin-dto.json",
+    "rollback": "涉及公用介面或其消費者，資料不做破壞性遷移。先發布可 coexist 的生產者，再釘消費端；退回上一個相容 tuple，不就地覆寫舊標籤/已付清單。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1468起之同卡全文；當期進度台帳。",
+    "budget": "python_build：/admin/v1薄API拒絕／用量fixture；復用Host owner，不另做服務端前端框架。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 10,
+    "legacy_paths": [
+      "plugins/client/src/admin_http.rs",
+      "compat/desktop/admin_cases/",
+      "tests/cases/EXT-049.py"
+    ],
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/admin_http.py"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "branch": "codex/v4.1-ext-049",
+    "command": "python ci/check.py EXT-049 --out artifacts/EXT-049/v4.1-01"
+  },
+  "EXT-050": {
+    "id": "EXT-050",
+    "title": "Desktop 可分別查本人電腦和 Yuki 的伺服器電腦",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "EXT-013",
+      "EXT-015",
+      "EXT-022",
+      "EXT-076",
+      "EXT-077"
+    ],
+    "surface": "退役／替代原原型：`plugins/local-agent/src/personal_routes.rs`、`plugins/env/src/client_computer.rs`、`tests/cases/EXT-050.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/local-agent/pyproject.toml`、`plugins/local-agent/src/yuki_plugin_local_agent/personal_routes.py`、`plugins/env/pyproject.toml`、`plugins/env/src/yuki_plugin_env/client_computer.py`。新路徑屬待實作規劃。",
+    "fail": "同一登入能先查本人離線電腦的原伺服器回執，再查看已獲權的 Manager 畫面；兩者 run 不可互用；原設備撤銷立即拒新控制；服務端缺桌面環境不切到本機。",
+    "impl": "1. 將 /agents/v1 本人設備、實例、operation、terminal 查詢交真實來源。\n2. 輸出原 run、位元組游標、completion 與設備 online 狀態。\n3. 伺服器畫面/輸入沿 env ticket 與 Manager 端原租約，圖片/檔案只發受權版本。\n4. 記錄斷線、缺配置和撤權的各自結果。\n\n**保留／修訂的 v4 增量：** 新增Computer/Browser rev15能力表，區分本人設備與Yuki環境，缺桌面不能切錯target。控制lease與revoked device即時核，背景window定位漂移只能報原狀態。",
+    "evidence": "desktop-computer-routes.json",
+    "rollback": "涉及公用介面或其消費者，資料不做破壞性遷移。先發布可 coexist 的生產者，再釘消費端；退回上一個相容 tuple，不就地覆寫舊標籤/已付清單。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1499起之同卡全文；當期進度台帳。",
+    "budget": "python_build：本人／伺服器computer路由fixture；兩種電腦測試記錄分帳，不重封裝環境。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 10,
+    "legacy_paths": [
+      "plugins/local-agent/src/personal_routes.rs",
+      "plugins/env/src/client_computer.rs",
+      "tests/cases/EXT-050.py"
+    ],
+    "planned_paths": [
+      "plugins/local-agent/pyproject.toml",
+      "plugins/local-agent/src/yuki_plugin_local_agent/personal_routes.py",
+      "plugins/env/pyproject.toml",
+      "plugins/env/src/yuki_plugin_env/client_computer.py"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "branch": "codex/v4.1-ext-050",
+    "command": "python ci/check.py EXT-050 --out artifacts/EXT-050/v4.1-01"
+  },
+  "EXT-051": {
+    "id": "EXT-051",
+    "title": "只搬伺服器側原生操作與未交事件",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-013"
+    ],
+    "surface": "退役／替代原原型：`plugins/local-agent/import_v4/`、`plugins/local-agent/fixtures/import/`、`tests/cases/EXT-051.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/local-agent/pyproject.toml`、`plugins/local-agent/src/yuki_plugin_local_agent/import_v4/operations.py`。新路徑屬待實作規劃。",
+    "fail": "先讓事件在插件已落庫未交核心的時點停機；兩次匯入後有一份未交義務、零新 prompt。未證連續的序號不能推高水位。",
+    "impl": "1. 用 Work/設備原對照接回 instance/session/op、來源、原 ACK 與確定未交的事件鍵。\n2. 只在可證原鍵時重建未交義務；無派發確認保 unknown；本機 journal 僅取測試副本比 namespace，不搬原生登入及 transcript。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** Python server橋只接原pending/ACK journal；本機connector帳戶、native session與credential始終原機持有。scope/relationship版本需列，舊無證範圍不能默認無限制接管。",
+    "evidence": "native-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1529起之同卡全文；當期進度台帳。",
+    "budget": "python_build＋導入暫存：只處理server-side原生操作journal，不下載整份原生Agent歷史。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 11,
+    "legacy_paths": [
+      "plugins/local-agent/import_v4/",
+      "plugins/local-agent/fixtures/import/",
+      "tests/cases/EXT-051.py"
+    ],
+    "planned_paths": [
+      "plugins/local-agent/pyproject.toml",
+      "plugins/local-agent/src/yuki_plugin_local_agent/import_v4/operations.py"
+    ],
+    "branch": "codex/v4.1-ext-051",
+    "command": "python ci/check.py EXT-051 --out artifacts/EXT-051/v4.1-01"
+  },
+  "EXT-052": {
+    "id": "EXT-052",
+    "title": "移交 App/ACP 接入側狀態而不重發憑據",
+    "language": "Python 3.12 服務端",
+    "deps": [
+      "CORE-042",
+      "EXT-018"
+    ],
+    "surface": "退役／替代原原型：`plugins/client/import_v4/`、`plugins/client/fixtures/import/`、`tests/cases/EXT-052.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/import_v4/client_state.py`。新路徑屬待實作規劃。",
+    "fail": "兩台設備同入口＋一個已撤設備；原已接納 input 不再入隊，兩個 ACP thread 不合併；瀏覽回執不復活 token。",
+    "impl": "1. 讀核心已導設備／原 App 入口／ACP thread 映射，插件僅保存接入側原引用、可證未交提示與相容讀取位置。\n2. 遇合併、撤銷、相同 request UUID 跨入口，分別沿原 namespace；SSE 可重取的提示不造投遞義務。不更換 token 或複製權限主表。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** 保rev15撤設備後仍留原事件的身份映射，搬接入引用不搬身份真源。Python client 服務端與 Desktop 客戶端新裝不重簽原token，舊無法映射的授權只要求重配而不猜新權限。",
+    "evidence": "client-entry-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1556起之同卡全文；當期進度台帳。",
+    "budget": "python_build：App/ACP token引用及游標試算庫；不複製或重發真憑據。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 12,
+    "legacy_paths": [
+      "plugins/client/import_v4/",
+      "plugins/client/fixtures/import/",
+      "tests/cases/EXT-052.py"
+    ],
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/import_v4/client_state.py"
+    ],
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "none",
+    "branch": "codex/v4.1-ext-052",
+    "command": "python ci/check.py EXT-052 --out artifacts/EXT-052/v4.1-01"
+  },
+  "EXT-053": {
+    "id": "EXT-053",
+    "title": "移交 Manager jobs、持久卷與交付版本",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-077"
+    ],
+    "surface": "退役／替代原原型：`plugins/env/import_v4/`、`plugins/env/fixtures/import/`、`tests/cases/EXT-053.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/env/pyproject.toml`、`plugins/env/src/yuki_plugin_env/import_v4/manager_jobs.py`。新路徑屬待實作規劃。",
+    "fail": "改寫同名檔後導入；可讀舊版本及原 byte cursor/exit，原 PTY 未被重新 exec；缺卷不能以空 HOME 報完成。",
+    "impl": "1. 停止副本的外送與自動重啟，對照 jobs DB、HOME/workspace、水位、已凍結 artifact manifest/內容；同容器/原 owner 可續者以原 run 記錄。\n2. 實際缺環境代際或缺 blob 分為只讀/缺件；未啟動服務不因匯入啟動，普通檔案與已交版本各核自己的 digest。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** 加三檔配置/observed差異、整機世代與一份snapshot清冊；機器restore不回退Core已付/已送帳本，快照內過期私料按forget遮蔽或不可掛載。",
+    "evidence": "env-volume-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1585起之同卡全文；當期進度台帳。",
+    "budget": "python_build＋Manager導入fixture：真持久卷只作原位清冊，禁止複製到建置artifact。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 11,
+    "legacy_paths": [
+      "plugins/env/import_v4/",
+      "plugins/env/fixtures/import/",
+      "tests/cases/EXT-053.py"
+    ],
+    "planned_paths": [
+      "plugins/env/pyproject.toml",
+      "plugins/env/src/yuki_plugin_env/import_v4/manager_jobs.py"
+    ],
+    "branch": "codex/v4.1-ext-053",
+    "command": "python ci/check.py EXT-053 --out artifacts/EXT-053/v4.1-01"
+  },
+  "EXT-054": {
+    "id": "EXT-054",
+    "title": "按原群與代次接回參與快照",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-042",
+      "EXT-080"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`plugins/participation/import_v4/`、`plugins/participation/fixtures/import/`、`tests/cases/EXT-054.py`。",
+    "fail": "相鄰兩代、已失效來源與已接納提案同時存在；兩次導入不增加 Jev/Main/SELF，原世代快照不滲到新群。",
+    "impl": "1. 保留 conversation/generation、有效 owner、checkpoint codec/seed 及已接納 proposal→原 Work 的關係。\n2. 原件刪除或庫版本不匹配置為不可接管，不以群史重造待接納信封；比對下次受控 tick 與基線，不補停機期間機會。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** 保持Rust participation原generation/seed/accepted proposal，新SELF無群可存在；不將無群舊行擅造group ID。不因預設定時關閉丟棄既有已接納Work。",
+    "evidence": "participation-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1612起之同卡全文；當期進度台帳。",
+    "budget": "ext_target：participation導入fixture按群/代次分批，共用原Workspace。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 11,
+    "branch": "codex/v4.1-ext-054",
+    "command": "python ci/check.py EXT-054 --out artifacts/EXT-054/v4.1-01"
+  },
+  "EXT-055": {
+    "id": "EXT-055",
+    "title": "只導 Dream 已購買的預覽與原結算",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-033"
+    ],
+    "surface": "退役／替代原原型：`plugins/memory-maintenance/dream/import_v4/`、`plugins/memory-maintenance/dream/fixtures/import/`、`tests/cases/EXT-055.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 只替代未發工作流；已發Rust hygiene保留。\nv4.1 規劃新路徑：`plugins/memory-maintenance-workflows/pyproject.toml`、`plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/dream.py`。新路徑屬待實作規劃。",
+    "fail": "已套用空 actions、已付未套用、已忘來源三種同時匯入；不發模型或二次改 fact。",
+    "impl": "1. 將 cluster/source fingerprint、preview、原 paid attempt 和 applied/empty 對應核心帳本。\n2. 相同指紋可讀原結果；來源擦除不取物件，未知不按 usage 合成 preview；computation 與 DB apply 分開。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** Rustalpha→Python Dream資料只轉可證的preview與原paid/apply鍵，P1–P4衍生候選不重買；該preview舊來源失效只能記失效結果。",
+    "evidence": "dream-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1639起之同卡全文；當期進度台帳。",
+    "budget": "python_build：Dream已購預覽試算樣本去內容後保存，無需重跑模型或Rust Dream原型。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 11,
+    "legacy_paths": [
+      "plugins/memory-maintenance/dream/import_v4/",
+      "plugins/memory-maintenance/dream/fixtures/import/",
+      "tests/cases/EXT-055.py"
+    ],
+    "planned_paths": [
+      "plugins/memory-maintenance-workflows/pyproject.toml",
+      "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/dream.py"
+    ],
+    "branch": "codex/v4.1-ext-055",
+    "command": "python ci/check.py EXT-055 --out artifacts/EXT-055/v4.1-01"
+  },
+  "EXT-056": {
+    "id": "EXT-056",
+    "title": "只導收藏原件與已發表情效果",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-032"
+    ],
+    "surface": "退役／替代原原型：`plugins/sticker/import_v4/`、`plugins/sticker/fixtures/import/`、`tests/cases/EXT-056.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 包內無sticker獨立Rust crate，此處不宣稱原.rs已存在。\nv4.1 規劃新路徑：`plugins/sticker/pyproject.toml`、`plugins/sticker/src/yuki_plugin_sticker/import_v4/stickers.py`。新路徑屬待實作規劃。",
+    "fail": "同一原圖獲准兩處收藏、一處已忘；匯入不自動補發或重買描述，仍有授權的原件可讀。",
+    "impl": "1. 保原收藏 ID、作用域與原圖 hash、已有描述；查詢舊已發意圖的 Social 原鍵，不複製新出站。\n2. 原圖缺失標 missing；失效來源不移入、沒有舊描述也不呼叫視覺；重複引用檔案核實真實存活引用。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** 原圖二進位不寫入JSON證據；原集合仍有授權時可讀，不足原圖列missing。新Python收藏庫沿原source key，不另生成一套已發補圖事件。",
+    "evidence": "sticker-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1666起之同卡全文；當期進度台帳。",
+    "budget": "python_build：收藏原件導入用hash/有界樣本，不以複製整個收藏庫作驗收。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 11,
+    "legacy_paths": [
+      "plugins/sticker/import_v4/",
+      "plugins/sticker/fixtures/import/",
+      "tests/cases/EXT-056.py"
+    ],
+    "planned_paths": [
+      "plugins/sticker/pyproject.toml",
+      "plugins/sticker/src/yuki_plugin_sticker/import_v4/stickers.py"
+    ],
+    "branch": "codex/v4.1-ext-056",
+    "command": "python ci/check.py EXT-056 --out artifacts/EXT-056/v4.1-01"
+  },
+  "EXT-057": {
+    "id": "EXT-057",
+    "title": "只移交仍獲准保留的診斷",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-041",
+      "EXT-037"
+    ],
+    "surface": "退役／替代原原型：`plugins/trace/import_v4/`、`plugins/trace/fixtures/import/`、`tests/cases/EXT-057.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/trace/pyproject.toml`、`plugins/trace/src/yuki_plugin_trace/import_v4/trace.py`。新路徑屬待實作規劃。",
+    "fail": "已到期/已忘/缺 trace 三例；匯出不能讀 canary，沒有 trace 不代表操作未執行。",
+    "impl": "1. 用原來源/既有保留期匯出 metadata，正文另驗來源及 grant；過期、刪除及從未記錄分開。\n2. 不把診斷轉業務回執，不以匯入時間刷新 TTL；manifest 不含正文或 secret。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** Rustalpha私trace→Python只搬未過期、仍有scope之內容；期滿或已忘原件不可因移植重新TTL。沒有trace不判成effect未發。",
+    "evidence": "trace-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1693起之同卡全文；當期進度台帳。",
+    "budget": "python_build：獲准保留的診斷索引與合成wire；不把已忘原文留入log。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 10,
+    "legacy_paths": [
+      "plugins/trace/import_v4/",
+      "plugins/trace/fixtures/import/",
+      "tests/cases/EXT-057.py"
+    ],
+    "planned_paths": [
+      "plugins/trace/pyproject.toml",
+      "plugins/trace/src/yuki_plugin_trace/import_v4/trace.py"
+    ],
+    "branch": "codex/v4.1-ext-057",
+    "command": "python ci/check.py EXT-057 --out artifacts/EXT-057/v4.1-01"
+  },
+  "EXT-058": {
+    "id": "EXT-058",
+    "title": "移交頭像版本，不重設平台資料",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-041",
+      "EXT-038"
+    ],
+    "surface": "退役／替代原原型：`plugins/character/import_v4/`、`plugins/character/fixtures/import/`、`tests/cases/EXT-058.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/character/pyproject.toml`、`plugins/character/src/yuki_plugin_character/import_v4/character.py`。新路徑屬待實作規劃。",
+    "fail": "兩版頭像、過期引用、磁碟與活躍設定不同；重新導入不發平台請求、不以圖片存在推定平台已套用。",
+    "impl": "1. 讀原頭像版本、角色引用與實體 file hash，對應原角色而非登入人；SOUL 與核心角色配置仍留原 owner。\n2. 引用不明只記待查，平台變更結果不可從當前暱稱推斷；不呼叫 profile_set。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** Python角色工作流保原SOUL及頭像版本引用，renderer設定hash同步但不改歷史聊天。素材存在不能推定已套每個平台。",
+    "evidence": "character-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1720起之同卡全文；當期進度台帳。",
+    "budget": "python_build：頭像版本映射與小圖fixture，對賬後清下載暫存。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 10,
+    "legacy_paths": [
+      "plugins/character/import_v4/",
+      "plugins/character/fixtures/import/",
+      "tests/cases/EXT-058.py"
+    ],
+    "planned_paths": [
+      "plugins/character/pyproject.toml",
+      "plugins/character/src/yuki_plugin_character/import_v4/character.py"
+    ],
+    "branch": "codex/v4.1-ext-058",
+    "command": "python ci/check.py EXT-058 --out artifacts/EXT-058/v4.1-01"
+  },
+  "EXT-059": {
+    "id": "EXT-059",
+    "title": "移交訂閱游標及已發通知鍵",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-027"
+    ],
+    "surface": "退役／替代原原型：`plugins/subscription-monitor/import_v4/`、`plugins/subscription-monitor/fixtures/import/`、`tests/cases/EXT-059.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。\nv4.1 規劃新路徑：`plugins/subscription-monitor/pyproject.toml`、`plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/import_v4/subscriptions.py`。新路徑屬待實作規劃。",
+    "fail": "同一 feed 回傳舊項、一次未知通知；匯入及重啟查舊鍵均無第二次通知，無游標不能標全量銜接。",
+    "impl": "1. 核對 feed 配置、原訂閱會員/群與私有游標、已送通知鍵；無法證明送達不猜成功。\n2. 匯入時關閉 timer；只恢復可證明的起點，不重播歷史 feed 或喚醒模型。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** Python訂閱游標接回原source；不補歷史更新、不推高未證水位。timer保持關閉直到原授權和效果對賬通過。",
+    "evidence": "subscription-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1747起之同卡全文；當期進度台帳。",
+    "budget": "python_build：訂閱游標與已發通知鍵試算庫，通知正文不作常駐建置產物。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 11,
+    "legacy_paths": [
+      "plugins/subscription-monitor/import_v4/",
+      "plugins/subscription-monitor/fixtures/import/",
+      "tests/cases/EXT-059.py"
+    ],
+    "planned_paths": [
+      "plugins/subscription-monitor/pyproject.toml",
+      "plugins/subscription-monitor/src/yuki_plugin_subscription_monitor/import_v4/subscriptions.py"
+    ],
+    "branch": "codex/v4.1-ext-059",
+    "command": "python ci/check.py EXT-059 --out artifacts/EXT-059/v4.1-01"
+  },
+  "EXT-060": {
+    "id": "EXT-060",
+    "title": "保留已審閱的候選及未完成重建",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-034"
+    ],
+    "surface": "退役／替代原原型：`plugins/memory-maintenance/rebuild/import_v4/`、`plugins/memory-maintenance/rebuild/fixtures/import/`、`tests/cases/EXT-060.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 只替代未發工作流；已發Rust hygiene保留。\nv4.1 規劃新路徑：`plugins/memory-maintenance-workflows/pyproject.toml`、`plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/rebuild.py`。新路徑屬待實作規劃。",
+    "fail": "半批已批准且其中一項已提交，兩次導入後仍是同子集，未決不自動提取或寫入。",
+    "impl": "1. 從舊 run/item/decision 與原 event_id 讀選擇集、cursor、原 candidate/operation 對應；寫原 REVIEW/已接納/取消狀態。\n2. 已提交項以原 fact/receipt 查證，已否決不重開；處理位置不代替證據或提交確認。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** 用原review item/candidate/operation鍵接Python Rebuild；未審閱仍REVIEW，不因新v8規則把拒絕項改為已接受。",
+    "evidence": "rebuild-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1774起之同卡全文；當期進度台帳。",
+    "budget": "python_build：已審候選及未完成rebuild fixture，逐批回收隔離目標DB。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 11,
+    "legacy_paths": [
+      "plugins/memory-maintenance/rebuild/import_v4/",
+      "plugins/memory-maintenance/rebuild/fixtures/import/",
+      "tests/cases/EXT-060.py"
+    ],
+    "planned_paths": [
+      "plugins/memory-maintenance-workflows/pyproject.toml",
+      "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/rebuild.py"
+    ],
+    "branch": "codex/v4.1-ext-060",
+    "command": "python ci/check.py EXT-060 --out artifacts/EXT-060/v4.1-01"
+  },
+  "EXT-061": {
+    "id": "EXT-061",
+    "title": "恢復自省的原批次、預算與維護位置",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-042",
+      "EXT-035"
+    ],
+    "surface": "退役／替代原原型：`plugins/memory-maintenance/reflection/import_v4/`、`plugins/memory-maintenance/reflection/fixtures/import/`、`tests/cases/EXT-061.py`。原v3.2定位，保留fixtures與資料reader；未發原型停止生產建置，不刪已發資產。 只替代未發工作流；已發Rust hygiene保留。\nv4.1 規劃新路徑：`plugins/memory-maintenance-workflows/pyproject.toml`、`plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/reflection.py`。新路徑屬待實作規劃。",
+    "fail": "已付 checkpoint、來源後來已忘、歷史統計無逐筆鍵：前者可讀，已忘不寫 SELF，未證保持未知。",
+    "impl": "1. 帶原 run、工具來源、私有 visibility、已花週期額度與 checkpoint，與核心已付鍵連接。\n2. Quality/Reembed 僅保已證的管理記錄/進度，向量權威仍在核心；不憑過去統計啟動新模型。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** Python Reflection保存原批次與週期額度，Rust hygiene保自己的已發角色；不同owner不重複認領同一maintenance job。一段活動一經歷不可通過重生成舊歷史來達成。",
+    "evidence": "reflection-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1801起之同卡全文；當期進度台帳。",
+    "budget": "python_build：原自省批次／預算／維護位置小fixture，不重播整段事件歷史。",
+    "status": "REASSIGNED-LANG",
+    "kind": "updated",
+    "wave": 11,
+    "legacy_paths": [
+      "plugins/memory-maintenance/reflection/import_v4/",
+      "plugins/memory-maintenance/reflection/fixtures/import/",
+      "tests/cases/EXT-061.py"
+    ],
+    "planned_paths": [
+      "plugins/memory-maintenance-workflows/pyproject.toml",
+      "plugins/memory-maintenance-workflows/src/yuki_plugin_memory_maintenance_workflows/import_v4/reflection.py"
+    ],
+    "branch": "codex/v4.1-ext-061",
+    "command": "python ci/check.py EXT-061 --out artifacts/EXT-061/v4.1-01"
+  },
+  "EXT-062": {
+    "id": "EXT-062",
+    "title": "按原 Bot 接回已確認的 Telegram 游標",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-041",
+      "EXT-004"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`plugins/telegram/import_v4/`、`plugins/telegram/fixtures/import/`、`tests/cases/EXT-062.py`。",
+    "fail": "同 chat 兩個 Bot、一次 commit 前崩潰；導入兩次不新 ACK，保原能證前綴及合法重投。",
+    "impl": "1. 查原傳輸 owner 的 durable offset 與核心已接納前綴，具證據才帶入。\n2. 若只有 core ledger、無原 offset，列舊 owner／重新交接，不能拿最大的 message_id 冒充 update_id。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** Rust Telegram沿原Bot update_id連續前綴，不從message_id或最大事件ID推斷offset。已公開EXT003接納不替代真實舊卷游標採樣。",
+    "evidence": "telegram-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1409起之同卡全文；當期進度台帳。",
+    "budget": "ext_target：telegram游標／Bot身份導入fixture，共用telegram target。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 10,
+    "branch": "codex/v4.1-ext-062",
+    "command": "python ci/check.py EXT-062 --out artifacts/EXT-062/v4.1-01"
+  },
+  "EXT-066": {
+    "id": "EXT-066",
+    "title": "原插件自己對接私有設定與會話引用",
+    "language": "Python 3.12 對賬／測試；Rust/Python 後端實包、靜態Web與正式Desktop",
+    "deps": [
+      "CORE-054",
+      "EXT-047"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`compat/external-plugins/import_v4/`、`compat/external-plugins/fixtures/import/`、`tests/cases/EXT-066.py`。",
+    "fail": "同名 session / 不同 namespace；回讀原有權會話、不得跨插件或寫 Main；未知第三方仍列未移轉。",
+    "impl": "1. 從唯讀 manifest 取得可認領插件 namespace、KV/config/schema 及 Host 隔離會話映射；已知範例在自己私庫寫，secret 只接原引用。\n2. 未知第三方 schema/無維護者留舊 reader，不用通用 SQL 批改；Host 管的會話正文不在擴展再存。\n3. 重導同一份隔離目標，再從該 owner 的正常 reader 查回。輸出 K14 分類、原鍵/版本雜湊、缺件及外部新增效果數；不向測試外的服務傳送。\n\n**保留／修訂的 v4 增量：** 新增Python插件只有自己的資料命名空間；未知第三方不是confirmed unavailable，而是待其reader/來源核對。已退役Code不是新可執行namespace。",
+    "evidence": "plugin-namespace-import.json",
+    "rollback": "只讀舊源及一致副本；空白隔離目標可丟棄重建，不改原卷。已有新效果、刪除或付費後按 K14 前移或用已驗相容 reader，不以舊快照覆蓋。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1884起之同卡全文；當期進度台帳。",
+    "budget": "python_build：插件私有設定／會話引用導入器只留去密樣本，密鑰與原會話不得入artifact。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 12,
+    "branch": "codex/v4.1-ext-066",
+    "command": "python ci/check.py EXT-066 --out artifacts/EXT-066/v4.1-01"
+  },
+  "EXT-068": {
+    "id": "EXT-068",
+    "title": "Telegram 原群可啟用停用的接入",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "EXT-004"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`plugins/telegram/gateway/`、`tests/cases/EXT-068.py`（規劃）。",
+    "fail": "重投 update 且 topic 不同；管理者的私人轉貼不是該群控制事件；新啟用可接下一普通訊息，先前的管理命令不觸發 Main。",
+    "impl": "1. 將原平台、Bot、群/租戶、topic 和接收憑據綁回公開 gateway 路徑；不新增自報超管欄\n2. 在假的平台以可控 barrier 移除連線或撤權，按原請求讀回；正常路徑只交共同恢復，不在插件寫身份/授權\n3. 分辨入站確認與管理效果；查原實收與平台 cursor/ACK，不成功時不偽造下一輪事件。\n\n**保留／修訂的 v4 增量：** 群停用時只允許原已授權啟用控制事件，其他plugin command/send維持拒絕；不能把轉貼管理正文當原群訊息。",
+    "evidence": "group-recovery-telegram.json",
+    "rollback": "加測及原 adapter 薄接線；不遷移資料；回前包保原群啟用結果和 cursor。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L905起之同卡全文；當期進度台帳。",
+    "budget": "ext_target：telegram群開關case與原已發資產共用Workspace，無第二份member target。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 7,
+    "branch": "codex/v4.1-ext-068",
+    "command": "python ci/check.py EXT-068 --out artifacts/EXT-068/v4.1-01"
+  },
+  "EXT-069": {
+    "id": "EXT-069",
+    "title": "飛書/Lark 原群可啟用停用的接入",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-072",
+      "EXT-072"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`plugins/feishu/gateway/`、`tests/cases/EXT-069.py`（規劃）。",
+    "fail": "兩 tenant 中相似 ID、分片重送與 card ACK；卡片互動不能冒充聊天；新啟用可接下一普通訊息，先前的管理命令不觸發 Main。",
+    "impl": "1. 將原平台、Bot、群/租戶、topic 和接收憑據綁回公開 gateway 路徑；不新增自報超管欄\n2. 在假的平台以可控 barrier 移除連線或撤權，按原請求讀回；正常路徑只交共同恢復，不在插件寫身份/授權\n3. 分辨入站確認與管理效果；查原實收與平台 cursor/ACK，不成功時不偽造下一輪事件。\n\n**保留／修訂的 v4 增量：** 保Feishu/Lark tenant、card ACK與群控制身份，已完成EXT006不表示停群後恢復原群分支完成。",
+    "evidence": "group-recovery-lark.json",
+    "rollback": "加測及原 adapter 薄接線；不遷移資料；回前包保原群啟用結果和 cursor。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L932起之同卡全文；當期進度台帳。",
+    "budget": "ext_target：feishu/Lark群開關合成fixture，tenant身份樣本有界。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 6,
+    "branch": "codex/v4.1-ext-069",
+    "command": "python ci/check.py EXT-069 --out artifacts/EXT-069/v4.1-01"
+  },
+  "EXT-070": {
+    "id": "EXT-070",
+    "title": "同一電腦換伺服器網址不換 journal 或重新提交",
+    "language": "Python 3.12（原 connector）",
+    "deps": [
+      "EXT-011"
+    ],
+    "surface": "v3.2路徑定位參考（不是本輪已確認存在的檔案宣告）：`connector/tests/address/`、`compat/wire4/address_cases/`、`tests/cases/EXT-070.py`（規劃）。",
+    "fail": "同一 device 改 URL 查舊 operation；別的 device 不可認領；離線未知不變成功，不自啟動原本停止的服務。",
+    "impl": "1. 在隔離目錄安裝原 wheel，製造 legacy [url,device] namespace、已接收命令和未 ACK event\n2. 執行 connector server 改址，驗 token/instance/OS service 狀態，不連真端點、不探 daemon\n3. 重啟同一設備到新 loopback 端點讀舊 journal，重連僅補未確認 event；對照不同設備、協議不合與憑據撤銷的失敗結果，不轉派。\n\n**保留／修訂的 v4 增量：** 已有實際改址候選證據只補正式wheel0.10.1和Desktop整合；不重新建立journal或啟動原本停用service。",
+    "evidence": "connector-address-continuity.json",
+    "rollback": "原安裝保留全部回執及本機設定；舊 reader 若不能讀新表示拒絕降級；可回原 URL，不改 device、不清庫。",
+    "source_ref": "taskbook-v3.2/擴展倉庫-提交級任務書.md:L1161起之同卡全文；當期進度台帳。",
+    "budget": "python_build：換網址/原journal fixture共用Connector wheel，不複製daemon HOME。",
+    "status": "UPDATED",
+    "kind": "updated",
+    "wave": 8,
+    "branch": "codex/v4.1-ext-070",
+    "command": "python ci/check.py EXT-070 --out artifacts/EXT-070/v4.1-01"
+  },
+  "EXT-071": {
+    "id": "EXT-071",
+    "title": "Phase 0：清理 .ci-transfer 與更正唯一卡號台帳",
+    "language": "Python 3.12 治理",
+    "deps": [
+      "CORE-060"
+    ],
+    "surface": "原責任域定位：.ci-transfer、artifacts、worktrees、readiness及implementation-progress；[新增規劃] ci/v4/cleanup-plan.json。",
+    "fail": "歷史已合併、未合併、dirty、只有唯一回條四種worktree分別處理；缺Release原包hash不得刪唯一候選；重放兩次cleanup不誤刪新資料。EXT028兩次驗收只計一張。",
+    "impl": "沿本機三倉同一容量policy及互斥鎖盤點97GB類別，先核實這台機器當下數量，不能直接把診斷數字寫成刪除量。先抽取薄回條、source/SDK/Host tuple，再刪有來源可再生的工作槽與產物。更正為16個有證據唯一完成ID含029，15活躍DONE；保留原17及其來由。只有三倉加總≤硬線且無遺漏根才簽steady；缺少本機目錄時交待執行清單，不能簽清理完成。\n本卡清理擴展，DESK-001並行清理Desktop；兩卡各交本域回條，不互相等對方完成。本機steady由守衛掃全roots判定，不能漏Desktop根。",
+    "evidence": "extensions-cleanup-before-after.json；unique-card-reconciliation.json；release-retention-map.json",
+    "rollback": "不以 git worktree remove --force 抹未提交內容；無外部保存位置的獨有原件不刪。退役資料也必依來源/隱私保留，不當垃圾。",
+    "source_ref": "ext進度、readiness-snapshots、after-signed-web-fetch原始7卡；磁碟診斷。",
+    "budget": "bootstrap清理例外，只盤點／刪可再生；steady證明前禁止業務建置。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 2,
+    "branch": "codex/v4.1-ext-071",
+    "command": "python ci/check.py EXT-071 --out artifacts/EXT-071/v4.1-01"
+  },
+  "EXT-072": {
+    "id": "EXT-072",
+    "title": "Phase 0：保留 Rust 資產收斂成單一 Workspace",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-061"
+    ],
+    "surface": "原責任域定位：plugins/{telegram,feishu,web-fetch,participation,memory-maintenance}/Cargo.toml、tools/yuki-setup/Cargo.toml；[新增規劃] 根Cargo.toml/Cargo.lock與workspace成員清單。",
+    "fail": "cargo metadata只含六個保留單元及必要共享庫；任何成員私有target被掃到即紅；移動路徑後三個已發gateway包的scope/原生ID回歸；已發包的SHA不能因workspace整合被改寫。",
+    "impl": "workspace resolver與依賴版本由已簽source.lock解決，不把main alpha當已發布stable。五個保留Rust插件＋setup合用一target、根profiles與單lock；SDK版本不相容先用明確compat adapter並計重複依賴成本，不能強制升版破契約。未正式發布的heavy Rust原型保留來源與可用fixture，退出新production build graph，逐卡以Python服務端及必要靜態Web替換；不先刪唯一行為證據。Code crate由EXT074移除。\nv4.1冷建置：原core target不是常駐保留前提；切倉先回收其可重建中間檔，latest留當期Host與SDK。測唯一workspace冷暖足跡，按真值更新ci/v4/budget-policy.json的soft_guidance與階段策略；不得為同時保兩套target擠掉測試。",
+    "evidence": "workspace-members.json；dependency-graph-bytes.json；published-plugin-parity.json",
+    "rollback": "Workspace改造不是重發既有插件。舊正式原包仍按原tuple可裝；新候選不通過不得取代舊owner。",
+    "source_ref": "unit-manifests：13plugins+setup；catalog-verified、releases、source locks。",
+    "budget": "ext_target參考640MiB不作硬額度；需空間時先清inactive core target，只保活躍target與單latest，冷建置按總H驗。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 4,
+    "branch": "codex/v4.1-ext-072",
+    "command": "python ci/check.py EXT-072 --out artifacts/EXT-072/v4.1-01"
+  },
+  "EXT-073": {
+    "id": "EXT-073",
+    "title": "Phase 0：Python／Web 共用驗證與封裝，所有快取進預算",
+    "language": "Python 3.12；TypeScript 僅靜態前端建置",
+    "deps": [
+      "EXT-072"
+    ],
+    "surface": "原責任域：`ci/check.py`、`connector/pyproject.toml`；v4.1規劃：`ci/v4/language_runner.py`、`ci/v4/budget-policy.json`、`templates/python-plugin/pyproject.toml`、`templates/python-plugin/src/yuki_plugin_template/__main__.py`、`plugins/admin-web/frontend/package.json`、`plugins/admin-web/frontend/dist/`。不規劃Node後端範本。",
+    "fail": "真Python worker缺席、SDK hash錯、stdio混log均拒；用Node程序替代Python服務端必紅。靜態dist來源過期、node_modules/venv/快取逃出白名單或打包後殘留依賴必紅；軟分項超參考但本機總量合規不能誤FAIL。Desktop產物即使位於另一倉也不能排除三倉合計；未登帳的Electron/Playwright下載必紅。",
+    "impl": "沿已發Python SDK1.4做真stdio雙向normal/deny/restart，保既有runner與語言registry，不複製框架。服務端嚴格只有Rust1.96.0與Python3.12；client/admin薄API、ACP A全為Python。Python用受控鎖定環境產wheel，各stage回收隔離env，不建永久每卡venv。TypeScript僅admin-web瀏覽器靜態前端：受控臨時Node工具鏈建dist，打包後清node_modules與暫存依賴，零Node常駐服務。Yuki-Desktop保原Electron客戶端，切換desktop活躍槽並計同機總H；擴展本卡只生產DTO/靜態資源，不新增Node服務端。實測Python及靜態冷建置，與CORE-061、EXT-072、DESK-001回條合併鎖定本機單一真源ci/v4/budget-policy.json（由yuki-core/ci/v4/持有，擴展端以YUKI_V4_POLICY_PATH或按policy_sha256唯讀對齊，列OS/arch/工具鏈/來源/roots hash、觀測值、切換策略）；soft_guidance不升格為分項硬線。未實測不得填已校準。",
+    "evidence": "polyglot-template-parity.json；language-locks.json；cache-root-audit.json；phase0-calibration.json；static-dist-cleanup.json；server-runtime-allowlist.json",
+    "rollback": "保Python3.12既有connector可獨立安裝、OS service與HOME不動。缺支援平台回not_tested，不以容器Linux代Windows實測。",
+    "source_ref": "connector現況0.4.4.dev1、已發雙SDK、原EXT001/002驗證。",
+    "budget": "Python參考256MiB、純靜態web_build參考64MiB均為soft_guidance；按stage回收依賴，必要時清非活躍Rust target。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 5,
+    "branch": "codex/v4.1-ext-073",
+    "command": "python ci/check.py EXT-073 --out artifacts/EXT-073/v4.1-01"
+  },
+  "EXT-074": {
+    "id": "EXT-074",
+    "title": "正式退出 Code／Tavily，封存可查效果而非刪歷史",
+    "language": "Python 3.12 治理；刪 Rust codemode 生產入口",
+    "deps": [
+      "CORE-063",
+      "EXT-073"
+    ],
+    "surface": "原責任域定位：plugins/codemode、contracts/catalog、安裝recipe、EXT023/024/029/064的harness與匯入清單。",
+    "fail": "全新安裝不拉Monty/Tavily，不宣告其tool或capability；舊VM unknown匯入後零腳本／零子效果；一個已忘歷史結果不能因退役reader復活。",
+    "impl": "把四張舊卡標RETIRED：023/024/064原未完成scope退出，029保「模型原生替代已驗」歷史但Tavily不開發。移除worker、授權、SDK專用方法、依賴及Compose啟動；舊真operation/paid/child receipts由原owner唯讀格式接回，沒有需要的reader不造通用VM執行器。修EXT041/042/046等consumer，不能只刪crate留下開工依賴。",
+    "evidence": "retired-capabilities.json；legacy-code-readonly.json；dependency-removal.json",
+    "rollback": "舊服務可用與新服務無Code是明示產品範圍變動；不允許新host自動執行舊腳本。任務書歷史原文不重寫成從未做過。 舊Code使用者保留原已發組或明示退出，不把功能拒絕當向後相容成功；新v4部署不再啟用VM。",
+    "source_ref": "#717/0167；readiness after-model-native-search；CORE034歷史。",
+    "budget": "python_build＋唯讀fixture：退役Code/Tavily後保原效果reader，清未引用原型中間檔而非原回條。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 6,
+    "branch": "codex/v4.1-ext-074",
+    "command": "python ci/check.py EXT-074 --out artifacts/EXT-074/v4.1-01"
+  },
+  "EXT-075": {
+    "id": "EXT-075",
+    "title": "Connector 0.10.1：沿原 Python driver 升級與來源對拍",
+    "language": "Python 3.12",
+    "deps": [
+      "CORE-064",
+      "EXT-073"
+    ],
+    "surface": "原責任域定位：connector/src/yuki_agent_connector、connector/pyproject.toml、tests、wheel與三平台service；上游packages/yuki-agent-connector釘版。",
+    "fail": "wire4不相容時明拒；WSS 1011重連保原journal、不重發已接受prompt；新ACP只握手診斷不得宣稱真委派已驗；回讀舊device/instance原鍵不可改。",
+    "impl": "以現況0.4.4.dev1→來源0.10.1做差異移植，不重寫已驗Codex/Claude/ACP驅動。保原native CLI/SDK登入與會話；上游dependency鎖按來源核實，ACP維持v1不趁機上v2preview。合併原native權限／steering／resume cwd、release deny、detached scope與事件回條；scope演算法及UI明示由EXT012驗，普通localfull_access開關仍獨立。PATH/Homebrew/npm等發現僅執行已固定診斷，掃描結果來源可查，不自動執行任意找到的程式。\n向DESK-003交connector/原構建器或不可變runtime原包，含extensions source_commit、版本0.10.1、wire4、OS/arch、manifest與未簽內容hash；不是只交wheel。Python來源版本與Desktop契約oracle的commit不再要求字面相同，改由共同tuple驗證；舊登入、journal與簽名信任鏈不變。",
+    "evidence": "connector-0101-source-diff.json；native-driver-parity.json；acp-discovery-handshake.json；wheel-lock.json；desktop-connector-producer-manifest.json",
+    "rollback": "不得刪本機journal或重新登入帳號；發行版本字串不等wire版本。真Codex/Claude/agy未授權場景列待實測，離線mock不充真端點。",
+    "source_ref": "#590/#593/#643–#662/#704–#727/#742/#753；connector pyprojects。",
+    "budget": "python_build：Connector0.10.1與driver差分fixture；沿原原生CLI，工具cache逐項登帳。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 6,
+    "branch": "codex/v4.1-ext-075",
+    "command": "python ci/check.py EXT-075 --out artifacts/EXT-075/v4.1-01",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json"
+  },
+  "EXT-076": {
+    "id": "EXT-076",
+    "title": "同一 Computer／Browser 接口操作本人視窗與既有環境",
+    "language": "Python 3.12；原生系統介面／CDP 適配",
+    "deps": [
+      "EXT-014"
+    ],
+    "surface": "原責任域定位：connector computer/browser與能力目錄的移植差異；[新增規劃] background-window跨平台fixtures。",
+    "fail": "指定背景窗被擋、換Space、視窗消失、顯示器拔除各回確切unsupported／失效定位，不退到前臺全桌面；撤權後新鍵盤輸入零；Browser及Computer不能偷走shell來繞授權。",
+    "impl": "鎖display/window/geometry/scale與原裝置，按macOS AX／Win32 UIA等平台現有能力運作；route/hit/zoom、修飾鍵、三擊、中鍵、重複鍵與落點回顯按上游schema。取圖用專用尺寸上限與原版hash，browser CDP執行由正確owner；不能捏造所有平台皆支持背景輸入。sleep/wake/snapshot/restore/paste之機器生命週期僅Yuki自己環境，不映成本人機器破壞性操作。",
+    "evidence": "computer-browser-capabilities.json；background-window-negative-matrix.json；display-removal.json",
+    "rollback": "全局能力不支持時不加高權限fallback。平台實測逐欄分開，未測Windows不能拿Mac輸出填PASS。",
+    "source_ref": "#595/#598/#599/#602–#605/#622/#624/#753；Computer合同。",
+    "budget": "python_build：Computer/Browser本人視窗fixture；真使用者browser profile不複製進建置根。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 9,
+    "branch": "codex/v4.1-ext-076",
+    "command": "python ci/check.py EXT-076 --out artifacts/EXT-076/v4.1-01"
+  },
+  "EXT-077": {
+    "id": "EXT-077",
+    "title": "三檔環境、代理生效證據、整機快照與休眠",
+    "language": "Python 3.12 env；原 Manager／execd／gVisor／Chromium",
+    "deps": [
+      "EXT-021"
+    ],
+    "surface": "現有env原型之Manager包裝、Compose／環境設定、workspace文件橋；新增tier／snapshot／proxy cases。",
+    "fail": "lite仍宣告browser但回browser_unavailable，headless的computer回display_unavailable；關Chrome只重啟browser而非整桌面；快照restore不得回放已發訊息；代理只開指定端點不放整個私網。",
+    "impl": "採lite/headless/desktop，browser_mode對應none/headless/headed；安裝與實際運行能力分開，換檔保原HOME與browser profile。Manager Compose受權邊界封裝原工具，core/env不拿Docker socket；有runsc用已註冊runtime，缺時明示runc不假裝gVisor。整機snapshot預設一份、內容與機器世代、磁碟限額、休眠/喚醒狀態可查；回滾機器不回滾核心效果帳本。proxy設定vsobserved及recreate_required:proxy獨立，從沙箱內檢測但不掃任意網段。",
+    "evidence": "sandbox-tier-matrix.json；snapshot-restore-effects.json；proxy-effective-state.json；oci-budget.json",
+    "rollback": "可選OCI與使用者卷獨立限額，不從3GiB偷搬Rust/Python/靜態前端/buildkit暫存。三檔資源是配置初值非性能保證；Docker Desktop防火牆差異需原生驗，不能跨OS假認證。",
+    "source_ref": "#567/#607/#609/#620–#624/#635/#661/#719；直接核讀三檔任務書。",
+    "budget": "python_build：lite/headless/desktop配置fixture；環境OCI/運行快照獨立帳，compiler不得轉移其內。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 8,
+    "branch": "codex/v4.1-ext-077",
+    "command": "python ci/check.py EXT-077 --out artifacts/EXT-077/v4.1-01"
+  },
+  "EXT-078": {
+    "id": "EXT-078",
+    "title": "Client rev15 清單、生成 DTO 與 Desktop 消費者對照",
+    "language": "Python 3.12 服務端；Yuki-Desktop TypeScript DTO 對拍",
+    "deps": [
+      "CORE-073",
+      "EXT-073"
+    ],
+    "surface": "原責任域定位：compat/desktop、client原型、routes、OpenAPI消費者清單；Yuki-Desktop一級consumer固定8db78d3bac1f7454b5227dfe3840e82a058c7a1e，本輪只寫規格不推送。\nv4.1 規劃新路徑：`plugins/client/pyproject.toml`、`plugins/client/src/yuki_plugin_client/contracts/rev15.py`、`plugins/client/src/yuki_plugin_client/contracts/generate.py`。\nv4.1規劃交付：`compat/desktop/contract-bundle.json`及同目錄的`client-api.openapi.json`、`admin-api.openapi.json`；仍由Python API／既有Rust領域導出。",
+    "fail": "少一個rev15實際使用route仍須報不完整；rev9舊端多餘可選欄位不致破壞已支持功能，缺必要參數不得猜；撤銷設備後DTO不能恢復token。\n服務端啟動清單、部署腳本或BOM多出Node伺服器進程即拒。",
+    "impl": "列全部實際DTO/route/事件及auth用途，釘Desktop包版本與commit；生成Python client/admin薄API模型與受權橋，另向正式Desktop輸出TypeScript DTO，身份/事件原子性在Rust。管理、本人資料、電腦頁分別由EXT048/049/050接實體owner，本卡僅合同和生成器不虛報UI整體完成。rev15是HTTPAPI，不混同Plugin API9、Plugin Base1.x與connector wire4。\n生產雙OpenAPI不可變bundle，core與extensions完整來源、Host/SDK/hash及client/admin檔案bytes digest同列contract-bundle.json，外部檔記bundle manifest digest避免自包含。client rev15；admin的版本沿實際schema，不杜撰admin rev15。以已讀930292c7的兩份契約做oracle，初版業務schema/生成DTO零漂移；僅producer metadata換成三倉tuple。若info.version需映射，明列compat export_version與產品semver分開，不能只換宣告冒充4.0.2。DESK-002移除舊Python匯入並核兩份契約同tuple；本卡不等待DESK-002，先交候選避免producer/consumer死鎖。",
+    "evidence": "client-rev15-route-inventory.json；desktop-consumer-lock.json；generated-dto-diff.json；contract-bundle.json；contract-bundle.sha256",
+    "rollback": "契約oracle固定930292c7／Client rev15；Desktop實讀pin已知，不能再標未知另倉。新bundle未簽署前維持原相容版本組；新來源／包hash待實作取得，不能拿已知main SHA冒充未建候選。",
+    "source_ref": "Client rev15、原EXT019；#616/#617/#619/#735/#742。",
+    "budget": "python_build／evidence：輸出雙OpenAPI與tuple小清單；Desktop建置透過同機desktop槽計總H，不額外常駐Node服務。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 8,
+    "backend_runtime": "Python 3.12",
+    "typescript_scope": "desktop_contract",
+    "planned_paths": [
+      "plugins/client/pyproject.toml",
+      "plugins/client/src/yuki_plugin_client/contracts/rev15.py",
+      "plugins/client/src/yuki_plugin_client/contracts/generate.py"
+    ],
+    "branch": "codex/v4.1-ext-078",
+    "command": "python ci/check.py EXT-078 --out artifacts/EXT-078/v4.1-01",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json"
+  },
+  "EXT-079": {
+    "id": "EXT-079",
+    "title": "記憶維護分工：保 Rust 衛生，新增 Python P1–P4 工作流",
+    "language": "Python 3.12 workflow；保留已發Rust hygiene",
+    "deps": [
+      "CORE-075",
+      "EXT-073"
+    ],
+    "surface": "原責任域定位：plugins/memory-maintenance Rust正式0.1.0及alpha工作流fixtures；[新增規劃] Python memory-maintenance-workflows插件與分離manifest。",
+    "fail": "同一維護操作不能被兩插件各認領；模型已付/未套用重啟不重購；profile來源在生成與套用間被忘，apply應拒；群前5與人物私有內容不交叉。",
+    "impl": "保EXT036已發Rust掃描/修復/重嵌入穩定角色，不強改語言；新增Python僅承擔Dream、Rebuild、Reflection及resident/profile/index挑選編排。明確各method/grant/operation namespace與single owner；核心仍唯一寫fact/profile/index。將未發布Rustalpha的有用fixtures與原paid checkpoint解碼合同轉交，不同時啟用兩個同功能worker。P1–P4名單選擇、過期簽名、P2.1混池比較及topic生成沿上游，付款/apply走原核心Host。",
+    "evidence": "maintenance-role-split.json；resident-profile-workflow.json；workflow-language-parity.json",
+    "rollback": "新workflow驗證前不替換既有部署；Rust hygiene0.1.0仍獨立可裝。搬私庫需EXT055/060/061，不把新程式裝好當資料已導。",
+    "source_ref": "EXT036完成證據、alpha10原型；P1–P4/P2.1文檔；CORE035/050既有面。",
+    "budget": "python_build＋必要ext_target：Python P1–P4與已發Rust衛生依次驗，不保兩份Dream原型target。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 8,
+    "branch": "codex/v4.1-ext-079",
+    "command": "python ci/check.py EXT-079 --out artifacts/EXT-079/v4.1-01"
+  },
+  "EXT-080": {
+    "id": "EXT-080",
+    "title": "Rust participation 跟進無群 SELF、角色呼叫與群停用",
+    "language": "Rust 1.96.0",
+    "deps": [
+      "CORE-071",
+      "CORE-072",
+      "EXT-072"
+    ],
+    "surface": "原責任域定位：plugins/participation正式0.2.0來源鎖、普通參與與SELF消費；新候選minor能力宣告。",
+    "fail": "無群SELF明選成功；timer缺設定零自動喚醒；群/ai off後插件command/send皆零；角色改名只新呼叫用新名、原已付Work不重寫。",
+    "impl": "保已發普通參與與SELF回條、固定時鐘、機會來源與已送時間；擴展新SELF路由，不再要求群作唯一承載。舊定時設定遷移不得默認啟用，停用普通參與同步停無consumer的提示/維護。按人授權工具失敗只返回結果，turn_end作送達的實際條件對拍。不改成Python重寫輕量已發Rust。",
+    "evidence": "participation-v4-delta.json；self-route-delivery.json；group-off-propagation.json",
+    "rollback": "存量proposal與generation不重建，若新Host未支持新增capability維持舊穩定0.2.0而不偷偷降級語義。",
+    "source_ref": "EXT025/026完成與正式0.2.0；#716/#726/#734/#736/#748。",
+    "budget": "ext_target：participation SELF/角色呼叫fixture共用Workspace，僅保存對拍差異。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 7,
+    "branch": "codex/v4.1-ext-080",
+    "command": "python ci/check.py EXT-080 --out artifacts/EXT-080/v4.1-01"
+  },
+  "EXT-081": {
+    "id": "EXT-081",
+    "title": "已發平台插件對齊逐圖分條與原生引用合同",
+    "language": "Rust 1.96.0 Telegram／Feishu",
+    "deps": [
+      "CORE-067",
+      "EXT-004"
+    ],
+    "surface": "原責任域定位：telegram/feishu Rust plugin及candidate source locks；send plan／native回條／引用附件的最小delta。",
+    "fail": "圖片夾文字時實收順序與逐段鍵一致；TG topic與Feishu tenant不交叉引用；中段超時重啟不補送已未知部分；撤權後typing不續。",
+    "impl": "按核心統一計畫映平台原API，圖片單獨成條、不用caption重合併。保原Bot取file_id與tenant/media權限；富消息及引用不亂換sender。這是EXT003/005/006已完成合同的新差異，不重新記完成卡次數；EXT004尚未完成需先原包native正例和拒絕。三平台驗證時每次只下載當端一個tuple，清理latest後輪下一端。",
+    "evidence": "gateway-image-split-parity.json；native-reply-file-map.json；published-delta-replay.json",
+    "rollback": "原版本原包仍可重現；新能力失敗回鎖原tuple，不把新逐段effects壓成一筆舊send而重派。",
+    "source_ref": "#738/#756；已發telegram/feishu與EXT004尚缺證據。",
+    "budget": "ext_target＋媒體暫存：TG/飛書逐圖合同依次驗，原生reply locator留薄回條。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 8,
+    "branch": "codex/v4.1-ext-081",
+    "command": "python ci/check.py EXT-081 --out artifacts/EXT-081/v4.1-01"
+  },
+  "EXT-082": {
+    "id": "EXT-082",
+    "title": "多語言不可變候選與真消費者見證的增量發布",
+    "language": "Python 3.12 發布驗證；Rust/Python 後端與靜態Web工件",
+    "deps": [
+      "CORE-074",
+      "EXT-073"
+    ],
+    "surface": "原責任域定位：release recipes、catalog/compat/source.lock、EXT043的獨立發版流程；新增polyglot候選manifest欄。",
+    "fail": "拿不同Host source的綠燈拼tuple必紅；只改schema卻未換wheel／crate hash紅；下載原包與candidate hash不同拒；Python只有mock沒有真worker不能升stable。\n把不同tuple的EXT-067歷史signed witness當本候選綠燈必紅；缺RPC／交換handle拒絕，拿走無關插件/舊庫/Desktop仍可復現B0基底。",
+    "impl": "擴充原發版流程而非重做EXT043；每功能 producer候選→對應consumer實包 normal/deny/restart→core minor資格→擴展原包見證。BOM含binary/wheel/web/source/toolchain/SDK/方法/grant/OS及完整hash，預覽與正式分欄。每個已驗功能可獨立晉級，不等EXT042全套；全部required能力只在EXT042/047總體認證。保證每個發布步驟都在單latest及K16門禁內。\n承接EXT-067的B0見證：原signed candidate回條、source/Host/SDK/Telegram/web-fetch tuple與缺口清冊原樣保留，不把partial改成DONE。沿既發1.0–1.4逐已宣告能力驗真Telegram＋隔離Bot API、真web-fetch＋隔離HTTP、ingress/ACK、原件續讀、plan/part、換handle拒絕與claim後斷線不重送；持料者另驗forget/ACK/重連。產同tuple的method/direction/schema/grant及實收見證。舊B0既發不重開，候選只晉級已有見證能力；EXT-004/081的新能力仍在各自卡驗，不作原B0發布前置。EXT-067不再另排執行或另計完成。",
+    "evidence": "polyglot-release-schema.json；immutable-consumer-witness.json；release-retention-receipt.json；base-consumer-witness.json；b0-witness-history-index.json",
+    "rollback": "不改舊Release，無發布權限只交候選與待執行發布命令，不填published=true。現場部署及外倉PR另有明確授權，不在本次寫任務書時操作。",
+    "source_ref": "原EXT043/CORE044/045/053完成合同、雙倉releases。",
+    "budget": "latest＋各語言封裝暫存：逐一簽候選、見證後回收暫存；沿既發B0，不重跑獨立EXT-067排程。",
+    "status": "NEW",
+    "kind": "new",
+    "wave": 6,
+    "branch": "codex/v4.1-ext-082",
+    "command": "python ci/check.py EXT-082 --out artifacts/EXT-082/v4.1-01"
+  },
+  "DESK-001": {
+    "id": "DESK-001",
+    "title": "Phase 0：對齊正式main、安全清存量與三倉建置槽治理",
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "CORE-060"
+    ],
+    "surface": "已核讀：`AGENTS.md`、`package.json`、`build-tools/`、`playwright.config.ts`；使用者報告待現場盤點：`dist/`、`docs/驗證證據/`、`.cache/connector-runtime`。\nv4.1規劃新路徑：`build-tools/check-v41.mjs`、`ci/v4/roots.json`、`ci/v4/budget-policy.json`、`build-tools/v41-cleanup-plan.json`。共用容量程式由CORE-060固定版本調用，不在桌面端重造一份。",
+    "fail": "先測dirty/untracked/本地獨有commit、非祖先快進、失效pin、仍掛載sparseimage、Electron/builder仍持有檔案、只有本機唯一trace原件與失效Release下載。dry-run零刪除；apply時plan hash/roots/PID變化即拒。任一Desktop/npm/Electron快取外逃、三倉H+1或殘留sparseimage即紅；另一主機不爭本機鎖。",
+    "impl": "先讀AGENTS與development-contract。取得CORE-060可用守衛後即可開工，與EXT-071並行，不等擴展全清完。對已fetch的main與8db78d3bac1f7454b5227dfe3840e82a058c7a1e核對；本機a5687a6只屬使用者報告，重新讀HEAD與git status，乾淨且可快進才git pull --ff-only；remote若前進則記新SHA與差異後更新單一lock，不能默默漂到main。dirty/分叉不強制reset，不自動stash，不刪原改動。\n盤點dist約25GB、docs證據約2.1GB及全部快取/worktrees的當下實值，保不可替代原回條及hash、source/package/OS tuple；hash本身不能代替唯一原件，未驗可重取就保留並阻塞該項刪除。已卸載且無reader的歷史sparseimage、候選ZIP/unpacked可按核准計畫清理；不動產品資料、登入HOME、原生Agent journal。\n建立一個薄check-v41包裝器調既有npm腳本與共享容量工具，支援治理case不先觸發build，沒有第二套服務／測試框架。本卡內部分兩段執行以免卡死W2並行：A段（W2與EXT-071嚴格並行、不等擴展清完）完成git對齊、盤點、28GB安全清理與check-v41.mjs，並以YUKI_V4_POLICY_PATH／YUKI_V4_ROOTS_PATH對接yuki-core/ci/v4/唯一真源；B段（待CORE-060、EXT-071與本卡A段清理使全本機三倉受控根合計達H內即啟動）冷測npm ci後build、暖測同鎖依賴build，量before/after/peak/cleanup，並順帶做一次單OS/arch空殼打包與hdiutil暫存體積摸底（提早暴露3.0GiB物理水位，不拖到W13）。完整三倉connector/deploy正式打包與E2E峰值仍留pending給DESK-005收口，不造成DESK-001反依賴DESK-002–005。",
+    "budget": "desktop_build參考1024MiB僅soft_guidance；bootstrap可記over_cap但不能簽穩態PASS。清非活躍Rust target後再測npm依賴/out，保全局latest；三倉合計H不變。",
+    "command": "node build-tools/check-v41.mjs DESK-001 --out artifacts/DESK-001/v4.1-01",
+    "command_steps": [
+      "git fetch origin",
+      "git status --porcelain=v1",
+      "git rev-parse HEAD origin/main",
+      "git pull --ff-only # 僅核准乾淨main且HEAD可快進後",
+      "npm ci",
+      "npm run build"
+    ],
+    "evidence": "desktop-baseline-lock.json；desktop-inventory-before-after.json；desktop-cleanup-plan.json；desktop-protected-evidence-index.json；desktop-cold-warm-build.json；desktop-slot-receipt.json",
+    "rollback": "不改舊Release或保留產品資料。禁止git reset --hard／worktree remove --force；已刪可再生產物按source/hash重建。受保護證據阻塞時只停受影響清理，不稱資料不存在。",
+    "source_ref": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "status": "NEW",
+    "kind": "new",
+    "origin": "v4.1-desktop",
+    "branch": "codex/v4.1-desk-001",
+    "planned_paths": [
+      "build-tools/check-v41.mjs",
+      "ci/v4/roots.json",
+      "ci/v4/budget-policy.json",
+      "build-tools/v41-cleanup-plan.json"
+    ],
+    "runtime_role": "desktop_client_and_build_tooling",
+    "typescript_scope": "desktop_client",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json",
+    "wave": 2
+  },
+  "DESK-002": {
+    "id": "DESK-002",
+    "title": "以雙API不可變契約包取代舊Python單體匯入",
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "EXT-078"
+    ],
+    "surface": "已核讀：`build-tools/check-backend-contract.mjs`、`build-tools/check-contract.mjs`、`contracts/source.json`；保留`src/shared/contract.gen.ts`、`src/shared/admin-contract.gen.ts`的生成角色（由來源腳本引用）。\nv4.1規劃新路徑：`contracts/contract-bundle.lock.json`、`tests/release/contract-bundle.test.mjs`；現有`build-tools/generate-contract.mjs`開工前就地核讀後最小改造。",
+    "fail": "先驗雙API混不同producer tuple、單份blob改一byte、client rev非15、serverVersion不符、缺admin、生成TS過期、只改source.json不換bytes、用短SHA/浮動tag取包、把舊Python exporter安裝成假前提。全部應拒；同一可信bundle在無舊Yuki checkout時應過。",
+    "impl": "EXT-078先產候選，Desktop消費其client/admin原bytes與外部bundle digest。擴充source.json為有版本的legacy或split-source兩種格式：legacy用原repository/commit；新格式只存共同producer tuple(core+extensions完整SHA、Host/SDK digest)、兩artifact hash/版本及upstream compatibility reference，不能解除來源檢查變成接受任意JSON。manifest自身digest由外層lock保存，不自包含。\n移除check-backend-contract對yuki.*_api.openapi的必需匯入，以指定bundle讀取和hash驗證；新候選可從其發布匯出命令重產兩文件對拍，不能從Desktop自己的fixtures冒充producer輸出。check-contract仍核來源、apiRevision與version，再用原openapi-typescript重新生成兩份gen.ts逐bytes比較；npm run check:contract及generate:contract接口保留。首版業務schema和DTO與930292c7 oracle零漂移，若不可避免的schema差異需逐route交明確差分而非自動覆蓋舊oracle。runtime producer→artifact、consumer→生成型別、真HTTP語義三層由EXT-078/本卡/ DESK-005分擔。",
+    "budget": "desktop_build中的暫時openapi-typescript/node_modules與受控tmpdir計入總H；雙JSON、生成diff與lock為薄證據，不附整個後端checkout。",
+    "command": "node build-tools/check-v41.mjs DESK-002 --out artifacts/DESK-002/v4.1-01",
+    "command_steps": [
+      "node build-tools/check-backend-contract.mjs # 改後讀YUKI_CONTRACT_BUNDLE，既有入口不變",
+      "npm run check:contract",
+      "npm run generate:contract",
+      "npm run typecheck",
+      "node --test tests/release/contract-bundle.test.mjs # 本卡新增"
+    ],
+    "evidence": "contract-bundle-consumer-lock.json；contract-source-parity.json；generated-types-parity.json；contract-negative-cases.json",
+    "rollback": "legacy source.json仍能驗原包，不讓它默認選新Rust後端。失敗維持原整組；不手改gen.ts掩蓋生成差異，不改已發契約檔案。",
+    "source_ref": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "status": "NEW",
+    "kind": "new",
+    "origin": "v4.1-desktop",
+    "branch": "codex/v4.1-desk-002",
+    "planned_paths": [
+      "contracts/contract-bundle.lock.json",
+      "tests/release/contract-bundle.test.mjs"
+    ],
+    "runtime_role": "desktop_client_and_build_tooling",
+    "typescript_scope": "desktop_client",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json",
+    "wave": 9
+  },
+  "DESK-003": {
+    "id": "DESK-003",
+    "title": "隨附connector改接擴展0.10.1，保可攜runtime與平台簽名",
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "EXT-075"
+    ],
+    "surface": "已核讀：`build-tools/prepare-connector.mjs`、`build-tools/connector-signing.mjs`、`build-tools/builder-config.mjs`；保留`build-tools/product-resources.mjs`與`tests/release/connector-signing.test.mjs`的既有責任，開工前核讀其實作。\nv4.1規劃新路徑：`resources/connector-source.lock.json`、`tests/release/connector-source-tuple.test.mjs`。",
+    "fail": "錯extensions SHA/版本/wire/OS/arch、舊.cache runtime殘留、manifest與檔案hash不符、用單一舊backend commit冒充三倉來源、Windows簽後任意多改一檔、mac簽名/原生ABI失配皆先紅。0.10.1未built不可只改版本號過關。",
+    "impl": "prepare-connector增加顯式extensions checkout或immutable runtime來源選擇，兩者互斥；checkout只用EXT-075已交的connector/原build_runtime.py及鎖定依賴，不再自行定位舊packages/yuki-agent-connector。manifest與旁車.source.json列extensions source/來源subdir、connector0.10.1/wire4、OS/arch、lock/runtime digest與共同tuple；Release來源必核asset digest及已配置簽名信任鏈，不信tag可變值。\ncheckConnectorPin由「connector commit==單體contract commit」改為「runtime來源符合共同compat tuple」，而checkConnectorSource、checkNativePrebuild與finalizeWindowsConnector仍沿原hook。區分簽前內容hash與簽後平台包hash，Windows只容許實際簽名檔變化並更新回條；不刪簽名檢查以換綠。測舊設備/instance ID、journal、登入HOME保留，單電腦仍只配一個Yuki；0.10.1顯示器離開不把確定失敗寫成unknown。真Codex/Claude/ACP可用性與授權分列，未實機不宣稱已驗。",
+    "budget": "portable Python runtime、下載cache、簽前/簽後副本與Electron安裝內副本均算desktop_build/shared_cache。只處理本次OS/arch，不預下載全平台；簽後驗收完成回收簽前暫存。",
+    "command": "node build-tools/check-v41.mjs DESK-003 --out artifacts/DESK-003/v4.1-01",
+    "command_steps": [
+      "node build-tools/prepare-connector.mjs --extensions \"$YUKI_EXTENSIONS_ROOT\" # 本卡規劃新參數；變數須指向已核對的釘版checkout",
+      "npm run test:release",
+      "node --test tests/release/connector-source-tuple.test.mjs # 本卡新增"
+    ],
+    "evidence": "connector-source-lock.json；connector-runtime-manifest.json；connector-signature-chain.json；connector-0101-preserved-journal.json",
+    "rollback": "保原connector信任與服務更新語義，不改原登入或重建journal。新runtime未同tuple驗過，不替換使用者既有原生服務；保留舊Desktop/後端/connector整組來源定位。",
+    "source_ref": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "status": "NEW",
+    "kind": "new",
+    "origin": "v4.1-desktop",
+    "branch": "codex/v4.1-desk-003",
+    "planned_paths": [
+      "resources/connector-source.lock.json",
+      "tests/release/connector-source-tuple.test.mjs"
+    ],
+    "runtime_role": "desktop_client_and_build_tooling",
+    "typescript_scope": "desktop_client",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json",
+    "wave": 7
+  },
+  "DESK-004": {
+    "id": "DESK-004",
+    "title": "本機及SSH部署改消費Rust核心＋選裝插件部署包",
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "EXT-040"
+    ],
+    "surface": "已核讀：`build-tools/prepare-local-bot.mjs`，其既有輸出`resources/local-bot/server/`與manifest；`src/main/`本機/SSH consumer需開工就地核讀，不猜檔名。\nv4.1規劃新路徑：`resources/local-bot/deployment-bundle.lock.json`、`tests/e2e/v41-deployment.spec.ts`。",
+    "fail": "Compose/image指向舊Python單體、bundle/installer hash不符、漏必需Python插件、安裝中斷/SSH失連、第二次覆寫人工設定或原卷、未明選拉全部選配映像、SSH host key變化皆先紅。畫面顯示成功但只有port/listener而非真Rust服務也須紅。",
+    "impl": "prepare-local-bot只從EXT-040交付包展開白名單資源並驗外部digest，不再讀舊pyproject、拼ghcr.io/yuanyeyoutao/yuki:desktop-<rev>或執行scripts.build_release_bundle。部署manifest列core/extension/Host/SDK/選裝plugin/connector及OCI digest；版本、reader、profile與啟動入口取producer資料，不硬編虛構image名稱。\n保留既有UI、SSH2、host-key確認、credential storage與安裝器語義；開工對照src/main真正消費者，將其舊單服務假設改讀新manifest，不另寫一套installer。資源仍放原resources/local-bot/server供離線上傳，本機Docker與SSH伺服器各執行原安裝入口，核實Rust core與所選Python/plugin健康、配對及一輪原事件回執；未選env不可要求Docker socket。三檔與SOUL/.env/密鑰引用沿原部署者選擇，連線/安裝失敗可重試但不重置原資料、不另創重複instance。先交本卡隔離本機/SSH可重現回條，完整Electron導覽由DESK-005補驗。",
+    "budget": "模板、installer、部署包與測試上傳副本計desktop_build/latest；OCI基底仍獨立原限額，禁止把compiler target或Desktop安裝包塞進OCI例外。",
+    "command": "node build-tools/check-v41.mjs DESK-004 --out artifacts/DESK-004/v4.1-01",
+    "command_steps": [
+      "node build-tools/prepare-local-bot.mjs --bundle \"$YUKI_DEPLOYMENT_BUNDLE\" # 本卡規劃新入口；變數須指向已驗digest的部署包",
+      "npm run test:release",
+      "npm run test:e2e -- tests/e2e/v41-deployment.spec.ts # 本卡新增；真服務無mock替代"
+    ],
+    "evidence": "deployment-consumer-lock.json；local-install-receipt.json；ssh-install-receipt.json；install-retry-preserves-state.json",
+    "rollback": "原生Docker/SSH路徑與既有卷不覆寫。新資料或forget後不還原舊快照；只能相容reader回退或前向修復。未有SSH測試端點時列pending，不用本機mock補綠。",
+    "source_ref": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "status": "NEW",
+    "kind": "new",
+    "origin": "v4.1-desktop",
+    "branch": "codex/v4.1-desk-004",
+    "planned_paths": [
+      "resources/local-bot/deployment-bundle.lock.json",
+      "tests/e2e/v41-deployment.spec.ts"
+    ],
+    "runtime_role": "desktop_client_and_build_tooling",
+    "typescript_scope": "desktop_client",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json",
+    "wave": 10
+  },
+  "DESK-005": {
+    "id": "DESK-005",
+    "title": "三倉真Electron逐頁E2E、單平台打包與最終交付見證",
+    "language": "Electron 42／React 19／TypeScript 5.9 客戶端；Python 3.12 共用容量工具",
+    "deps": [
+      "DESK-004",
+      "EXT-044"
+    ],
+    "surface": "已核讀：`playwright.config.ts`、`tests/e2e/backend.spec.ts`部分、`tests/fixtures/backend.ts`啟動與receipt部分、`build-tools/builder-config.mjs`、`package.json`。\nv4.1規劃新路徑：`playwright.v41.config.ts`、`tests/e2e/v41-trirepo.spec.ts`、`tests/fixtures/v41-backend.ts`、`tests/release/v41-bundle.test.mjs`。只替換舊fixture的服務啟動接線，復用原Electron隔離/斷線/回執助手。",
+    "fail": "把舊Python reference server/mock HTTP替代Rust核心、缺required用例被skip、Vite頁面假裝Electron、缺管理路由、三倉tuple混搭、打包後native ABI/簽名錯、遺失回應重發新UUID、清理後才掩蓋H+1皆紅。模型fallback或外部Agent真端點未授權須列pending，不偽造實跑。",
+    "impl": "遵循AGENTS先失敗後實作，從EXT-044的ready與故障注入合同啟動真Rust Host＋Python擴展服務＋0.10.1 connector，固定Desktop main/preload/renderer與三倉候選digest。沿既有yukiFixture介面新增split backend模式或薄adapter，不能繼續spawn tests.support.desktop_reference_server當新產品；required模式缺來源/二進位/頁面用例必FAIL，不沿非CI自動skip。現playwright config的testIgnore/grepInvert需逐required場景核對，獨立v41 config只改必要選集，保原平台測試。\n逐頁覆蓋聊天/引用/離線/遺失回應與冷重啟、Work跨設備補充與取消、observe/delegate/takeover與scope、本人與伺服器電腦/快照/閒置休眠、模型fallback/timeout且無utility_structured、已撤銷後刪裝置、本機與SSH導覽部署；每頁要有原request/event/work/operation、授權拒絕及重啟證據，不只截圖或HTTP200。先可用離線外部端點固定回應驗產品鏈，真外部服務/實機矩陣另列，不把stub混稱真模型。\n每次只選一個OS/arch及一種目標包；切desktop槽前清inactive Rust targets、不用的Python建置隔離，必要時亦可先回收可重下載之CARGO_HOME／uv／pip快取以騰出空間，保latest中的真Host/SDK/插件可執行檔；先檢打包器sparseimage策略，已知邏輯尺寸必超H不得啟動。將本卡拆為三個串行微階段控峰：(1)source Electron逐頁E2E（此時無unpacked／安裝包），(2)單平台打包並立即將最終安裝包移入latest、隨即回收unpacked、.cache/connector-runtime與暫存依賴，(3)同tuple真可安裝候選smoke並於取證後卸載掛載與清安裝測試副本；不能以--dir取代平台最終安裝包驗收。每微階段實測同時存量，當下超H不可靠事後刪盤翻綠；保單一已簽候選或已驗digest的Release參照，唯一證據先保可重取原件。\n輸出三OS/arch實跑格與pending格，彙入CORE-046成本與CORE-047版本裁決；不反向阻EXT-078/075/040候選生產，也不要求三台機器串行。DESK-001初步校準只覆蓋前端，本卡補完整packaging/E2E footprint與policy證據，未跑格保持pending。",
+    "budget": "desktop_build＋latest＋evidence：同機三倉H=3221225472；單平台打包，trace/screenshot/log有界但不刪唯一失敗證據。所有安裝測試副本也入帳；按source E2E→package(即時回收unpacked/runtime)→installed smoke三微階段串行，必要時先清可重下載後端快取；預設大sparseimage未改成可行路徑前不簽PASS。",
+    "command": "node build-tools/check-v41.mjs DESK-005 --out artifacts/DESK-005/v4.1-01",
+    "command_steps": [
+      "npm run check:contract",
+      "npm run test:release",
+      "npm run test:signing",
+      "npm run test:e2e -- --config playwright.v41.config.ts tests/e2e/v41-trirepo.spec.ts # 新增選集",
+      "npm run package -- --mac dmg --arm64 # macOS ARM64範例；其他OS由wrapper白名單選單一目標並記完整argv",
+      "npm run check:package"
+    ],
+    "evidence": "trirepo-e2e-matrix.json；trirepo-source-package-lock.json；desktop-packaged-smoke.json；desktop-signature-receipt.json；desktop-packaging-footprint.json；desktop-cleanup-receipt.json",
+    "rollback": "不自動發布beta.9或改beta.8資產；簽名/發布權限不足只交候選與pending。新後端有寫入時不回灌舊庫；已通OS單獨可認證，未測平台不冒稱不支持。",
+    "source_ref": "Yuki-Desktop@8db78d3bac1f7454b5227dfe3840e82a058c7a1e；audit/desktop-remote-observations.json及desktop-integration-lock.json；本書第3節交接合同。",
+    "status": "NEW",
+    "kind": "new",
+    "origin": "v4.1-desktop",
+    "branch": "codex/v4.1-desk-005",
+    "planned_paths": [
+      "playwright.v41.config.ts",
+      "tests/e2e/v41-trirepo.spec.ts",
+      "tests/fixtures/v41-backend.ts",
+      "tests/release/v41-bundle.test.mjs"
+    ],
+    "runtime_role": "desktop_client_and_build_tooling",
+    "typescript_scope": "desktop_client",
+    "integration_pin_id": "desktop-rev15-at-930292c7",
+    "desktop_source_pin": "8db78d3bac1f7454b5227dfe3840e82a058c7a1e",
+    "contract_client_revision": 15,
+    "connector_target_version": "0.10.1",
+    "integration_lock_ref": "audit/desktop-integration-lock.json",
+    "wave": 13
+  }
+}

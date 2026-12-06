@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""Offline v4.1 taskbook validation. No product build, disk cleanup or live test."""
+from __future__ import annotations
+import argparse
+from collections import Counter
+import copy
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sys
+
+sys.dont_write_bytecode = True
+from path_tools import build_review, expand_braces, split_top_level
+
+ROOT = Path(__file__).resolve().parent.parent
+AUDIT = ROOT / 'audit'
+H, W = 3221225472, 2684354560
+BACKENDS = {f'EXT-{n:03}' for n in [15,16,17,18,39,46,48,49,50,52,78]}
+TS_ALLOWED = {'EXT-039','EXT-044','EXT-073','EXT-078'}
+ORIGINAL_TESTS = ['duplicate_commit','missing_commit','altered_original_title','missing_migration',
+    'missing_old_card','duplicate_EXT028','missing_K00_field','retired_prerequisite',
+    'dependency_cycle','quota_plus_one_byte','wrong_wave','missing_full_card']
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def model() -> dict:
+    mapping = read_json(AUDIT / 'document-map.json')
+    m = {'mapping': mapping, 'docs': {n: (ROOT/n).read_text(encoding='utf-8') for n in mapping['documents']}}
+    for key, filename in {
+        'commits':'commit-dispositions.json','migrations':'migration-map.json','registry':'card-registry.json',
+        'cards':'execution-cards.json','dag':'dependency-waves.json','budget':'budget-policy.json',
+        'e2e':'e2e-matrix.json','paths':'path-review.json','path_delta':'path-review-delta.json',
+        'reduction':'dependency-reduction.json','superseded':'superseded-cards.json',
+        'preservation':'preservation-report.json','baseline':'v4.0-baseline-validation.json',
+        'original_dag':'dependency-v4.0-reference.json','source_manifest':'source/MANIFEST.json'
+    }.items(): m[key] = read_json(AUDIT/filename)
+    m['original_commits'] = read_json(AUDIT/'source/upstream-yuki-delta/compare-329ca7c-to-HEAD.json')['commits']
+    m['original_structure'] = (AUDIT/'source/upstream-yuki-delta/structure-and-migrations.txt').read_text(encoding='utf-8')
+    return m
+
+
+def ancestors(graph: dict, node: str, skip: tuple[str,str] | None = None) -> set[str]:
+    seen = set()
+    pending = [d for d in graph.get(node, []) if (node,d) != skip]
+    while pending:
+        dep = pending.pop()
+        if dep in seen: continue
+        seen.add(dep)
+        pending.extend(d for d in graph.get(dep, []) if (dep,d) != skip and d not in seen)
+    return seen
+
+
+def redundant_edges(graph: dict) -> list[list[str]]:
+    return [[n,d] for n in sorted(graph) for d in graph[n] if d in ancestors(graph,n,(n,d))]
+
+
+def topology(graph: dict) -> tuple[list[list[str]], set[str]]:
+    remaining, done, waves = set(graph), set(), []
+    while remaining:
+        ready = sorted(n for n in remaining if set(graph[n]) <= done)
+        if not ready: break
+        waves.append(ready); done.update(ready); remaining.difference_update(ready)
+    return waves, remaining
+
+
+def policy_errors(b: dict) -> list[str]:
+    errors = []
+    def req(c, code):
+        if not c: errors.append(code)
+    req(b.get('hard_limit_bytes') == H, 'budget_hard_limit')
+    req(b.get('warning_bytes') == W, 'budget_warning')
+    req(b.get('hard_limits') == ['aggregate_bytes'], 'budget_single_hard_limit')
+    req(b.get('scope') == 'per_host_two_backend_repositories', 'budget_local_scope')
+    cats = b.get('categories',{})
+    req(set(cats) == {'core_target','ext_target','python_build','web_build','latest','evidence','shared_cache_and_temp'}, 'budget_categories')
+    for k,v in cats.items():
+        req(v.get('enforcement') == 'soft_guidance' and 'quota_bytes' not in v and
+            isinstance(v.get('soft_guidance_bytes'),int) and v.get('soft_guidance_bytes',0)>0, 'budget_category_soft:'+k)
+    g = b.get('gate',{})
+    req(g.get('mode')=='local_stage_gate' and g.get('lock_scope')=='host_two_repos_build_clean', 'budget_local_lock')
+    req(g.get('requires_os_quota') is False and g.get('optional_hardened_mode') is True, 'budget_optional_os_quota')
+    req(g.get('requires_cross_machine_lease') is False, 'budget_no_cross_machine_lease')
+    req(set(g.get('required_measurements',[]))=={'pre_stage','post_stage','peak_observed','post_cleanup'}, 'budget_measurements')
+    req(set(g.get('required_controlled_env',[])) >= {'CARGO_TARGET_DIR','CARGO_HOME','UV_CACHE_DIR','PIP_CACHE_DIR','TMPDIR'}, 'budget_env_whitelist')
+    req(g.get('peak_claim')=='observed_not_continuous_proof', 'budget_peak_honesty')
+    req(g.get('fail_on_observed_total_over_hard_limit') is True and g.get('fail_on_soft_guidance_exceeded') is False, 'budget_gate_semantics')
+    req(g.get('requires_no_residual_worktree') is True, 'budget_no_worktree_residue')
+    target=b.get('active_target_policy',{})
+    req(target.get('mode')=='mutually_exclusive_reclamation' and {'active_target','global_latest','immutable_receipts','source_and_user_data'}<=set(target.get('preserve',[])), 'budget_target_reclamation')
+    desktop=b.get('external_desktop',{})
+    req(desktop.get('included_in_backend_budget') is False and desktop.get('accounting')=='independent_report' and desktop.get('no_backend_build_relocation') is True, 'budget_external_desktop')
+    cal=b.get('calibration',{})
+    req(cal.get('status')=='pending' and cal.get('measured_at') is None and not cal.get('measurement_refs'), 'budget_unmeasured_not_claimed')
+    req(set(cal.get('owners',[]))=={'CORE-061','EXT-072','EXT-073'} and cal.get('runtime_policy_path')=='ci/v4/budget-policy.json' and cal.get('category_enforcement_after_calibration')=='soft_guidance', 'budget_calibration_owners')
+    # Deliberately no sum(soft_guidance) == H and no per-category hard gate.
+    return errors
+
+
+def receipt_contract_errors(receipt: dict, budget: dict) -> list[str]:
+    """Synthetic receipt contract validation only; does NOT measure any filesystem."""
+    errors=[]
+    stages=receipt.get('stages',[])
+    if not stages: errors.append('receipt_missing_stages')
+    totals=[]
+    for stage in stages:
+        for key in ('pre_stage','post_stage'):
+            value=stage.get(key)
+            if not isinstance(value,int) or isinstance(value,bool) or value<0:errors.append('receipt_missing_measurement')
+            else:totals.append(value)
+    for key in ('peak_observed','post_cleanup'):
+        value=receipt.get(key)
+        if not isinstance(value,int) or isinstance(value,bool) or value<0:errors.append('receipt_missing_measurement')
+        else:totals.append(value)
+    if any(v>budget['hard_limit_bytes'] for v in totals):errors.append('receipt_observed_over_hard_limit')
+    peak=receipt.get('peak_observed')
+    if isinstance(peak,int) and totals and peak<max(totals):errors.append('receipt_understated_peak')
+    for key in ('local_lock_valid','environment_controlled','worktrees_clean','cleanup_complete'):
+        if receipt.get(key) is not True:errors.append('receipt_'+key)
+    # OS quota evidence, soft category size and other hosts are intentionally not required.
+    return errors
+
+
+def synthetic_receipt() -> dict:
+    return {'stages':[{'pre_stage':1024,'post_stage':2048}], 'peak_observed':2048,'post_cleanup':512,
+        'local_lock_valid':True,'environment_controlled':True,'worktrees_clean':True,'cleanup_complete':True,
+        'os_quota_evidence':None}
+
+
+def check(m: dict, check_sources: bool=True) -> tuple[list[str], dict]:
+    errors=[]
+    def req(c,code,detail=''):
+        if not c: errors.append(code + (': '+str(detail) if detail else ''))
+    names=m['mapping']['documents']; docs=m['docs']; cards=m['cards']; reg=m['registry']
+    req(len(names)==5, 'document_count')
+    for name in names:
+        text=docs.get(name,'')
+        req(len(text)>1000, 'document_nonempty',name)
+        req('<!--' not in text and '\u2014' not in text, 'document_template_or_dash',name)
+        req('016 strand' not in text, 'migration_typo',name)
+        for target in re.findall(r'\]\(([^)]+)\)',text):
+            if target.startswith(('http:','https:','#')): continue
+            rel=target.split('#')[0]
+            req(not rel or (ROOT/rel).is_file(), 'local_link',name+':'+rel)
+    req('v4.0 → v4.1 修訂核對表' in docs[names[0]][:2500], 'revision_checklist_at_front')
+    commits=m['commits']; original={c['sha']:c for c in m['original_commits']}
+    req(len(commits)==159, 'commit_count')
+    req(len({c['sha'] for c in commits})==159, 'commit_unique')
+    req({c['sha'] for c in commits}==set(original), 'commit_set')
+    for c in commits:
+        o=original.get(c['sha'],{})
+        req(bool(re.fullmatch('[0-9a-f]{40}',c['sha'])), 'full_commit_sha',c['sha'])
+        req((c['title'],c['date'])==(o.get('title'),o.get('date')), 'commit_metadata',c['sha'])
+        req(bool(c.get('decision')) and bool(c.get('cards')) and all(k in cards for k in c['cards']), 'commit_owner',c['sha'])
+        req(c['sha'] in docs[names[1]], 'commit_rendered',c['sha'])
+    migrations=m['migrations']
+    req(len(migrations)==15 and {x['version'] for x in migrations}=={f'{i:04}' for i in range(157,172)}, 'migration_set')
+    for x in migrations:
+        req(x['filename'] in m['original_structure'] and x['filename'] in docs[names[1]], 'migration_filename',x['filename'])
+        req(bool(x['rollback']) and all(k in cards for k in x['cards']), 'migration_owner',x['filename'])
+    old=[r for r in reg if r['origin']=='v3.2']; new=[r for r in reg if r['origin']=='v4.0']
+    expected_old={f'CORE-{i:03}' for i in range(1,59)}|{f'EXT-{i:03}' for i in list(range(1,63))+[64]+list(range(66,71))}
+    req(len(reg)==156 and len({r['id'] for r in reg})==156, 'registry_unique')
+    req(len(old)==126 and {r['id'] for r in old}==expected_old, 'old_card_set')
+    req(len(new)==30, 'inherited_new_card_count')
+    counts=Counter(r['status'] for r in old)
+    req(counts=={'DONE':65,'UPDATED':21,'RETIRED':5,'REASSIGNED-LANG':34,'SUPERSEDED':1}, 'old_status_counts')
+    req(sum(r['historically_completed'] for r in old if r['id'].startswith('CORE'))==51, 'historical_core_51')
+    req(sum(r['historically_completed'] for r in old if r['id'].startswith('EXT'))==16, 'historical_ext_unique_16')
+    retired={r['id'] for r in old if r['status']=='RETIRED'}
+    req(retired=={'CORE-034','EXT-023','EXT-024','EXT-029','EXT-064'}, 'retired_exact')
+    req(len(cards)==85 and sum(k.startswith('CORE') for k in cards)==25 and sum(k.startswith('EXT') for k in cards)==60, 'execution_count')
+    req({r['id'] for r in reg if r['executable']}==set(cards), 'registry_execution_set')
+    rr={r['id']:r for r in reg}; superseded=rr.get('EXT-067',{})
+    req(superseded.get('status')=='SUPERSEDED' and superseded.get('merged_into')=='EXT-082' and not superseded.get('executable') and 'EXT-067' not in cards, 'superseded_not_scheduled')
+    req(len(m['superseded'])==1 and m['superseded'][0].get('id')=='EXT-067', 'superseded_history_retained')
+    # Rendered old table must match the live registry, not the obsolete TS decisions.
+    old_table={}
+    for line in docs[names[1]].splitlines():
+        if re.match(r'^\| (?:CORE|EXT)-\d{3} \|',line):
+            cols=[s.strip() for s in line.strip().strip('|').split(' | ')]
+            if len(cols)==7: old_table[cols[0]]=cols
+    req(set(old_table)==expected_old, 'old_table_complete')
+    for r in old:
+        row=old_table.get(r['id'],[])
+        req(len(row)==7 and row[2]==r['status'] and row[4]==r['language'], 'old_table_status_language',r['id'])
+    fields=m['mapping']['fields']; rendered={}; field_count=0
+    for name in names[2:4]:
+        text=docs[name]
+        req('## 2. 共用執行與 K16 規約' in text, 'shared_section',name)
+        hs=list(re.finditer(r'^## ((?:CORE|EXT)-\d{3}) [^\n]+$',text,re.M))
+        for i,h in enumerate(hs):
+            cid=h[1]; body=text[h.end():hs[i+1].start() if i+1<len(hs) else len(text)].strip()
+            req(cid not in rendered,'rendered_card_duplicate',cid);rendered[cid]=body
+            for f in fields:
+                n=len(re.findall(r'^\*\*'+re.escape(f)+r'\*\*$',body,re.M));field_count+=n
+                req(n==1,'card_field_once',cid+'/'+f)
+            if cid not in cards: continue
+            c=cards[cid]
+            expected={fields[0]:f'{cid} {c["title"]}（{c["status"]}；W{c["wave"]}）',
+                fields[1]:('yuki-core' if cid.startswith('CORE') else 'yuki-extensions')+'；'+c['language'],
+                fields[2]:', '.join(c['deps']) or '無',fields[3]:c['surface']+'\n來源：'+c['source_ref'],
+                fields[4]:c['fail'],fields[5]:c['impl']+'\n分支：`'+c['branch']+'`。',
+                fields[6]:c['budget'],fields[7]:'`'+c['command']+'`',fields[8]:c['evidence'],fields[9]:c['rollback']}
+            marks=list(re.finditer(r'^\*\*('+ '|'.join(re.escape(f) for f in fields)+r')\*\*$',body,re.M))
+            for j,mark in enumerate(marks):
+                value=body[mark.end():marks[j+1].start() if j+1<len(marks) else len(body)].strip()
+                req(value==expected[mark[1]], 'rendered_field_sync',cid+'/'+mark[1])
+            req(c['command']==f'python ci/check.py {cid} --out artifacts/{cid}/v4.1-01', 'card_command',cid)
+            req(c['branch']==f'codex/v4.1-{cid.lower()}', 'card_branch',cid)
+            req(bool(c['evidence'].strip()), 'card_specific_evidence',cid)
+    req(set(rendered)==set(cards), 'rendered_card_set')
+    req(len(fields)==10 and field_count==850, 'fixed_field_count')
+    req(len({c['budget'] for c in cards.values()})==len(cards), 'card_budget_specific')
+    graph=m['dag']['edges']
+    req(set(graph)==set(cards), 'dag_execution_set')
+    for cid,c in cards.items():
+        req(graph.get(cid)==c['deps'] and rr.get(cid,{}).get('deps')==c['deps'], 'dag_card_registry_sync',cid)
+        req(len(c['deps'])==len(set(c['deps'])), 'dag_duplicate_edge',cid)
+        req(all(d in cards and d not in retired and d!='EXT-067' for d in c['deps']), 'prerequisite_active',cid)
+        req(cid not in c['deps'], 'dag_self_edge',cid)
+        req(rr.get(cid,{}).get('language')==c['language'] and rr.get(cid,{}).get('status')==c['status'], 'registry_card_role',cid)
+    waves,remaining=topology(graph)
+    req(not remaining,'dag_cycle_or_missing',sorted(remaining))
+    req(waves==m['dag']['waves'],'dag_waves')
+    for i,wave in enumerate(waves):
+        for cid in wave: req(cards.get(cid,{}).get('wave')==i and rr.get(cid,{}).get('wave')==i,'card_wave',cid)
+    redundant=redundant_edges(graph)
+    req(not redundant,'redundant_transitive_edges',redundant[:5])
+    req(graph.get('CORE-062')==['CORE-059'] and cards['CORE-062']['wave']==1, 'oracle_early_w1')
+    req('CORE-040' not in ancestors(graph,'CORE-041'), 'import_independent_of_performance')
+    req({f'CORE-{i:03}' for i in range(63,68)}|{'CORE-070','CORE-071','CORE-075'} <= ancestors(graph,'CORE-040'), 'performance_after_features')
+    req('CORE-040' in ancestors(graph,'CORE-046'), 'performance_consumed_final')
+    req(all('CORE-061' in ancestors(graph,cid) for cid in ['CORE-063','CORE-074']), 'build_after_cleanup')
+    reduction=m['reduction']; before=reduction['before_reduction']
+    req(set(before)==set(graph) and all(ancestors(before,n)==ancestors(graph,n) for n in graph), 'reduction_reachability')
+    req(set(map(tuple,redundant_edges(m['original_dag']['edges'])))==set(map(tuple,reduction['original_v40_redundant_edges'])), 'reduction_original_recomputed')
+    req(reduction['v40_edges']==271 and reduction['v40_redundant_transitive_edges']==111 and len(reduction['original_v40_redundant_edges'])==111, 'reduction_v40_baseline')
+    req(reduction['v41_before_reduction_edges']==sum(map(len,before.values()))==275 and reduction['v41_after_reduction_edges']==sum(map(len,graph.values()))==178, 'reduction_counts')
+    removed={(n,d) for n,ds in before.items() for d in ds}-{(n,d) for n,ds in graph.items() for d in ds}
+    req(removed=={(p['card'],p['prerequisite']) for p in reduction['removed_transitive_edges']} and len(removed)==97, 'reduction_removed_edges')
+    req(reduction['redundant_transitive_edges']==len(redundant)==0, 'reduction_report_zero')
+    # Matrix index, card-book indexes and final schedule are independently checked.
+    matrix=docs[names[4]]
+    for cid,c in cards.items():
+        req(f'| {cid} | {c["status"]} / {c["language"]} | {", ".join(c["deps"]) or "無"} | W{c["wave"]} |' in matrix,'matrix_card_sync',cid)
+        book=docs[names[2 if cid.startswith('CORE') else 3]]
+        req(f'| {cid} | {c["status"]} | {c["language"]} | {", ".join(c["deps"]) or "無"} | {c["wave"]} |' in book,'book_index_sync',cid)
+    for i,wave in enumerate(waves):
+        req(any(line.startswith(f'| W{i} |') and all(k in line for k in wave) for line in matrix.splitlines()),'matrix_wave_sync',i)
+    reassigned=[c for c in cards.values() if c['status']=='REASSIGNED-LANG']
+    req(len(reassigned)==34,'reassigned_count')
+    for c in reassigned:
+        surface=c['surface']; planned=c.get('planned_paths',[]);legacy=c.get('legacy_paths',[])
+        req('退役／替代原原型：' in surface and '\nv4.1 規劃新路徑：' in surface,'reassigned_surface_split',c['id'])
+        req(bool(legacy) and all(p in surface for p in legacy),'reassigned_legacy_retained',c['id'])
+        req(bool(planned) and all(p in surface for p in planned) and any(p.startswith('plugins/') and p.endswith('/pyproject.toml') for p in planned) and any(re.search(r'^plugins/[^/]+/src/yuki_plugin_[^/]+/.+\.py$',p) for p in planned),'reassigned_new_language_paths',c['id'])
+    for cid,c in cards.items():
+        if cid in BACKENDS:
+            req(c.get('backend_runtime')=='Python 3.12' and c['language'].startswith('Python 3.12'),'backend_runtime',cid)
+            req(c.get('typescript_scope') in {'none','static_frontend','external_desktop_contract'},'backend_ts_scope',cid)
+        req(not re.search(r'Node(?:\.js)?|TypeScript／Web 薄 API',c['language']), 'no_node_language',cid)
+        if 'TypeScript' in c['language']: req(cid in TS_ALLOWED, 'ts_scope_whitelist',cid)
+        # Runtime metadata is authoritative; catch explicit affirmative prose regressions too.
+        req(not re.search(r'(?:服務端|後端|server)\s*(?:採用|使用|改用|運行|runtime\s*=)\s*Node(?:\.js)?|Node(?:\.js)?\s*(?:常駐伺服器|backend runtime)',c['impl'],re.I),'no_node_backend_implementation',cid)
+        req('016 strand' not in c['impl'],'migration_typo',cid)
+    for row in m['paths']:
+        p=row['location']
+        req('{' not in p and '}' not in p,'path_brace_unexpanded',row['card']+':'+p)
+        req(not PurePosixPath(p).is_absolute() and '..' not in PurePosixPath(p).parts,'path_relative',p)
+    try: req(m['paths']==build_review(cards,AUDIT/'source'),'path_snapshot_review_sync')
+    except ValueError as exc: req(False,'path_expression_invalid',str(exc))
+    expanded=[p for row in m['path_delta'] for p in row['expanded_and_checked']]
+    req(len(m['path_delta'])==4 and len(expanded)==16 and all(p['status']=='present_in_supplied_snapshot' for p in expanded),'path_four_bugs_resolved')
+    req(all(any(x['card']==p['card'] and x['location']==p['location'] and x['status']==p['status'] for x in m['paths']) for p in expanded),'path_delta_review_sync')
+    errors.extend(policy_errors(m['budget']))
+    req({e['id'] for e in m['e2e']}=={f'E{i:02}' for i in range(1,22)} and len(m['e2e'])==21,'e2e_set')
+    for e in m['e2e']: req(all(k in cards for k in e['cards'].split()),'e2e_owner',e['id'])
+    req([t['name'] for t in m['baseline']['adversarial_self_tests']]==ORIGINAL_TESTS and all(t['invalid_fixture_rejected'] for t in m['baseline']['adversarial_self_tests']), 'original_12_selftests_preserved')
+    source_checks=[]; unchanged_checks=[]
+    if check_sources:
+        sm=m['source_manifest']
+        req(sm['file_count']==35 and len(sm['files'])==35, 'source_count')
+        for item in sm['files']:
+            p=AUDIT/'source'/item['path'];raw=p.read_bytes() if p.is_file() else b''
+            ok=p.is_file() and len(raw)==item['bytes'] and hashlib.sha256(raw).hexdigest()==item['sha256']
+            req(ok,'source_hash',item['path']);source_checks.append({'path':item['path'],'pass':ok})
+        req(sum(i['bytes'] for i in sm['files'])==sm['total_uncompressed_bytes'],'source_total_bytes')
+        for row in m['preservation']['unchanged_files']:
+            p=ROOT/row['path'];actual=hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+            ok=actual==row['v40_sha256']==row['v41_sha256'] and row['unchanged'] is True
+            req(ok,'preserved_file_hash',row['path']);unchanged_checks.append({'path':row['path'],'pass':ok})
+    summary={'primary_documents':len(names),'commit_rows':len(commits),'migration_rows':len(migrations),
+        'old_cards':len(old),'inherited_v40_new_cards':len(new),'execution_cards':len(cards),
+        'core_execution_cards':sum(k.startswith('CORE') for k in cards),'extension_execution_cards':sum(k.startswith('EXT') for k in cards),
+        'dependency_waves':len(waves),'dependency_edges':sum(map(len,graph.values())),
+        'redundant_transitive_edges':len(redundant),'reduction_reachability_preserved':not any(ancestors(before,n)!=ancestors(graph,n) for n in graph),
+        'retired_cards':sorted(retired),'old_status_counts':dict(counts),'historical_completions':{'core':51,'extensions_unique':16},
+        'required_fields_per_execution_card':len(fields),'field_occurrences_checked':field_count,
+        'reassigned_cards_with_new_paths':len(reassigned),'python_backend_service_cards':len(BACKENDS),
+        'path_review_rows':len(m['paths']),'brace_bug_expanded_paths':len(expanded),
+        'budget_hard_limit_bytes':m['budget']['hard_limit_bytes'],'budget_warning_bytes':m['budget']['warning_bytes'],
+        'soft_guidance_sum_bytes_not_a_quota':sum(v['soft_guidance_bytes'] for v in m['budget']['categories'].values()),
+        'cold_build_measurements':'pending; not run by this document validator',
+        'source_file_checks':source_checks,'unchanged_v40_file_checks':unchanged_checks}
+    return errors,summary
+
+
+def self_tests(base: dict) -> list[dict]:
+    def dep(m,cid,dependencies):
+        m['cards'][cid]['deps']=dependencies;m['dag']['edges'][cid]=dependencies
+        next(r for r in m['registry'] if r['id']==cid)['deps']=dependencies
+    def title(m):m['commits'][0]['title']+=' ALTERED'
+    def field(m):
+        n=m['mapping']['documents'][2];m['docs'][n]=m['docs'][n].replace('**先設失敗驗收（K00）**','**REMOVED**',1)
+    def body(m):
+        n=m['mapping']['documents'][3];m['docs'][n]=re.sub(r'^## EXT-082[^\n]+$','## Removed body heading',m['docs'][n],flags=re.M)
+    def badpath(m,s):m['paths'][0]['location']=s
+    def oldonly(m):
+        m['cards']['EXT-015']['surface']='退役／替代原原型：plugins/client/src/auth.rs\nv4.1 規劃新路徑：plugins/client/src/auth.rs'
+        m['cards']['EXT-015']['planned_paths']=['plugins/client/src/auth.rs']
+    def testonly(m):
+        m['cards']['EXT-015']['surface']+='\nv4.1 規劃新路徑：tests/cases/EXT-015.py'
+        m['cards']['EXT-015']['planned_paths']=['tests/cases/EXT-015.py']
+    def node(m):m['cards']['EXT-015']['backend_runtime']='Node.js'
+    def node_impl(m):m['cards']['EXT-018']['impl']+='\n服務端採用 Node.js 常駐伺服器。'
+    def resurrect(m):
+        m['cards']['EXT-067']=copy.deepcopy(m['cards']['EXT-082']);m['cards']['EXT-067']['id']='EXT-067'
+    def doc_dep(m):
+        n=m['mapping']['documents'][2];m['docs'][n]=m['docs'][n].replace('**前置依賴（僅列未完成先決）**\nCORE-067, CORE-070, CORE-071, CORE-075','**前置依賴（僅列未完成先決）**\nCORE-061',1)
+    tests=[
+        ('duplicate_commit',lambda m:m['commits'].__setitem__(-1,copy.deepcopy(m['commits'][0])),'commit_unique'),
+        ('missing_commit',lambda m:m['commits'].pop(),'commit_count'),
+        ('altered_original_title',title,'commit_metadata'),
+        ('missing_migration',lambda m:m['migrations'].pop(),'migration_set'),
+        ('missing_old_card',lambda m:m.__setitem__('registry',[r for r in m['registry'] if r['id']!='EXT-004']),'old_card_set'),
+        ('duplicate_EXT028',lambda m:m['registry'].append(copy.deepcopy(next(r for r in m['registry'] if r['id']=='EXT-028'))),'registry_unique'),
+        ('missing_K00_field',field,'card_field_once'),
+        ('retired_prerequisite',lambda m:dep(m,'CORE-059',['CORE-034']),'prerequisite_active'),
+        ('dependency_cycle',lambda m:dep(m,'CORE-059',['CORE-060']),'dag_cycle_or_missing'),
+        ('quota_plus_one_byte',lambda m:m['budget'].__setitem__('hard_limit_bytes',H+1),'budget_hard_limit'),
+        ('wrong_wave',lambda m:m['dag']['waves'].__setitem__(0,['CORE-060']),'dag_waves'),
+        ('missing_full_card',body,'rendered_card_set'),
+        ('redundant_transitive_edge',lambda m:dep(m,'CORE-063',m['cards']['CORE-063']['deps']+['CORE-059']),'redundant_transitive_edges'),
+        ('unmatched_open_brace_path',lambda m:badpath(m,'src/memory/{facts'),'path_brace_unexpanded'),
+        ('unmatched_close_brace_path',lambda m:badpath(m,'src/memory/facts}.rs'),'path_brace_unexpanded'),
+        ('unexpanded_balanced_brace_path',lambda m:badpath(m,'src/memory/{facts,evidence}.rs'),'path_brace_unexpanded'),
+        ('reassigned_rs_only',oldonly,'reassigned_new_language_paths'),
+        ('reassigned_test_path_only',testonly,'reassigned_new_language_paths'),
+        ('node_backend_runtime',node,'backend_runtime'),
+        ('node_backend_implementation',node_impl,'no_node_backend_implementation'),
+        ('mandatory_os_quota',lambda m:m['budget']['gate'].__setitem__('requires_os_quota',True),'budget_optional_os_quota'),
+        ('cross_machine_lease',lambda m:m['budget']['gate'].__setitem__('requires_cross_machine_lease',True),'budget_no_cross_machine_lease'),
+        ('hard_category_quota',lambda m:m['budget']['categories']['core_target'].__setitem__('quota_bytes',H),'budget_category_soft'),
+        ('desktop_in_backend_budget',lambda m:m['budget']['external_desktop'].__setitem__('included_in_backend_budget',True),'budget_external_desktop'),
+        ('missing_env_whitelist',lambda m:m['budget']['gate']['required_controlled_env'].remove('TMPDIR'),'budget_env_whitelist'),
+        ('missing_stage_measurement',lambda m:m['budget']['gate']['required_measurements'].remove('post_stage'),'budget_measurements'),
+        ('restored_core041_performance_dependency',lambda m:dep(m,'CORE-041',m['cards']['CORE-041']['deps']+['CORE-040']),'import_independent_of_performance'),
+        ('delayed_core062',lambda m:dep(m,'CORE-062',['CORE-061']),'oracle_early_w1'),
+        ('superseded_card_rescheduled',resurrect,'superseded_not_scheduled'),
+        ('document_dependency_drift',doc_dep,'rendered_field_sync'),
+        ('core064_migration_typo',lambda m:m['cards']['CORE-064'].__setitem__('impl',m['cards']['CORE-064']['impl']+' 016 strand'),'migration_typo')]
+    results=[]
+    for name,mutation,code in tests:
+        m=copy.deepcopy(base);mutation(m)
+        errors,_=check(m,check_sources=False)
+        expected=next((e for e in errors if e.split(':',1)[0]==code),None)
+        results.append({'name':name,'retained_from_v40':name in ORIGINAL_TESTS,
+            'invalid_fixture_rejected':bool(errors),'expected_check':code,'expected_check_triggered':expected is not None,
+            'detected_error_count':len(errors),'sample_error':expected or (errors[0] if errors else None)})
+    receipt_cases=[]
+    r=synthetic_receipt();r['peak_observed']=H+1
+    receipt_cases.append(('observed_total_H_plus_one_even_after_cleanup',r,'receipt_observed_over_hard_limit'))
+    r=synthetic_receipt();del r['stages'][0]['post_stage']
+    receipt_cases.append(('missing_observed_post_stage',r,'receipt_missing_measurement'))
+    r=synthetic_receipt();r['peak_observed']=1
+    receipt_cases.append(('understated_observed_peak',r,'receipt_understated_peak'))
+    r=synthetic_receipt();r['environment_controlled']=False
+    receipt_cases.append(('effective_environment_escape',r,'receipt_environment_controlled'))
+    r=synthetic_receipt();r['worktrees_clean']=False
+    receipt_cases.append(('residual_worktree_receipt',r,'receipt_worktrees_clean'))
+    for name,r,code in receipt_cases:
+        errors=receipt_contract_errors(r,base['budget'])
+        results.append({'name':name,'retained_from_v40':False,'invalid_fixture_rejected':bool(errors),
+            'expected_check':code,'expected_check_triggered':code in errors,'detected_error_count':len(errors),
+            'sample_error':code if code in errors else None,'scope':'synthetic receipt; no filesystem measurement'})
+    return results
+
+
+def positive_tests(base: dict) -> list[dict]:
+    results=[]
+    def add(name,ok,scope='validator specification fixture, not product execution'):
+        results.append({'name':name,'pass':bool(ok),'scope':scope})
+    b=copy.deepcopy(base['budget']);b['categories']['core_target']['soft_guidance_bytes']=2*1024**3
+    b['categories']['shared_cache_and_temp']['soft_guidance_bytes']=768*1024**2
+    add('soft_guidance_not_hard_quota_or_fixed_sum',not policy_errors(b))
+    add('valid_local_receipt_without_os_quota',not receipt_contract_errors(synthetic_receipt(),b))
+    r=synthetic_receipt();r['stages'][0]['post_stage']=1700*1024**2;r['peak_observed']=1700*1024**2
+    add('observed_core_above_1536MiB_guidance_below_total_H_passes',not receipt_contract_errors(r,base['budget']))
+    add('ordinary_local_mode_without_os_quota',not policy_errors(base['budget']) and base['budget']['gate']['requires_os_quota'] is False)
+    add('independent_hosts_no_cross_machine_lease',base['budget']['gate']['requires_cross_machine_lease'] is False and base['budget']['scope']=='per_host_two_backend_repositories')
+    add('external_desktop_separately_metered',base['budget']['external_desktop']['included_in_backend_budget'] is False)
+    add('brace_nested_and_successive_expansion',expand_braces('p/{a,{b,c}}/{x,y}.py')==['p/a/x.py','p/a/y.py','p/b/x.py','p/b/y.py','p/c/x.py','p/c/y.py'])
+    add('top_level_comma_split_preserves_braces',split_top_level('src/{a,b}.rs,src/c.rs')==['src/{a,b}.rs','src/c.rs'])
+    rejected=[]
+    for p in ['src/{a','src/a}','src/{a,b','src/{a,}.py']:
+        try:expand_braces(p);rejected.append(False)
+        except ValueError:rejected.append(True)
+    add('brace_parser_rejects_malformed_expressions',all(rejected))
+    add('transitive_reduction_preserves_edited_graph_reachability',all(ancestors(base['reduction']['before_reduction'],n)==ancestors(base['dag']['edges'],n) for n in base['cards']))
+    return results
+
+
+def main() -> int:
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--self-test',action='store_true');p.add_argument('--out')
+    args=p.parse_args()
+    try:
+        m=model();errors,summary=check(m)
+        negatives=self_tests(m) if args.self_test else []
+        positives=positive_tests(m) if args.self_test else []
+        if any(not t['invalid_fixture_rejected'] or not t['expected_check_triggered'] for t in negatives):errors.append('negative_selftest_failed')
+        if any(not t['pass'] for t in positives):errors.append('positive_selftest_failed')
+        summary.update({'negative_self_tests':len(negatives),'retained_v40_negative_tests':sum(t['retained_from_v40'] for t in negatives),'positive_self_tests':len(positives)})
+        report={'scope':'offline_document_coverage_dag_path_policy_and_validator_tests_only; no_product_builds_or_live_tests',
+            'status':'PASS' if not errors else 'FAIL','generated_at':datetime.now(timezone.utc).isoformat(),
+            'summary':summary,'errors':errors,'adversarial_self_tests':negatives,'positive_self_tests':positives}
+    except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
+        report={'scope':'document_validation_only','status':'FAIL','errors':[f'{type(exc).__name__}: {exc}']}
+    payload=json.dumps(report,ensure_ascii=False,indent=2)+'\n'
+    if args.out:
+        dest=Path(args.out);dest=dest if dest.is_absolute() else ROOT/dest
+        dest.parent.mkdir(parents=True,exist_ok=True);dest.write_text(payload,encoding='utf-8')
+    print(payload,end='')
+    return 0 if report['status']=='PASS' else 1
+
+if __name__=='__main__':sys.exit(main())

@@ -1,0 +1,3916 @@
+{
+  "format_version": 1,
+  "created_at": "2026-12-05T12:13:06+00:00",
+  "environment": {
+    "checked_at": "2026-12-05",
+    "mac": {
+      "python": "3.12.7",
+      "volume": "external exFAT volume, 1.8 TiB, 643 GiB free",
+      "appledouble_pack_sidecars_removed": 3,
+      "env_root": "{home}/.yk41 on APFS, short so owner sockets fit macOS's sun_path; the controlled root stays on the exFAT workspace volume"
+    },
+    "repos": {
+      "yuki-core": {
+        "branch": "codex/v4.1-core-059",
+        "base": "c440e69af09a09baa2409f5a6f0b261593891d3a",
+        "untracked": [
+          "docs/taskbook/v4.1/",
+          "docs/*prompt*.md",
+          "task_result.json"
+        ]
+      },
+      "yuki-extensions": {
+        "branch": "codex/ext-023-codemode",
+        "head": "5ea1d55fc99590f8b54883885948d0d813e83518",
+        "untracked": 4
+      },
+      "Yuki-Desktop": {
+        "branch": "main",
+        "head": "a5687a66cf74485c94394e1008ddfbc0ebd926a2",
+        "dirty": 0
+      }
+    },
+    "hjw": {
+      "ssh": "ok with the execution prompt HostName/HostKeyAlias override; the ssh config address times out",
+      "C_free_bytes": 22965653504,
+      "D_free_bytes": 190029737984,
+      "wsl": {
+        "Arch": "Stopped",
+        "Yuki-Bocchi": "Running"
+      },
+      "yuki_bocchi_service": "active",
+      "wsl_python": "3.12.3",
+      "tooling_env": "CARGO_HOME is controlled under D: by the K16 env root; RUSTUP_HOME stays a toolchain root under C:\\Users, which CORE-060 does not require moving"
+    },
+    "validator_self_test": "pass",
+    "paid_api_config": {
+      "path": "{workspace}/gpt.md",
+      "readable": true,
+      "shape": "one credential, no base URL or model named"
+    }
+  },
+  "cards": {
+    "CORE-040": {
+      "repo": "yuki-core",
+      "wave": 8,
+      "deps": [
+        "CORE-067",
+        "CORE-070",
+        "CORE-071",
+        "CORE-075"
+      ],
+      "branch": "codex/v4.1-core-040",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-041": {
+      "repo": "yuki-core",
+      "wave": 9,
+      "deps": [
+        "CORE-076"
+      ],
+      "branch": "codex/v4.1-core-041",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-042": {
+      "repo": "yuki-core",
+      "wave": 10,
+      "deps": [
+        "CORE-041"
+      ],
+      "branch": "codex/v4.1-core-042",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-043": {
+      "repo": "yuki-core",
+      "wave": 14,
+      "deps": [
+        "EXT-041"
+      ],
+      "branch": "codex/v4.1-core-043",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-046": {
+      "repo": "yuki-core",
+      "wave": 16,
+      "deps": [
+        "CORE-040",
+        "DESK-005",
+        "EXT-045"
+      ],
+      "branch": "codex/v4.1-core-046",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-047": {
+      "repo": "yuki-core",
+      "wave": 17,
+      "deps": [
+        "CORE-046"
+      ],
+      "branch": "codex/v4.1-core-047",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-054": {
+      "repo": "yuki-core",
+      "wave": 11,
+      "deps": [
+        "CORE-042"
+      ],
+      "branch": "codex/v4.1-core-054",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-059": {
+      "repo": "yuki-core",
+      "wave": 0,
+      "deps": [],
+      "branch": "codex/v4.1-core-059",
+      "status": "in_review",
+      "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
+      "pr": 158,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "verified",
+          "receipt_sha256": "a0fe25adf0c7b7093e43f54db19617928e68630cf5256a9b3f3b8b444639d9a3",
+          "assertions": 276,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+        },
+        "windows@hjw-D": {
+          "status": "verified",
+          "receipt_sha256": "dc9414135e9d7ee705792d07d999149b4f1a42ba2a1d30c074cdade5553df42c",
+          "k16_record_sha256": "95118fb10921d8067f4e66734fb34705b8805a8c16a19072c2b3b12fd914a36c",
+          "assertions": 243,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+        },
+        "linux@hjw-D": {
+          "status": "verified",
+          "receipt_sha256": "6e2c91017d8d12029ed5943ce8a03a7d4f284685fafccffb6f2e78e0f974ab27",
+          "k16_record_sha256": "8a0810332b1bad399824881e78daff05d69199782b81b2aa29f4f04bee140b7b",
+          "assertions": 274,
+          "source_commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b"
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null,
+          "note": "the card builds nothing, so check.py runs it without a K16 stage"
+        },
+        "hjw": {
+          "peak_observed": 84226048,
+          "post_cleanup": 100058,
+          "windows": [
+            77690063,
+            100058
+          ],
+          "linux": [
+            84226048,
+            90112
+          ]
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": [
+        "Delivered with CORE-060 in one PR from codex/v4.1-core-060: the third reviews' inventory and probe fixes landed on that branch because the cleanup code they guard is shared.",
+        "Open-file probe on macOS matches handles by (device, inode), then by every spelling lsof may print for a target path; Linux reads /proc fd links with stat.",
+        "On macOS exFAT and msdos volumes an empty regular file's inode number is made up and changes when its vnode is recycled; identities drop it there only (statfs type checked against st_dev)."
+      ]
+    },
+    "CORE-060": {
+      "repo": "yuki-core",
+      "wave": 1,
+      "deps": [
+        "CORE-059"
+      ],
+      "branch": "codex/v4.1-core-060",
+      "status": "in_review",
+      "commit": "0367922773f5848c6b6f5a258fc648c0930df1eb",
+      "pr": 158,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "verified",
+          "receipt_sha256": "5e20fff2072e1342a8feeea7bdb21a74b3bdb8ef5e3473f12cb3b5d4f80529ec",
+          "assertions": 460,
+          "source_commit": "0367922773f5848c6b6f5a258fc648c0930df1eb"
+        },
+        "windows@hjw-D": {
+          "status": "verified",
+          "receipt_sha256": "5c68439ba4cdb2b095de81750b59c7def2eed77a9dc40aa3802c8fc279b72dcf",
+          "k16_record_sha256": "0baff0d742b10a4487553ee907b8220338c64c63063ef5875a8c3b00fb9705d1",
+          "assertions": 421,
+          "source_commit": "0367922773f5848c6b6f5a258fc648c0930df1eb"
+        },
+        "linux@hjw-D": {
+          "status": "verified",
+          "receipt_sha256": "3fd859391231c13c5e547a2e05ccb59d0af7bfcfad52f8babd4b8bb022bfb566",
+          "k16_record_sha256": "4d2528195d85e5f2061ed2e0ce7b1cdecab999a144073393793ce79a76933369",
+          "assertions": 455,
+          "source_commit": "0367922773f5848c6b6f5a258fc648c0930df1eb"
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": 913694720,
+          "note": "post_cleanup is the Mac host total after the last approved cleanup round"
+        },
+        "hjw": {
+          "peak_observed": 1052950528,
+          "post_cleanup": 963674112,
+          "windows": [
+            1044993725,
+            963665400
+          ],
+          "linux": [
+            1052950528,
+            963674112
+          ],
+          "note": "post_cleanup counts the controlled cargo home and target the merge-commit suites left under D:"
+        }
+      },
+      "witnesses": [
+        {
+          "kind": "approved-cleanup",
+          "host": "mac",
+          "approved_plan_sha256": "9c6c1258d47b4f87159c5ba16cfcce22777fa9dd443d2214541008d11257a581",
+          "freed_bytes": 67883368448,
+          "k16_before": 210611847168,
+          "k16_after": 142593343488,
+          "archive": "{workspace}/.yuki-v41/archive/9c6c1258d47b4f87"
+        },
+        {
+          "kind": "approved-cleanup",
+          "host": "mac",
+          "approved_plan_sha256": "487110d080cc6796ef0815e10e236dae59aa3474d2cfe86d74c44c567cab431b",
+          "freed_bytes": 32356827136,
+          "k16_before": 141877559296,
+          "k16_after": 109371572224,
+          "archive": "{workspace}/.yuki-v41/archive/487110d080cc6796"
+        },
+        {
+          "kind": "approved-cleanup",
+          "host": "mac",
+          "approved_plan_sha256": "2ee5673074c0b43a20673188bb59bdedae6035ad4f79520c24ce36c1a2074dd6",
+          "freed_bytes": 68908482560,
+          "k16_before": 109371711488,
+          "k16_after": 40305811456,
+          "archive": "{workspace}/.yuki-v41/archive/2ee5673074c0b43a"
+        },
+        {
+          "kind": "approved-cleanup",
+          "host": "mac",
+          "approved_plan_sha256": "3867869a657fd0eae9bfaacc423965f1d2b567cbf6d0d0d5115012bef05b80fc",
+          "freed_bytes": 39384252416,
+          "k16_before": 40305811456,
+          "k16_after": 913694720,
+          "archive": "{workspace}/.yuki-v41/archive/3867869a657fd0ea"
+        },
+        {
+          "kind": "k16-refusal",
+          "host": "mac",
+          "card": "CORE-031",
+          "commit": "042ba49d16a7b1d6cbb60a19bf345efff683614b",
+          "result": "refused before any cargo call: over H before the stage"
+        },
+        {
+          "kind": "operator-reclaim",
+          "host": "mac",
+          "k16_before": 3333496832,
+          "k16_after": 1016168448,
+          "scope": "the controlled regenerable roots, emptied by a two-pass reclaim whose dry-run list was rehashed while holding the slot",
+          "approved_listing_sha256": "d4f5d97e5bb821e62acfbb010dd4677e0d501b4afbaab5065ac74eecf91b1e73"
+        }
+      ],
+      "blockers": [],
+      "notes": [
+        "Governance order: CORE-059 and CORE-060 run without a K16 stage (they build nothing); the Mac was cleaned with this branch's tooling before any building card ran (bootstrap exception), from 210,611,847,168 to 913,694,720 bytes in four approved rounds.",
+        "Moved, not deleted: the Yuki slice-b oracle worktree to {workspace}/.yuki-v41/archive/manual-20261205/slice-b-oracle (MANIFEST.json beside it); Yuki-Desktop-Apple by git worktree move to {workspace}/.yuki-v41/mac/worktrees/desktop-apple.",
+        "Archived whole before deletion, each recoverable from its round's archive: core artifacts/ci/local-pr/157, Yuki-Desktop dist, docs/驗證證據 and docs/promo-video; every worktree removed was archived as a git ref under refs/archive/v41/<plan sha16>/<index> plus its untracked files.",
+        "Kept on purpose: a stale codex worktree of yuki-extensions under {home}/.codex/worktrees (0.22 GB, outside the roots); hjw files under C:\\Users that K16 does not count, left for the operator to review.",
+        "Accepted probe gaps on the Mac: system processes of other accounts lsof cannot inspect without root, listed by (uid, executable) and sampled over several probes; contactsd starts on demand under every system role account and is accepted for each.",
+        "Residual risks: a FIFO that takes a claimed file's name between lstat and open is opened and closed unread; a group larger than the descriptor hard limit, or a file on a Windows FAT volume, is skipped, never deleted; a dead Windows slot holder blocks WSL builds until a Windows run recovers its lease.",
+        "Reviews: codex Astra reviewed CORE-059/060 in three rounds and the exFAT identity fix in three more; the last round's four findings were fixed after it with tests that failed first, unreviewed by Astra.",
+        "Pre-existing: the GitHub Windows workflow already fails on main; local three-platform CI is the gate.",
+        "Merge-commit suites of PR #158 first failed on paths single cards never took: Windows could not find cargo (CreateProcess searches the parent's PATH), the Linux unit was OOM-killed whole under MemoryMax=2G, Mac owner sockets exceeded macOS's 104-byte sun_path, and full debuginfo took the Mac suite over H. Each was planted as a failing CORE-060 check with a red run kept, then fixed: budget.on_path, OOMPolicy=continue with CARGO_BUILD_JOBS=1 on hjw Linux, env root {home}/.yk41 with yc- work dirs, and the taskbook §5.4 dev/test profiles (debug=0, incremental=false) brought forward from CORE-061.",
+        "The merge gate (ci/local_matrix.py) now requires each platform's suite to carry its K16 stage record, bound to the platform's stage name, that run's suite.json and per-card manifests, and the checkout's policy and roots digests; a stage that began above the warning line must have reclaimed.",
+        "Mac CORE-050/051 were refused over H before their stage because the reclaim skipped probe gaps; the operator ran the two-pass reclaim recorded in witnesses, from 3,333,496,832 to 1,016,168,448 bytes.",
+        "Merge-gate reviews: codex Astra ran three rounds. Round 1 declined items: making the driver survive its own OOM kill (the run is red and the next holder recovers the lease, shown by generation 47's recovery) and measuring the retired Mac env root (moved whole by a same-volume rename while the slot was idle). All round 2 and round 3 findings were adopted with tests that failed first; two later fixes (the driver fixture's digests and reclaim only above the warning line) were found by the operator's own runs and are unreviewed by Astra.",
+        "Platform switch: hjw's Windows and WSL share one slot and one H. A stage measures the host, then (stage(switch=lease.reclaim_inactive)) empties the other platform's regenerable directories, cargo downloads and run directories, then measures again; the reclaim over W follows that second measurement. A platform any of whose targets meets a protected root or distribution, a toolchain, the archive or the own roots is left whole. Roots only WSL reaches are emptied by a script run as root there, which moves each entry aside right after checking the lock still shows the caller's generation and token, then removes the folder through descriptors, iteratively, without following links or entering mounts.",
+        "ci/windows.py --repo runs a yuki-extensions or Yuki-Desktop card on hjw from that repository's own checkout, with the yuki-core files its core-tools lock pins read from the pinned commit (which must be a commit, not a tree). The receiving end binds the manifest to the card, phase and snapshot, requires the K16 record of <platform>:<card>, and requires every evidence file the manifest declares, whole.",
+        "Post-merge-gate reviews (a second Astra thread, three rounds): round 1's twelve items were adopted except the DrvFS part of B5 and the helper-stop part of B6 (both answered by round 2's design) and B8 (the shared tools variable, checked end to end in DESK-001); rounds 2 and 3 (nine items each) were adopted whole, each with a check that failed first. Accepted gaps: a Windows holder's processes outside its job are not seen by the switch; one rename may follow the WSL script's last lease check by a syscall.",
+        "hjw runs found three more faults, each with a red run kept: a yuki-core snapshot carries .yuki-source.json, so only a foreign checkout is refused for one; a Windows tool printing in the console code page crashed the launcher's strict decoding; the guarded-suite fixtures fetched crates online once a switch emptied the registry, and now stub fetch_crates."
+      ]
+    },
+    "CORE-061": {
+      "repo": "yuki-core",
+      "wave": 3,
+      "deps": [
+        "DESK-001",
+        "EXT-071"
+      ],
+      "branch": "codex/v4.1-core-061",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-062": {
+      "repo": "yuki-core",
+      "wave": 1,
+      "deps": [
+        "CORE-059"
+      ],
+      "branch": "codex/v4.1-core-062",
+      "status": "in_progress",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-063": {
+      "repo": "yuki-core",
+      "wave": 4,
+      "deps": [
+        "CORE-061",
+        "CORE-062"
+      ],
+      "branch": "codex/v4.1-core-063",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-064": {
+      "repo": "yuki-core",
+      "wave": 5,
+      "deps": [
+        "CORE-063",
+        "CORE-074"
+      ],
+      "branch": "codex/v4.1-core-064",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-065": {
+      "repo": "yuki-core",
+      "wave": 5,
+      "deps": [
+        "CORE-074"
+      ],
+      "branch": "codex/v4.1-core-065",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-066": {
+      "repo": "yuki-core",
+      "wave": 6,
+      "deps": [
+        "CORE-064",
+        "CORE-065"
+      ],
+      "branch": "codex/v4.1-core-066",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-067": {
+      "repo": "yuki-core",
+      "wave": 7,
+      "deps": [
+        "CORE-066",
+        "CORE-072"
+      ],
+      "branch": "codex/v4.1-core-067",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-068": {
+      "repo": "yuki-core",
+      "wave": 5,
+      "deps": [
+        "CORE-074"
+      ],
+      "branch": "codex/v4.1-core-068",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-069": {
+      "repo": "yuki-core",
+      "wave": 6,
+      "deps": [
+        "CORE-068"
+      ],
+      "branch": "codex/v4.1-core-069",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-070": {
+      "repo": "yuki-core",
+      "wave": 7,
+      "deps": [
+        "CORE-069"
+      ],
+      "branch": "codex/v4.1-core-070",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-071": {
+      "repo": "yuki-core",
+      "wave": 6,
+      "deps": [
+        "CORE-064"
+      ],
+      "branch": "codex/v4.1-core-071",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-072": {
+      "repo": "yuki-core",
+      "wave": 5,
+      "deps": [
+        "CORE-063",
+        "CORE-074"
+      ],
+      "branch": "codex/v4.1-core-072",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-073": {
+      "repo": "yuki-core",
+      "wave": 7,
+      "deps": [
+        "CORE-071",
+        "CORE-072"
+      ],
+      "branch": "codex/v4.1-core-073",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-074": {
+      "repo": "yuki-core",
+      "wave": 4,
+      "deps": [
+        "CORE-061",
+        "CORE-062"
+      ],
+      "branch": "codex/v4.1-core-074",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-075": {
+      "repo": "yuki-core",
+      "wave": 7,
+      "deps": [
+        "CORE-065",
+        "CORE-069"
+      ],
+      "branch": "codex/v4.1-core-075",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "CORE-076": {
+      "repo": "yuki-core",
+      "wave": 8,
+      "deps": [
+        "CORE-067",
+        "CORE-070",
+        "CORE-075"
+      ],
+      "branch": "codex/v4.1-core-076",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-004": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-072",
+        "EXT-072"
+      ],
+      "branch": "codex/v4.1-ext-004",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-011": {
+      "repo": "yuki-extensions",
+      "wave": 7,
+      "deps": [
+        "EXT-075"
+      ],
+      "branch": "codex/v4.1-ext-011",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-012": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "EXT-011"
+      ],
+      "branch": "codex/v4.1-ext-012",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-013": {
+      "repo": "yuki-extensions",
+      "wave": 9,
+      "deps": [
+        "EXT-012"
+      ],
+      "branch": "codex/v4.1-ext-013",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-014": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "EXT-011"
+      ],
+      "branch": "codex/v4.1-ext-014",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-015": {
+      "repo": "yuki-extensions",
+      "wave": 9,
+      "deps": [
+        "EXT-078"
+      ],
+      "branch": "codex/v4.1-ext-015",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-016": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "EXT-015"
+      ],
+      "branch": "codex/v4.1-ext-016",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-017": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "EXT-015"
+      ],
+      "branch": "codex/v4.1-ext-017",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-018": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "EXT-016",
+        "EXT-017"
+      ],
+      "branch": "codex/v4.1-ext-018",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-020": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-063",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-020",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-021": {
+      "repo": "yuki-extensions",
+      "wave": 7,
+      "deps": [
+        "EXT-020"
+      ],
+      "branch": "codex/v4.1-ext-021",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-022": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "EXT-021"
+      ],
+      "branch": "codex/v4.1-ext-022",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-027": {
+      "repo": "yuki-extensions",
+      "wave": 7,
+      "deps": [
+        "CORE-071",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-027",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-030": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-065",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-030",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-031": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-063",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-031",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-032": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-072",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-032",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-033": {
+      "repo": "yuki-extensions",
+      "wave": 9,
+      "deps": [
+        "EXT-079"
+      ],
+      "branch": "codex/v4.1-ext-033",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-034": {
+      "repo": "yuki-extensions",
+      "wave": 9,
+      "deps": [
+        "EXT-079"
+      ],
+      "branch": "codex/v4.1-ext-034",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-035": {
+      "repo": "yuki-extensions",
+      "wave": 9,
+      "deps": [
+        "EXT-079"
+      ],
+      "branch": "codex/v4.1-ext-035",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-037": {
+      "repo": "yuki-extensions",
+      "wave": 7,
+      "deps": [
+        "CORE-065",
+        "CORE-071",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-037",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-038": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "CORE-067",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-038",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-039": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "EXT-034",
+        "EXT-078"
+      ],
+      "branch": "codex/v4.1-ext-039",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-040": {
+      "repo": "yuki-extensions",
+      "wave": 9,
+      "deps": [
+        "EXT-077",
+        "EXT-078",
+        "EXT-082"
+      ],
+      "branch": "codex/v4.1-ext-040",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-041": {
+      "repo": "yuki-extensions",
+      "wave": 13,
+      "deps": [
+        "EXT-031",
+        "EXT-039",
+        "EXT-051",
+        "EXT-052",
+        "EXT-053",
+        "EXT-054",
+        "EXT-055",
+        "EXT-056",
+        "EXT-057",
+        "EXT-058",
+        "EXT-059",
+        "EXT-060",
+        "EXT-061",
+        "EXT-062",
+        "EXT-066",
+        "EXT-074"
+      ],
+      "branch": "codex/v4.1-ext-041",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-042": {
+      "repo": "yuki-extensions",
+      "wave": 12,
+      "deps": [
+        "EXT-018",
+        "EXT-027",
+        "EXT-030",
+        "EXT-031",
+        "EXT-032",
+        "EXT-033",
+        "EXT-035",
+        "EXT-037",
+        "EXT-039",
+        "EXT-040",
+        "EXT-046",
+        "EXT-047",
+        "EXT-068",
+        "EXT-069",
+        "EXT-074",
+        "EXT-080",
+        "EXT-081"
+      ],
+      "branch": "codex/v4.1-ext-042",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-044": {
+      "repo": "yuki-extensions",
+      "wave": 12,
+      "deps": [
+        "DESK-002",
+        "DESK-003",
+        "EXT-017",
+        "EXT-039",
+        "EXT-046",
+        "EXT-070"
+      ],
+      "branch": "codex/v4.1-ext-044",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-045": {
+      "repo": "yuki-extensions",
+      "wave": 15,
+      "deps": [
+        "CORE-043",
+        "EXT-042"
+      ],
+      "branch": "codex/v4.1-ext-045",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-046": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "EXT-016",
+        "EXT-048",
+        "EXT-049",
+        "EXT-050"
+      ],
+      "branch": "codex/v4.1-ext-046",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-047": {
+      "repo": "yuki-extensions",
+      "wave": 7,
+      "deps": [
+        "EXT-082"
+      ],
+      "branch": "codex/v4.1-ext-047",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-048": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "CORE-069",
+        "EXT-015",
+        "EXT-038"
+      ],
+      "branch": "codex/v4.1-ext-048",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-049": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "CORE-065",
+        "EXT-015"
+      ],
+      "branch": "codex/v4.1-ext-049",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-050": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "EXT-013",
+        "EXT-015",
+        "EXT-022",
+        "EXT-076",
+        "EXT-077"
+      ],
+      "branch": "codex/v4.1-ext-050",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-051": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "CORE-042",
+        "EXT-013"
+      ],
+      "branch": "codex/v4.1-ext-051",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-052": {
+      "repo": "yuki-extensions",
+      "wave": 12,
+      "deps": [
+        "CORE-042",
+        "EXT-018"
+      ],
+      "branch": "codex/v4.1-ext-052",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-053": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "CORE-042",
+        "EXT-077"
+      ],
+      "branch": "codex/v4.1-ext-053",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-054": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "CORE-042",
+        "EXT-080"
+      ],
+      "branch": "codex/v4.1-ext-054",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-055": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "CORE-042",
+        "EXT-033"
+      ],
+      "branch": "codex/v4.1-ext-055",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-056": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "CORE-042",
+        "EXT-032"
+      ],
+      "branch": "codex/v4.1-ext-056",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-057": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "CORE-041",
+        "EXT-037"
+      ],
+      "branch": "codex/v4.1-ext-057",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-058": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "CORE-041",
+        "EXT-038"
+      ],
+      "branch": "codex/v4.1-ext-058",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-059": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "CORE-042",
+        "EXT-027"
+      ],
+      "branch": "codex/v4.1-ext-059",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-060": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "CORE-042",
+        "EXT-034"
+      ],
+      "branch": "codex/v4.1-ext-060",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-061": {
+      "repo": "yuki-extensions",
+      "wave": 11,
+      "deps": [
+        "CORE-042",
+        "EXT-035"
+      ],
+      "branch": "codex/v4.1-ext-061",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-062": {
+      "repo": "yuki-extensions",
+      "wave": 10,
+      "deps": [
+        "CORE-041",
+        "EXT-004"
+      ],
+      "branch": "codex/v4.1-ext-062",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-066": {
+      "repo": "yuki-extensions",
+      "wave": 12,
+      "deps": [
+        "CORE-054",
+        "EXT-047"
+      ],
+      "branch": "codex/v4.1-ext-066",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-068": {
+      "repo": "yuki-extensions",
+      "wave": 7,
+      "deps": [
+        "EXT-004"
+      ],
+      "branch": "codex/v4.1-ext-068",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-069": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-072",
+        "EXT-072"
+      ],
+      "branch": "codex/v4.1-ext-069",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-070": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "EXT-011"
+      ],
+      "branch": "codex/v4.1-ext-070",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-071": {
+      "repo": "yuki-extensions",
+      "wave": 2,
+      "deps": [
+        "CORE-060"
+      ],
+      "branch": "codex/v4.1-ext-071",
+      "status": "in_progress",
+      "commit": "4fad40f0b826eaa9dd0933bc97ba7b7c94bb2d4e",
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "PASS",
+          "receipt_sha256": "47d900349733c3a342f8bb4ba16c5314b27c15eefd2cd8f9b612ae962ffff724",
+          "assertions": 213,
+          "source_commit": "4fad40f0b826eaa9dd0933bc97ba7b7c94bb2d4e"
+        },
+        "windows@hjw-D": {
+          "status": "PASS",
+          "receipt_sha256": "7b3e8e8cbfeef0c91cf1210a29c8c53a47b831de69bdd0a30117f88348956a44",
+          "k16_record_sha256": "3f0ec726d87f313ba1d723c72a0859eff59106e8d13d95a729adced00e0379c1",
+          "runner_commit": "0367922773f5848c6b6f5a258fc648c0930df1eb",
+          "source_commit": "4fad40f0b826eaa9dd0933bc97ba7b7c94bb2d4e"
+        },
+        "linux@hjw-D": {
+          "status": "PASS",
+          "receipt_sha256": "7e7b9030b383990097789c79759d5e5acd7ac6cd6dce4587c471e2d1f52cf6b8",
+          "k16_record_sha256": "4cd53ed5cf8a599b76b45240fd62fbd745ef3c5cb1ff1426864e0ae7d75f36db",
+          "runner_commit": "0367922773f5848c6b6f5a258fc648c0930df1eb",
+          "source_commit": "4fad40f0b826eaa9dd0933bc97ba7b7c94bb2d4e"
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": [
+        "Astra reviewed four rounds' fixes in three rounds plus the operator's own verification of round 4 against the round-3 counterexamples (every line keep or a recorded problem). Its cleanup plan deletes nothing. Waits for PR #158, then its core-tools lock moves to the merged yuki-core commit."
+      ]
+    },
+    "EXT-072": {
+      "repo": "yuki-extensions",
+      "wave": 4,
+      "deps": [
+        "CORE-061"
+      ],
+      "branch": "codex/v4.1-ext-072",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-073": {
+      "repo": "yuki-extensions",
+      "wave": 5,
+      "deps": [
+        "EXT-072"
+      ],
+      "branch": "codex/v4.1-ext-073",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-074": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-063",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-074",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-075": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-064",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-075",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-076": {
+      "repo": "yuki-extensions",
+      "wave": 9,
+      "deps": [
+        "EXT-014"
+      ],
+      "branch": "codex/v4.1-ext-076",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-077": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "EXT-021"
+      ],
+      "branch": "codex/v4.1-ext-077",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-078": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "CORE-073",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-078",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-079": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "CORE-075",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-079",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-080": {
+      "repo": "yuki-extensions",
+      "wave": 7,
+      "deps": [
+        "CORE-071",
+        "CORE-072",
+        "EXT-072"
+      ],
+      "branch": "codex/v4.1-ext-080",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-081": {
+      "repo": "yuki-extensions",
+      "wave": 8,
+      "deps": [
+        "CORE-067",
+        "EXT-004"
+      ],
+      "branch": "codex/v4.1-ext-081",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "EXT-082": {
+      "repo": "yuki-extensions",
+      "wave": 6,
+      "deps": [
+        "CORE-074",
+        "EXT-073"
+      ],
+      "branch": "codex/v4.1-ext-082",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "DESK-001": {
+      "repo": "Yuki-Desktop",
+      "wave": 2,
+      "deps": [
+        "CORE-060"
+      ],
+      "branch": "codex/v4.1-desk-001",
+      "status": "in_progress",
+      "commit": "92aed42a801ead61ca073bf5dbde4bb80a56557f",
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "verified",
+          "receipt_sha256": "351a0f0faa8f70a1999fe450cff54fc65e5a4b451004a2f2d8fcd8e388393223",
+          "assertions": 192,
+          "source_commit": "92aed42a801ead61ca073bf5dbde4bb80a56557f"
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": [
+        "Stage A only: a dry-run plan that deletes nothing and sends seven units to review; the apply gate was subtracted in round 3, so a later card that applies a Desktop plan designs its own gate inside one held lease. Astra round 3 is the last."
+      ]
+    },
+    "DESK-002": {
+      "repo": "Yuki-Desktop",
+      "wave": 9,
+      "deps": [
+        "EXT-078"
+      ],
+      "branch": "codex/v4.1-desk-002",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "DESK-003": {
+      "repo": "Yuki-Desktop",
+      "wave": 7,
+      "deps": [
+        "EXT-075"
+      ],
+      "branch": "codex/v4.1-desk-003",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "DESK-004": {
+      "repo": "Yuki-Desktop",
+      "wave": 10,
+      "deps": [
+        "EXT-040"
+      ],
+      "branch": "codex/v4.1-desk-004",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    },
+    "DESK-005": {
+      "repo": "Yuki-Desktop",
+      "wave": 13,
+      "deps": [
+        "DESK-004",
+        "EXT-044"
+      ],
+      "branch": "codex/v4.1-desk-005",
+      "status": "pending",
+      "commit": null,
+      "pr": null,
+      "merged": false,
+      "ci": {
+        "macos": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "windows@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        },
+        "linux@hjw-D": {
+          "status": "not_run",
+          "receipt_sha256": null
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": null,
+          "post_cleanup": null
+        },
+        "hjw": {
+          "peak_observed": null,
+          "post_cleanup": null
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": []
+    }
+  },
+  "taskbook": {
+    "path": "docs/taskbook/v4.1",
+    "delivery_manifest_sha256": "79b45002d3d255799b0ea1c2bc2fc476fb2126385a23f462680b3479feecbc10"
+  },
+  "waves": [
+    [
+      "CORE-059"
+    ],
+    [
+      "CORE-060",
+      "CORE-062"
+    ],
+    [
+      "DESK-001",
+      "EXT-071"
+    ],
+    [
+      "CORE-061"
+    ],
+    [
+      "CORE-063",
+      "CORE-074",
+      "EXT-072"
+    ],
+    [
+      "CORE-064",
+      "CORE-065",
+      "CORE-068",
+      "CORE-072",
+      "EXT-073"
+    ],
+    [
+      "CORE-066",
+      "CORE-069",
+      "CORE-071",
+      "EXT-004",
+      "EXT-020",
+      "EXT-030",
+      "EXT-031",
+      "EXT-032",
+      "EXT-069",
+      "EXT-074",
+      "EXT-075",
+      "EXT-082"
+    ],
+    [
+      "CORE-067",
+      "CORE-070",
+      "CORE-073",
+      "CORE-075",
+      "DESK-003",
+      "EXT-011",
+      "EXT-021",
+      "EXT-027",
+      "EXT-037",
+      "EXT-047",
+      "EXT-068",
+      "EXT-080"
+    ],
+    [
+      "CORE-040",
+      "CORE-076",
+      "EXT-012",
+      "EXT-014",
+      "EXT-022",
+      "EXT-038",
+      "EXT-070",
+      "EXT-077",
+      "EXT-078",
+      "EXT-079",
+      "EXT-081"
+    ],
+    [
+      "CORE-041",
+      "DESK-002",
+      "EXT-013",
+      "EXT-015",
+      "EXT-033",
+      "EXT-034",
+      "EXT-035",
+      "EXT-040",
+      "EXT-076"
+    ],
+    [
+      "CORE-042",
+      "DESK-004",
+      "EXT-016",
+      "EXT-017",
+      "EXT-039",
+      "EXT-048",
+      "EXT-049",
+      "EXT-050",
+      "EXT-057",
+      "EXT-058",
+      "EXT-062"
+    ],
+    [
+      "CORE-054",
+      "EXT-018",
+      "EXT-046",
+      "EXT-051",
+      "EXT-053",
+      "EXT-054",
+      "EXT-055",
+      "EXT-056",
+      "EXT-059",
+      "EXT-060",
+      "EXT-061"
+    ],
+    [
+      "EXT-042",
+      "EXT-044",
+      "EXT-052",
+      "EXT-066"
+    ],
+    [
+      "DESK-005",
+      "EXT-041"
+    ],
+    [
+      "CORE-043"
+    ],
+    [
+      "EXT-045"
+    ],
+    [
+      "CORE-046"
+    ],
+    [
+      "CORE-047"
+    ]
+  ],
+  "updated_at": "2026-12-06T03:33:55+00:00"
+}
