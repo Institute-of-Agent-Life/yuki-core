@@ -49,3 +49,19 @@ incremental = false
 [profile.test]
 debug = 0
 incremental = false
+
+# CI checks, test harnesses and service binaries all build under ci; release builds only for
+# packaging, benchmarks and releases.
+[profile.ci]
+inherits = "dev"
+debug = 0
+incremental = false
+
+[profile.release]
+strip = "symbols"
+debug = 0
+incremental = false
+lto = "thin"
+opt-level = "s"
+codegen-units = 1
+panic = "unwind"
