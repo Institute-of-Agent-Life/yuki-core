@@ -37,6 +37,7 @@ def run(ctx):
         states = []
         watermark(ctx, s, states)
         compared_once(ctx, s, states)
+        group_index(ctx, s)
         locked_plans(ctx, s, states)
         counts = migration(ctx, s)
         s.stop()
@@ -104,6 +105,14 @@ class Scene:
                         json.dumps(edit, ensure_ascii=False), "--admin")["fact"]
         return self.o.rows("SELECT number FROM memory_facts WHERE id=?", fid)[0][0]
 
+    def command(self, text):
+        """A private `/ai memory add`: the fact it creates and the command's own event."""
+        event = self.send(text)
+        number = self.o.until(lambda: self.o.rows(
+            "SELECT f.number FROM memory_facts f JOIN memory_command_events c ON c.execution=f.created_execution"
+            " WHERE c.event=?", event))[0][0]
+        return number, event
+
     def mem(self, *args):
         return self.o.op("memory", *args)
 
@@ -168,23 +177,25 @@ def resident_prefix(ctx, s):
     # Facts about SELF, the group and other members are explicit administration: Alice is the administrator.
     o.op("person", "set-admin", o.actor, "true")
     t = s.turn("我叫 Alice，私聊暗号是蓝色鲸鱼。")
-    s.private_entry = t["entry"]
+    s.private_entry, s.private_event = t["entry"], t["event"]
     s.alice = o.rows("SELECT coalesce(current_root,id) FROM persons WHERE id=?", o.actor)[0][0]
     secret_self = s.fact(t, own("private", t["entry"]), "只在 Alice 私聊里守的约定：蓝色鲸鱼")
     private_principle = s.fact(t, own("global"), "说话简洁，暗号蓝色鲸鱼")
-    explicit = s.fact(t, person(o.actor), "Alice 要我记住她不吃香菜")
     s.days, s.episodes = {}, []
     for day in range(1, 16):
         number = s.fact(t, person(o.actor), "和 Alice 的第%d件事" % day, "episode", "2026-11-%02d" % day)
         s.episodes.append(number)
         s.days[number] = day
     s.done(t)
+    # Alice asks to be remembered through the normal private command, which writes no attribution.
+    explicit, _ = s.command("/ai memory add 我不吃香菜")
     g = s.turn("本群周五晚上一起打羽毛球，群规是先听再说。", "3068")
     s.group_entry = g["entry"]
     s.space = o.rows("SELECT space FROM entries WHERE id=?", g["entry"])[0][0]
     badminton = s.fact(g, group(s.space), "本群周五晚上一起打羽毛球")
     whispered = s.fact(g, group(s.space), "群里传过的蓝色鲸鱼暗号")
     group_principle = s.fact(g, own("global"), "在群里先听再说")
+    s.badminton, s.group_principle = badminton, group_principle
     s.group_episode = s.fact(g, group(s.space), "本群第一次约羽毛球", "episode", "2026-11-03")
     whispered_episode = s.fact(g, group(s.space), "群里传开蓝色鲸鱼", "episode", "2026-11-04")
     members = []
@@ -210,16 +221,28 @@ def resident_prefix(ctx, s):
               s.mem("resident", "set", "--self", "--facts", principles)["core_set"]["source"], "owner")
     s.refused("SELF principles are never handed to Dream", "resident", "unlock", "--self")
     ctx.equal("an owner-held group set is no longer due", s.mem("resident", "status")["due_owners"], [])
+    # A second group whose Dream-held set lists one fact, which is then erased; a third whose only
+    # candidate later gains a private-chat evidence row.
+    g2 = s.turn("二群今晚开会。", "3069")
+    s.space2 = o.rows("SELECT space FROM entries WHERE id=?", g2["entry"])[0][0]
+    listed = s.fact(g2, group(s.space2), "二群今晚开会")
+    s.done(g2)
+    s.mem("resident", "set", "--space", s.space2, "--facts", str(listed))
+    s.mem("resident", "unlock", "--space", s.space2)
+    o.op("privacy", "erase", "erase-listed", o.actor, json.dumps([g2["event"]]))
+    g3 = s.turn("三群周末爬山。", "3070")
+    space3 = o.rows("SELECT space FROM entries WHERE id=?", g3["entry"])[0][0]
+    private_only = s.fact(g3, group(space3), "三群周末爬山")
+    s.done(g3)
     s.stop()
-    # Fixture rows a later merge would leave: a private-chat evidence row on a group fact and on a group
-    # episode, and the explicit authority a group attribution gives a person fact.
+    # Fixture rows a later merge would leave: a private-chat evidence row on group facts and on a group episode.
     s.sql(*[("INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,event,quote)"
              " SELECT (SELECT id FROM memory_facts WHERE number=?),kind,source_key,source_version,entry,author,event,"
              "'私聊暗号' FROM memory_evidence WHERE event=? LIMIT 1", (n, t["event"]))
-            for n in (whispered, whispered_episode)],
-          ("INSERT INTO memory_attributions(fact,authority) SELECT id,'explicit' FROM memory_facts WHERE number=?",
-           (explicit,)))
+            for n in (whispered, whispered_episode, private_only)])
     s.start()
+    ctx.equal("a group whose last listed fact was erased is due for cleanup, and one whose only candidate has"
+              " private-chat evidence is not", s.mem("resident", "status")["due_owners"], [label("space", s.space2)])
 
     rendered = s.mem("resident", "render", "--entry", s.group_entry)
     ctx.equal("the group render keeps only its own group facts and the principles evidenced in this group",
@@ -247,14 +270,26 @@ def resident_prefix(ctx, s):
     ctx.check("no private-evidence episode and no member's own episode reaches the group's turn",
               not any("（fact:%d）" % n in head + tail for n in hidden))
     s.done(g)
+    appointment, said = s.command("/ai memory add 下周三复诊")
     p = s.turn("还记得我们的暗号吗？")
     mine = system(p["wire"])
-    ctx.check("the private chat's system prefix carries its explicit fact and its private principle",
-              "[对方明确要求记住的]\n- Alice 要我记住她不吃香菜（fact:%d）" % explicit in mine
-              and "- 只在 Alice 私聊里守的约定：蓝色鲸鱼（fact:%d）" % secret_self in mine)
+    ctx.check("the facts asked for through the private command lead the next turn's system prefix",
+              "[对方明确要求记住的]\n- 我不吃香菜（fact:%d）\n- 下周三复诊（fact:%d）" % (explicit, appointment) in mine)
+    ctx.check("the private chat's system prefix carries its private principle",
+              "- 只在 Alice 私聊里守的约定：蓝色鲸鱼（fact:%d）" % secret_self in mine)
     ctx.check("the private chat's system prefix never carries the group core set",
               "（fact:%d）" % badminton not in mine)
-    s.done(p)
+    # The command's event is in no turn's history: only the prefix ties this turn to it.
+    o.op("privacy", "erase", "erase-appointment", o.actor, json.dumps([said]))
+    ctx.equal("erasing the source of a fact the prefix showed cleans the turn's kept request",
+              o.rows("SELECT r.request_json FROM model_requests r JOIN activations a ON a.id=r.activation"
+                     " WHERE a.execution=?", p["execution"]), [("{}",)])
+    reply(p["q"], "迟到的回复")
+    late = o.until(lambda: o.rows("SELECT t.state,t.response FROM model_attempts t JOIN model_requests r ON"
+                                  " r.id=t.logical JOIN activations a ON a.id=r.activation WHERE a.execution=?"
+                                  " AND t.state!='dispatched'", p["execution"]))
+    ctx.equal("a late reply to the cleaned request is held and nothing is resent",
+              [late, s.model.wires.empty()], [[("response_held", None)], True])
     return {"group": {"fact_ids": rendered["fact_ids"],
                       "text_sha256": hashlib.sha256(rendered["text"].encode()).hexdigest(),
                       "excluded_private": [whispered, secret_self, private_principle, explicit],
@@ -393,6 +428,48 @@ def compared_once(ctx, s, states):
               [row["recent"], row["months"]], [expected, {"2026-11": 1}])
     s.window = expected
     s.seventeenth = seventeenth
+
+
+def group_index(ctx, s):
+    """Fail condition 1 on P2.1: a group impression that later gains private evidence leaves the group's
+    turn; and a P2.1 failure keeps the P1 segment it does not share."""
+    o = s.o
+    resident = "\n[本群]\n- 本群周五晚上一起打羽毛球（fact:%d）\n[我自己的原则]\n- 在群里先听再说（fact:%d）" % (
+        s.badminton, s.group_principle)
+    s.mem("episodes", "set", "--entry", s.group_entry, "--facts", str(s.group_episode))
+    ctx.equal("the owner's group impression is listed for the group", render(s, s.group_entry)["memorable"],
+              [s.group_episode])
+    g = s.turn("这周还有什么安排？", "3068")
+    head = system(g["wire"])
+    ctx.check("a healthy group turn carries the resident segment, then the index with its impression",
+              resident + "\n\n经历目录" in head and "（fact:%d）" % s.group_episode in head)
+    s.done(g)
+    months = o.rows("SELECT months FROM memory_episode_indexes WHERE owner_kind='space' AND owner_id=?", s.space)[0][0]
+    s.stop()
+    # A row the index reader cannot decode: the P2.1 read fails, the P1 read does not.
+    s.sql(("UPDATE memory_episode_indexes SET months='{\"2026-11\":\"unreadable\"}' WHERE owner_kind='space'"
+           " AND owner_id=?", (s.space,)))
+    s.start()
+    g = s.turn("目录读不出来也要回复。", "3068")
+    head, tail = system(g["wire"]), runtime(g["wire"])
+    ctx.check("a failed episode index keeps the group's resident segment as rendered", head.endswith(resident))
+    ctx.check("a failed episode index puts no index and no new episodes in the turn",
+              "经历目录" not in head and "今天新记下的经历" not in tail)
+    s.done(g)
+    s.stop()
+    s.sql(("UPDATE memory_episode_indexes SET months=? WHERE owner_kind='space' AND owner_id=?", (months, s.space)),
+          # A later merge leaves a private-chat evidence row on the group's impression.
+          ("INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,event,quote)"
+           " SELECT (SELECT id FROM memory_facts WHERE number=?),kind,source_key,source_version,entry,author,event,"
+           "'私聊暗号' FROM memory_evidence WHERE event=? LIMIT 1", (s.group_episode, s.private_event)))
+    s.start()
+    shown = render(s, s.group_entry)
+    ctx.check("a group impression that gains a private-chat evidence row leaves the group's index",
+              s.group_episode not in shown["memorable"] + shown["window"] + shown["recent"])
+    g = s.turn("这周的羽毛球还打吗？", "3068")
+    ctx.check("the group's turn no longer carries the impression with private-chat evidence",
+              "（fact:%d）" % s.group_episode not in system(g["wire"]) + runtime(g["wire"]))
+    s.done(g)
 
 
 def locked_plans(ctx, s, states):
