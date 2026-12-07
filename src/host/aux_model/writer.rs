@@ -546,7 +546,7 @@ async fn result(
     } else {
         Some(authorized_route(db, &row, plugin, generation, false).await?)
     };
-    let attempt=sqlx::query("SELECT t.state,t.response,t.usage_json,t.hop,coalesce(t.request_json,r.request_json) AS paid
+    let attempt=sqlx::query("SELECT t.state,t.response,t.usage_json,t.hop,coalesce(t.hop_request,r.request_json) AS paid
         FROM model_attempts t JOIN model_requests r ON r.id=t.logical WHERE t.logical=? ORDER BY t.ordinal DESC LIMIT 1")
         .bind(row.get::<&str,_>("logical")).fetch_optional(&mut *db).await?;
     let state = attempt
@@ -664,7 +664,7 @@ async fn decoded_receipt(
     if structured && task.is_none() {
         return Err("structured paid result required".into());
     }
-    let (response,request,hop):(String,String,i64)=sqlx::query_as("SELECT t.response,coalesce(t.request_json,r.request_json),t.hop
+    let (response,request,hop):(String,String,i64)=sqlx::query_as("SELECT t.response,coalesce(t.hop_request,r.request_json),t.hop
         FROM model_attempts t JOIN model_requests r ON r.id=t.logical WHERE t.logical=? AND t.state IN('response','paired') ORDER BY t.ordinal DESC LIMIT 1")
         .bind(row.get::<&str,_>("logical")).fetch_one(&mut *db).await?;
     let decoded = decode_result(&route, &response, task.as_ref(), &request, hop)?;

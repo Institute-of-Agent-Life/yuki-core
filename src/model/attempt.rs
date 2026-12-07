@@ -422,7 +422,7 @@ async fn dispatch(
             (row.try_get::<i64, _>("ordinal")? + 1, Route::from(hop))
         }
     };
-    sqlx::query("INSERT INTO model_attempts(id,logical,ordinal,state,hop,profile_id,provider,model,revision,request_json) VALUES(?,?,?,'dispatched',?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO model_attempts(id,logical,ordinal,state,hop,profile_id,provider,model,revision,hop_request) VALUES(?,?,?,'dispatched',?,?,?,?,?,?)")
         .bind(attempt)
         .bind(logical)
         .bind(ordinal)

@@ -81,7 +81,7 @@ async fn payload(
             }
         }
         "model" => {
-            let Some(row) = sqlx::query("SELECT r.request_json,a.response,a.usage_json,a.status_code FROM model_attempts a JOIN model_requests r ON r.id=a.logical WHERE a.id=?")
+            let Some(row) = sqlx::query("SELECT coalesce(a.hop_request,r.request_json) AS request_json,a.response,a.usage_json,a.status_code FROM model_attempts a JOIN model_requests r ON r.id=a.logical WHERE a.id=?")
                 .bind(attempt).fetch_optional(db).await? else { return Ok(None); };
             data["request"] = serde_json::from_str(row.try_get("request_json")?)?;
             if matches!(state, "response" | "response_held" | "paired" | "rejected") {

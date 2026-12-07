@@ -17,5 +17,6 @@ ALTER TABLE model_attempts ADD COLUMN model TEXT;
 ALTER TABLE model_attempts ADD COLUMN revision TEXT;
 ALTER TABLE model_attempts ADD COLUMN refusal TEXT;
 ALTER TABLE model_attempts ADD COLUMN not_accepted INTEGER NOT NULL DEFAULT 0 CHECK (not_accepted IN (0,1));
--- A fallback's own paid bytes; NULL when the attempt sent the logical request's.
-ALTER TABLE model_attempts ADD COLUMN request_json TEXT;
+-- A fallback's own paid bytes; NULL when the attempt sent the logical request's. Named apart
+-- from model_requests.request_json, which existing joins of the two tables read unqualified.
+ALTER TABLE model_attempts ADD COLUMN hop_request TEXT;

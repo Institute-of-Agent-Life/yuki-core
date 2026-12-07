@@ -55,7 +55,7 @@ pub async fn prepare(
     let activation = format!("main:{exec}");
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
     let prior=sqlx::query("SELECT r.id,r.ordinal,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,
-      coalesce(p.request_json,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
+      coalesce(p.hop_request,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
         .bind(&activation).fetch_optional(&mut *conn).await?;
     let fresh: Vec<i64> = sqlx::query_scalar(
         "SELECT event FROM main_inputs WHERE execution=? AND NOT consumed ORDER BY event",

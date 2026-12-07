@@ -80,7 +80,7 @@ pub async fn tick(
     now: i64,
     foreground: bool,
 ) -> Result<Value> {
-    if let Some(r)=sqlx::query("SELECT j.id,j.execution,j.logical,j.contract,j.task,p.state,p.response,p.hop,coalesce(p.request_json,r.request_json) AS request_json FROM extraction_batches j LEFT JOIN model_requests r ON r.id=j.logical LEFT JOIN model_attempts p ON p.logical=j.logical
+    if let Some(r)=sqlx::query("SELECT j.id,j.execution,j.logical,j.contract,j.task,p.state,p.response,p.hop,coalesce(p.hop_request,r.request_json) AS request_json FROM extraction_batches j LEFT JOIN model_requests r ON r.id=j.logical LEFT JOIN model_attempts p ON p.logical=j.logical
         WHERE j.state='prepared' ORDER BY j.rowid,p.ordinal DESC LIMIT 1").fetch_optional(&mut *conn).await?{
         let id:String=r.try_get("id")?;
         let logical:String=r.try_get("logical")?;
