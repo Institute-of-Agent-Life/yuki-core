@@ -135,7 +135,8 @@ class CratesAfterASwitch(unittest.TestCase):
 class PublicEvidence(unittest.TestCase):
     """The evidence a card leaves is committed to a public repository. It names the home directory as {home},
     and the lease's token, which names a linux-aarch64 run's directory, not at all; what the run reads keeps the
-    real paths. The home directory here is a fictional one."""
+    real paths. The home directory here is a fictional one, as Path.home() answers it on every platform (Windows
+    reads USERPROFILE, not HOME), and each path is expected in this platform's format, as JSON writes it."""
 
     def test_a_card_in_the_arm64_container_writes_its_commands_and_inputs_without_home_or_token(self):
         # As in the Mac's linux-aarch64 container: the checkout and the output are in the run's directory, named by
@@ -153,19 +154,20 @@ class PublicEvidence(unittest.TestCase):
 
             def execute(command, **options):  # the worker leaves no case result: the manifest is written anyway
                 return subprocess.CompletedProcess(command, 0, b'', b'')
-            with patch.dict(os.environ, dict(clean, HOME=str(home), YUKI_V4_LEASE=token,
+            with patch.dict(os.environ, dict(clean, YUKI_V4_LEASE=token,
                                              YUKI_V4_WORKSPACE=str(Path(tmp).resolve() / 'workspace')), clear=True), \
+                    patch.object(Path, 'home', return_value=home), \
                     patch.object(check, 'ROOT', run / 'src'), patch.object(budget, 'execute', execute), \
                     patch.object(compat_matrix, 'prepare', lambda root: inputs), patch('builtins.print'):
-                self.assertEqual(Path.home(), home)
                 check.run_card(argparse.Namespace(card='CORE-903', out=run / 'out/CORE-903/ci', fault=None))
             text = (run / 'out/CORE-903/ci/manifest.json').read_text(encoding='utf-8')
         manifest = json.loads(text)
-        self.assertNotIn(str(home), text)
+        self.assertNotIn(json.dumps(str(home))[1:-1], text)  # the home directory as JSON writes it
         self.assertNotIn(token, text)
-        self.assertEqual(manifest['command'][-1], '{home}/.yk41a/runs/<token>/out/CORE-903/ci')
-        self.assertEqual(manifest['worker_command'][1], '{home}/.yk41a/runs/<token>/src/tests/harness/worker.py')
-        self.assertEqual(manifest['consumer_inputs'], {name: '{home}/.yk41a/cache/compat/' + '0' * 64 + '/' + name
+        root = Path('{home}/.yk41a')
+        self.assertEqual(manifest['command'][-1], str(root / 'runs/<token>/out/CORE-903/ci'))
+        self.assertEqual(manifest['worker_command'][1], str(root / 'runs/<token>/src/tests/harness/worker.py'))
+        self.assertEqual(manifest['consumer_inputs'], {name: str(root / 'cache/compat' / ('0' * 64) / name)
                                                        for name in inputs})
 
     def test_a_stage_record_names_the_roots_a_switch_left_without_home(self):
@@ -185,7 +187,8 @@ class PublicEvidence(unittest.TestCase):
 
             def absent(*args, **kwargs):
                 raise FileNotFoundError(2, 'No such file or directory', 'docker')
-            with patch.dict(os.environ, {'HOME': str(home), 'YUKI_V4_WORKSPACE': str(base / 'workspace')}), \
+            with patch.dict(os.environ, {'YUKI_V4_WORKSPACE': str(base / 'workspace')}), \
+                    patch.object(Path, 'home', return_value=home), \
                     patch.object(budget, 'docker', absent), patch.object(budget, 'observe_host', lambda cfg: 0):
                 cfg = budget.host(layout, 'mac', platform='macos')
                 lease = budget.Lease(cfg['lock'], 'check:CORE-901', POLICY, cfg)
@@ -197,8 +200,9 @@ class PublicEvidence(unittest.TestCase):
             text = (out / 'k16-stage.json').read_text(encoding='utf-8')
         switched = json.loads(text)['switch']['linux-aarch64']['skipped']
         self.assertTrue(switched)
-        self.assertNotIn(str(home), text)
-        self.assertTrue(all(key.startswith('{home}/.yk41a/') for key in switched), switched)
+        self.assertNotIn(json.dumps(str(home))[1:-1], text)
+        # A switch names each target it skipped as <the platform's root>/<its folder>.
+        self.assertTrue(all(key.startswith(str(Path('{home}/.yk41a')) + '/') for key in switched), switched)
 
 
 class WhatCasesRead(unittest.TestCase):

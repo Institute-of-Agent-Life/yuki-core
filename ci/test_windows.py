@@ -317,23 +317,24 @@ class Arm64Runner(unittest.TestCase):
 
     def test_a_record_s_problems_name_neither_the_home_directory_nor_the_lease_s_token(self):
         # The Mac's host could not be measured at first, and why names a path in the run's directory under the home
-        # directory, a fictional one here.
+        # directory, a fictional one here, as Path.home() answers it on every platform (Windows reads USERPROFILE,
+        # not HOME). Each path is expected in this platform's format, as JSON writes it.
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             home = base / 'Users/sample'
-            answers = [OSError(f'2 entries could not be read, first {home}/.yk41a/runs/{TOKEN}/src/held.txt')]
+            answers = [OSError(f"2 entries could not be read, first {home / '.yk41a/runs' / TOKEN / 'src/held.txt'}")]
 
             def measure():
                 if answers:
                     raise answers.pop()
                 return 0
-            with patch.dict(os.environ, {'HOME': str(home)}):
+            with patch.object(Path, 'home', return_value=home):
                 _, _, outcome = drive(base, measure=measure)
             text = (base / 'transfer/r-k16.json').read_text(encoding='utf-8')
         self.assertEqual(outcome, 1)
-        self.assertNotIn(str(home), text)
+        self.assertNotIn(json.dumps(str(home))[1:-1], text)
         self.assertNotIn(TOKEN, text)
-        self.assertIn('{home}/.yk41a/runs/<token>/src/held.txt', text)
+        self.assertIn(json.dumps(str(Path('{home}/.yk41a/runs/<token>/src/held.txt')))[1:-1], text)
 
     def test_a_container_inherits_the_slot_only_when_its_holder_vouched_for_it(self):
         with TemporaryDirectory() as tmp, patch.object(budget, 'docker', lambda *args, **kwargs: '', create=True):
