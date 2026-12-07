@@ -91,8 +91,8 @@ def run(ctx, sdk):
                               o.rows("SELECT count(*) FROM host_calls WHERE execution=? AND method IN ('gateway.plan_send','gateway.dispatch_part')", exec_id),
                               [(0,)])
                     ctx.equal("reading the original denied operation returns its immutable receipt",
-                              o.op("effect", "read", exec_id, outcome.operation(o, "send-without-grant"), o.actor)["result"],
-                              {"error": "gateway_send_not_granted"})
+                              outcome.payload(o.op("effect", "read", exec_id, outcome.effect(o, exec_id, "send-without-grant"), o.actor)),
+                              refused)
                 else:
                     q = refused_media_send(ctx, o, model, q, exec_id,
                                            {"file": {"artifact_id": "unread-version"}, "as_file": True},
@@ -145,6 +145,6 @@ def run(ctx, sdk):
                 if idx==0:o.finished(event)
                 observations.append({"plugin":name,"source_event":event,"native_sha256":h,"segment_index":first["segment_index"],"chunks":[first["offset"],second["offset"]]})
             ctx.check("same native key selects distinct bytes in two origins",observations[0]["native_sha256"]!=observations[1]["native_sha256"])
-    receipt={"original_oracle_sha256":hashlib.sha256((ctx.root/"fixtures/media/gateway-media-v4.json").read_bytes()).hexdigest(),"method":"gateway.media","grant":"gateway.media","sources":observations,"wrong_tenant_downloads":0,"expired_downloads":0,"changed_deployment_downloads":0,"late_publish":False,"inbound_only_send":{"state":refused["state"],"result":refused["result"],"gateway_calls":0}}
+    receipt={"original_oracle_sha256":hashlib.sha256((ctx.root/"fixtures/media/gateway-media-v4.json").read_bytes()).hexdigest(),"method":"gateway.media","grant":"gateway.media","sources":observations,"wrong_tenant_downloads":0,"expired_downloads":0,"changed_deployment_downloads":0,"late_publish":False,"inbound_only_send":{**outcome.receipt(refused),"gateway_calls":0}}
     ctx.write("gateway-inbound-media.json",receipt)
     return receipt
