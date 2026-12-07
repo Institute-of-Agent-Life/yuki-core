@@ -1,6 +1,8 @@
 """ci/check.py run on the Mac after the slot's other platform took it: the switch emptied this platform's
-cargo downloads, and a card that builds still finds its crates when it first builds offline."""
+cargo downloads, and a card that builds still finds its crates when it first builds offline. And the cases
+that import check.py find every name they read from it."""
 import argparse
+import ast
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'v4'))
 import budget  # noqa: E402  the module check.py imports
 
 POLICY = budget.load_policy()
+CASES = Path(__file__).resolve().parents[1] / 'tests/cases'
 CRATE = 'registry/cache/index.crates.io-0000000000000000/axum-0.8.6.crate'  # what the cache gives offline
 
 
@@ -119,6 +122,22 @@ class CratesAfterASwitch(unittest.TestCase):
                 self.assertTrue(builds, issued)
                 for command, found in builds:
                     self.assertTrue(found, f'{" ".join(command[:3])} ran offline without its crates: {issued}')
+
+
+class WhatCasesRead(unittest.TestCase):
+    def test_a_case_that_imports_check_reads_only_names_check_py_defines(self):
+        # A name check.py imports inside one of its functions is not one of its attributes: a case reading
+        # it fails with AttributeError when it runs, not before.
+        for path in sorted(CASES.glob('*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            if not any(isinstance(node, ast.Import) and any(alias.name == 'check' and alias.asname is None
+                                                            for alias in node.names) for node in ast.walk(tree)):
+                continue
+            read = {node.attr for node in ast.walk(tree)
+                    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'check'}
+            with self.subTest(case=path.name):
+                self.assertTrue(read)
+                self.assertEqual(sorted(name for name in read if not hasattr(check, name)), [])
 
 
 if __name__ == '__main__':
