@@ -385,7 +385,6 @@
    "command operator control write person.get {\"id\": \"<uuid>\", \"request_id\": \"<uuid>\"} rejects": 1,
    "command operator control write plugin.configuration.save {\"plugin_id\": \"offline.fixture\", \"scope_type\": \"user\", \"owner_id\": \"<uuid>\", \"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"values\": {\"endpoint\": \"PRIVATE-USER-CONFIG\", \"api_key\": {\"action\": \"replace\", \"value\": \"PRIVATE-USER-SECRET\"}}} succeeds": 1,
    "command operator control write plugin.discover {\"plugin_id\": \"discovered.fixture\", \"request_id\": \"<uuid>\", \"expected_revision\": 0} succeeds": 2,
-   "command operator control write plugin.enable {\"plugin_id\": \"offline.fixture\", \"request_id\": \"<uuid>\", \"expected_revision\": <number>} succeeds": 2,
    "command operator control write work.resume {\"id\": \"<uuid>\", \"request_id\": \"<uuid>\", \"expected_revision\": 1} succeeds": 1,
    "command operator database-info succeeds": 17,
    "command operator entry private <uuid> <uuid> succeeds": 1,
@@ -795,7 +794,7 @@
    "wrong state directory is empty": 1
   },
   "CORE-048": {
-   "Admin response contains no private material": 33,
+   "Admin response contains no private material": 32,
    "OS socket and bearer read same original revision": 1,
    "OpenAI Chat profile preserves token dialect": 1,
    "Work and child share original immutable profile contract": 1,
@@ -841,18 +840,6 @@
    "command operator person set-admin <uuid> false succeeds": 1,
    "command operator person set-admin <uuid> true succeeds": 1,
    "command operator personal issue <uuid> <uuid> chat succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"lookup\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"native_web_search\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 0, \"model\": \"search-after\", \"protocol\": \"responses\", \"provider\": \"openai\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"chat-after-search-change\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3, \"search_connection\": \"lookup\", \"search\": {\"mode\": \"disabled\"}}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"extract\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"extract-next\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0, \"structured_output_mode\": \"json_schema\"}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"extract\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"next\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"memory_dream-after\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"next\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"cold-new-profile\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"cold-rotated-key\"}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"pending-embedding-recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"anthropic_messages\", \"provider\": \"anthropic\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"chat_completions\", \"provider\": \"openai\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"responses\", \"provider\": \"custom_gateway\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-recovered\"}} rejects": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-recovered\"}} succeeds": 6,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <number>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"new-work-profile\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"work-rotated-key\"}} succeeds": 1,
-   "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <number>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"gemini\", \"provider\": \"gemini\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
    "command operator profiles read succeeds": 27,
    "command operator profiles receipt <uuid> succeeds": 4,
    "command operator search <uuid> <uuid> disabled-after-restart {\"query\": \"must stay disabled\"} rejects": 1,
@@ -924,7 +911,7 @@
    "openai-responses retains original standard store flag": 1,
    "openai-responses uses one physical attempt": 1,
    "original Admin status /admin/v1/models": 14,
-   "original Admin status /admin/v1/models/apply": 14,
+   "original Admin status /admin/v1/models/apply": 13,
    "original Admin status /admin/v1/models/secrets": 2,
    "original Admin status /admin/v1/operations/<uuid>": 3,
    "original TOML retains # original deployment annotation": 1,
@@ -966,7 +953,6 @@
    "profile-paid-response reached SQLite commit barrier": 1,
    "profile-prepared-before-rename reached SQLite commit barrier": 3,
    "profile-secret-renamed reached SQLite commit barrier": 1,
-   "read-only directory preserves files": 1,
    "recovered control receipt uses actual model revision": 3,
    "recovered exact replay keeps original receipt": 3,
    "recovered model save settles its original control operation": 3,
@@ -1626,7 +1612,7 @@
    "command operator effect local <uuid> read-value <uuid> succeeds": 1,
    "command operator effect local <uuid> write-value <uuid> succeeds": 1,
    "command operator entry group [\"qq\",\"compact\",\"900\"] succeeds": 1,
-   "command operator host status succeeds": 3,
+   "command operator host status succeeds": 2,
    "command operator ingress claim 1 succeeds": 6,
    "command operator ingress claim 2 succeeds": 3,
    "command operator ingress claim 3 succeeds": 2,
@@ -7728,6 +7714,7 @@
    "a Manager's RPC methods back built-ins and are never declared themselves": 1,
    "a changed upstream byte is refused": 1,
    "a cursor must be the opaque string a result returned": 1,
+   "a cursor that is not a returned one is refused": 1,
    "a plugin cannot register the reserved tool name execute_code": 1,
    "a plugin cannot register the reserved tool name external_agent": 1,
    "a plugin cannot register the reserved tool name lookup_tools": 1,
@@ -7736,6 +7723,7 @@
    "a plugin cannot register the reserved tool name use_coding_agent": 1,
    "a plugin tool saved with code_direct=false still loads": 1,
    "a read_chat page returns its next_cursor as the string the next call takes": 1,
+   "a refused cursor never reaches the provider": 1,
    "a running owner never asks the model to continue a Code execution": 1,
    "a running owner never dispatches a historical Code child": 1,
    "a time without a zone is refused before reading": 1,
@@ -7743,6 +7731,8 @@
    "additive migration to stored public fragments": 2,
    "around with context returns the anchor's neighbours": 1,
    "artifact-copy is refused before dispatch as not supported": 1,
+   "attachment-without-event is refused as choose_one_source": 1,
+   "attachment-without-event never reaches the effect provider": 1,
    "both equal sends reach QQ": 1,
    "both equal sends succeed as business data": 1,
    "both results are paired in call order": 1,
@@ -7768,11 +7758,15 @@
    "device-copy is refused before dispatch as not supported": 1,
    "device-run is refused before dispatch as not supported": 1,
    "device-view is refused before dispatch as not supported": 1,
+   "device-without-path is refused as choose_one_source": 1,
+   "device-without-path never reaches the effect provider": 1,
    "each Manager call is confirmed under its original operation": 1,
    "each operation keeps the model's tool name and arguments": 1,
    "environment reaches the Manager as its RPC method environment_status": 1,
    "environment returns the Manager's business data": 1,
    "erasing the source still clears retained Code snapshots and receipts": 1,
+   "event-without-attachment is refused as choose_one_source": 1,
+   "event-without-attachment never reaches the effect provider": 1,
    "every historical Code fact survives the upgrade unchanged": 1,
    "every refused call is paired in call order": 1,
    "every upstream snapshot is the blob the A1 tree pins": 1,
@@ -7787,6 +7781,8 @@
    "no refused call reached QQ, under an old name or a successor": 1,
    "no refused call was dispatched": 1,
    "no refused file or device call reached the Manager": 1,
+   "no-source is refused as choose_one_source": 1,
+   "no-source never reaches the effect provider": 1,
    "old name automation_manage is an undeclared tool": 1,
    "old name automation_query is an undeclared tool": 1,
    "old name complete is an undeclared tool": 1,
@@ -7826,6 +7822,8 @@
    "old name workspace_inspect is an undeclared tool": 1,
    "old-chat-filter is refused by the frozen schema": 1,
    "old-chat-filter names the offending parameter": 1,
+   "old-destination-device is refused as tool_input_validation_failed": 1,
+   "old-destination-device never reaches the effect provider": 1,
    "old-memory-time is refused by the frozen schema": 1,
    "old-memory-time names the offending parameter": 1,
    "old-search is refused by the frozen schema": 1,
@@ -7903,6 +7901,8 @@
    "the wire never declares use_coding_agent": 1,
    "to-device is refused before dispatch as not supported": 1,
    "two confirmed operations with the same arguments": 1,
+   "two-sources is refused as choose_one_source": 1,
+   "two-sources never reaches the effect provider": 1,
    "web_search sends since and until as UTC+8 days with until exclusive": 1,
    "with a Manager installed the wire still declares the other 25": 1
   }
@@ -8800,7 +8800,6 @@
     "command operator control write person.get {\"id\": \"<uuid>\", \"request_id\": \"<uuid>\"} rejects": 1,
     "command operator control write plugin.configuration.save {\"plugin_id\": \"offline.fixture\", \"scope_type\": \"user\", \"owner_id\": \"<uuid>\", \"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"values\": {\"endpoint\": \"PRIVATE-USER-CONFIG\", \"api_key\": {\"action\": \"replace\", \"value\": \"PRIVATE-USER-SECRET\"}}} succeeds": 1,
     "command operator control write plugin.discover {\"plugin_id\": \"discovered.fixture\", \"request_id\": \"<uuid>\", \"expected_revision\": 0} succeeds": 2,
-    "command operator control write plugin.enable {\"plugin_id\": \"offline.fixture\", \"request_id\": \"<uuid>\", \"expected_revision\": <number>} succeeds": 2,
     "command operator control write work.resume {\"id\": \"<uuid>\", \"request_id\": \"<uuid>\", \"expected_revision\": 1} succeeds": 1,
     "command operator database-info succeeds": 17,
     "command operator entry private <uuid> <uuid> succeeds": 1,
@@ -9211,7 +9210,7 @@
    }
   },
   "CORE-048": {
-   "macos": {
+   "linux": {
     "Admin response contains no private material": 33,
     "OS socket and bearer read same original revision": 1,
     "OpenAI Chat profile preserves token dialect": 1,
@@ -9253,23 +9252,25 @@
     "command operator ingress record {\"source\": \"extract-profile-next\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"kind\": \"message\", \"observed\": 20, \"occurred\": 20, \"segments\": [{\"type\": \"text\", \"text\": \"Next extraction fact\"}]} succeeds": 1,
     "command operator ingress record {\"source\": \"task-before\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"kind\": \"message\", \"observed\": 20, \"occurred\": 20, \"segments\": [{\"type\": \"text\", \"text\": \"original review event\"}]} succeeds": 4,
     "command operator memory edit <uuid> <uuid> profile-tea {\"action\": \"add\", \"subject\": {\"kind\": \"person\", \"person\": \"<uuid>\"}, \"fact_key\": \"profile-tea\", \"body\": \"Original tea fact\", \"evidence\": [{\"kind\": \"event\", \"id\": 1, \"quote\": \"Original tea fact\"}]} succeeds": 1,
-    "command operator memory vector-status succeeds": 7,
+    "command operator memory vector-status succeeds": 9,
     "command operator person create <uuid> succeeds": 21,
     "command operator person set-admin <uuid> false succeeds": 1,
     "command operator person set-admin <uuid> true succeeds": 1,
     "command operator personal issue <uuid> <uuid> chat succeeds": 1,
     "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"lookup\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"native_web_search\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 0, \"model\": \"search-after\", \"protocol\": \"responses\", \"provider\": \"openai\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"chat-after-search-change\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3, \"search_connection\": \"lookup\", \"search\": {\"mode\": \"disabled\"}}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"lookup\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"native_web_search\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 0, \"model\": \"search-after\", \"protocol\": \"responses\", \"provider\": \"openai\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"chat-after-search-change\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3, \"search_connection\": \"lookup\"}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
     "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"extract\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"extract-next\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0, \"structured_output_mode\": \"json_schema\"}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"extract\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
-    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"next\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"memory_dream-after\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"next\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"next\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"plugin_agent_session-after\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"next\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
     "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"cold-new-profile\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"cold-rotated-key\"}} succeeds": 1,
-    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"pending-embedding-recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
-    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"anthropic_messages\", \"provider\": \"anthropic\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
     "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"chat_completions\", \"provider\": \"openai\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"gemini\", \"provider\": \"gemini\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
     "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"responses\", \"provider\": \"custom_gateway\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"responses\", \"provider\": \"deepseek\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"responses\", \"provider\": \"openai\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
     "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-recovered\"}} rejects": 1,
     "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-recovered\"}} succeeds": 6,
-    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <number>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"new-work-profile\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"work-rotated-key\"}} succeeds": 1,
-    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <number>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"gemini\", \"provider\": \"gemini\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <number>, \"document\": {\"embedding\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"dimensions\": 2, \"enabled\": true, \"model\": \"embedding-after\", \"provider\": \"openai_compatible\"}, \"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <number>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"anthropic_messages\", \"provider\": \"anthropic\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
     "command operator profiles read succeeds": 27,
     "command operator profiles receipt <uuid> succeeds": 4,
     "command operator search <uuid> <uuid> disabled-after-restart {\"query\": \"must stay disabled\"} rejects": 1,
@@ -9384,6 +9385,417 @@
     "profile-prepared-before-rename reached SQLite commit barrier": 3,
     "profile-secret-renamed reached SQLite commit barrier": 1,
     "read-only directory preserves files": 1,
+    "recovered control receipt uses actual model revision": 3,
+    "recovered exact replay keeps original receipt": 3,
+    "recovered model save settles its original control operation": 3,
+    "recovered new runtime matches saved revision": 3,
+    "recovered operation applied once": 1,
+    "recovered suspended connections explicitly require restart": 1,
+    "recovery retains original audit identity": 1,
+    "rejected headers leave both files intact": 1,
+    "rejected model body has shared failed receipt": 1,
+    "repairing a failed model operation needs a new ID": 1,
+    "restored original authority resumes its own operation": 1,
+    "retired route excluded from active document": 1,
+    "revocation preserves both original files": 1,
+    "same operation resumes its original two-file save": 3,
+    "saved disabled search mode takes effect at restart": 1,
+    "saved pending document is not marked currently loaded": 1,
+    "search credentials remain attached to each Main snapshot": 1,
+    "secret-only exact replay retains receipt": 1,
+    "settled boot loads original recovered revision": 1,
+    "settled configuration resumes enabled embedding consumer at restart": 1,
+    "shared control reader keeps interrupted model save pending": 3,
+    "shared control reader preserves original expected revision": 3,
+    "sidecar embedding credentials reach only their physical requests": 1,
+    "stale request cannot overwrite external edit": 1,
+    "structured mode comes from selected profile": 1,
+    "successful hot configuration receipt": 1,
+    "task-only route change does not replace chat route": 1,
+    "terminal response retains the original response state": 1,
+    "two operators with same revision produce one save and one conflict": 1,
+    "utility_structured next call is separately accounted": 1,
+    "utility_structured next logical request uses new route": 1,
+    "utility_structured old and new credentials stay with original calls": 1,
+    "utility_structured original response retains its request": 1,
+    "utility_structured replay issues no second physical request": 1,
+    "utility_structured replay retains original logical": 1,
+    "utility_structured retains installed root budget": 1,
+    "utility_structured route activates atomically": 1,
+    "utility_structured selects catalog before physical request": 1,
+    "winning model matches actual saved file": 1
+   },
+   "macos": {
+    "Admin response contains no private material": 33,
+    "OS socket and bearer read same original revision": 1,
+    "OpenAI Chat profile preserves token dialect": 1,
+    "Work and child share original immutable profile contract": 1,
+    "Work observes child mail with its original model": 1,
+    "abnormal process termination": 6,
+    "actual chat device pairing": 1,
+    "additive migration to stored public fragments": 21,
+    "already paid chain retains old endpoint and model": 1,
+    "another operator cannot take over original active operation": 1,
+    "anthropic-anthropic_messages applied through original operator entry": 1,
+    "anthropic-anthropic_messages uses one physical attempt": 1,
+    "boot embedding reads model catalog": 1,
+    "booted revision is reported loaded": 1,
+    "bundle revision changed": 1,
+    "candidate SDK distributions build and cross-verify": 1,
+    "cold completed result matches original paid text": 1,
+    "cold new activation uses applied profile": 1,
+    "cold restart applies saved non-chat connection": 1,
+    "cold restart reuses the sole original terminal response": 1,
+    "cold scenario initially pays original profile": 1,
+    "command migrate succeeds": 21,
+    "command operator account open qq compact 100 1 --start 1 succeeds": 21,
+    "command operator account open qq compact 200 1 --person <uuid> --start 1 succeeds": 21,
+    "command operator control read operation.get {\"request_id\": \"<uuid>\"} succeeds": 6,
+    "command operator database-info succeeds": 21,
+    "command operator entry private <uuid> <uuid> succeeds": 4,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Accept a Work and retain its paid profile\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Keep this private Main chain separate from search\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Original response must survive a profile change and cold restart\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Original tea fact\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Retain this original paid model chain\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Use the explicit configured protocol\"}]} --accept succeeds": 6,
+    "command operator ingress record {\"source\": \"P-2\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 200, \"observed\": 200, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"New activation after cold recovery\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-2\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 200, \"observed\": 200, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Use the new independent search profile\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-2\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 200, \"observed\": 200, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Use the newly applied profile\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-3\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 300, \"observed\": 300, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Retain live configuration until restart\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"extract-profile-first\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"kind\": \"message\", \"observed\": 20, \"occurred\": 20, \"segments\": [{\"type\": \"text\", \"text\": \"Original extraction fact\"}]} succeeds": 1,
+    "command operator ingress record {\"source\": \"extract-profile-next\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"kind\": \"message\", \"observed\": 20, \"occurred\": 20, \"segments\": [{\"type\": \"text\", \"text\": \"Next extraction fact\"}]} succeeds": 1,
+    "command operator ingress record {\"source\": \"task-before\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"kind\": \"message\", \"observed\": 20, \"occurred\": 20, \"segments\": [{\"type\": \"text\", \"text\": \"original review event\"}]} succeeds": 4,
+    "command operator memory edit <uuid> <uuid> profile-tea {\"action\": \"add\", \"subject\": {\"kind\": \"person\", \"person\": \"<uuid>\"}, \"fact_key\": \"profile-tea\", \"body\": \"Original tea fact\", \"evidence\": [{\"kind\": \"event\", \"id\": 1, \"quote\": \"Original tea fact\"}]} succeeds": 1,
+    "command operator memory vector-status succeeds": 7,
+    "command operator person create <uuid> succeeds": 21,
+    "command operator person set-admin <uuid> false succeeds": 1,
+    "command operator person set-admin <uuid> true succeeds": 1,
+    "command operator personal issue <uuid> <uuid> chat succeeds": 1,
+    "command operator profiles read succeeds": 27,
+    "command operator profiles receipt <uuid> succeeds": 4,
+    "command operator search <uuid> <uuid> disabled-after-restart {\"query\": \"must stay disabled\"} rejects": 1,
+    "command operator shutdown succeeds": 55,
+    "configured Gemini output limit": 1,
+    "configured Messages output limit": 1,
+    "conflicted operation retains prepared receipt": 1,
+    "custom_gateway-responses applied through original operator entry": 1,
+    "custom_gateway-responses retains original encrypted reasoning request": 1,
+    "custom_gateway-responses retains original standard store flag": 1,
+    "custom_gateway-responses uses one physical attempt": 1,
+    "deepseek-responses applied through original operator entry": 1,
+    "deepseek-responses uses one physical attempt": 1,
+    "disabled Messages thinking is omitted": 1,
+    "disabled search issues no additional provider request": 1,
+    "durable intent precedes original file writes": 1,
+    "embedding change reports restart": 1,
+    "embedding save preserves loaded connection": 1,
+    "exact retry returns original durable receipt": 1,
+    "existing Work parent retains paid model": 1,
+    "extraction credentials follow each original batch": 1,
+    "extraction preserves original paid profiles": 1,
+    "extraction selects task route": 1,
+    "fixed Admin response /admin/v1/models": 10,
+    "fixed Admin response /admin/v1/models/apply": 4,
+    "fixed Admin response /admin/v1/models/secrets": 2,
+    "fixed Admin response /admin/v1/operations/<uuid>": 2,
+    "fixed v4 DeepSeek profile keeps its original omissions": 1,
+    "gemini-gemini applied through original operator entry": 1,
+    "gemini-gemini uses one physical attempt": 1,
+    "global search mode reports required restart": 1,
+    "independent search excludes private Main context": 1,
+    "interrupted save retains original prepared receipt": 3,
+    "known renamed content is never renamed again": 1,
+    "memory_dream next call is separately accounted": 1,
+    "memory_dream next logical request uses new route": 1,
+    "memory_dream old and new credentials stay with original calls": 1,
+    "memory_dream original response retains its request": 1,
+    "memory_dream replay issues no second physical request": 1,
+    "memory_dream replay retains original logical": 1,
+    "memory_dream retains installed root budget": 1,
+    "memory_dream route activates atomically": 1,
+    "memory_dream selects catalog before physical request": 1,
+    "memory_self_reflection next call is separately accounted": 1,
+    "memory_self_reflection next logical request uses new route": 1,
+    "memory_self_reflection old and new credentials stay with original calls": 1,
+    "memory_self_reflection original response retains its request": 1,
+    "memory_self_reflection replay issues no second physical request": 1,
+    "memory_self_reflection replay retains original logical": 1,
+    "memory_self_reflection retains installed root budget": 1,
+    "memory_self_reflection route activates atomically": 1,
+    "memory_self_reflection selects catalog before physical request": 1,
+    "mismatched external bytes are preserved": 1,
+    "model failure replay keeps its original metadata": 1,
+    "model receipt preserves UUID spelling aliases": 1,
+    "new Main uses saved independent search profile": 1,
+    "new activation uses applied endpoint and model": 1,
+    "new child of original Work hydrates original credential binding": 1,
+    "new endpoint is unused while recovering original paid response": 1,
+    "new model and credential use distinct vector identity": 1,
+    "next extraction batch selects new route": 1,
+    "non-chat connection change requires restart": 1,
+    "non-chat save does not dispatch replacement before restart": 1,
+    "old Main uses its original independent search profile": 1,
+    "openai-chat_completions applied through original operator entry": 1,
+    "openai-chat_completions uses one physical attempt": 1,
+    "openai-responses applied through original operator entry": 1,
+    "openai-responses retains original encrypted reasoning request": 1,
+    "openai-responses retains original standard store flag": 1,
+    "openai-responses uses one physical attempt": 1,
+    "original Admin status /admin/v1/models": 14,
+    "original Admin status /admin/v1/models/apply": 14,
+    "original Admin status /admin/v1/models/secrets": 2,
+    "original Admin status /admin/v1/operations/<uuid>": 3,
+    "original TOML retains # original deployment annotation": 1,
+    "original TOML retains # preserve this comment": 1,
+    "original TOML retains preserve-server-option": 1,
+    "original TOML retains private-header-canary": 1,
+    "original TOML retains retired-profile": 1,
+    "original TOML retains untouched deployment value": 1,
+    "original Work child never uses new model endpoint": 1,
+    "original Work has two original activations": 1,
+    "original auxiliary RPC 1 accepted": 4,
+    "original auxiliary RPC 2 accepted": 4,
+    "original auxiliary RPC 3 accepted": 4,
+    "original physical request selects old model": 1,
+    "original private result is consumed before settlement": 1,
+    "original token field was replaced": 1,
+    "owner listening": 55,
+    "owner shutdown": 55,
+    "partial save records changed secret file": 1,
+    "partial save still has original public file": 1,
+    "pending boot buys no guessed embedding call": 1,
+    "pending configuration leaves operator reachable and pauses new embeddings": 1,
+    "pending connection suspension is observable": 1,
+    "pending-restart save preserves live model": 1,
+    "physical response committed before process death": 1,
+    "plugin_agent_session next call is separately accounted": 1,
+    "plugin_agent_session next logical request uses new route": 1,
+    "plugin_agent_session old and new credentials stay with original calls": 1,
+    "plugin_agent_session original response retains its request": 1,
+    "plugin_agent_session replay issues no second physical request": 1,
+    "plugin_agent_session replay retains original logical": 1,
+    "plugin_agent_session retains installed root budget": 1,
+    "plugin_agent_session route activates atomically": 1,
+    "plugin_agent_session selects catalog before physical request": 1,
+    "prepared operation detects original file mismatch": 1,
+    "prepared operator rechecks current mutation grant": 1,
+    "private key never stored in public TOML": 1,
+    "profile-config-renamed reached SQLite commit barrier": 1,
+    "profile-paid-response reached SQLite commit barrier": 1,
+    "profile-prepared-before-rename reached SQLite commit barrier": 3,
+    "profile-secret-renamed reached SQLite commit barrier": 1,
+    "read-only directory preserves files": 1,
+    "recovered control receipt uses actual model revision": 3,
+    "recovered exact replay keeps original receipt": 3,
+    "recovered model save settles its original control operation": 3,
+    "recovered new runtime matches saved revision": 3,
+    "recovered operation applied once": 1,
+    "recovered suspended connections explicitly require restart": 1,
+    "recovery retains original audit identity": 1,
+    "rejected headers leave both files intact": 1,
+    "rejected model body has shared failed receipt": 1,
+    "repairing a failed model operation needs a new ID": 1,
+    "restored original authority resumes its own operation": 1,
+    "retired route excluded from active document": 1,
+    "revocation preserves both original files": 1,
+    "same operation resumes its original two-file save": 3,
+    "saved disabled search mode takes effect at restart": 1,
+    "saved pending document is not marked currently loaded": 1,
+    "search credentials remain attached to each Main snapshot": 1,
+    "secret-only exact replay retains receipt": 1,
+    "settled boot loads original recovered revision": 1,
+    "settled configuration resumes enabled embedding consumer at restart": 1,
+    "shared control reader keeps interrupted model save pending": 3,
+    "shared control reader preserves original expected revision": 3,
+    "sidecar embedding credentials reach only their physical requests": 1,
+    "stale request cannot overwrite external edit": 1,
+    "structured mode comes from selected profile": 1,
+    "successful hot configuration receipt": 1,
+    "task-only route change does not replace chat route": 1,
+    "terminal response retains the original response state": 1,
+    "two operators with same revision produce one save and one conflict": 1,
+    "utility_structured next call is separately accounted": 1,
+    "utility_structured next logical request uses new route": 1,
+    "utility_structured old and new credentials stay with original calls": 1,
+    "utility_structured original response retains its request": 1,
+    "utility_structured replay issues no second physical request": 1,
+    "utility_structured replay retains original logical": 1,
+    "utility_structured retains installed root budget": 1,
+    "utility_structured route activates atomically": 1,
+    "utility_structured selects catalog before physical request": 1,
+    "winning model matches actual saved file": 1
+   },
+   "windows": {
+    "Admin response contains no private material": 32,
+    "OS socket and bearer read same original revision": 1,
+    "OpenAI Chat profile preserves token dialect": 1,
+    "Work and child share original immutable profile contract": 1,
+    "Work observes child mail with its original model": 1,
+    "abnormal process termination": 6,
+    "actual chat device pairing": 1,
+    "additive migration to stored public fragments": 21,
+    "already paid chain retains old endpoint and model": 1,
+    "another operator cannot take over original active operation": 1,
+    "anthropic-anthropic_messages applied through original operator entry": 1,
+    "anthropic-anthropic_messages uses one physical attempt": 1,
+    "boot embedding reads model catalog": 1,
+    "booted revision is reported loaded": 1,
+    "bundle revision changed": 1,
+    "candidate SDK distributions build and cross-verify": 1,
+    "cold completed result matches original paid text": 1,
+    "cold new activation uses applied profile": 1,
+    "cold restart applies saved non-chat connection": 1,
+    "cold restart reuses the sole original terminal response": 1,
+    "cold scenario initially pays original profile": 1,
+    "command migrate succeeds": 21,
+    "command operator account open qq compact 100 1 --start 1 succeeds": 21,
+    "command operator account open qq compact 200 1 --person <uuid> --start 1 succeeds": 21,
+    "command operator control read operation.get {\"request_id\": \"<uuid>\"} succeeds": 6,
+    "command operator database-info succeeds": 21,
+    "command operator entry private <uuid> <uuid> succeeds": 4,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Accept a Work and retain its paid profile\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Keep this private Main chain separate from search\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Original response must survive a profile change and cold restart\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Original tea fact\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Retain this original paid model chain\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-1\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 100, \"observed\": 100, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Use the explicit configured protocol\"}]} --accept succeeds": 6,
+    "command operator ingress record {\"source\": \"P-2\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 200, \"observed\": 200, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"New activation after cold recovery\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-2\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 200, \"observed\": 200, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Use the new independent search profile\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-2\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 200, \"observed\": 200, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Use the newly applied profile\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"P-3\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"reply_bot\": \"100\", \"occurred\": 300, \"observed\": 300, \"kind\": \"message\", \"sender\": {\"nickname\": \"Alice\"}, \"segments\": [{\"type\": \"text\", \"text\": \"Retain live configuration until restart\"}]} --accept succeeds": 1,
+    "command operator ingress record {\"source\": \"extract-profile-first\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"kind\": \"message\", \"observed\": 20, \"occurred\": 20, \"segments\": [{\"type\": \"text\", \"text\": \"Original extraction fact\"}]} succeeds": 1,
+    "command operator ingress record {\"source\": \"extract-profile-next\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"kind\": \"message\", \"observed\": 20, \"occurred\": 20, \"segments\": [{\"type\": \"text\", \"text\": \"Next extraction fact\"}]} succeeds": 1,
+    "command operator ingress record {\"source\": \"task-before\", \"account\": \"<uuid>\", \"bot_stage\": \"<uuid>\", \"kind\": \"message\", \"observed\": 20, \"occurred\": 20, \"segments\": [{\"type\": \"text\", \"text\": \"original review event\"}]} succeeds": 4,
+    "command operator memory edit <uuid> <uuid> profile-tea {\"action\": \"add\", \"subject\": {\"kind\": \"person\", \"person\": \"<uuid>\"}, \"fact_key\": \"profile-tea\", \"body\": \"Original tea fact\", \"evidence\": [{\"kind\": \"event\", \"id\": 1, \"quote\": \"Original tea fact\"}]} succeeds": 1,
+    "command operator memory vector-status succeeds": 7,
+    "command operator person create <uuid> succeeds": 21,
+    "command operator person set-admin <uuid> false succeeds": 1,
+    "command operator person set-admin <uuid> true succeeds": 1,
+    "command operator personal issue <uuid> <uuid> chat succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"lookup\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"native_web_search\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 0, \"model\": \"search-after\", \"protocol\": \"responses\", \"provider\": \"openai\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"chat-after-search-change\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3, \"search_connection\": \"lookup\", \"search\": {\"mode\": \"disabled\"}}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"lookup\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"native_web_search\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 0, \"model\": \"search-after\", \"protocol\": \"responses\", \"provider\": \"openai\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"chat-after-search-change\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3, \"search_connection\": \"lookup\"}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"next\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"memory_dream-after\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"next\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"next\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"memory_self_reflection-after\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"next\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"before\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}, \"next\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"plugin_agent_session-after\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"next\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-after\"}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"cold-new-profile\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"cold-rotated-key\"}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"pending-embedding-recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"profile-wire\", \"protocol\": \"responses\", \"provider\": \"custom_gateway\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}} succeeds": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-recovered\"}} rejects": 1,
+    "command operator profiles apply {\"request_id\": \"<uuid>\", \"expected_revision\": <hex>, \"document\": {\"profiles\": {\"primary\": {\"api_key_env\": \"PROFILE_FIXTURE_KEY\", \"base_url\": \"http://127.0.0.1:<port>/v1\", \"capabilities\": [\"tools\"], \"default_max_output_tokens\": 128, \"default_temperature\": 0.4, \"max_retries\": 2, \"model\": \"recovered\", \"protocol\": \"chat_completions\", \"provider\": \"fixture\", \"thinking_mode\": \"disabled\", \"timeout_seconds\": 10.0}}, \"routes\": {\"chat_agent\": \"primary\", \"memory_dream\": \"primary\", \"memory_extraction\": \"primary\", \"memory_self_reflection\": \"primary\", \"plugin_agent_session\": \"primary\", \"utility_structured\": \"primary\"}, \"schema_version\": 3}, \"api_keys\": {\"PROFILE_FIXTURE_KEY\": \"fixture-key-recovered\"}} succeeds": 6,
+    "command operator profiles read succeeds": 27,
+    "command operator profiles receipt <uuid> succeeds": 4,
+    "command operator search <uuid> <uuid> disabled-after-restart {\"query\": \"must stay disabled\"} rejects": 1,
+    "command operator shutdown succeeds": 55,
+    "configured Gemini output limit": 1,
+    "configured Messages output limit": 1,
+    "conflicted operation retains prepared receipt": 1,
+    "custom_gateway-responses applied through original operator entry": 1,
+    "custom_gateway-responses retains original encrypted reasoning request": 1,
+    "custom_gateway-responses retains original standard store flag": 1,
+    "custom_gateway-responses uses one physical attempt": 1,
+    "deepseek-responses applied through original operator entry": 1,
+    "deepseek-responses uses one physical attempt": 1,
+    "disabled Messages thinking is omitted": 1,
+    "disabled search issues no additional provider request": 1,
+    "durable intent precedes original file writes": 1,
+    "embedding change reports restart": 1,
+    "embedding save preserves loaded connection": 1,
+    "exact retry returns original durable receipt": 1,
+    "existing Work parent retains paid model": 1,
+    "extraction credentials follow each original batch": 1,
+    "extraction preserves original paid profiles": 1,
+    "extraction selects task route": 1,
+    "fixed Admin response /admin/v1/models": 10,
+    "fixed Admin response /admin/v1/models/apply": 4,
+    "fixed Admin response /admin/v1/models/secrets": 2,
+    "fixed Admin response /admin/v1/operations/<uuid>": 2,
+    "fixed v4 DeepSeek profile keeps its original omissions": 1,
+    "gemini-gemini applied through original operator entry": 1,
+    "gemini-gemini uses one physical attempt": 1,
+    "global search mode reports required restart": 1,
+    "independent search excludes private Main context": 1,
+    "interrupted save retains original prepared receipt": 3,
+    "known renamed content is never renamed again": 1,
+    "memory_dream next call is separately accounted": 1,
+    "memory_dream next logical request uses new route": 1,
+    "memory_dream old and new credentials stay with original calls": 1,
+    "memory_dream original response retains its request": 1,
+    "memory_dream replay issues no second physical request": 1,
+    "memory_dream replay retains original logical": 1,
+    "memory_dream retains installed root budget": 1,
+    "memory_dream route activates atomically": 1,
+    "memory_dream selects catalog before physical request": 1,
+    "memory_self_reflection next call is separately accounted": 1,
+    "memory_self_reflection next logical request uses new route": 1,
+    "memory_self_reflection old and new credentials stay with original calls": 1,
+    "memory_self_reflection original response retains its request": 1,
+    "memory_self_reflection replay issues no second physical request": 1,
+    "memory_self_reflection replay retains original logical": 1,
+    "memory_self_reflection retains installed root budget": 1,
+    "memory_self_reflection route activates atomically": 1,
+    "memory_self_reflection selects catalog before physical request": 1,
+    "mismatched external bytes are preserved": 1,
+    "model failure replay keeps its original metadata": 1,
+    "model receipt preserves UUID spelling aliases": 1,
+    "new Main uses saved independent search profile": 1,
+    "new activation uses applied endpoint and model": 1,
+    "new child of original Work hydrates original credential binding": 1,
+    "new endpoint is unused while recovering original paid response": 1,
+    "new model and credential use distinct vector identity": 1,
+    "next extraction batch selects new route": 1,
+    "non-chat connection change requires restart": 1,
+    "non-chat save does not dispatch replacement before restart": 1,
+    "old Main uses its original independent search profile": 1,
+    "openai-chat_completions applied through original operator entry": 1,
+    "openai-chat_completions uses one physical attempt": 1,
+    "openai-responses applied through original operator entry": 1,
+    "openai-responses retains original encrypted reasoning request": 1,
+    "openai-responses retains original standard store flag": 1,
+    "openai-responses uses one physical attempt": 1,
+    "original Admin status /admin/v1/models": 14,
+    "original Admin status /admin/v1/models/apply": 13,
+    "original Admin status /admin/v1/models/secrets": 2,
+    "original Admin status /admin/v1/operations/<uuid>": 3,
+    "original TOML retains # original deployment annotation": 1,
+    "original TOML retains # preserve this comment": 1,
+    "original TOML retains preserve-server-option": 1,
+    "original TOML retains private-header-canary": 1,
+    "original TOML retains retired-profile": 1,
+    "original TOML retains untouched deployment value": 1,
+    "original Work child never uses new model endpoint": 1,
+    "original Work has two original activations": 1,
+    "original auxiliary RPC 1 accepted": 4,
+    "original auxiliary RPC 2 accepted": 4,
+    "original auxiliary RPC 3 accepted": 4,
+    "original physical request selects old model": 1,
+    "original private result is consumed before settlement": 1,
+    "original token field was replaced": 1,
+    "owner listening": 55,
+    "owner shutdown": 55,
+    "partial save records changed secret file": 1,
+    "partial save still has original public file": 1,
+    "pending boot buys no guessed embedding call": 1,
+    "pending configuration leaves operator reachable and pauses new embeddings": 1,
+    "pending connection suspension is observable": 1,
+    "pending-restart save preserves live model": 1,
+    "physical response committed before process death": 1,
+    "plugin_agent_session next call is separately accounted": 1,
+    "plugin_agent_session next logical request uses new route": 1,
+    "plugin_agent_session old and new credentials stay with original calls": 1,
+    "plugin_agent_session original response retains its request": 1,
+    "plugin_agent_session replay issues no second physical request": 1,
+    "plugin_agent_session replay retains original logical": 1,
+    "plugin_agent_session retains installed root budget": 1,
+    "plugin_agent_session route activates atomically": 1,
+    "plugin_agent_session selects catalog before physical request": 1,
+    "prepared operation detects original file mismatch": 1,
+    "prepared operator rechecks current mutation grant": 1,
+    "private key never stored in public TOML": 1,
+    "profile-config-renamed reached SQLite commit barrier": 1,
+    "profile-paid-response reached SQLite commit barrier": 1,
+    "profile-prepared-before-rename reached SQLite commit barrier": 3,
+    "profile-secret-renamed reached SQLite commit barrier": 1,
     "recovered control receipt uses actual model revision": 3,
     "recovered exact replay keeps original receipt": 3,
     "recovered model save settles its original control operation": 3,
@@ -11410,7 +11822,7 @@
     "command operator effect local <uuid> read-value <uuid> succeeds": 1,
     "command operator effect local <uuid> write-value <uuid> succeeds": 1,
     "command operator entry group [\"qq\",\"compact\",\"900\"] succeeds": 1,
-    "command operator host status succeeds": 3,
+    "command operator host status succeeds": 2,
     "command operator ingress claim 1 succeeds": 6,
     "command operator ingress claim 2 succeeds": 3,
     "command operator ingress claim 3 succeeds": 2,
@@ -12256,7 +12668,7 @@
     "command operator privacy erase participation-reply-anchor <uuid> [41] succeeds": 1,
     "command operator privacy erase participation-source <uuid> [34] succeeds": 1,
     "command operator privacy forget participation-mentioned-only <uuid> succeeds": 1,
-    "command operator privacy pending participation succeeds": 101,
+    "command operator privacy pending participation succeeds": 96,
     "command operator shutdown succeeds": 10,
     "competing SELF owners dispatch no model": 1,
     "competing enabled SELF owners create no proposal": 1,
@@ -25128,6 +25540,7 @@
     "a Manager's RPC methods back built-ins and are never declared themselves": 1,
     "a changed upstream byte is refused": 1,
     "a cursor must be the opaque string a result returned": 1,
+    "a cursor that is not a returned one is refused": 1,
     "a plugin cannot register the reserved tool name execute_code": 1,
     "a plugin cannot register the reserved tool name external_agent": 1,
     "a plugin cannot register the reserved tool name lookup_tools": 1,
@@ -25136,6 +25549,7 @@
     "a plugin cannot register the reserved tool name use_coding_agent": 1,
     "a plugin tool saved with code_direct=false still loads": 1,
     "a read_chat page returns its next_cursor as the string the next call takes": 1,
+    "a refused cursor never reaches the provider": 1,
     "a running owner never asks the model to continue a Code execution": 1,
     "a running owner never dispatches a historical Code child": 1,
     "a time without a zone is refused before reading": 1,
@@ -25143,6 +25557,8 @@
     "additive migration to stored public fragments": 2,
     "around with context returns the anchor's neighbours": 1,
     "artifact-copy is refused before dispatch as not supported": 1,
+    "attachment-without-event is refused as choose_one_source": 1,
+    "attachment-without-event never reaches the effect provider": 1,
     "both equal sends reach QQ": 1,
     "both equal sends succeed as business data": 1,
     "both results are paired in call order": 1,
@@ -25168,11 +25584,15 @@
     "device-copy is refused before dispatch as not supported": 1,
     "device-run is refused before dispatch as not supported": 1,
     "device-view is refused before dispatch as not supported": 1,
+    "device-without-path is refused as choose_one_source": 1,
+    "device-without-path never reaches the effect provider": 1,
     "each Manager call is confirmed under its original operation": 1,
     "each operation keeps the model's tool name and arguments": 1,
     "environment reaches the Manager as its RPC method environment_status": 1,
     "environment returns the Manager's business data": 1,
     "erasing the source still clears retained Code snapshots and receipts": 1,
+    "event-without-attachment is refused as choose_one_source": 1,
+    "event-without-attachment never reaches the effect provider": 1,
     "every historical Code fact survives the upgrade unchanged": 1,
     "every refused call is paired in call order": 1,
     "every upstream snapshot is the blob the A1 tree pins": 1,
@@ -25187,6 +25607,8 @@
     "no refused call reached QQ, under an old name or a successor": 1,
     "no refused call was dispatched": 1,
     "no refused file or device call reached the Manager": 1,
+    "no-source is refused as choose_one_source": 1,
+    "no-source never reaches the effect provider": 1,
     "old name automation_manage is an undeclared tool": 1,
     "old name automation_query is an undeclared tool": 1,
     "old name complete is an undeclared tool": 1,
@@ -25226,6 +25648,8 @@
     "old name workspace_inspect is an undeclared tool": 1,
     "old-chat-filter is refused by the frozen schema": 1,
     "old-chat-filter names the offending parameter": 1,
+    "old-destination-device is refused as tool_input_validation_failed": 1,
+    "old-destination-device never reaches the effect provider": 1,
     "old-memory-time is refused by the frozen schema": 1,
     "old-memory-time names the offending parameter": 1,
     "old-search is refused by the frozen schema": 1,
@@ -25303,6 +25727,8 @@
     "the wire never declares use_coding_agent": 1,
     "to-device is refused before dispatch as not supported": 1,
     "two confirmed operations with the same arguments": 1,
+    "two-sources is refused as choose_one_source": 1,
+    "two-sources never reaches the effect provider": 1,
     "web_search sends since and until as UTC+8 days with until exclusive": 1,
     "with a Manager installed the wire still declares the other 25": 1
    }
@@ -25534,32 +25960,84 @@
   "CORE-037": {
    "macos": [
     {
-     "run": "mig-3/CORE-037/manifest.json",
+     "run": "r2/mig-3/CORE-037/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "39f2873a9d5913d20a3682bf19ee2ce1dab8fcc56c2c9167462c71e55a8106ef",
      "case_sha256": "7a772e2a93d2d72a0e9e433b62b0d07a7def2a3b779f9947f8631c7529e41891"
     },
     {
-     "run": "mig-4/CORE-037/manifest.json",
+     "run": "r2/mig-4/CORE-037/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "6cfe2b56c37fc4a835849a1b042d403aaf797e0d9062a989e272044e4f5dd1ee",
+     "case_sha256": "7a772e2a93d2d72a0e9e433b62b0d07a7def2a3b779f9947f8631c7529e41891"
+    },
+    {
+     "run": "r3/final-1/CORE-037/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "fc56e2f63f5fc5197d4b5a5c8e1213fa1a7c51ae66937452821ea977d046c24f",
      "case_sha256": "7a772e2a93d2d72a0e9e433b62b0d07a7def2a3b779f9947f8631c7529e41891"
     }
    ]
   },
   "CORE-048": {
+   "linux": [
+    {
+     "run": "suite-af4-lin/CORE-048/ci/manifest.json",
+     "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
+     "manifest_sha256": "d905acb8e61be5d576b4ce6d12e2f44b8d386a6ceadc1050849b4fb854479f6f",
+     "case_sha256": "676ea6fa39f29c35b4b02e28bfcf658b0fd7c469964a890bb6a972a40f73754c"
+    },
+    {
+     "run": "suite-72c-lin/CORE-048/ci/manifest.json",
+     "commit": "72c79d740d023b948aa33fe76199ef94eb85cb79",
+     "manifest_sha256": "416888113ec484f601443c0fde82037bbcfc13241a4c9ceac3d952d9b5c3369a",
+     "case_sha256": "676ea6fa39f29c35b4b02e28bfcf658b0fd7c469964a890bb6a972a40f73754c"
+    }
+   ],
    "macos": [
     {
-     "run": "mig-3/CORE-048/manifest.json",
+     "run": "r2/mig-3/CORE-048/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "6695643673e7f9ccefe8632dca9187eeb02d4bc03067683ebedc8f237a7d4848",
      "case_sha256": "97d078fc7480264934c43238b26516628ee795c5f1a6bb94fa6b5eed8ea2e72d"
     },
     {
-     "run": "mig-4/CORE-048/manifest.json",
+     "run": "r2/mig-4/CORE-048/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "a0feebda4cc69918900e3320beac8e06a2ac3e0387b5ca77348037be91c23671",
      "case_sha256": "97d078fc7480264934c43238b26516628ee795c5f1a6bb94fa6b5eed8ea2e72d"
+    },
+    {
+     "run": "r3/final-1/CORE-048/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "35d27dfc0d043cb1ad4df45bb655d20897ab3c6a0d0fca92dc185bd9aad38e5a",
+     "case_sha256": "97d078fc7480264934c43238b26516628ee795c5f1a6bb94fa6b5eed8ea2e72d"
+    }
+   ],
+   "windows": [
+    {
+     "run": "suite-af4-win/CORE-048/ci/manifest.json",
+     "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
+     "manifest_sha256": "2ed8b4836d9a707088df761d9c05a1c4c0d8cf3a082b9aab588085119674ff89",
+     "case_sha256": "676ea6fa39f29c35b4b02e28bfcf658b0fd7c469964a890bb6a972a40f73754c"
+    },
+    {
+     "run": "suite-f61-win/CORE-048/ci/manifest.json",
+     "commit": "f618965cab27dba03b39f81fb3acf45ed63f842e",
+     "manifest_sha256": "a1a4d71173980cd2ed7a61a75488a9df16c4a028d4734a4fbc118c0dab6cdb8f",
+     "case_sha256": "676ea6fa39f29c35b4b02e28bfcf658b0fd7c469964a890bb6a972a40f73754c"
+    },
+    {
+     "run": "suite-754-win/CORE-048/ci/manifest.json",
+     "commit": "7545e3b4e2774b1b11914621371f8818bf6a25d4",
+     "manifest_sha256": "14b8cbde4974a61d690ab749706d7da2228af4b1aef82052266e31c6773fdb34",
+     "case_sha256": "676ea6fa39f29c35b4b02e28bfcf658b0fd7c469964a890bb6a972a40f73754c"
+    },
+    {
+     "run": "suite-615-win/CORE-048/ci/manifest.json",
+     "commit": "615edeadff8816323ee8a2e344715d18ef0509c8",
+     "manifest_sha256": "5c5024b92e7ffebc7ad5a269d6d61ff3ef6deef9a8b7f4bcea60ea06d8cc82e0",
+     "case_sha256": "676ea6fa39f29c35b4b02e28bfcf658b0fd7c469964a890bb6a972a40f73754c"
     }
    ]
   },
@@ -25746,34 +26224,16 @@
    ],
    "macos": [
     {
-     "run": "suite-af4-mac/CORE-035/ci/manifest.json",
-     "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
-     "manifest_sha256": "186938eda316bc149568a22e4cd16ad7a161d8823ac6ebe5dee9ec3a1648adcb",
-     "case_sha256": "066bb5b5d593c3126bb05414e2d03ea28c78279533f76aac956c1fe5675fc696"
+     "run": "pre-a/CORE-035/manifest.json",
+     "commit": "e6335c5f0f37dbabaa97dd36f6c49f2318b5c46f",
+     "manifest_sha256": "1f81f7d809288df2cb59e28152cfa2f2a4332c32c792d83d3c8ebe18cd013dd6",
+     "case_sha256": "b346afb4035a3e13fc0be3077c86820a9bf705b7cdcfb16ac0981d3101d18cdd"
     },
     {
-     "run": "suite-72c-mac/CORE-035/ci/manifest.json",
-     "commit": "72c79d740d023b948aa33fe76199ef94eb85cb79",
-     "manifest_sha256": "0df13e648ad351bc79603d183971d9fec426ad06a0576c0e8f9ca7a1d5818d68",
-     "case_sha256": "066bb5b5d593c3126bb05414e2d03ea28c78279533f76aac956c1fe5675fc696"
-    },
-    {
-     "run": "suite-754-mac/CORE-035/ci/manifest.json",
-     "commit": "7545e3b4e2774b1b11914621371f8818bf6a25d4",
-     "manifest_sha256": "ceb75bea6cc93a1d288a1e7393e0777e2f03cc9a689ea46db8a656eddf329b2b",
-     "case_sha256": "066bb5b5d593c3126bb05414e2d03ea28c78279533f76aac956c1fe5675fc696"
-    },
-    {
-     "run": "suite-f61-mac/CORE-035/ci/manifest.json",
-     "commit": "f618965cab27dba03b39f81fb3acf45ed63f842e",
-     "manifest_sha256": "b73ceeda57e08bc97a080b1572e4d29bc3802132d43e697ed6f9102d85a0550a",
-     "case_sha256": "066bb5b5d593c3126bb05414e2d03ea28c78279533f76aac956c1fe5675fc696"
-    },
-    {
-     "run": "suite-e51-mac/CORE-035/ci/manifest.json",
-     "commit": "e51fc441e3598d8bbae2d06ef55bb6fd290d8577",
-     "manifest_sha256": "c59a00947ee4490beafba61d0cf67651d523e676f08eda3b6e088175ea18381f",
-     "case_sha256": "066bb5b5d593c3126bb05414e2d03ea28c78279533f76aac956c1fe5675fc696"
+     "run": "final-1/CORE-035/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "30de0456a909e84468a7600685ca53c26c83aa1b652871105023b06cf6950a3f",
+     "case_sha256": "b346afb4035a3e13fc0be3077c86820a9bf705b7cdcfb16ac0981d3101d18cdd"
     }
    ],
    "windows": [
@@ -25826,28 +26286,16 @@
    ],
    "macos": [
     {
-     "run": "suite-af4-mac/CORE-036/ci/manifest.json",
-     "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
-     "manifest_sha256": "657b0617ecb6d3ed7c81ae9a8010f56dd451fb05f7c3fa0a9482c30c93a72346",
-     "case_sha256": "2ff31ff11c3c94b71b755c1bb88537af589c4b543f0c72550665002a9552c874"
+     "run": "final-1/CORE-036/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "5f02ecde1e2e7ca8834306d27ac87413738cb9ee5787889b8f64e5075130cd1e",
+     "case_sha256": "864aa726cb7a8f002fbeddf6de64da48a7a06bf644d96476e8b1c3708f850896"
     },
     {
-     "run": "suite-72c-mac/CORE-036/ci/manifest.json",
-     "commit": "72c79d740d023b948aa33fe76199ef94eb85cb79",
-     "manifest_sha256": "f3f370144947362110e225c124f14d4d311ecff0b8b1554341d1a9b4088be85d",
-     "case_sha256": "2ff31ff11c3c94b71b755c1bb88537af589c4b543f0c72550665002a9552c874"
-    },
-    {
-     "run": "suite-754-mac/CORE-036/ci/manifest.json",
-     "commit": "7545e3b4e2774b1b11914621371f8818bf6a25d4",
-     "manifest_sha256": "96983583dc2341b7b2f6c6e2dd4fce4ff9bf1a1cbe3721e6b5994576ac8bea44",
-     "case_sha256": "2ff31ff11c3c94b71b755c1bb88537af589c4b543f0c72550665002a9552c874"
-    },
-    {
-     "run": "suite-f61-mac/CORE-036/ci/manifest.json",
-     "commit": "f618965cab27dba03b39f81fb3acf45ed63f842e",
-     "manifest_sha256": "3014f44114165160f2a3c19e08cf616da4dd22f4176e264826ad978407fecf24",
-     "case_sha256": "2ff31ff11c3c94b71b755c1bb88537af589c4b543f0c72550665002a9552c874"
+     "run": "pre-a/CORE-036/manifest.json",
+     "commit": "e6335c5f0f37dbabaa97dd36f6c49f2318b5c46f",
+     "manifest_sha256": "ba9c31b79d09242a367d8bf1d738ea2a65d40d5c720d4b18f37b2a1a709e5b25",
+     "case_sha256": "864aa726cb7a8f002fbeddf6de64da48a7a06bf644d96476e8b1c3708f850896"
     }
    ],
    "windows": [
@@ -26754,15 +27202,21 @@
   "CORE-038": {
    "macos": [
     {
-     "run": "mig-6/CORE-038/manifest.json",
+     "run": "r2/mig-6/CORE-038/manifest.json",
      "commit": "71b7cd2a7d4216e517cd7227ab39904bb5351b3f",
      "manifest_sha256": "18637d0078652761612dd6b4f5d055cf60244ee5ef9ae5f3f3fc44eeae6035ae",
      "case_sha256": "5f76ca02f3c2f2f98404837cf6e943006285e2e8cef39041aaef84c931154b08"
     },
     {
-     "run": "mig-7/CORE-038/manifest.json",
+     "run": "r2/mig-7/CORE-038/manifest.json",
      "commit": "71b7cd2a7d4216e517cd7227ab39904bb5351b3f",
      "manifest_sha256": "3b31c56849ab25b133425a1ec470fe5e6ffd8aa32f58f4a4a2cf283218ef504b",
+     "case_sha256": "5f76ca02f3c2f2f98404837cf6e943006285e2e8cef39041aaef84c931154b08"
+    },
+    {
+     "run": "r3/final-1/CORE-038/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "2616f7cf0590a434fb7ce28e448a3aad731e1b449532db72687ae9bbeffc2796",
      "case_sha256": "5f76ca02f3c2f2f98404837cf6e943006285e2e8cef39041aaef84c931154b08"
     }
    ]
@@ -27220,15 +27674,21 @@
   "CORE-029": {
    "macos": [
     {
-     "run": "mig-3/CORE-029/manifest.json",
+     "run": "r2/mig-3/CORE-029/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "5be5c9713493ea6e5d0c048d2b2e836064c6070b2876d24402f3f43e416cb09e",
      "case_sha256": "2747a91fb0126335bcebdacb6c56d1dc9313120141b36e75d0ce76e86fb7ff2c"
     },
     {
-     "run": "mig-4/CORE-029/manifest.json",
+     "run": "r2/mig-4/CORE-029/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "4eb559967ad50c9b98c231c86c673ecaf6c41bd123138a8ca9d552acb810dd52",
+     "case_sha256": "2747a91fb0126335bcebdacb6c56d1dc9313120141b36e75d0ce76e86fb7ff2c"
+    },
+    {
+     "run": "r3/final-1/CORE-029/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "2c6b922b7594c9bd257f42c90849de7bc8da2e4fbd206dc9986a28118f4cdeaf",
      "case_sha256": "2747a91fb0126335bcebdacb6c56d1dc9313120141b36e75d0ce76e86fb7ff2c"
     }
    ]
@@ -27384,15 +27844,21 @@
   "CORE-026": {
    "macos": [
     {
-     "run": "mig-3/CORE-026/manifest.json",
+     "run": "r2/mig-3/CORE-026/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "ce5e82e2b419a192c9a4a5afcf2ac6c13d5525d373b6ace85005f5b829723d00",
      "case_sha256": "c760ac7a7eada3c7d2a2edc868c98534db2e6677c0af19ed125ecaf8dd0791c1"
     },
     {
-     "run": "mig-4/CORE-026/manifest.json",
+     "run": "r2/mig-4/CORE-026/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "5c79a587934cbf50966a0362c7c79d8a73bb9417466092e24be246a9539f0b4f",
+     "case_sha256": "c760ac7a7eada3c7d2a2edc868c98534db2e6677c0af19ed125ecaf8dd0791c1"
+    },
+    {
+     "run": "r3/final-1/CORE-026/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "ee7031c92ebc80d776dd22208b6d907cb9a80b4f8a812f29bc0bc1594a64b32e",
      "case_sha256": "c760ac7a7eada3c7d2a2edc868c98534db2e6677c0af19ed125ecaf8dd0791c1"
     }
    ]
@@ -27400,15 +27866,27 @@
   "CORE-018": {
    "macos": [
     {
-     "run": "mig-4/CORE-018/manifest.json",
+     "run": "r2/mig-4/CORE-018/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "c06e4949466adafdfb13e5bd6a45d1fb4cd30c68d4591a4e5e5735fe298e7ff1",
      "case_sha256": "cd7aed44734c73d8e7576b3476d38f2f582110fc453004159fb5c7adc98d0990"
     },
     {
-     "run": "mig-7/CORE-018/manifest.json",
+     "run": "r2/mig-7/CORE-018/manifest.json",
      "commit": "71b7cd2a7d4216e517cd7227ab39904bb5351b3f",
      "manifest_sha256": "18b424720976395c48553f8724a24806c5dab68bfd0c844d076673c5349d86f6",
+     "case_sha256": "cd7aed44734c73d8e7576b3476d38f2f582110fc453004159fb5c7adc98d0990"
+    },
+    {
+     "run": "r3/final-1/CORE-018/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "4f27472c638aedb558ecd5c6bbf8e37b2f7989db0df151af66433b5551c8c532",
+     "case_sha256": "cd7aed44734c73d8e7576b3476d38f2f582110fc453004159fb5c7adc98d0990"
+    },
+    {
+     "run": "r2/mig-3/CORE-018/manifest.json",
+     "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
+     "manifest_sha256": "527592b2ef8c07b5409b228f5b390820eceae0825054461211f9e4b5524c3ee1",
      "case_sha256": "cd7aed44734c73d8e7576b3476d38f2f582110fc453004159fb5c7adc98d0990"
     }
    ]
@@ -27570,15 +28048,21 @@
   "CORE-023": {
    "macos": [
     {
-     "run": "mig-3/CORE-023/manifest.json",
+     "run": "r2/mig-3/CORE-023/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "206976d0d20ce81e39b4051ab6d26936cff77c415727293b1722edefa4e280ec",
      "case_sha256": "7dd0d6f4b320e21ff862dafe8e5a4d7ea46ea85bbd41efe98b42139db5a2cafb"
     },
     {
-     "run": "mig-4/CORE-023/manifest.json",
+     "run": "r2/mig-4/CORE-023/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "5488db69efbf2a6cfef1dbd588273669560f61ca9adc8958c1ebc7fb757a688e",
+     "case_sha256": "7dd0d6f4b320e21ff862dafe8e5a4d7ea46ea85bbd41efe98b42139db5a2cafb"
+    },
+    {
+     "run": "r3/final-1/CORE-023/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "51151cdc3437c6e00bdaa08d21a19f1cdd3d9ea9048e57d74ef7d8d555dc0840",
      "case_sha256": "7dd0d6f4b320e21ff862dafe8e5a4d7ea46ea85bbd41efe98b42139db5a2cafb"
     }
    ]
@@ -27586,15 +28070,21 @@
   "CORE-022": {
    "macos": [
     {
-     "run": "mig-3/CORE-022/manifest.json",
+     "run": "r2/mig-3/CORE-022/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "0e420f907e291ade17190b59b687502ff94a61e4013f7ade025a491545340232",
      "case_sha256": "8c6cef98d23e7cba1c046ac93a4ab4dcd004a146a0dd871372467cf484cf121d"
     },
     {
-     "run": "mig-4/CORE-022/manifest.json",
+     "run": "r2/mig-4/CORE-022/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "30643d2c279d969a319ccb25b1c86edbb96d2c86942e6bc33bac7e297277241d",
+     "case_sha256": "8c6cef98d23e7cba1c046ac93a4ab4dcd004a146a0dd871372467cf484cf121d"
+    },
+    {
+     "run": "r3/final-1/CORE-022/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "45b0fdfccd5ba98d164fe1363bb623c7a215b0fd0afd852ebf49cf90f130edb2",
      "case_sha256": "8c6cef98d23e7cba1c046ac93a4ab4dcd004a146a0dd871372467cf484cf121d"
     }
    ]
@@ -27602,15 +28092,21 @@
   "CORE-016": {
    "macos": [
     {
-     "run": "mig-3/CORE-016/manifest.json",
+     "run": "r2/mig-3/CORE-016/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "b84e1c402ad733f71c1841087b8e59e865de207b18147f1003688350a938a8fe",
      "case_sha256": "fd4f3d6b20d21b778de93616b8eddddbe04047be56b72da94a5bbfa1e4f462fe"
     },
     {
-     "run": "mig-4/CORE-016/manifest.json",
+     "run": "r2/mig-4/CORE-016/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "e64c18bcd065c98e5ac5d9e8f0a7d17d90d2eb1eb2871d3c984d3c4dfbf7b119",
+     "case_sha256": "fd4f3d6b20d21b778de93616b8eddddbe04047be56b72da94a5bbfa1e4f462fe"
+    },
+    {
+     "run": "r3/final-1/CORE-016/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "3a0db7251f8fc363951b634462b1b5fa425b414a1654bf688751259a501f717d",
      "case_sha256": "fd4f3d6b20d21b778de93616b8eddddbe04047be56b72da94a5bbfa1e4f462fe"
     }
    ]
@@ -27618,15 +28114,21 @@
   "CORE-015": {
    "macos": [
     {
-     "run": "mig-3/CORE-015/manifest.json",
+     "run": "r2/mig-3/CORE-015/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "9cdfd8a3e774d4649faca2eda737a2df83bf677f07c43d80c3587dd9bd07c303",
      "case_sha256": "b9c5e90e004fb47528c004e54f28264093590cc5df234a23d9549011cb98b343"
     },
     {
-     "run": "mig-4/CORE-015/manifest.json",
+     "run": "r2/mig-4/CORE-015/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "84ad8f57f311d85031943b8df363258a1cb5e7350a81364bffe091a8eb629f7e",
+     "case_sha256": "b9c5e90e004fb47528c004e54f28264093590cc5df234a23d9549011cb98b343"
+    },
+    {
+     "run": "r3/final-1/CORE-015/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "b56c62881bf67b6aecda9207991e82eab73d9150b990d61281ea5970cf804c4e",
      "case_sha256": "b9c5e90e004fb47528c004e54f28264093590cc5df234a23d9549011cb98b343"
     }
    ]
@@ -27634,15 +28136,21 @@
   "CORE-014": {
    "macos": [
     {
-     "run": "mig-3/CORE-014/manifest.json",
+     "run": "r2/mig-3/CORE-014/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "a51bedeb600959219f9775e86ff8777a7b71bb1a7ca757f41740f731e9d3e949",
      "case_sha256": "d3bdf46e971c7a8d4314fb36a96b48bfb397892c1e6d0b1a8df2794d297b5483"
     },
     {
-     "run": "mig-4/CORE-014/manifest.json",
+     "run": "r2/mig-4/CORE-014/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "147f3348a67d122d40342674c38ad71255c613b3aebbd96901413663de5524ee",
+     "case_sha256": "d3bdf46e971c7a8d4314fb36a96b48bfb397892c1e6d0b1a8df2794d297b5483"
+    },
+    {
+     "run": "r3/final-1/CORE-014/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "b12f588d1fe72c6a529470d7a7beaf42f4b9862cedd80183a01dcd31ac4c2878",
      "case_sha256": "d3bdf46e971c7a8d4314fb36a96b48bfb397892c1e6d0b1a8df2794d297b5483"
     }
    ]
@@ -27650,15 +28158,21 @@
   "CORE-013": {
    "macos": [
     {
-     "run": "mig-4/CORE-013/manifest.json",
+     "run": "r2/mig-4/CORE-013/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "8137cccbf5a1d41a8f4716b7761f055c496a698b4b260e6f6115dc71a3a0ac49",
      "case_sha256": "298933226e8d9c481a80617a1d98c96c64862e014607566fe742a46a2ad251e8"
     },
     {
-     "run": "mig-6/CORE-013/manifest.json",
+     "run": "r2/mig-6/CORE-013/manifest.json",
      "commit": "71b7cd2a7d4216e517cd7227ab39904bb5351b3f",
      "manifest_sha256": "961820b05ade90a1146592d56b15a1fe7ac3b6dd1cffd1b1b10818da18458d24",
+     "case_sha256": "298933226e8d9c481a80617a1d98c96c64862e014607566fe742a46a2ad251e8"
+    },
+    {
+     "run": "r3/final-1/CORE-013/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "7572c61a3b846d9f2c978f4e87891907527a3eaf1b0a4d25ccaffc4028bf15b5",
      "case_sha256": "298933226e8d9c481a80617a1d98c96c64862e014607566fe742a46a2ad251e8"
     }
    ]
@@ -27906,15 +28420,21 @@
   "CORE-012": {
    "macos": [
     {
-     "run": "mig-3/CORE-012/manifest.json",
+     "run": "r2/mig-3/CORE-012/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "c8f5e231cee1e48a0ad8ebe20a8e3b8bfdace847db0f38e13ef14331bc1ba931",
      "case_sha256": "c56c77ab897f82ae26bd67fa44ed1c2d7374af1003e4e222ddaa9b0b5097f370"
     },
     {
-     "run": "mig-4/CORE-012/manifest.json",
+     "run": "r2/mig-4/CORE-012/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "eff29187d5d62c29b84f0df4de9bee73e4efae2e1d9243eb70d40771f809eff6",
+     "case_sha256": "c56c77ab897f82ae26bd67fa44ed1c2d7374af1003e4e222ddaa9b0b5097f370"
+    },
+    {
+     "run": "r3/final-1/CORE-012/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "e7720e9cd643cf1ba6b12554ead9571ddcb357a3c278f2bb228004c99781e256",
      "case_sha256": "c56c77ab897f82ae26bd67fa44ed1c2d7374af1003e4e222ddaa9b0b5097f370"
     }
    ]
@@ -27922,15 +28442,21 @@
   "CORE-024": {
    "macos": [
     {
-     "run": "mig-3/CORE-024/manifest.json",
+     "run": "r2/mig-3/CORE-024/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "d20fec82c311714454bc6ec5bad40ee6d5533ded2504c840a7860cc10519712e",
      "case_sha256": "60149619607bd5070fc5c167d5c78c69a0ae2507f9b7c9ab3396afe61d2b177e"
     },
     {
-     "run": "mig-4/CORE-024/manifest.json",
+     "run": "r2/mig-4/CORE-024/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "708ca86c88cf571282a229ebeaa1e3ef69c0f407f142d4277111b5e328668ec6",
+     "case_sha256": "60149619607bd5070fc5c167d5c78c69a0ae2507f9b7c9ab3396afe61d2b177e"
+    },
+    {
+     "run": "r3/final-1/CORE-024/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "bb2a305ed04465fcdc5619e627ea629d5e8de97c07193ec08b1baa047eca6e42",
      "case_sha256": "60149619607bd5070fc5c167d5c78c69a0ae2507f9b7c9ab3396afe61d2b177e"
     }
    ]
@@ -28204,15 +28730,21 @@
   "CORE-040": {
    "macos": [
     {
-     "run": "mig-3/CORE-040/manifest.json",
+     "run": "r2/mig-3/CORE-040/manifest.json",
      "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
      "manifest_sha256": "40910a46353b0aa268a308c8fe69f115be2826f3f9322c9a29ff5983234b9d02",
      "case_sha256": "b4d9f536690ed067fe550dad39b2f3ebe2381e16f559c2d217e72a8cddc3029d"
     },
     {
-     "run": "mig-4/CORE-040/manifest.json",
+     "run": "r2/mig-4/CORE-040/manifest.json",
      "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
      "manifest_sha256": "667500061fbf5c5683488576bedd6824d984130c9da49d1b21214c6d1e717cfa",
+     "case_sha256": "b4d9f536690ed067fe550dad39b2f3ebe2381e16f559c2d217e72a8cddc3029d"
+    },
+    {
+     "run": "r3/final-1/CORE-040/manifest.json",
+     "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
+     "manifest_sha256": "1ffb30de5bfbedba2e48f92e525858022717e852e81e767d02d5b2bdee98e903",
      "case_sha256": "b4d9f536690ed067fe550dad39b2f3ebe2381e16f559c2d217e72a8cddc3029d"
     }
    ]
@@ -28404,16 +28936,16 @@
   "CORE-063": {
    "macos": [
     {
-     "run": "mig-3/CORE-063/manifest.json",
-     "commit": "7da8d71da40037c5a348e67c5f28be5e4c5f7a8a",
-     "manifest_sha256": "848a2041dff9468adb495462825963e3d19ba2afaf2d93e20dfdfd1167c1d73d",
-     "case_sha256": "619e4b58aeb9c5324566337a767afd90d50d42d4afc4709fee6d963ae3b0bc00"
+     "run": "pre-a/CORE-063/manifest.json",
+     "commit": "e6335c5f0f37dbabaa97dd36f6c49f2318b5c46f",
+     "manifest_sha256": "ed2c38454285600ee37f5bbe6f7bb31c876716973d646e1848912650764b010c",
+     "case_sha256": "1359515a680c20b3c33b6acb3bb1792f983246e579de13f48f8daecef06418e2"
     },
     {
-     "run": "mig-4/CORE-063/manifest.json",
-     "commit": "17ac0fee47508291296a7f94de7ae9abb77d90c9",
-     "manifest_sha256": "16d9b59fe44e402c3c4a665cd3f8dd2b1acf6bdc25dac6a73ef5fec2915eb820",
-     "case_sha256": "619e4b58aeb9c5324566337a767afd90d50d42d4afc4709fee6d963ae3b0bc00"
+     "run": "pre-b/CORE-063/manifest.json",
+     "commit": "e6335c5f0f37dbabaa97dd36f6c49f2318b5c46f",
+     "manifest_sha256": "02e892a2123d0e46b0b4d87b589f28a007e91e63a7e2b9c3ca3cbe2794f72ef8",
+     "case_sha256": "1359515a680c20b3c33b6acb3bb1792f983246e579de13f48f8daecef06418e2"
     }
    ]
   }
