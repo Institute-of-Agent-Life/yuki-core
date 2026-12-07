@@ -119,11 +119,16 @@ pub(crate) async fn read(
         ids[0].clone()
     } else if let Some(id) = &q.binding_id {
         // An explicit binding or conversation names its own group, wherever the call comes from.
-        sqlx::query_scalar::<_, String>("SELECT subject FROM contact_space_bindings WHERE id=?")
-            .bind(id)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or("target_not_found")?
+        let subject: Option<String> =
+            sqlx::query_scalar("SELECT subject FROM contact_space_bindings WHERE id=?")
+                .bind(id)
+                .fetch_optional(&mut *db)
+                .await?;
+        // A binding that no longer exists is reported, never replaced by another group's.
+        let Some(subject) = subject else {
+            return Ok(json!({"error":"space_entry_unavailable","bindings":[]}));
+        };
+        subject
     } else {
         let conversation = q.conversation_id.as_deref().unwrap_or(&s.home);
         sqlx::query_scalar::<_,String>("SELECT s.id FROM entries d JOIN contact_spaces s ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE d.id=? AND d.scope='group'")
