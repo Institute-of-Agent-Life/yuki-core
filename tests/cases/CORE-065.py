@@ -778,17 +778,17 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
-    source_review(ctx)
-    extraction_chain(ctx, evidence)
-    continuation(ctx, evidence)
     walk(ctx, evidence)
-    classes(ctx, wire)
     worked(ctx, wire)
-    probe_proxy(ctx)
-    embedding_refusals(ctx, wire)
-    empties(ctx, wire)
+    continuation(ctx, evidence)
     cut(ctx, evidence)
+    classes(ctx, wire)
+    embedding_refusals(ctx, wire)
+    extraction_chain(ctx, evidence)
+    probe_proxy(ctx)
+    empties(ctx, wire)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
+    source_review(ctx)
     # The worker writes the card's artifact, fallback-physical-attempts.json, from this value.
     return evidence
