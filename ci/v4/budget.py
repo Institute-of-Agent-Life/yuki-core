@@ -694,7 +694,12 @@ class Lease:
         self.held = True
         HELD.append(self)
         self._write_beat()
-        self.containers = self._clear_containers()
+        try:
+            self.containers = self._clear_containers()
+        except Busy as left:  # it may still write in the slot's roots: nothing is emptied, built or recovered
+            self.record("refused", reason=str(left))
+            self.release()
+            raise Busy(f"{left}; this holder emptied nothing and left the slot, for a later one to try again") from None
         self.recovery = self._recover()
         self._prune()
         self._make_roots()
@@ -780,25 +785,16 @@ class Lease:
 
     def _clear_containers(self):
         """Stop and remove every container an earlier holder of this slot started, before this holder
-        deletes anything: one can outlive its holder, since docker run --rm removes it only once it
-        exits, and it writes into its platform's roots. Each carries the slot's identity (SLOT_LABEL),
-        so another project's container, or another slot's, is never touched. Returns {"removed": names}
-        once Docker shows none left, {"error": why} when it cannot say, and then no root of a platform
-        in Docker is emptied (_containers_unknown); None on a host none of whose platforms is in Docker."""
+        deletes anything (end_containers). Returns {"removed": names} once Docker lists none left, and
+        {"error": why} when Docker cannot answer, and then no root of a platform in Docker is emptied
+        (_containers_unknown); None on a host none of whose platforms is in Docker. Raises Busy while Docker
+        still lists one: acquire() then leaves the slot."""
         if not any(spec.get("docker") for spec in ((self.host or {}).get("platforms") or {}).values()):
             return None
         try:
             if not self.slot:
                 raise OSError("the lock holds no slot identity")
-            found = slot_containers(self.slot)
-            if found:
-                docker("rm", "--force", *found, check=False)  # one already being removed fails; the listing decides
-            for _ in range(20):
-                left = slot_containers(self.slot)
-                if not left:
-                    return {"removed": found}
-                time.sleep(0.5)
-            raise RuntimeError("still there after docker rm --force: " + ", ".join(left))
+            return {"removed": end_containers(self.slot)}
         except (OSError, RuntimeError) as error:
             return {"error": portable(str(error))}
 
@@ -1789,6 +1785,25 @@ def docker(*args, check=True, timeout=120):
 def slot_containers(slot):
     """The names of the containers, running or not, that holders of slot started, by the label each carries."""
     return docker("ps", "--all", "--filter", f"label={SLOT_LABEL}={slot}", "--format", "{{.Names}}").split()
+
+
+def end_containers(slot):
+    """Stop and remove every container that holders of slot started, and wait until Docker lists none: one can
+    outlive its docker run, which removes it (--rm) only once it exits, and until then it writes into its
+    platform's roots. Each carries the slot's identity (SLOT_LABEL), so another project's container, or another
+    slot's, is never touched. A holder asks before it deletes anything (Lease.acquire), and a run before it packs
+    or deletes what its containers wrote (ci/windows.py). Returns the names removed; raises Busy naming those
+    Docker still lists after docker rm --force, OSError or RuntimeError when Docker cannot answer."""
+    found = slot_containers(slot)
+    if found:
+        docker("rm", "--force", *found, check=False)  # one already being removed fails; the listing decides
+    for _ in range(20):
+        left = slot_containers(slot)
+        if not left:
+            return found
+        time.sleep(0.5)
+    raise Busy("Docker still lists the slot's containers after docker rm --force, and they may still write in its "
+               "roots: " + ", ".join(left))
 
 
 def fetch_crates(cwd, env, wrap=list):

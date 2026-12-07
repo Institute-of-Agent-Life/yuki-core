@@ -351,9 +351,14 @@ def drive(S, roots, policy, measure=None):
                         if not file.is_symlink() and file.is_file():
                             bundle.write(file, file.relative_to(out))
 
+        def stopped():
+            """Return only once no container this run started can still write: Docker lists none of the slot's
+            after docker rm --force (budget.end_containers). Asked before anything here is packed or deleted."""
+            if started:
+                budget.end_containers(lease.slot)
+
         def cleanup():
-            if started:  # a container that outlived its docker run writes nothing more once it is gone
-                docker("rm", "--force", *started, check=False)
+            stopped()
             if (out / "suite.json").is_file():  # the run directory goes; the record still names it
                 result["suite_sha256"] = digest((out / "suite.json").read_bytes())
             pack()
@@ -363,8 +368,14 @@ def drive(S, roots, policy, measure=None):
             budget.empty(env_root / policy["controlled_env"]["TMPDIR"])
 
         def save(record):  # also when Ctrl-C ends the stage
-            if not evidence["out"].exists():
-                pack()  # the stage ran no cleanup: its slot was lost, so it deletes nothing
+            if not evidence["out"].exists():  # the cleanup did not pack: it did not run, or stopped first
+                try:
+                    stopped()
+                except (budget.Busy, OSError, RuntimeError) as error:  # what is there stays in the run directory
+                    record["problems"].append(f"evidence not packed: {error}")
+                    record["status"] = "fail"
+                else:
+                    pack()  # the stage deletes nothing more
             summary = out / "suite.json"  # binds the record to this run for the merge gate
             if sealed:  # Docker's own disk, which K16's host total does not hold
                 record["docker"] = dict(disk, image=S["image"], containers=started, after=docker_disk(sealed))
