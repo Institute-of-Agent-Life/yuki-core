@@ -352,10 +352,12 @@ def drive(S, roots, policy, measure=None):
                             bundle.write(file, file.relative_to(out))
 
         def stopped():
-            """Return only once no container this run started can still write: Docker lists none of the slot's
-            after docker rm --force (budget.end_containers). Asked before anything here is packed or deleted."""
+            """Return only once no container this run started can still write: Docker lists none of them after
+            docker rm --force (budget.end_containers). Asked before anything here is packed or deleted. While the
+            run holds the slot it ends every container of the slot; once a newer generation holds it, only the
+            run's own, since the slot's others are that holder's, which ends what earlier ones left."""
             if started:
-                budget.end_containers(lease.slot)
+                budget.end_containers(lease.slot, None if lease.still_held() else started)
 
         def cleanup():
             stopped()
@@ -369,13 +371,19 @@ def drive(S, roots, policy, measure=None):
 
         def save(record):  # also when Ctrl-C ends the stage
             if not evidence["out"].exists():  # the cleanup did not pack: it did not run, or stopped first
+                held = lease.still_held()
                 try:
                     stopped()
                 except (budget.Busy, OSError, RuntimeError) as error:  # what is there stays in the run directory
-                    record["problems"].append(f"evidence not packed: {error}")
+                    record["problems"].append(f"evidence not packed: {error}; the run's files stay in {run}")
                     record["status"] = "fail"
                 else:
-                    pack()  # the stage deletes nothing more
+                    if held:
+                        pack()  # the stage deletes nothing more
+                    else:  # the run's directories are the new holder's to read or empty
+                        record["problems"].append(f"evidence not packed, since the build slot was lost: the run's "
+                                                  f"files stay in {run}")
+                        record["status"] = "fail"
             record["problems"] = [budget.public(problem, lease.token) for problem in record["problems"]]
             summary = out / "suite.json"  # binds the record to this run for the merge gate
             if sealed:  # Docker's own disk, which K16's host total does not hold

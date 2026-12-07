@@ -1824,18 +1824,22 @@ def slot_containers(slot):
     return docker("ps", "--all", "--filter", f"label={SLOT_LABEL}={slot}", "--format", "{{.Names}}").split()
 
 
-def end_containers(slot):
+def end_containers(slot, only=None):
     """Stop and remove every container that holders of slot started, and wait until Docker lists none: one can
     outlive its docker run, which removes it (--rm) only once it exits, and until then it writes into its
     platform's roots. Each carries the slot's identity (SLOT_LABEL), so another project's container, or another
     slot's, is never touched. A holder asks before it deletes anything (Lease.acquire), and a run before it packs
-    or deletes what its containers wrote (ci/windows.py). Returns the names removed; raises Busy naming those
-    Docker still lists after docker rm --force, OSError or RuntimeError when Docker cannot answer."""
-    found = slot_containers(slot)
+    or deletes what its containers wrote (ci/windows.py). only, when given, names the containers one run started:
+    a run that lost the slot removes those alone, since the slot's others are its new holder's. Returns the names
+    removed; raises Busy naming those Docker still lists after docker rm --force, OSError or RuntimeError when
+    Docker cannot answer."""
+    def listed():
+        return [name for name in slot_containers(slot) if only is None or name in only]
+    found = listed()
     if found:
         docker("rm", "--force", *found, check=False)  # one already being removed fails; the listing decides
     for _ in range(20):
-        left = slot_containers(slot)
+        left = listed()
         if not left:
             return found
         time.sleep(0.5)
