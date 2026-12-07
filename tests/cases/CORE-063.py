@@ -239,7 +239,7 @@ def live(ctx, pinned):
                 ctx.check(key + " names the offending parameter", field in result["message"])
             ctx.equal("a time without a zone is refused before reading",
                       (seen["naive-since"]["ok"], seen["naive-since"]["error"]), (False, "time_requires_timezone"))
-            ctx.equal("a cursor must be the opaque string a result returned",
+            ctx.equal("a cursor that is not a string is refused by the schema",
                       (seen["opaque-cursor"]["ok"], seen["opaque-cursor"]["error"]), (False, "tool_input_validation_failed"))
             states = dict(owner.rows("SELECT i.call_id,o.state||':'||coalesce(json_extract(o.result,'$.dispatched'),'absent')"
                                      " FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution"
@@ -474,7 +474,7 @@ def manager(ctx):
             for key, _, error in COPY_REFUSED:
                 ctx.equal(key + " is refused as " + error, (seen[key].get("ok"), seen[key].get("error")), (False, error))
                 ctx.equal(key + " never reaches the effect provider", hosted_calls(key), [(0,)])
-            ctx.equal("a cursor that is not a returned one is refused",
+            ctx.equal("a cursor that is not a decimal string is refused",
                       (seen["bad-cursor"].get("ok"), seen["bad-cursor"].get("error")), (False, "invalid_cursor"))
             ctx.equal("a refused cursor never reaches the provider", hosted_calls("bad-cursor"), [(0,)])
             ctx.equal("no refused file or device call reached the Manager",
