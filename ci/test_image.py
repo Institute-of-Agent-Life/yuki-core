@@ -29,8 +29,8 @@ class Daemon:
     During the build another project's build adds records too. tested lists the ID of each image a container
     ran; with moves, the tag names that image once the first container ran."""
 
-    def __init__(self, made=INFO, answers=None, moves=None):
-        self.made, self.images, self.calls, self.tested, self.moves = made, {}, [], [], moves
+    def __init__(self, made=INFO, answers=None, moves=None, fails=False):
+        self.made, self.images, self.calls, self.tested, self.moves, self.fails = made, {}, [], [], moves, fails
         self.answers = answers or {command: start + 'x' for command, start in image.ANSWERS.items()}
         self.records = {'before': 'mount / from exec /bin/sh -c ' + 'make'}  # there before the build: never pruned
 
@@ -39,10 +39,15 @@ class Daemon:
             return subprocess.run(command, *rest, **options)
         self.calls.append(tuple(command[1:3]))
         self.records.update({
-            'base': f'pulled from docker.io/library/python:3.12-slim-trixie@{PINNED}', 'step': STEP,
+            'base': f'pulled from docker.io/library/python:3.12-slim-trixie@{PINNED}',
             'dockerfile': 'local source for dockerfile',  # every build makes one: which build's, nobody can say
             'theirs': 'mount / from exec /bin/sh -c npm ci',
-            'their-base': 'pulled from docker.io/library/node:22@sha256:' + 'e' * 64})
+            'their-base': 'pulled from docker.io/library/node:22@sha256:' + 'e' * 64,
+            # another project pulling the same public base: the same description under its own ID
+            'their-same-base': f'pulled from docker.io/library/python:3.12-slim-trixie@{PINNED}'})
+        if self.fails:  # before its own step ran
+            return subprocess.CompletedProcess(command, 1)
+        self.records['step'] = STEP
         self.images[TAG] = self.made
         return subprocess.CompletedProcess(command, 0)
 
@@ -92,14 +97,18 @@ def make(base, daemon, accepted='linux-arm64-image.json'):
 
 
 class Image(unittest.TestCase):
-    def test_the_build_prunes_only_the_cache_records_this_recipe_makes(self):
-        with TemporaryDirectory() as tmp:
-            daemon = Daemon()
-            outcome, _ = make(Path(tmp), daemon)
-        self.assertEqual(outcome, 0)
-        pruned = sorted(call[-1].removeprefix('id=') for call in daemon.calls if call[:2] == ('buildx', 'prune'))
-        self.assertEqual(pruned, ['base', 'step'])
-        self.assertEqual(sorted(daemon.records), ['before', 'dockerfile', 'their-base', 'theirs'])
+    def test_the_build_prunes_only_the_cache_records_of_its_own_steps(self):
+        # A base image's pull record can be another project's, which pulled the same digest: it stays.
+        for fails in (False, True):
+            with self.subTest('the build fails before its own step' if fails else 'the build passes'), \
+                    TemporaryDirectory() as tmp:
+                daemon = Daemon(fails=fails)
+                outcome, _ = make(Path(tmp), daemon)
+                self.assertEqual(outcome != 0, fails)
+                pruned = sorted(call[-1].removeprefix('id=') for call in daemon.calls if call[:2] == ('buildx', 'prune'))
+                self.assertEqual(pruned, [] if fails else ['step'])
+                self.assertEqual(sorted(daemon.records),
+                                 ['base', 'before', 'dockerfile', 'their-base', 'their-same-base', 'theirs'])
 
     def test_only_an_image_that_answers_for_its_platform_is_accepted(self):
         cases = {'answering': Daemon(),
