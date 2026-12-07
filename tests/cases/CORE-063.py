@@ -421,6 +421,68 @@ def opened(url, text):
     return {"status": "completed", "output": output, "usage": {"input_tokens": 4, "output_tokens": 2}}
 
 
+def self_memory(ctx):
+    """A SELF turn saves its own memory from this turn's tool_N with a verbatim quote the model saw
+    there. Without a quote, with one the result does not hold, with an event ID or for another
+    subject it is refused, and the turn goes on."""
+    owner = Owner(ctx, "self-memory", 63)
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        with owner.svc.running():
+            said = calm(owner, model, "乌龙茶今年涨价了")
+            entry = owner.rows("SELECT entry_id FROM events WHERE id=?", said)[0][0]
+            owner.op("main", "register", "self", "tea-self", entry)
+            execution = owner.op("main", "trigger", "tea-self", "review-1", json.dumps({"text": "回顾今天的群聊"}))["execution"]
+            _, answer = owner.wire(model)
+            reply(answer, calls=[call("look", "read_chat", {"limit": 5})])
+            wire, answer = owner.wire(model)
+            looked, _ = results(wire, {"look"})
+            ctx.check("the SELF turn's read_chat shows the model the message it will quote",
+                      "乌龙茶今年涨价了" in json.dumps(looked, ensure_ascii=False))
+            saves = [call("self-save", "save_memory", {"content": "群里说乌龙茶涨价了", "target": {"self": True},
+                                                        "evidence": "tool_1", "quote": "乌龙茶今年涨价了"}),
+                     call("self-bare", "save_memory", {"content": "没有证据", "target": {"self": True}}),
+                     call("self-wrong-quote", "save_memory", {"content": "引文不符", "target": {"self": True},
+                                                              "evidence": "tool_1", "quote": "红茶降价了"}),
+                     call("self-unseen", "save_memory", {"content": "同批结果", "target": {"self": True},
+                                                         "evidence": "tool_2", "quote": "乌龙茶今年涨价了"}),
+                     call("self-event", "save_memory", {"content": "事件作证", "target": {"self": True},
+                                                        "evidence": said, "quote": "乌龙茶今年涨价了"}),
+                     call("self-person", "save_memory", {"content": "替别人记", "target": {"person_id": owner.actor},
+                                                         "evidence": "tool_1", "quote": "乌龙茶今年涨价了"})]
+            reply(answer, calls=saves)
+            owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE id=? AND state='held'", execution)
+                        or not model.wires.empty())
+            ctx.equal("a SELF turn that saves memory is never held", owner.rows(
+                "SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id WHERE x.id=?", execution),
+                [("running", None)])
+            wire, answer = owner.wire(model)
+            seen, _ = results(wire, {c["id"] for c in saves})
+            ctx.equal("a SELF turn saves its own memory from this turn's tool result and a verbatim quote",
+                      (seen["self-save"].get("ok") is not False,
+                       owner.rows("SELECT f.kind FROM memory_facts f JOIN memory_versions v ON v.fact=f.id WHERE v.body=?", "群里说乌龙茶涨价了")),
+                      (True, [("self",)]))
+            ctx.equal("the SELF fact keeps the seen tool result and the quote as its evidence, with no person as author",
+                      owner.rows("SELECT e.kind,e.author,e.quote FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact"
+                                 " WHERE f.created_execution=?", execution), [("tool", None, "乌龙茶今年涨价了")])
+            ctx.equal("a SELF save without a tool quote is refused",
+                      (seen["self-bare"].get("ok"), seen["self-bare"].get("error")), (False, "initiative_tool_evidence_required"))
+            ctx.equal("a SELF quote the tool result does not hold is refused",
+                      (seen["self-wrong-quote"].get("ok"), seen["self-wrong-quote"].get("error")),
+                      (False, "evidence_quote_not_in_tool_receipt"))
+            for key, error, why in (("self-unseen", "unsupported_evidence_reference", "a result the model had not yet seen"),
+                                    ("self-event", "initiative_tool_evidence_required", "an event ID"),
+                                    ("self-person", "memory_target_scope_mismatch", "another subject than SELF")):
+                ctx.equal("a SELF save citing " + why + " is refused" if key != "self-person"
+                          else "a SELF save for " + why + " is refused",
+                          (seen[key].get("ok"), seen[key].get("error")), (False, error))
+            ctx.equal("only the one SELF fact is written", owner.rows(
+                "SELECT count(*) FROM memory_facts WHERE created_execution=?", execution), [(1,)])
+            reply(answer, "done")
+            owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
+    return {"looked": looked, "saved": seen}
+
+
 def plugin_tool(name):
     return (f'[[plugins.tools]]\nname="{name}"\ndescription="Manager {name}"\ncacheable=false\n'
             'parallel_read=false\nschema={type="object"}\n')
@@ -937,6 +999,7 @@ def run(ctx):
               [False, False, False, True, True])
     pinned = contract(ctx)
     evidence, retired = live(ctx, pinned)
+    evidence["self_memory"] = self_memory(ctx)
     hosted = manager(ctx)
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)
