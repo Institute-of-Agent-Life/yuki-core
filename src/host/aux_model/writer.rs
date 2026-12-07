@@ -383,8 +383,30 @@ pub(super) async fn deferred(
     db: &mut SqliteConnection,
     logical: &str,
 ) -> Result<Option<attempt::Hop>> {
-    let _ = (db, logical);
-    Ok(None)
+    let row = sqlx::query(
+        "SELECT r.ask_json,m.value AS profile,(SELECT max(hop) FROM model_attempts WHERE logical=r.id) AS last,
+         NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=r.id AND (state!='rejected' OR NOT not_accepted OR ever_unknown)) AS refused
+         FROM model_requests r JOIN core_meta m ON m.key='aux-model-profile:'||r.id WHERE r.id=?",
+    )
+    .bind(logical)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let (Some(ask), true) = (
+        row.try_get::<Option<String>, _>("ask_json")?,
+        row.try_get::<bool, _>("refused")?,
+    ) else {
+        return Ok(None);
+    };
+    let head: crate::runtime::main::Config = serde_json::from_str(row.try_get("profile")?)?;
+    let last = usize::try_from(row.try_get::<i64, _>("last")?)?;
+    Ok(crate::model::chain::next(
+        &head,
+        last,
+        &serde_json::from_str::<Ask>(&ask)?,
+        crate::model::chain::finished,
+    )?
+    .map(|(hop, _)| hop))
 }
 
 async fn load(
