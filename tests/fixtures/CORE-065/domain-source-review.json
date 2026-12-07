@@ -1,0 +1,159 @@
+{
+  "format": 1,
+  "card": "CORE-065",
+  "oracle": {
+    "repository": "YuanYeYouTao/Yuki",
+    "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    "lock": "baseline/v4/upstream-0171.lock.json",
+    "read_through": "gh api, read only"
+  },
+  "statuses": {
+    "verified": "the A1 behavior was read at its pin and the Rust producer, consumer and case assertion named here carry it",
+    "kept": "the Rust tree already holds the current contract the card says to keep; read, not changed",
+    "pending": "not carried by this card; the reason says what deciding or proving it would take",
+    "out_of_scope": "named by the source range but ruled to another card"
+  },
+  "sources": [
+    {
+      "id": "0161",
+      "upstream": {
+        "path": "migrations/versions/0161_model_invocation_request_kind.py",
+        "blob_sha": "6e5f8ea996303157d38e9374c1afe1ac635c5b79",
+        "sha256": "a292c428f7ed29621e308c01e9022ddf3f568540cb532eb959bdaddcb3a9c458"
+      },
+      "a1_behavior": "two nullable columns on model_invocations, request_kind String(32) and request_chain_id String(64); no index, no backfill; downgrade drops both",
+      "rust": {
+        "producer": ["migrations/0065_model_fallback_attempts.sql", "src/runtime/main/step.rs", "src/context/compact_exec.rs", "src/context/compact_public/job.rs"],
+        "consumer": ["src/model/attempt.rs"],
+        "test": ["tests/cases/CORE-065.py"]
+      },
+      "status": "verified",
+      "note": "Rust records the kind and chain on model_requests, the logical request every physical attempt joins. Rows written before the migration stay NULL. Rust has no ChatRequest.request_chain_id: a Main chain is main:<execution> until a compaction of that execution publishes, then the published compaction's logical id; a compaction request records the chain it compacts."
+    },
+    {
+      "id": "#627",
+      "upstream": {"merge_commit": "db24ac5ad84903e3768631995cf28b531439c608", "files": [{"path": "src/yuki/llm/openai_responses.py", "a1_blob": "8d04e55777d111c561926d6747e75c6c18f02392"}, {"path": "src/yuki/prompting/compiler.py", "a1_blob": "8941ec27ed3718219f47c79dcbd0b5656b27d6f2"}]},
+      "a1_behavior": "a Responses profile that declares prompt_cache_breakpoints encodes the static instructions and the public history end as explicit cache points; OpenAI cache_write_tokens counts as cache write",
+      "rust": {"producer": ["src/model/responses.rs"], "consumer": [], "test": []},
+      "status": "pending",
+      "reason": "Rust has no prompt_cache_breakpoints capability; its Responses requests carry no explicit cache point and keep the implicit cache. The card keeps the current contract, and the v4.1 ruling for #627 is to keep the wire. Adopting it changes paid request bytes on every Responses card (CORE-019, CORE-022, CORE-024, CORE-048) and needs an owner decision plus a live witness of the cache hit."
+    },
+    {
+      "id": "#628",
+      "upstream": {"merge_commit": "129ef9eec0d78042484089e2f2c1cefdcedbeb6d", "files": [{"path": "src/yuki/llm/deepseek_responses.py", "a1_blob": "3665b2ecb5ad50458b0ae52962f9409c9a0fa405"}]},
+      "a1_behavior": "assistant history carrying a cache breakpoint is encoded as output_text blocks",
+      "rust": {"producer": ["src/model/responses.rs"], "consumer": [], "test": []},
+      "status": "kept",
+      "note": "Rust sends assistant history as plain string content and never writes a cache block into it, so the HTTP 400 #628 fixed cannot arise."
+    },
+    {
+      "id": "#629",
+      "upstream": {"merge_commit": "3d3bd6b6214d3c416a7bf57f37d595825fa8c47f", "files": [{"path": "src/yuki/prompting/compiler.py", "a1_blob": "8941ec27ed3718219f47c79dcbd0b5656b27d6f2"}]},
+      "a1_behavior": "the public history cache point moves to the last user input",
+      "rust": {"producer": ["src/model/responses.rs"], "consumer": [], "test": []},
+      "status": "pending",
+      "reason": "depends on #627's cache points, which Rust does not have; same owner decision"
+    },
+    {
+      "id": "#630",
+      "upstream": {"merge_commit": "7343dba378898cf57ec124fd3e70dc9ad935d101", "files": [{"path": "src/yuki/llm/openai_responses.py", "a1_blob": "8d04e55777d111c561926d6747e75c6c18f02392"}]},
+      "a1_behavior": "OpenAI and compatible Responses function tools send strict: false so optional parameters stay optional",
+      "rust": {"producer": ["src/model/responses.rs"], "consumer": [], "test": []},
+      "status": "pending",
+      "reason": "Rust omits strict on Responses function tools. The card keeps the current contract and the ruling keeps the wire, so this card does not change paid request bytes. Whether the provider strictifies an omitted strict can only be shown by a live witness: one OpenAI Responses request declaring a tool with an optional parameter, observing whether the returned call fills it. Owner decision."
+    },
+    {
+      "id": "#631",
+      "upstream": {"merge_commit": "8ac9c984535a4cbe2fe546788cb5a2607636cff4", "files": [{"path": "src/yuki/llm/gemini.py", "a1_blob": "bf24542397f66b193a7c25ec0fbb37fc1369cffc"}, {"path": "src/yuki/llm/anthropic_messages.py", "a1_blob": "a13eb58bb521922e58c56fb2c1f463bbc43411ef"}, {"path": "src/yuki/llm/deepseek_responses.py", "a1_blob": "3665b2ecb5ad50458b0ae52962f9409c9a0fa405"}]},
+      "a1_behavior": "a completed final with no text and no call is a legal empty answer in every protocol; a compaction still needs a non-blank summary",
+      "rust": {
+        "producer": ["src/model/responses.rs", "src/model/messages.rs", "src/model/gemini.rs", "src/model/chat.rs"],
+        "consumer": ["src/runtime/main/step.rs", "src/context/compact_public/wire.rs"],
+        "test": ["tests/cases/CORE-065.py"]
+      },
+      "status": "verified",
+      "note": "Chat already accepted it. A blank compaction summary stays refused by compact_public::wire::summary, so an empty compaction answer keeps its paid receipt and replaces no history."
+    },
+    {
+      "id": "#632",
+      "upstream": {"merge_commit": "8e6594cf10c7cb97688ce0e9bac9e80e8733539a", "files": []},
+      "status": "out_of_scope",
+      "reason": "identity routing and social tools; the v4.1 ruling assigns #632 to CORE-071 and EXT-080"
+    },
+    {
+      "id": "#633",
+      "upstream": {"merge_commit": "77e3b5083a14734ff64a3bc488455a94ebde8554", "files": [{"path": "src/yuki/deployment_setup/service.py", "a1_blob": "7506546bb9a8434c04c39ef54744770197d19029"}]},
+      "a1_behavior": "the setup wizard declares prompt_cache_breakpoints for new official OpenAI Responses profiles of GPT-5.6 and later",
+      "rust": {"producer": [], "consumer": [], "test": []},
+      "status": "pending",
+      "reason": "Rust has no setup wizard that writes profiles, and the capability it enables is #627's; same owner decision"
+    },
+    {
+      "id": "#665",
+      "upstream": {"merge_commit": "5a7cdb19dd0bb65fcd1e0baa7b03532f49143a7e", "files": [{"path": "src/yuki/model_runtime/executor.py", "a1_blob": "2a7b7f2df1acf23d3fe64e334a4c7dd7baa56043"}, {"path": "src/yuki/model_runtime/repository.py", "a1_blob": "08f1a67a1638a8b894b681de104118bb2c069ff3"}, {"path": "src/yuki/model_runtime/models.py", "a1_blob": "00b10b8e9be2763e05ad0fdd86f7fbb4c836737b"}]},
+      "a1_behavior": "request_kind main, execution_compact or public_compact is passed only by the Main dispatch and the compaction call; every other task records NULL; the kind never enters the request",
+      "rust": {
+        "producer": ["src/runtime/main/step.rs", "src/context/compact_exec.rs", "src/context/compact_public/job.rs"],
+        "consumer": ["src/model/attempt.rs"],
+        "test": ["tests/cases/CORE-065.py"]
+      },
+      "status": "verified",
+      "note": "request_json is unchanged; the kind and chain are columns beside it."
+    },
+    {
+      "id": "#695",
+      "upstream": {"merge_commit": "88ffd8e3cd413b21dfa55733eb28f9a91f1d9727", "files": []},
+      "status": "out_of_scope",
+      "reason": "documentation only: the fallback taskbook #713 implements; read for its failure table"
+    },
+    {
+      "id": "#697",
+      "upstream": {"merge_commit": "cf38534a5fc0d238df408ea9c68b93005f278574", "files": [{"path": "src/yuki/llm/json_http.py", "a1_blob": "5c6d6d53acdc432733f23052e1b127491ff3c063"}, {"path": "src/yuki/model_runtime/models.py", "a1_blob": "00b10b8e9be2763e05ad0fdd86f7fbb4c836737b"}]},
+      "a1_behavior": "optional connect_timeout_seconds bounds only the connect phase, default 10 s, never above timeout_seconds; a connect failure has not reached the provider; a reply cut after sending is unknown",
+      "rust": {
+        "producer": ["src/model/chain.rs", "src/model/profile_store/runtime.rs"],
+        "consumer": ["src/runtime/main/transport.rs", "src/host/aux_model/transport.rs", "src/memory/extract.rs", "src/model/search.rs", "src/memory/embedding.rs"],
+        "test": ["tests/cases/CORE-065.py"]
+      },
+      "status": "verified",
+      "note": "A refused connection is recorded as not sent; a connection cut after the request went out stays unknown. Upstream leaves the field out of the profile revision; in Rust a set value enters the frozen contract, which changes nothing for paid Work because Work keeps its frozen route either way.",
+      "pending": "a connect timeout proper (no SYN answer) cannot be produced deterministically on loopback; the refused-connection path is what the case proves"
+    },
+    {
+      "id": "#713",
+      "upstream": {"merge_commit": "c0d130a65140e9163c5d845f8b430a22ccd370aa", "files": [{"path": "src/yuki/model_runtime/executor.py", "a1_blob": "2a7b7f2df1acf23d3fe64e334a4c7dd7baa56043"}, {"path": "src/yuki/model_runtime/profiles.py", "a1_blob": "a6c4c3b2b803310fe1bd433710879364e232703d"}, {"path": "src/yuki/model_runtime/routes.py", "a1_blob": "a70d3f23283708fba2fdd91a9872d2d9eea2997b"}, {"path": "src/yuki/model_runtime/health.py", "a1_blob": "34fe5d363155558e986eaf009178a5f1876b0a91"}, {"path": "src/yuki/model_runtime/request_accounting.py", "a1_blob": "d9799a04d3a8996fb0e905f58b25d76aa23c4e81"}]},
+      "a1_behavior": "[fallbacks] lists, per task, ordered fallback profiles, empty by default; a hop switches only when every physical attempt of the hop was not accepted and the request carries no continuation; each hop is one invocation row and spends the Work root budget; the route revision covers the chain and an empty chain keeps the old hash; a fallback fact per task reports whether the latest success was the head",
+      "rust": {
+        "producer": ["src/model/profile_store/catalog.rs", "src/model/profile_store/runtime.rs", "src/model/chain.rs", "src/model/attempt.rs"],
+        "consumer": ["src/runtime/main/transport.rs", "src/host/aux_model/transport.rs", "src/memory/extract.rs", "src/operator/domain/usage.rs", "src/model/profile_store.rs"],
+        "test": ["tests/cases/CORE-065.py"]
+      },
+      "status": "verified",
+      "note": "Rust is stricter in two places: a fallback must share the head's wire contract (protocol, wire options and every request-shaping field), so one logical request keeps one set of paid bytes with only the model swapped; and a chain is walked only while its activation has no answered request, after which the hop that answered serves the rest of the activation. The fixed v4 Admin document has no fallbacks field: the chain lives in the TOML section, an Admin save keeps it, and operator profiles fallbacks reports it with the latest success profile. Rust has no watchdog subsystem; that read is the fact exit.",
+      "pending": "the Admin DTO for the chain is EXT-049's"
+    },
+    {
+      "id": "#744",
+      "upstream": {"merge_commit": "ae87bc81456737237b6b292506a295c3f79d7428", "files": [{"path": "src/yuki/llm/gemini.py", "a1_blob": "bf24542397f66b193a7c25ec0fbb37fc1369cffc"}]},
+      "a1_behavior": "a Gemini candidate whose content is missing or has no parts reads as parts []; STOP is an empty completed answer, MAX_TOKENS stays truncated, SAFETY and malformed content stay invalid",
+      "rust": {"producer": ["src/model/gemini.rs"], "consumer": ["src/runtime/main/transport.rs"], "test": ["tests/cases/CORE-065.py"]},
+      "status": "verified"
+    },
+    {
+      "id": "#745",
+      "upstream": {"merge_commit": "930292c762b8746b8c80baa3be3af9691b406e25", "files": [{"path": "src/yuki/model_runtime/models.py", "a1_blob": "00b10b8e9be2763e05ad0fdd86f7fbb4c836737b"}, {"path": "src/yuki/model_runtime/profiles.py", "a1_blob": "a6c4c3b2b803310fe1bd433710879364e232703d"}]},
+      "a1_behavior": "utility_structured joins the retired routes beside conversation_compaction because no code ever called it",
+      "rust": {"producer": ["src/model/profile_store/catalog.rs"], "consumer": ["src/host/aux_model.rs"], "test": ["tests/cases/CORE-048.py"]},
+      "status": "pending",
+      "reason": "The card deletes the route only where it has no caller. In Rust an approved auxiliary route can select it through profile_task, and CORE-048 proves that path on every platform; 28 of CORE-048's registered assertions per platform name it. Retiring it here would break CORE-048's registry on Linux and Windows without a run there, and change the fixed v4 Admin document. Owner decision; structured output itself stays for every other task."
+    },
+    {
+      "id": "#748",
+      "upstream": {"merge_commit": "20e676d51ae996ee66b31c08059fecaf722ac016", "files": [{"path": "src/yuki/llm/http_errors.py", "a1_blob": "a40674efedbb979258fd57757644c30a2d0e90ae"}, {"path": "src/yuki/llm/json_http.py", "a1_blob": "5c6d6d53acdc432733f23052e1b127491ff3c063"}, {"path": "src/yuki/llm/base.py", "a1_blob": "bc1c806b001369f6124467326c693c285a73f89f"}]},
+      "a1_behavior": "HTTP 429 whose error type or code is insufficient_quota is quota exhaustion, never a retryable rate limit; classification reads only the status and the structured identifiers, never the error text; a rejection reporting nonzero usage was accepted",
+      "rust": {"producer": ["src/model/attempt.rs"], "consumer": ["src/model/profile_store/probe.rs", "src/model/chain.rs"], "test": ["tests/cases/CORE-065.py"]},
+      "status": "verified",
+      "note": "Rust has no automatic Work reschedule for a rate limit; its only rate-limit retry is the proven-unbilled one-time retry, which quota exhaustion now never earns. The SELF and turn_end parts of #748 are CORE-071, CORE-064 and EXT-080."
+    }
+  ]
+}

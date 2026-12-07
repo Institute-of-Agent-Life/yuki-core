@@ -392,6 +392,14 @@
       "builds": false,
       "capabilities": ["upstream-0171-lock", "retired-oracle-rejection", "pending-provider-recordings", "compare-coverage-check"]
     },
+    "CORE-065": {
+      "case": "tests/cases/CORE-065.py",
+      "artifact": "fallback-physical-attempts.json",
+      "timeout_seconds": 900,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["purpose-fallback-chain", "not-accepted-refusal-classes", "request-kind-chain", "legal-empty-completion"]
+    },
     "CORE-074": {
       "case": "tests/cases/CORE-074.py",
       "artifact": "stable-1.4-contract-lock.json",

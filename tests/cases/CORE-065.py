@@ -1,0 +1,452 @@
+"""Purpose-level fallback, request kinds and refusal classes on the real owner and loopback peers."""
+
+import hashlib
+import itertools
+import json
+import queue
+import socket
+import threading
+import time
+from contextlib import closing
+
+from tests.harness.compact import Owner, call, reply
+from tests.harness.service import Service, previous_schema
+from tests.peers.chat.recorder import Recorder
+
+TASKS = ("chat_agent", "memory_extraction", "memory_self_reflection", "memory_dream",
+         "plugin_agent_session", "utility_structured")
+QUOTA = {"error": {"type": "insufficient_quota", "code": "credit_balance_exhausted",
+                   "message": "fixture quota"}}
+USAGE = {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}
+
+
+def sha(raw):
+    return hashlib.sha256(raw if isinstance(raw, bytes) else raw.encode()).hexdigest()
+
+
+def closed_port():
+    with closing(socket.socket()) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def base(http):
+    return http.url.removesuffix("/chat/completions")
+
+
+def arrival(http, timeout=12):
+    try:
+        return http.receive(timeout=timeout)
+    except queue.Empty:
+        return None
+
+
+class Cutter:
+    """Reads one whole request, then closes the connection before any status line."""
+
+    def __init__(self):
+        self.requests = []
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.sock.close()
+
+    @property
+    def url(self):
+        return "http://127.0.0.1:" + str(self.sock.getsockname()[1]) + "/v1"
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                head, _, body = data.partition(b"\r\n\r\n")
+                length = 0
+                for line in head.split(b"\r\n"):
+                    if line.lower().startswith(b"content-length:"):
+                        length = int(line.split(b":", 1)[1])
+                while len(body) < length:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    body += chunk
+                self.requests.append(body)
+
+
+def profile_owner(ctx, name, http, profiles, fallbacks):
+    """An owner whose Main reads the model profile file: profiles maps id -> (base_url, model)."""
+    owner = Owner(ctx, name, 20)
+    owner.config(http)
+    settings = owner.svc.data / "yuki.toml"
+    settings.write_text('model_profiles_file="model_profiles.toml"\n' + settings.read_text())
+    lines = ["schema_version = 3"]
+    for pid, (url, model) in profiles.items():
+        lines += [f"[profiles.{pid}]", 'provider = "fixture"', 'protocol = "chat_completions"',
+                  f'base_url = "{url}"', 'api_key_env = "FALLBACK_FIXTURE_KEY"', f'model = "{model}"',
+                  "timeout_seconds = 10.0", "max_retries = 0", "default_temperature = 0.4",
+                  "default_max_output_tokens = 128", 'thinking_mode = "disabled"', 'capabilities = ["tools"]']
+    lines.append("[routes]")
+    head = next(iter(profiles))
+    lines += [f'{task} = "{head}"' for task in TASKS]
+    if fallbacks:
+        lines.append("[fallbacks]")
+        lines += [f"{task} = {json.dumps(chain)}" for task, chain in fallbacks.items()]
+    (owner.svc.data / "model_profiles.toml").write_text("\n".join(lines) + "\n")
+    secret = owner.svc.data / "model_profiles.secrets.json"
+    secret.write_text(json.dumps({"version": 1, "keys": {"FALLBACK_FIXTURE_KEY": "fixture-key"}}))
+    secret.chmod(0o600)
+    return owner
+
+
+def shape(value):
+    """A request or chain id with its run-specific parts replaced, for evidence."""
+    if value is None:
+        return None
+    if ":logical:" in value:
+        return "<execution>:logical:" + value.rsplit(":", 1)[1]
+    if value.startswith("main:"):
+        return "main:<execution>"
+    return value.split(":")[0] + ":<compaction>"
+
+
+def execution(owner, event):
+    return owner.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
+
+
+def attempts(owner, logical):
+    return owner.rows("SELECT ordinal,hop,profile_id,state,status_code,refusal,not_accepted FROM model_attempts "
+                      "WHERE logical=? ORDER BY ordinal", logical)
+
+
+def contract(owner, exec_id):
+    value = owner.rows("SELECT c.value FROM core_meta c JOIN activations a ON c.key='model-profile-contract:'||a.profile_contract "
+                       "WHERE a.id=?", "main:" + exec_id)[0][0]
+    return json.loads(value)
+
+
+def inspect(owner, logical, label):
+    return owner.svc.command("operator", "model", "inspect", logical,
+                             name=f"command operator model inspect {label} succeeds")
+
+
+def walk(ctx, evidence):
+    """Fail condition 1: a refusal before acceptance moves on, in the configured order, on one root."""
+    dead = closed_port()
+    with Recorder() as head, Recorder() as backup:
+        owner = profile_owner(ctx, "fallback-walk", head, {
+            "head": (base(head), "head-model"),
+            "mid": (f"http://127.0.0.1:{dead}/v1", "mid-model"),
+            "backup": (base(backup), "backup-model"),
+        }, {"chat_agent": ["mid", "backup"]})
+        with owner.svc.running():
+            event = owner.human("fallback walk source")
+            raw, q = head.receive()
+            q.put((QUOTA, 0, 429))
+            got = arrival(backup)
+            ctx.check("a definite refusal moves the logical request to the next profile in order", got is not None)
+            braw, bq = got
+            bq.put(({"choices": [{"message": {"role": "assistant", "content": "backup answer"},
+                                  "finish_reason": "stop"}], "usage": USAGE}, 0))
+            owner.finished(event)
+            exec_id = execution(owner, event)
+            logical = exec_id + ":logical:0"
+            rows = attempts(owner, logical)
+            ctx.equal("fallback hops run in the configured order, each after a definite refusal",
+                      [(r[1], r[2], r[3], r[5], r[6]) for r in rows],
+                      [(0, "head", "rejected", "quota_exhausted", 1), (1, "mid", "rejected", "connect_failed", 1),
+                       (2, "backup", "response", None, 0)])
+            ctx.equal("a refused connection carries no status and reached no peer", (rows[1][4], head.wires.empty()),
+                      (None, True))
+            ctx.equal("the fallback hop sends the head's logical bytes under its own model",
+                      {**json.loads(raw), "model": "backup-model"}, json.loads(braw))
+            snapshot = inspect(owner, logical, "<fallback logical>")
+            ctx.equal("the Main logical request records its kind and chain",
+                      (snapshot["request_kind"], snapshot["request_chain"]), ("main", "main:" + exec_id))
+            hops = snapshot["physical_attempts"]
+            ctx.equal("each physical attempt names its usage source",
+                      [h["usage_source"] for h in hops], ["missing", "not_sent", "reported"])
+            ctx.check("the head attempt carries the route revision and each fallback its own profile's",
+                      hops[0]["revision"] == snapshot["profile_contract"]
+                      and len({h["revision"] for h in hops}) == 3
+                      and all(h["revision"].startswith("chat-v1:") for h in hops))
+            usage = owner.svc.command("operator", "model", "usage", snapshot["root"],
+                                      name="command operator model usage <fallback root> succeeds")
+            ctx.equal("every physical dispatch of the chain spends the same root budget",
+                      (usage["reserved_requests"], usage["attempts"]), (3, 3))
+            frozen = contract(owner, exec_id)
+            ctx.equal("the frozen Main contract carries the ordered chain",
+                      [f["profile_binding"]["id"] for f in frozen["profile_binding"]["fallbacks"]], ["mid", "backup"])
+            ctx.equal("the fallback fact reports that a fallback answered last",
+                      owner.op("profiles", "fallbacks"),
+                      {"model_fallback:chat_agent": {"chain": ["head", "mid", "backup"], "healthy": False,
+                                                     "state": "backup", "durable": True}})
+        evidence["walk"] = {
+            "chain": ["head", "mid", "backup"],
+            "attempts": [dict(h, request_sha256=digest) for h, digest in zip(hops, [sha(raw), None, sha(braw)])],
+            "root": {"reserved_requests": usage["reserved_requests"], "attempts": usage["attempts"]},
+        }
+
+
+def cut(ctx, evidence):
+    """Fail condition 2: once the request went out, a cut connection is unknown and never switches."""
+    with Cutter() as cutter, Recorder() as backup:
+        owner = profile_owner(ctx, "fallback-cut", backup, {
+            "head": (cutter.url, "head-model"),
+            "backup": (base(backup), "backup-model"),
+        }, {"chat_agent": ["backup"]})
+        with owner.svc.running():
+            event = owner.human("cut after sending")
+            owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE source=? AND state='held'", event))
+            exec_id = execution(owner, event)
+            time.sleep(1.5)
+            ctx.check("a connection cut after the request was sent never reaches the fallback",
+                      backup.wires.empty() and len(cutter.requests) == 1)
+            rows = attempts(owner, exec_id + ":logical:0")
+            ctx.equal("the cut attempt stays one unknown attempt on the head",
+                      [(r[1], r[2], r[3], r[6]) for r in rows], [(0, "head", "unknown", 0)])
+            ctx.equal("the execution holds on the unknown attempt",
+                      owner.rows("SELECT diagnostic FROM main_turns WHERE execution=?", exec_id), [("unknown",)])
+            snapshot = inspect(owner, exec_id + ":logical:0", "<cut logical>")
+            ctx.equal("an unknown attempt keeps unknown usage", snapshot["physical_attempts"][0]["usage_source"],
+                      "unknown")
+        evidence["cut"] = {"attempts": [dict(h, request_sha256=sha(cutter.requests[0]))
+                                        for h in snapshot["physical_attempts"]]}
+
+
+def classes(ctx, wire):
+    """Fail condition 3: refusal classes come from status and structured identifiers; quota never retries."""
+    svc = Service(ctx, ctx.working / "classes")
+    previous_schema(ctx, svc.data, 5)
+    svc.command("migrate")
+    counter = itertools.count()
+
+    def op(*args, ok=True, name=None):
+        return svc.command("operator", *map(str, args), accepted=ok, name=name)
+
+    with svc.running():
+        ctx.write("sqlite-build.json", op("database-info"))
+        actor = "00000000-0000-4000-8000-000000000065"
+        op("person", "create", actor)
+        human = op("account", "open", "qq", "fixture", "human", 1, "--person", actor, "--start", 1)
+        bot = op("account", "open", "qq", "fixture", "bot", 1, "--start", 1)
+
+        def dispatched(label, safe=False):
+            n = next(counter)
+            frame = {"source": "class-" + label, "native_id": str(n), "account": human["account"],
+                     "bot_stage": bot["assignment"], "kind": "message",
+                     "segments": [{"type": "text", "text": "class " + label}], "occurred": 2 + n, "observed": 3 + n}
+            event = op("ingress", "record", json.dumps(frame), "--accept",
+                       name=f"class {label} records its source")["event"]
+            exec_id = op("ingress", "claim", event, name=f"class {label} claims an execution")["execution"]
+            op("model", "root", exec_id, 3, 600, name=f"class {label} opens a root")
+            op("model", "activate", exec_id, "act-" + label, "class-profile", name=f"class {label} activates")
+            args = ["model", "reserve", "act-" + label, label, 10, 20, "--request",
+                    json.dumps({"model": "class-model", "messages": [{"role": "user", "content": label}]})]
+            if safe:
+                args.append("--safe-rate-limit-once")
+            op(*args, name=f"class {label} reserves one logical request")
+            op("model", "dispatch", label, label + ":0", name=f"class {label} dispatches")
+            return exec_id
+
+        def refuse(label, status, body, usage="null"):
+            return op("model", "rejected", label + ":0", status, "--unbilled-before-model", json.dumps(body), usage,
+                      name=f"class {label} records the refusal")
+
+        cases = [
+            ("quota-type", 429, QUOTA, "quota_exhausted", True),
+            ("quota-code", 429, {"error": {"type": "requests", "code": "insufficient_quota"}}, "quota_exhausted", True),
+            ("rate", 429, {"error": {"type": "rate_limit_exceeded", "code": "rate_limit_exceeded"}},
+             "rate_limited", True),
+            ("text-only", 429, {"error": {"type": "rate_limit_exceeded", "message": "insufficient_quota"}},
+             "rate_limited", True),
+            ("gemini-exhausted", 429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}, "rate_limited", True),
+            ("unavailable", 503, {"error": {"type": "server_error"}}, "unavailable", True),
+            ("auth", 401, {"error": {"type": "invalid_api_key"}}, "authentication", True),
+            ("gateway", 504, {"error": {"type": "timeout"}}, "gateway_timeout", False),
+            ("invalid", 400, {"error": {"type": "invalid_request_error"}}, "invalid_request", False),
+            ("payment", 402, {"error": {"type": "billing"}}, "rejected", False),
+            ("worked", 503, {"error": {"type": "server_error"}, "usage": {"prompt_tokens": 5}}, "unavailable", False),
+        ]
+        observed = []
+        for label, status, body, *_ in cases:
+            dispatched(label)
+            receipt = refuse(label, status, body)
+            observed.append((label, receipt.get("refusal"), receipt.get("not_accepted")))
+            wire.setdefault("classes", []).append({"label": label, "status": status,
+                                                   "body_sha256": sha(json.dumps(body)),
+                                                   "refusal": receipt.get("refusal"),
+                                                   "not_accepted": receipt.get("not_accepted")})
+        ctx.equal("refusals are classified from the status and structured error identifiers only", observed,
+                  [(label, refusal, accepted) for label, _, _, refusal, accepted in cases])
+        outside = op("model", "inspect", "rate", name="class rate inspects its logical request")
+        ctx.equal("a request outside a Main chain records no kind or chain",
+                  (outside.get("request_kind", "absent"), outside.get("request_chain", "absent")), (None, None))
+        quota_root = dispatched("quota-retry", safe=True)
+        receipt = refuse("quota-retry", 429, QUOTA, json.dumps({"output": 0, "total": 0}))
+        ctx.equal("quota exhaustion never earns the unbilled rate-limit retry",
+                  (receipt.get("refusal"), receipt["retry_proof"]), ("quota_exhausted", False))
+        op("model", "dispatch", "quota-retry", "quota-retry:1", ok=False,
+           name="a second paid attempt after quota exhaustion is refused")
+        rate_root = dispatched("rate-retry", safe=True)
+        receipt = refuse("rate-retry", 429, {"error": {"type": "rate_limit_exceeded"}},
+                         json.dumps({"output": 0, "total": 0}))
+        ctx.equal("a proven unbilled rate limit still earns its one retry",
+                  (receipt.get("refusal"), receipt["retry_proof"]), ("rate_limited", True))
+        permit = op("model", "dispatch", "rate-retry", "rate-retry:1", name="the rate-limit retry dispatches")
+        retried = op("model", "usage", rate_root, name="the rate-limit retry root reports its usage")
+        ctx.equal("the one rate-limit retry reuses its logical reservation",
+                  (permit["dispatch_now"], retried["reserved_requests"], retried["attempts"]), (True, 1, 2))
+        quota = op("model", "usage", quota_root, name="the quota root reports its usage")
+        ctx.equal("quota exhaustion leaves one attempt on one reservation",
+                  (quota["reserved_requests"], quota["attempts"]), (1, 1))
+        wire["retry"] = {"quota": {"refusal": "quota_exhausted", "retry_proof": False, "attempts": quota["attempts"]},
+                         "rate_limit": {"refusal": "rate_limited", "retry_proof": True,
+                                        "attempts": retried["attempts"]}}
+
+
+def kinds(ctx):
+    """Main, private compaction and public compaction requests carry their kind and chain."""
+    owner = Owner(ctx, "request-kinds", 18)
+    with Recorder() as http:
+        owner.config(http, "compact_soft_tokens=1\n")
+        with owner.svc.running():
+            event = owner.human("request kind source")
+            _, q = owner.wire(http)
+            reply(q, calls=[call("kind-send", "send", {"text": "kind delivery"})])
+            _, q = owner.wire(http)
+            reply(q, "private checkpoint for kinds")
+            _, q = owner.wire(http)
+            reply(q, "kinds complete")
+            owner.finished(event)
+            command = owner.human("/ai compact kind focus")
+            _, q = owner.wire(http)
+            reply(q, "public checkpoint for kinds")
+            owner.finished(command)
+            first, second = execution(owner, event), execution(owner, command)
+            rows = owner.rows("SELECT r.id,r.request_kind,r.request_chain,a.execution FROM model_requests r "
+                              "JOIN activations a ON a.id=r.activation ORDER BY r.rowid")
+    by_id = {r[0]: r for r in rows}
+    private = [r for r in rows if r[0].startswith("private-compact:")]
+    public = [r for r in rows if r[0].startswith("compact:")]
+    ctx.equal("Main requests record the main kind",
+              sorted({r[1] for r in rows if ":logical:" in r[0]}), ["main"])
+    ctx.check("a private compaction records execution_compact on the chain it compacts",
+              len(private) == 1 and private[0][1] == "execution_compact"
+              and private[0][2] == "main:" + first == by_id[first + ":logical:0"][2])
+    ctx.equal("a published compaction starts a new Main chain", by_id[first + ":logical:1"][2], private[0][0])
+    ctx.check("a public compaction records public_compact on its execution's chain",
+              len(public) == 1 and public[0][1] == "public_compact" and public[0][2] == "main:" + second)
+    ctx.write("request-kind-coverage.json", {
+        "requests": [{"logical": shape(r[0]), "kind": r[1], "chain": shape(r[2])} for r in rows],
+        "kinds": sorted({r[1] for r in rows if r[1]}),
+    })
+
+
+EMPTY = [
+    ("openai_responses", "/v1/responses", [
+        ("Responses completed with no output item",
+         {"id": "resp_empty", "object": "response", "status": "completed", "output": [],
+          "usage": {"input_tokens": 3, "output_tokens": 0, "total_tokens": 3}}, "completed")]),
+    ("anthropic_messages", "/v1/messages", [
+        ("Messages end_turn with no content block",
+         {"id": "msg_empty", "type": "message", "role": "assistant", "content": [], "stop_reason": "end_turn",
+          "usage": {"input_tokens": 3, "output_tokens": 0}}, "completed")]),
+    ("gemini", "/v1beta/models/fixture:generateContent", [
+        ("Gemini STOP whose content has no parts",
+         {"candidates": [{"finishReason": "STOP", "content": {"role": "model"}}],
+          "usageMetadata": {"promptTokenCount": 3}}, "completed"),
+        ("Gemini STOP with no content", {"candidates": [{"finishReason": "STOP"}]}, "completed"),
+        ("Gemini MAX_TOKENS with no parts",
+         {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"role": "model"}}]}, "held")]),
+]
+
+
+def empties(ctx, wire):
+    """Fail condition 4: a completed empty answer is legal in every protocol; truncation stays incomplete."""
+    observed = wire.setdefault("empty", [])
+    with Recorder() as http:
+        owner = profile_owner(ctx, "empty-chat", http, {"head": (base(http), "head-model")}, None)
+        with owner.svc.running():
+            event = owner.human("empty chat")
+            _, q = owner.wire(http)
+            body = {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}]}
+            q.put((body, 0))
+            owner.finished(event)
+            ctx.check("a profile without fallbacks freezes the contract it had before",
+                      "fallbacks" not in contract(owner, execution(owner, event))["profile_binding"])
+            observed.append({"protocol": "chat", "case": "Chat stop with empty content",
+                             "response_sha256": sha(json.dumps(body)), "execution": "completed"})
+            refused = owner.human("refused without fallback")
+            _, q = owner.wire(http)
+            q.put(({"error": {"type": "server_error"}}, 0, 503))
+            owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE source=? AND state='held'", refused))
+            time.sleep(0.5)
+            exec_id = execution(owner, refused)
+            ctx.equal("without a fallback a definite refusal holds after one request, as before",
+                      (http.wires.empty(), [(r[3], r[5]) for r in attempts(owner, exec_id + ":logical:0")],
+                       owner.rows("SELECT diagnostic FROM main_turns WHERE execution=?", exec_id)),
+                      (True, [("rejected", "unavailable")], [("rejected",)]))
+    for protocol, path, bodies in EMPTY:
+        owner = Owner(ctx, "empty-" + protocol, 18)
+        with Recorder(path) as http:
+            owner.config(http, f'protocol="{protocol}"\n')
+            with owner.svc.running():
+                for name, body, expected in bodies:
+                    event = owner.human(name)
+                    _, q = owner.wire(http)
+                    q.put((body, 0))
+                    owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE source=? AND state IN "
+                                                   "('completed','held')", event))
+                    exec_id = execution(owner, event)
+                    state = owner.rows("SELECT state FROM executions WHERE id=?", exec_id)[0][0]
+                    attempt = attempts(owner, exec_id + ":logical:0")[0][3]
+                    ctx.equal(name + (" is a legal empty answer" if expected == "completed" else " stays incomplete"),
+                              (state, attempt), (expected, "response" if expected == "completed" else "response_held"))
+                    observed.append({"protocol": protocol, "case": name, "response_sha256": sha(json.dumps(body)),
+                                     "execution": state, "attempt": attempt})
+
+
+def source_review(ctx):
+    review = json.loads((ctx.root / "tests/fixtures/CORE-065/domain-source-review.json").read_text(encoding="utf-8"))
+    lock = json.loads((ctx.root / "baseline/v4/upstream-0171.lock.json").read_text(encoding="utf-8"))
+    ids = [s["id"] for s in review["sources"]]
+    ctx.equal("the source review covers 0161 and every pull request the card names", sorted(ids),
+              sorted(["0161"] + [f"#{n}" for n in (627, 628, 629, 630, 631, 632, 633, 665, 695, 697, 713,
+                                                     744, 745, 748)]))
+    pinned = next(m for m in lock["migrations"] if m["version"] == "0161")
+    upstream = review["sources"][ids.index("0161")]["upstream"]
+    ctx.equal("0161 is reviewed at the frozen oracle pin", (upstream["blob_sha"], upstream["sha256"], review["oracle"]["a1"]),
+              (pinned["blob_sha"], pinned["sha256"], lock["a1"]))
+    named = {p for s in review["sources"] for part in s.get("rust", {}).values() for p in part}
+    ctx.equal("every Rust producer, consumer and test the review names exists", sorted(p for p in named
+                                                                                     if not (ctx.root / p).exists()), [])
+    ctx.check("every unverified source says why",
+              all(s["status"] in ("verified", "kept") or s.get("reason") for s in review["sources"]))
+    ctx.write("domain-source-review.json", review)
+
+
+def run(ctx):
+    evidence, wire = {}, {}
+    walk(ctx, evidence)
+    cut(ctx, evidence)
+    ctx.write("fallback-physical-attempts.json", evidence)
+    classes(ctx, wire)
+    empties(ctx, wire)
+    ctx.write("quota-empty-wire.json", wire)
+    kinds(ctx)
+    source_review(ctx)
