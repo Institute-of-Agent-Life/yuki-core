@@ -229,6 +229,27 @@ class Switch(unittest.TestCase):
             self.assertEqual(len(list(target.rglob('unit.o'))), 2, sorted(target.rglob('*')))
 
 
+class SwitchRecord(unittest.TestCase):
+    def test_a_switch_whose_emptying_in_wsl_times_out_on_hjw_records_no_token(self):
+        # On hjw's Windows side, the WSL platform's roots are emptied by a run in the distribution whose command line
+        # carries the lease's token, and a timeout's message repeats that line. The switch's record goes into the
+        # stage's, evidence that may be published: it says why each root was skipped, without the token.
+        with patch.object(budget, 'platform_name', return_value='windows'):
+            cfg = budget.host(budget.load_roots(budget.HERE / 'roots.json'), 'hjw', workspace=Path('/fixture'),
+                              platform='windows')
+        holder = budget.Lease(cfg['lock'], 'core:suite', POLICY, cfg)
+
+        def timeout(argv, **options):
+            raise subprocess.TimeoutExpired(argv, options['timeout'])
+        with patch.object(holder, 'record'), patch.object(holder, 'still_held', return_value=True), \
+                patch.dict(os.environ, {'YUKI_V4_WORKSPACE': '/fixture'}), patch.object(budget.subprocess, 'run', timeout):
+            switched = holder.reclaim_inactive()
+        skipped = switched['linux']['skipped']
+        self.assertTrue(skipped)
+        self.assertTrue(all('timed out' in why for why in skipped.values()), skipped)
+        self.assertNotIn(holder.token, json.dumps(switched))
+
+
 def clone(base, name):
     """The Mac's roots as a clone at base/name expands them: {workspace} elsewhere, so its own lock and macOS
     controlled root, and the same env roots under {home}."""
