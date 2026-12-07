@@ -151,18 +151,21 @@ def exercise(ctx, sdk, profile="ci"):
                 p.rpc("terminal.scope", lp)["mode"],
                 "reconcile",
             )
-            p.answer(launch, {"run_id": receipt["run_id"], "pending": True})
-            _, q = o.wire(model)
+            p.answer(launch, {"run_id": receipt["run_id"], "pending": True, "next_cursor": 0})
+            started, q = o.wire(model)
+            shown = json.loads(next(m["content"] for m in started["messages"] if m.get("tool_call_id") == "start"))
+            ctx.equal("the model reads the launch as A1 projects a command",
+                      shown, {"id": receipt["run_id"], "status": "running", "next_cursor": "0"})
             ctx.equal(
                 "generic status discloses no confirmed Manager payload",
                 p.rpc("tool.status", lp),
                 {"handle": h, "state": "confirmed", "result": None},
             )
             for name, args, mode in [
-                ("read_command", {"id": receipt["run_id"]}, "read"),
+                ("read_command", {"id": shown["id"], "cursor": shown["next_cursor"]}, "read"),
                 (
                     "control_command",
-                    {"id": receipt["run_id"], "action": "input"},
+                    {"id": shown["id"], "action": "input"},
                     "input",
                 ),
             ]:
@@ -186,7 +189,7 @@ def exercise(ctx, sdk, profile="ci"):
                 _, q = o.wire(model)
             reply(
                 q,
-                calls=[call("observe", "read_command", {"id": receipt["run_id"]})],
+                calls=[call("observe", "read_command", {"id": shown["id"]})],
             )
             observation = take()
             oh = observation["params"]["handle"]
