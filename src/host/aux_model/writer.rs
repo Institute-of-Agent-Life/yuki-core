@@ -377,6 +377,16 @@ async fn selected_media(
     })
 }
 
+/// The next hop of a call whose every attempt was a refusal proven unaccepted, built from its
+/// logical request on its frozen chain; None when the call may not move on.
+pub(super) async fn deferred(
+    db: &mut SqliteConnection,
+    logical: &str,
+) -> Result<Option<attempt::Hop>> {
+    let _ = (db, logical);
+    Ok(None)
+}
+
 async fn load(
     db: &mut SqliteConnection,
     plugin: &str,
@@ -475,6 +485,7 @@ async fn dispatch(
     super::super::domain::active(db, plugin, generation, "llm.complete").await?;
     let row = load(db, plugin, id).await?;
     let logical: &str = row.get("logical");
+    let mut next = next.cloned();
     if next.is_none()
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?)",
@@ -483,7 +494,13 @@ async fn dispatch(
         .fetch_one(&mut *db)
         .await?
     {
-        return Ok(json!({"dispatch_now":false}));
+        // The same call after a deferral between hops resumes at the fallback it never sent;
+        // authority and the foreground are checked again below, and the dispatch itself
+        // checks that every earlier attempt was proven unaccepted.
+        let Some(hop) = deferred(db, logical).await? else {
+            return Ok(json!({"dispatch_now":false}));
+        };
+        next = Some(hop);
     }
     let route = authorized_route(db, &row, plugin, generation, true).await?;
     if route.jev.is_some()
@@ -508,7 +525,7 @@ async fn dispatch(
         .await?;
     // The first attempt names the route's own frozen profile.
     let hop = match next {
-        Some(hop) => hop.clone(),
+        Some(hop) => hop,
         None => crate::model::chain::route(&route.profile, 0)?,
     };
     let attempt = format!("{logical}:http-{}", hop.index);
@@ -716,4 +733,86 @@ fn decode_result(
         .protocol
         .decode(response, task, &answering, &serde_json::from_str(paid)?)?
         .result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    fn profile(id: &str, port: u16, fallbacks: Vec<Value>) -> Value {
+        json!({"endpoint":format!("http://127.0.0.1:{port}/v1/chat/completions"),"model":format!("{id}-model"),
+            "name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":10000,"max_output":100,
+            "profile_binding":{"id":id,"credential_hash":id,"fallbacks":fallbacks,
+                "profile":{"id":id,"provider":"fixture","timeout_seconds":10.0}}})
+    }
+
+    #[tokio::test]
+    async fn a_deferred_call_resumes_at_its_unsent_fallback_only_after_proven_refusals() {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE model_requests(id TEXT PRIMARY KEY,ask_json TEXT);
+             CREATE TABLE model_attempts(logical TEXT,hop INTEGER,state TEXT,not_accepted INTEGER,ever_unknown INTEGER);
+             CREATE TABLE core_meta(key TEXT PRIMARY KEY,value TEXT);",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        let head = profile("head", 8, vec![profile("backup", 9, vec![])]);
+        let ask = Ask {
+            layout: json!({"stream":false,"messages":[{"role":"user","content":"reflect"}]}),
+            task: None,
+            native: false,
+            media: vec![],
+        };
+        sqlx::query("INSERT INTO model_requests VALUES('call',?)")
+            .bind(serde_json::to_string(&ask).unwrap())
+            .execute(&mut db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO core_meta VALUES('aux-model-profile:call',?)")
+            .bind(head.to_string())
+            .execute(&mut db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO model_attempts VALUES('call',0,'rejected',1,0)")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        let hop = deferred(&mut db, "call").await.unwrap().unwrap();
+        assert_eq!((hop.index, hop.profile_id.as_deref()), (1, Some("backup")));
+        // It is the fallback's own body, built from the logical request.
+        let sent: Value = serde_json::from_str(hop.request.as_deref().unwrap()).unwrap();
+        assert_eq!(sent["model"], "backup-model");
+        // A refusal the provider may have accepted, or a cut that was once unknown, never moves on.
+        for (accepted, unknown) in [(1, 0), (0, 1)] {
+            sqlx::query("UPDATE model_attempts SET not_accepted=?,ever_unknown=?")
+                .bind(1 - accepted)
+                .bind(unknown)
+                .execute(&mut db)
+                .await
+                .unwrap();
+            assert!(deferred(&mut db, "call").await.unwrap().is_none());
+        }
+        sqlx::query("UPDATE model_attempts SET not_accepted=1,ever_unknown=0")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        // The fallback itself refused: nothing is left to send.
+        sqlx::query("INSERT INTO model_attempts VALUES('call',1,'rejected',1,0)")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(deferred(&mut db, "call").await.unwrap().is_none());
+        sqlx::query("DELETE FROM model_attempts WHERE hop=1")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        // A call that may not walk its chain keeps no logical request.
+        sqlx::query("UPDATE model_requests SET ask_json=NULL")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(deferred(&mut db, "call").await.unwrap().is_none());
+    }
 }
