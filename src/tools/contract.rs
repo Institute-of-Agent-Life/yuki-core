@@ -293,13 +293,51 @@ pub fn model_payload(tool: &str, receipt: &Value) -> Value {
     }
     data
 }
+/// Command receipt bookkeeping the model never reads (upstream _COMMAND_INTERNAL).
+const COMMAND_INTERNAL: [&str; 11] = [
+    "run_id",
+    "request_id",
+    "state_sequence",
+    "admitted",
+    "cursor",
+    "output_offset",
+    "completion",
+    "retryable",
+    "uncertain",
+    "pending",
+    "error",
+];
 /// A domain result keeps its own page position; the contract hands the model an opaque string
 /// it passes back unchanged as cursor.
 fn present(tool: &str, data: &mut Value) {
+    let builtin = Builtin::from_name(tool);
+    // A Manager answers in the plugin envelope; a built-in it backs reads as the data inside.
+    if builtin.is_some_and(|b| b.method().is_some() || b == Builtin::CopyFile)
+        && data["ok"] == true
+        && data["data"].is_object()
+        && data.as_object().is_some_and(|m| m.len() == 2)
+    {
+        *data = data["data"].take();
+    }
     let Some(map) = data.as_object_mut() else {
         return;
     };
-    if Builtin::from_name(tool) == Some(Builtin::ReadResult)
+    if matches!(
+        builtin,
+        Some(Builtin::RunCommand | Builtin::ReadCommand | Builtin::ControlCommand)
+    ) {
+        // Upstream command_view: the run is `id`, a pending run is running, bookkeeping stays out.
+        let run = map.get("run_id").and_then(Value::as_str).map(str::to_owned);
+        let pending = map.get("pending") == Some(&Value::Bool(true));
+        map.retain(|k, v| !v.is_null() && !COMMAND_INTERNAL.contains(&k.as_str()));
+        if let Some(run) = run {
+            map.entry("id").or_insert(json!(run));
+        }
+        if pending {
+            map.entry("status").or_insert(json!("running"));
+        }
+    }
+    if builtin == Some(Builtin::ReadResult)
         && let Some(offset) = map.remove("next_offset")
         && let Some(n) = offset.as_u64()
     {
@@ -407,6 +445,23 @@ mod tests {
         ] {
             assert_eq!(Builtin::from_name(old), None);
         }
+    }
+
+    #[test]
+    fn a_manager_command_reads_as_upstream_command_view() {
+        let receipt = json!({"state":"confirmed","result":{"ok":true,"data":
+            {"run_id":"r","request_id":"q","pending":true,"cursor":0,"next_cursor":3,"output":"a"}}});
+        assert_eq!(
+            model_payload("run_command", &receipt),
+            json!({"id":"r","status":"running","next_cursor":"3","output":"a"})
+        );
+        let copied = json!({"state":"confirmed","result":{"ok":true,"data":{"size":1}}});
+        assert_eq!(model_payload("copy_file", &copied), json!({"size":1}));
+        // A plugin's own tool keeps its envelope.
+        assert_eq!(
+            model_payload("tea_lookup", &copied),
+            json!({"ok":true,"data":{"size":1}})
+        );
     }
 
     #[test]
