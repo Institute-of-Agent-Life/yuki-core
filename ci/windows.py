@@ -76,6 +76,12 @@ def undelivered(out, declared):
     return [name for name, expected in declared.items()
             if not (out / name).resolve().is_relative_to(out.resolve()) or (out / name).is_symlink()
             or not (out / name).is_file() or digest((out / name).read_bytes()) != expected]
+def prefetches(spec):
+    """Whether a card's run builds Rust offline, so the runner first fetches what the cargo cache cannot give:
+    a Rust card, or a card whose case builds, as CORE-074's probes build the released and generated SDK crates."""
+    return bool(spec.get("rust") or spec.get("builds"))
+
+
 RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inventory.py")  # drive()'s imports
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
@@ -187,7 +193,7 @@ def drive(S, roots, policy, measure=None):
             # The switch may have emptied this platform's cargo downloads while another one built: what
             # the offline cache cannot give is fetched before the run, which then builds offline.
             cards = json.loads((run / "ci/checks.json").read_bytes())["cards"] if kind is REPOS["CORE"] else {}
-            if S["mode"] == "suite" or cards.get(S["card"], {}).get("rust"):
+            if S["mode"] == "suite" or prefetches(cards.get(S["card"], {})):
                 budget.fetch_crates(run, env)
             if S["mode"] == "suite":
                 command = [sys.executable, "ci/suite.py", "--out", str(out)]
