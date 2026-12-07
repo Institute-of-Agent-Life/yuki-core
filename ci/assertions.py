@@ -50,8 +50,9 @@ VARYING = (
     # A path below a temporary directory, up to its first name there: /tmp/x, /var/folders/../T/x, C:\..\Temp\x.
     (re.compile(r"(?:[A-Za-z]:)?([\\/])(?:[^\s\"'<>|\\/]+\1)*?(?:(?i:tmp|temp)|T)\1[^\s\"'<>|\\/]+"), "<tmp>"),
     (re.compile(r"(127\.0\.0\.1|localhost|\[::1\]):\d+"), r"\1:<port>"),
-    (re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{16,}(?![0-9A-Za-z])"), "<hex>"),
-    (re.compile(r"(?<![0-9A-Za-z])\d{10,}(?![0-9A-Za-z])"), "<number>"),
+    # One placeholder for a long hex identifier and a long number: a random number's digit count varies with the
+    # run, and from 16 digits on it reads as hex, so two placeholders would name one assertion two ways.
+    (re.compile(r"(?<![0-9A-Za-z])(?:[0-9a-fA-F]{16,}|\d{10,})(?![0-9A-Za-z])"), "<id>"),
 )
 
 
