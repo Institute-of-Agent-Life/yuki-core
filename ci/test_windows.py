@@ -1,5 +1,8 @@
 """The Linux arm64 runner: ci/windows.py --linux-arm64 runs a card or the suite in Docker on the Mac, in
 the Mac's one K16 slot, with the source read-only and every byte it writes under the platform's env root."""
+import ast
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -44,6 +47,70 @@ def snapshot(path, cards):
             bundle.writestr(name, data)
         bundle.writestr('.yuki-source.json', json.dumps(record))
     return path
+
+
+RECIPE = 'ci/v4/docker/linux-arm64.Dockerfile'
+TAG = windows.image_tag((windows.ROOT / RECIPE).read_bytes())
+IMAGE = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Config': {'User': 'ci', 'Volumes': None}}
+ACCEPTED = {'image': TAG, 'id': IMAGE['Id'], 'recipe_sha256': digest((windows.ROOT / RECIPE).read_bytes())}
+
+
+def launch(base, argv, image=IMAGE, accepted=ACCEPTED, driver=None):
+    """windows.main() with argv on a Mac whose roots are all under base, as `ci/windows.py --linux-arm64`
+    starts a run there: Docker describing the recipe's tag as image (None: no such image), image.py's
+    acceptance record holding accepted (None: none), and the driver, should it start, played by
+    driver(settings, transfer), which returns what it prints. Returns the exit code, what main() printed
+    and wrote to stderr, and the settings of each driver started."""
+    layout = {'format': 1, 'hosts': {'mac': {
+        'platforms': {'macos': {'controlled_root': str(base / 'mac'), 'env_root': str(base / 'yk41')},
+                      'linux-aarch64': {'controlled_root': str(base / 'arm64'), 'transfer': str(base / 'mac/transfer'),
+                                        'docker': {'recipe': RECIPE, 'platform': 'linux/arm64', 'memory': '5g',
+                                                   'raw': str(base / 'Docker.raw'),
+                                                   'accepted': str(base / 'mac/linux-arm64-image.json')}}},
+        'repos': {}, 'protected': [], 'toolchains': [], 'archive': str(base / 'archive'),
+        'lock': str(base / 'mac/lock'), 'scan': []}}}
+    (base / 'mac').mkdir(exist_ok=True)
+    (base / 'roots.json').write_text(json.dumps(layout), encoding='utf-8')
+    if accepted is not None:
+        (base / 'mac/linux-arm64-image.json').write_text(json.dumps(accepted), encoding='utf-8')
+    started, real = [], subprocess.run
+
+    def docker(*args, check=True, timeout=None):
+        if args[:2] == ('image', 'inspect'):
+            if image is None:
+                raise RuntimeError(f'docker image failed: Error: No such image: {args[-1]}')
+            return json.dumps([image])
+        if args[:2] == ('image', 'ls'):
+            return image['Id'] + '\n' if image else ''
+        return ''
+
+    def run(command, *rest, **options):
+        if command[:1] != [sys.executable] or not str(command[-1]).endswith('-driver.py'):
+            return real(command, *rest, **options)
+        text = Path(command[-1]).read_text(encoding='utf-8').splitlines()[0]
+        settings = json.loads(ast.literal_eval(text.removeprefix('SETTINGS = ')))
+        started.append(settings)
+        said = driver(settings, Path(command[-1]).parent) if driver else ''
+        return subprocess.CompletedProcess(command, 1, said, '')
+
+    printed, errors = io.StringIO(), io.StringIO()
+    identity = {'files': [], 'dirty': False, 'commit': 'c' * 40, 'tree_sha256': 't' * 64}
+    with patch.dict(os.environ, {'YUKI_V4_ROOTS_PATH': str(base / 'roots.json'), 'YUKI_V4_WORKSPACE': str(base)}), \
+            patch.object(sys, 'argv', ['windows.py', *argv]), patch.object(windows, 'docker', docker), \
+            patch.object(windows, 'source_identity', lambda repo: identity), \
+            patch.object(windows.subprocess, 'run', run), \
+            contextlib.redirect_stdout(printed), contextlib.redirect_stderr(errors):
+        try:
+            code = windows.main()
+        except SystemExit as exit:
+            code = exit.code
+    return code, printed.getvalue(), errors.getvalue(), started
+
+
+def staged(base):
+    """The files the launcher left in the Mac's transfer directory."""
+    transfer = base / 'mac/transfer'
+    return sorted(p.name for p in transfer.iterdir()) if transfer.is_dir() else []
 
 
 def mounts(argv):
@@ -218,6 +285,58 @@ class Arm64Runner(unittest.TestCase):
                 stop.set()
                 server.join()
             self.assertEqual(sorted(p.name for p in directory.iterdir()), [], 'each question and answer is gone')
+
+
+class Arm64Launcher(unittest.TestCase):
+    def test_a_desktop_card_is_refused_on_linux_arm64_whose_image_has_no_node(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            desk = base / 'Yuki-Desktop'
+            (desk / 'build-tools').mkdir(parents=True)
+            (desk / 'build-tools/check-v41.mjs').write_text('', encoding='utf-8')
+            code, _, said, started = launch(base, ['DESK-001', '--linux-arm64', '--repo', str(desk),
+                                                   '--out', str(base / 'out')])
+            self.assertEqual(code, 2)
+            self.assertIn('Node', said)
+            self.assertEqual(started, [])
+            self.assertEqual(staged(base), [])
+
+    def test_a_run_uses_only_the_image_image_py_made_from_this_recipe_and_accepted(self):
+        cases = {'accepted': {},
+                 'built for another platform': {'image': dict(IMAGE, Architecture='amd64')},
+                 'declaring a volume': {'image': dict(IMAGE, Config={'User': 'ci', 'Volumes': {'/cache': {}}})},
+                 'another image under the tag': {'accepted': dict(ACCEPTED, id='sha256:' + '2' * 64)},
+                 'never accepted': {'accepted': None},
+                 'no image': {'image': None}}
+        for label, given in cases.items():
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                code, _, said, started = launch(base, ['CORE-001', '--linux-arm64', '--out', str(base / 'out')],
+                                                **given)
+                if label == 'accepted':
+                    self.assertEqual([s['image'] for s in started], [IMAGE['Id']], 'it runs the image by its ID')
+                else:
+                    self.assertEqual((code, started), (2, []), said)
+                    self.assertIn(TAG, said)
+                    self.assertIn('image.py', said)
+                    self.assertEqual(staged(base), [])
+
+    def test_unverified_evidence_on_linux_arm64_stays_where_its_driver_wrote_it(self):
+        def driver(settings, transfer):  # it wrote its evidence, and was killed before its last line
+            for name in ('out.zip', 'k16.json'):
+                (transfer / f"{settings['run_id']}-{name}").write_bytes(b'evidence')
+            return ''
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            code, printed, _, started = launch(base, ['CORE-001', '--linux-arm64', '--out', str(base / 'out')],
+                                               driver=driver)
+            run_id = started[0]['run_id']
+            evidence = [str(base / 'mac/transfer' / f'{run_id}-{name}') for name in ('out.zip', 'k16.json')]
+            self.assertEqual(code, 1)
+            self.assertEqual(staged(base), sorted(Path(path).name for path in evidence), 'the only copy stays')
+            reported = json.loads(printed.strip().splitlines()[-1])
+            self.assertEqual(sorted(reported.get('local_evidence', [])), sorted(evidence), reported)
 
 
 if __name__ == '__main__':
