@@ -81,10 +81,12 @@ fn connection(service: &Service, input: &Value, discover: bool) -> Result<Config
     if let Some(headers) = headers {
         raw["profiles"][&id]["headers"] = headers;
     }
+    // A probe tests one connection, never a chain.
     let catalog = catalog::Catalog {
         original: toml_edit::DocumentMut::new(),
         public,
         raw,
+        fallbacks: Default::default(),
     };
     runtime::validate_profiles(&catalog, &keys)?;
     runtime::compile_connection(service, &catalog, &keys, &id, false)
@@ -96,9 +98,8 @@ fn status_error(status: u16, raw: &[u8], discover: bool) -> Option<&'static str>
     }
     Some(match status {
         401 | 403 => "authentication",
-        429 if serde_json::from_slice::<Value>(raw)
-            .ok()
-            .is_some_and(|v| v["error"]["code"] == "insufficient_quota") =>
+        429 if crate::model::attempt::refusal(429, &String::from_utf8_lossy(raw)).0
+            == "quota_exhausted" =>
         {
             "quota"
         }
@@ -187,9 +188,17 @@ async fn test(client: &reqwest::Client, cfg: &Config) -> std::result::Result<Val
         )
         .map_err(|_| "unsupported")?;
     let (status, bytes, complete) =
-        crate::runtime::main::physical_request(client, cfg, &body.to_string())
-            .await
-            .map_err(|e| transport_error(e.as_ref()))?;
+        match crate::model::chain::send(client, cfg, &body.to_string()).await {
+            crate::model::chain::Exchange::Answer {
+                status,
+                bytes,
+                complete,
+            } => (status, bytes, complete),
+            crate::model::chain::Exchange::NotSent(_, error)
+            | crate::model::chain::Exchange::Unknown(error) => {
+                return Err(transport_error(error.as_ref()));
+            }
+        };
     if let Some(error) = status_error(status, &bytes, false) {
         return Err(error);
     }
@@ -223,6 +232,7 @@ pub(crate) async fn run(
     let cfg = connection(service, input, discover_models)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .build()?;
     // Revoke wins immediately before dispatch and again before publishing the result.
     invoke(store, Request::ProbeAuth(authority.clone())).await?;

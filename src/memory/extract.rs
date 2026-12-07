@@ -3,10 +3,10 @@ mod writer;
 use crate::{
     Result,
     model::{
-        attempt,
+        attempt, chain,
         chat::{Mode, Task},
     },
-    runtime::main::{self, Config as Profile},
+    runtime::main::Config as Profile,
     store::{Mutation, Store},
 };
 use serde::{Deserialize, Serialize};
@@ -103,6 +103,7 @@ pub async fn start(
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(chain::CONNECT_TIMEOUT)
         .timeout(std::time::Duration::from_secs(45))
         .build()?;
     let cfg = Arc::new(cfg);
@@ -151,50 +152,51 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
     let mut profile: Profile = serde_json::from_value(job["profile"].clone())?;
     crate::model::profile_store::runtime::ready(store, &mut profile)?;
     let task: Task = serde_json::from_value(job["task"].clone())?;
-    let attempt_id = format!("{logical}:http:0");
     let permit = attempt::invoke(
         store,
         attempt::Action::Dispatch {
             logical: logical.into(),
-            attempt: attempt_id.clone(),
+            attempt: format!("{logical}:http:0"),
+            next: None,
         },
     )
     .await?;
     if permit["dispatch_now"] != true {
         return Ok(());
     }
-    let raw = permit["request_raw"]
-        .as_str()
-        .ok_or("original extraction request missing")?;
-    let result = main::physical_request(client, &profile, raw).await;
-    let Ok((status, bytes, complete)) = result else {
-        attempt::invoke(
-            store,
-            attempt::Action::Unknown {
-                attempt: attempt_id,
-            },
-        )
-        .await?;
+    let walked = chain::walk(
+        store,
+        &profile,
+        permit,
+        |hop| {
+            attempt::invoke(
+                store,
+                attempt::Action::Dispatch {
+                    logical: logical.into(),
+                    attempt: format!("{logical}:http:{}", hop.index),
+                    next: Some(hop),
+                },
+            )
+        },
+        |hop, raw| async move { Some(chain::send(client, &hop, &raw).await) },
+        |hop, body| hop.protocol.usage(body),
+        "extraction_incomplete",
+    )
+    .await?;
+    let chain::Walk::Answer(answer) = walked else {
         return Ok(());
     };
+    let chain::Answer {
+        attempt: attempt_id,
+        cfg: profile,
+        request: raw,
+        status,
+        bytes,
+    } = *answer;
     let text = String::from_utf8_lossy(&bytes).to_string();
     let p = profile.protocol;
     let usage = p.usage(&text).to_string();
-    if !complete {
-        attempt::invoke(
-            store,
-            attempt::Action::Hold {
-                attempt: attempt_id,
-                body: text,
-                usage,
-                diagnostic: "extraction_incomplete".into(),
-                partial_bytes: Some(bytes),
-                unknown: true,
-                status: status.into(),
-            },
-        )
-        .await?;
-    } else if status != 200 {
+    if status != 200 {
         attempt::invoke(
             store,
             attempt::Action::Rejected {
@@ -209,7 +211,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
     } else {
         let parsed = serde_json::from_str(&text).unwrap_or(Value::Null);
         if !p.complete(&parsed)
-            || p.decode(&text, Some(&task), &profile, &serde_json::from_str(raw)?)
+            || p.decode(&text, Some(&task), &profile, &serde_json::from_str(&raw)?)
                 .is_err()
         {
             attempt::invoke(

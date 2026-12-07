@@ -3,6 +3,7 @@ use crate::{
     Result,
     model::{
         attempt::{self, Action},
+        chain,
         chat::Task,
     },
     runtime::effects::{self, Outcome},
@@ -13,66 +14,6 @@ use sqlx::Row;
 
 use std::{path::Path, sync::Arc};
 use tokio::sync::watch;
-
-pub(crate) async fn physical(
-    client: &reqwest::Client,
-    cfg: &Config,
-    raw: &str,
-) -> Result<(u16, Vec<u8>, bool)> {
-    let mut request = client
-        .post(&cfg.endpoint)
-        .header("Content-Type", "application/json")
-        .body(raw.to_owned());
-    if cfg.protocol.is_messages() {
-        request = request.header("anthropic-version", "2023-06-01");
-    }
-    let secret = if let Some(binding) = &cfg.profile_binding {
-        let credentials = cfg
-            .credentials
-            .as_ref()
-            .ok_or("original_provider_credential_unavailable")?;
-        for (name, value) in &credentials.headers {
-            request = request.header(name, value);
-        }
-        request = request.timeout(std::time::Duration::from_secs_f64(
-            binding.profile["timeout_seconds"]
-                .as_f64()
-                .ok_or("validation_error")?,
-        ));
-        credentials.key.clone()
-    } else {
-        cfg.key_env
-            .as_ref()
-            .map(|key| std::env::var(key).map_err(|_| "provider credential unavailable"))
-            .transpose()?
-    };
-    if let Some(secret) = secret {
-        request = if cfg.protocol.is_messages() {
-            request.header("x-api-key", secret)
-        } else if cfg.protocol.is_gemini() {
-            request.header("x-goog-api-key", secret)
-        } else {
-            request.bearer_auth(secret)
-        };
-    }
-    let mut response = request.send().await?;
-    let status = response.status().as_u16();
-    let mut bytes = Vec::new();
-    let complete = loop {
-        match response.chunk().await {
-            Ok(Some(part)) if bytes.len() + part.len() <= 8 * 1024 * 1024 => bytes.extend(part),
-            Ok(Some(part)) => {
-                let remaining = 8 * 1024 * 1024 - bytes.len();
-                bytes.extend_from_slice(&part[..remaining]);
-                break false;
-            }
-            Ok(None) => break true,
-            _ => break false,
-        }
-    };
-    let utf8 = std::str::from_utf8(&bytes).is_ok();
-    Ok((status, bytes, complete && utf8))
-}
 
 #[derive(Clone)]
 struct Intent {
@@ -518,159 +459,146 @@ pub async fn run(
         if cfg.profile_binding.is_some() && cfg.credentials.is_none() {
             return Err("original_provider_credential_unavailable".into());
         }
-        let attempt_id = format!("{logical}:http:0");
         let permit = attempt::invoke(
             store,
             Action::Dispatch {
                 logical: logical.into(),
-                attempt: attempt_id.clone(),
+                attempt: format!("{logical}:http:0"),
+                next: None,
             },
         )
         .await?;
         if permit["dispatch_now"] != true {
             return Err("original model request already dispatched".into());
         }
-        let raw = permit["request_raw"]
-            .as_str()
-            .ok_or("missing paid request bytes")?;
-        let physical = tokio::select! {
-            _=cancel.changed()=>Err("original foreground cancelled".into()),
-            result=physical(client,cfg,raw)=>result,
+        let walked = chain::walk(
+            store,
+            cfg,
+            permit,
+            |hop| {
+                attempt::invoke(
+                    store,
+                    Action::Dispatch {
+                        logical: logical.into(),
+                        attempt: format!("{logical}:http:{}", hop.index),
+                        next: Some(hop),
+                    },
+                )
+            },
+            |hop, raw| {
+                let mut cancel = cancel.clone();
+                async move {
+                    tokio::select! {
+                        _ = cancel.changed() => None,
+                        exchange = chain::send(client, &hop, &raw) => Some(exchange),
+                    }
+                }
+            },
+            |hop, body| hop.protocol.usage(body),
+            "body_interrupted",
+        )
+        .await?;
+        let chain::Walk::Answer(answer) = walked else {
+            continue;
         };
-        if let Ok((status, bytes, complete)) = physical {
-            let response = String::from_utf8_lossy(&bytes).to_string();
-            let usage = cfg.protocol.usage(&response).to_string();
-            if !complete {
+        let chain::Answer {
+            attempt: attempt_id,
+            cfg: hop,
+            request,
+            status,
+            bytes,
+        } = *answer;
+        let response = String::from_utf8_lossy(&bytes).to_string();
+        let usage = hop.protocol.usage(&response).to_string();
+        let parsed = serde_json::from_str::<Value>(&response).unwrap_or(Value::Null);
+        let original: Value = serde_json::from_str(&request)?;
+        let decoded = hop
+            .protocol
+            .decode(&response, task.as_ref(), &hop, &original);
+        let complete_choice = status == 200 && hop.protocol.complete(&parsed);
+        if !complete_choice || decoded.is_err() && task.is_none() {
+            attempt::invoke(
+                store,
+                Action::Hold {
+                    attempt: attempt_id,
+                    body: response.clone(),
+                    usage,
+                    diagnostic: if !cfg.protocol.is_chat() && response.starts_with("event:") {
+                        if cfg.protocol.is_messages() {
+                            "incomplete_messages_stream"
+                        } else if cfg.protocol.is_gemini() {
+                            "incomplete_generate_content_stream"
+                        } else {
+                            "incomplete_responses_stream"
+                        }
+                    } else if step["compact"] == true && complete_choice && !cfg.native_web_search {
+                        "compact_local_response_invalid"
+                    } else {
+                        "invalid_or_incomplete_choice"
+                    }
+                    .into(),
+                    partial_bytes: (!cfg.protocol.is_chat() && response.starts_with("event:"))
+                        .then_some(bytes),
+                    unknown: false,
+                    status: status.into(),
+                },
+            )
+            .await?;
+        } else {
+            if step["compact"] == true
+                && (decoded.as_ref().is_ok_and(|turn| {
+                    turn.intents.as_array().is_none_or(|v| !v.is_empty())
+                        || ["native_events", "citations", "media"]
+                            .iter()
+                            .any(|k| turn.result[*k].as_array().is_some_and(|v| !v.is_empty()))
+                        || !turn.result["grounding"].is_null()
+                }) || parsed["stop_reason"] == "pause_turn")
+            {
                 attempt::invoke(
                     store,
                     Action::Hold {
                         attempt: attempt_id,
                         body: response,
                         usage,
-                        diagnostic: "body_interrupted".into(),
-                        partial_bytes: Some(bytes),
-                        unknown: true,
-                        status: i64::from(status),
-                    },
-                )
-                .await?;
-            } else if (400..600).contains(&status) {
-                attempt::invoke(
-                    store,
-                    Action::Rejected {
-                        attempt: attempt_id,
-                        status: status.into(),
-                        unbilled_before_model: false,
-                        body: response,
-                        usage,
-                    },
-                )
-                .await?;
-            } else {
-                let parsed = serde_json::from_str::<Value>(&response).unwrap_or(Value::Null);
-                let original: Value = serde_json::from_str(raw)?;
-                let decoded = cfg
-                    .protocol
-                    .decode(&response, task.as_ref(), cfg, &original);
-                let complete_choice = status == 200 && cfg.protocol.complete(&parsed);
-                if !complete_choice || decoded.is_err() && task.is_none() {
-                    attempt::invoke(
-                        store,
-                        Action::Hold {
-                            attempt: attempt_id,
-                            body: response.clone(),
-                            usage,
-                            diagnostic:
-                                if !cfg.protocol.is_chat() && response.starts_with("event:") {
-                                    if cfg.protocol.is_messages() {
-                                        "incomplete_messages_stream"
-                                    } else if cfg.protocol.is_gemini() {
-                                        "incomplete_generate_content_stream"
-                                    } else {
-                                        "incomplete_responses_stream"
-                                    }
-                                } else if step["compact"] == true
-                                    && complete_choice
-                                    && !cfg.native_web_search
-                                {
-                                    "compact_local_response_invalid"
-                                } else {
-                                    "invalid_or_incomplete_choice"
-                                }
-                                .into(),
-                            partial_bytes: (!cfg.protocol.is_chat()
-                                && response.starts_with("event:"))
-                            .then_some(bytes),
-                            unknown: false,
-                            status: status.into(),
-                        },
-                    )
-                    .await?;
-                } else {
-                    if step["compact"] == true
-                        && (decoded.as_ref().is_ok_and(|turn| {
-                            turn.intents.as_array().is_none_or(|v| !v.is_empty())
-                                || ["native_events", "citations", "media"].iter().any(|k| {
-                                    turn.result[*k].as_array().is_some_and(|v| !v.is_empty())
-                                })
-                                || !turn.result["grounding"].is_null()
-                        }) || parsed["stop_reason"] == "pause_turn")
-                    {
-                        attempt::invoke(
-                            store,
-                            Action::Hold {
-                                attempt: attempt_id,
-                                body: response,
-                                usage,
-                                diagnostic: if step["private_compact"] == true {
-                                    "private_compact_called_tool_or_paused"
-                                } else {
-                                    "public_compact_called_tool_or_paused"
-                                }
-                                .into(),
-                                partial_bytes: None,
-                                unknown: false,
-                                status: status.into(),
-                            },
-                        )
-                        .await?;
-                        continue;
-                    }
-                    let intents = decoded
-                        .map(|d| d.intents)
-                        .unwrap_or_else(|_| json!([]))
-                        .to_string();
-                    attempt::invoke(
-                        store,
-                        Action::Response {
-                            attempt: attempt_id,
-                            body: response,
-                            usage,
-                            intents,
-                        },
-                    )
-                    .await?;
-                    #[cfg(test)]
-                    crate::store::tests::commit_barrier("profile-paid-response").await;
-                    #[cfg(test)]
-                    if step["compact"] == true {
-                        crate::store::tests::commit_barrier(if step["private_compact"] == true {
-                            "private-response-before-publication"
+                        diagnostic: if step["private_compact"] == true {
+                            "private_compact_called_tool_or_paused"
                         } else {
-                            "compact-response-before-publication"
-                        })
-                        .await;
-                    }
-                }
+                            "public_compact_called_tool_or_paused"
+                        }
+                        .into(),
+                        partial_bytes: None,
+                        unknown: false,
+                        status: status.into(),
+                    },
+                )
+                .await?;
+                continue;
             }
-        } else {
+            let intents = decoded
+                .map(|d| d.intents)
+                .unwrap_or_else(|_| json!([]))
+                .to_string();
             attempt::invoke(
                 store,
-                Action::Unknown {
+                Action::Response {
                     attempt: attempt_id,
+                    body: response,
+                    usage,
+                    intents,
                 },
             )
             .await?;
+            #[cfg(test)]
+            crate::store::tests::commit_barrier("profile-paid-response").await;
+            #[cfg(test)]
+            if step["compact"] == true {
+                crate::store::tests::commit_barrier(if step["private_compact"] == true {
+                    "private-response-before-publication"
+                } else {
+                    "compact-response-before-publication"
+                })
+                .await;
+            }
         }
     }
 }

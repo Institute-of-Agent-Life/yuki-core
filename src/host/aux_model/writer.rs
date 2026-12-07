@@ -220,6 +220,8 @@ async fn request(
             safe_rate_limit_once: false,
             native_tools: false,
             request: raw,
+            kind: None,
+            chain: None,
         }),
     )
     .await?;
@@ -444,11 +446,15 @@ async fn dispatch(
     id: &str,
     reflection_budget: Option<&crate::host::maintenance::ReflectionBudget>,
     foreground: Option<&(crate::runtime::main::activity::Active, u32)>,
+    next: Option<&attempt::Hop>,
 ) -> Result<Value> {
     super::super::domain::active(db, plugin, generation, "llm.complete").await?;
     let row = load(db, plugin, id).await?;
     let logical: &str = row.get("logical");
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?)")
+    if next.is_none()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?)",
+        )
         .bind(logical)
         .fetch_one(&mut *db)
         .await?
@@ -476,15 +482,19 @@ async fn dispatch(
         .bind(id)
         .execute(&mut *db)
         .await?;
-    let attempt = format!("{logical}:http-0");
+    let attempt = format!("{logical}:http-{}", next.map_or(0, |hop| hop.index));
     let mut permit = attempt::apply(
         db,
         &attempt::Action::Dispatch {
             logical: logical.into(),
             attempt: attempt.clone(),
+            next: next.cloned(),
         },
     )
     .await?;
+    if permit["dispatch_now"] != true {
+        return Ok(permit);
+    }
     // A quota denial rolls back the dispatch. Count the attempt using its
     // recorded timestamp, including when this transaction crosses midnight.
     if let Some(budget) = reflection_budget {
@@ -590,6 +600,7 @@ pub(in crate::host) async fn apply(db: &mut SqliteConnection, change: &Change) -
             request,
             reflection_budget,
             foreground,
+            next,
         } => {
             dispatch(
                 db,
@@ -598,6 +609,7 @@ pub(in crate::host) async fn apply(db: &mut SqliteConnection, change: &Change) -
                 request,
                 reflection_budget.as_ref(),
                 foreground.as_ref(),
+                next.as_ref(),
             )
             .await
         }

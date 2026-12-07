@@ -18,6 +18,8 @@ pub struct Engine {
 pub enum Outcome {
     Ok(String),
     Rejected(i64),
+    /// The request never reached the provider.
+    NotSent,
     Unknown,
 }
 pub enum Change {
@@ -95,6 +97,7 @@ async fn run(store: &Store, id: &str) -> Result<Value> {
 }
 pub(crate) async fn run_scoped(store: &Store, profile: Arc<Profile>, id: &str) -> Result<Value> {
     let client = reqwest::Client::builder()
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -149,7 +152,7 @@ async fn transport(
             }
         }
         Ok(r) => Outcome::Rejected(i64::from(r.status().as_u16())),
-        Err(err) if err.is_connect() => Outcome::Rejected(503),
+        Err(err) if err.is_connect() => Outcome::NotSent,
         Err(_) => Outcome::Unknown,
     };
     write(store, Change::Settle(p.clone(), id.into(), outcome)).await
@@ -160,6 +163,7 @@ pub async fn start(store: &mut Store, cfg: Config) -> Result<Option<tokio::task:
     };
     let profile = Arc::new(profile);
     let client = reqwest::Client::builder()
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;

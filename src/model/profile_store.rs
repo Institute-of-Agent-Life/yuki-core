@@ -612,9 +612,17 @@ async fn view(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     Read,
-    Apply { body: String },
-    Secret { body: String },
-    Receipt { request_id: String },
+    Apply {
+        body: String,
+    },
+    Secret {
+        body: String,
+    },
+    Receipt {
+        request_id: String,
+    },
+    /// Each task's fallback chain and which of its profiles answered last.
+    Fallbacks,
 }
 
 pub(crate) async fn save(store: &Store, authority: Authority, body: Value) -> Result<Value> {
@@ -647,7 +655,72 @@ pub(crate) async fn operator(store: &Store, action: Action) -> Result<Value> {
         Action::Receipt { request_id } => {
             invoke(store, Request::Receipt(Authority::Os, request_id)).await
         }
+        Action::Fallbacks => fallbacks(store).await,
     }
+}
+
+/// The per-task fallback fact (oracle #713: `model_fallback:{task}`). Rust has no watchdog,
+/// so this read is where the fact leaves the process. A chain is matched by its frozen
+/// binding, so a task whose chain changed reports only answers sent on its current chain.
+async fn fallbacks(store: &Store) -> Result<Value> {
+    let routes: Option<String> =
+        sqlx::query_scalar("SELECT value FROM core_meta WHERE key='model-profile-routes'")
+            .fetch_optional(store.readers())
+            .await?;
+    let routes: std::collections::BTreeMap<String, crate::runtime::main::Config> = routes
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    // Each answered attempt with the binding its request froze: Main pins its contract,
+    // auxiliary calls and extraction keep their own copy.
+    let answers = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+        "SELECT t.profile_id,coalesce(
+            (SELECT json_extract(value,'$.profile_binding') FROM core_meta WHERE key='aux-model-profile:'||t.logical),
+            (SELECT json_extract(task,'$.profile.profile_binding') FROM extraction_batches WHERE logical=t.logical),
+            (SELECT json_extract(c.value,'$.profile_binding') FROM model_requests r JOIN activations a ON a.id=r.activation
+               JOIN core_meta c ON c.key='model-profile-contract:'||a.profile_contract WHERE r.id=t.logical))
+         FROM model_attempts t WHERE t.state IN ('response','paired') ORDER BY t.received_at DESC,t.rowid DESC",
+    )
+    .fetch_all(store.readers())
+    .await?;
+    let answers = answers
+        .into_iter()
+        .filter_map(|(profile, binding)| {
+            let binding: Value = serde_json::from_str(&binding?).ok()?;
+            Some((
+                profile.or_else(|| binding["id"].as_str().map(str::to_owned)),
+                binding,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let mut facts = serde_json::Map::new();
+    for (task, route) in routes {
+        let Some(binding) = route
+            .profile_binding
+            .as_ref()
+            .filter(|binding| task_supported(&task) && !binding.fallbacks.is_empty())
+        else {
+            continue;
+        };
+        let chain: Vec<&str> =
+            std::iter::once(binding.id.as_str())
+                .chain(binding.fallbacks.iter().filter_map(|fallback| {
+                    fallback.profile_binding.as_ref().map(|b| b.id.as_str())
+                }))
+                .collect();
+        let frozen = serde_json::to_value(binding)?;
+        let latest = answers
+            .iter()
+            .find(|(_, answered)| *answered == frozen)
+            .and_then(|(profile, _)| profile.as_deref());
+        facts.insert(
+            format!("model_fallback:{task}"),
+            json!({"chain":chain,"healthy":latest.map(|id| id == chain[0]),
+                "state":latest.unwrap_or("unknown"),"durable":true}),
+        );
+    }
+    Ok(Value::Object(facts))
 }
 
 pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {

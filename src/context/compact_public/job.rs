@@ -345,6 +345,8 @@ pub async fn consider(
         crate::model::messages::cache_last(&mut wire)?;
     }
     let raw = wire.to_string();
+    // The public compaction belongs to the chain it compacts; publishing it starts the next.
+    let chain = attempt::main_chain(conn, exec).await?;
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
     attempt::apply(
         conn,
@@ -356,6 +358,8 @@ pub async fn consider(
             safe_rate_limit_once: false,
             native_tools: cfg.native_web_search,
             request: raw,
+            kind: Some(attempt::RequestKind::PublicCompact),
+            chain: Some(chain),
         }),
     )
     .await?;

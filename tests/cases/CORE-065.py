@@ -444,9 +444,10 @@ def run(ctx):
     evidence, wire = {}, {}
     walk(ctx, evidence)
     cut(ctx, evidence)
-    ctx.write("fallback-physical-attempts.json", evidence)
     classes(ctx, wire)
     empties(ctx, wire)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
     source_review(ctx)
+    # The worker writes the card's artifact, fallback-physical-attempts.json, from this value.
+    return evidence

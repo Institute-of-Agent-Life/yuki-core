@@ -211,6 +211,8 @@ pub async fn tick(
             safe_rate_limit_once: false,
             native_tools: false,
             request: raw,
+            kind: None,
+            chain: None,
         }),
     )
     .await?;

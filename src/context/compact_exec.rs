@@ -204,6 +204,8 @@ pub async fn consider(
     let logical = format!("private-compact:{id}");
     let activation = format!("E:{id}");
     let raw = plan.request.to_string();
+    // The private compaction belongs to the chain it compacts; publishing it starts the next.
+    let chain = attempt::main_chain(conn, exec).await?;
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
     attempt::apply(
         conn,
@@ -215,6 +217,8 @@ pub async fn consider(
             safe_rate_limit_once: false,
             native_tools: cfg.native_web_search,
             request: raw,
+            kind: Some(attempt::RequestKind::ExecutionCompact),
+            chain: Some(chain),
         }),
     )
     .await?;

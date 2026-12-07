@@ -23,7 +23,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
-pub(crate) use transport::{dispatch_child, physical as physical_request};
+pub(crate) use transport::dispatch_child;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -337,6 +337,7 @@ pub fn start(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(30))
         .build()?;
     let runner = Runner {

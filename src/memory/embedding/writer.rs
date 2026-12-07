@@ -70,6 +70,8 @@ async fn reserve(conn: &mut SqliteConnection, p: &Profile, job: Pending<'_>) -> 
             safe_rate_limit_once: false,
             native_tools: false,
             request: wire,
+            kind: None,
+            chain: None,
         }),
     )
     .await?;
@@ -243,6 +245,7 @@ pub async fn dispatch(conn: &mut SqliteConnection, p: &Profile, id: &str) -> Res
         &attempt::Action::Dispatch {
             logical: id.into(),
             attempt: format!("{id}:0"),
+            next: None,
         },
     )
     .await?;
@@ -290,6 +293,17 @@ pub async fn settle(
                     unbilled_before_model: false,
                     body: "{}".into(),
                     usage: "null".into(),
+                },
+            )
+            .await?;
+            (false, vec![])
+        }
+        Outcome::NotSent => {
+            attempt::apply(
+                conn,
+                &attempt::Action::NotSent {
+                    attempt,
+                    refusal: "connect_failed".into(),
                 },
             )
             .await?;

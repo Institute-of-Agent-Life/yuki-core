@@ -231,6 +231,8 @@ pub(super) async fn callback(
                     safe_rate_limit_once: false,
                     native_tools: false,
                     request: request.to_string(),
+                    kind: None,
+                    chain: None,
                 }),
             )
             .await?;
@@ -240,6 +242,7 @@ pub(super) async fn callback(
                 &attempt::Action::Dispatch {
                     logical: logical.clone(),
                     attempt: id.clone(),
+                    next: None,
                 },
             )
             .await?;

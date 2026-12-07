@@ -288,6 +288,7 @@ pub async fn prepare(
     let raw = body.to_string();
     let logical = format!("{exec}:logical:{index}");
     let estimated = i64::try_from(raw.len())?;
+    let chain = attempt::main_chain(conn, exec).await?;
     attempt::apply(
         conn,
         &attempt::Action::Reserve(attempt::Reservation {
@@ -306,6 +307,8 @@ pub async fn prepare(
                 })
             }),
             request: raw,
+            kind: Some(attempt::RequestKind::Main),
+            chain: Some(chain),
         }),
     )
     .await?;
