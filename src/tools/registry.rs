@@ -19,12 +19,17 @@ pub struct Tool {
     pub schema: Value,
     pub parallel_read: bool,
     pub cacheable: bool,
+    /// v63 plugin tools said whether Code could call them directly. Code is retired and never
+    /// reads it, but an install that gave it serializes it back where v63 did, so the install's
+    /// revision, and the approval recorded under that revision, stay the same.
+    #[serde(
+        default,
+        rename = "code_direct",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub _code_direct: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<Provider>,
-    /// v63 plugin tools said whether Code could call them directly. Code is retired; the flag
-    /// is still read from older configurations and installations, and never written.
-    #[serde(default, rename = "code_direct", skip_serializing)]
-    pub _code_direct: Option<bool>,
 }
 impl Tool {
     pub fn wire(&self) -> Value {
@@ -187,5 +192,20 @@ mod tests {
         assert_eq!(Manifest::core(true).tools.len(), 27);
         assert_eq!(Manifest::core(false).tools.len(), 25);
         assert!(frozen(r#"{"get":{"name":"get"}}"#).is_err());
+    }
+    #[test]
+    fn a_v63_tool_serializes_code_direct_back() {
+        let v63 = r#"{"name":"t","description":"d","schema":{"type":"object"},"parallel_read":false,"cacheable":false,"code_direct":false}"#;
+        let tool: Tool = serde_json::from_str(v63).unwrap();
+        assert_eq!(
+            serde_json::to_value(&tool).unwrap(),
+            serde_json::from_str::<Value>(v63).unwrap()
+        );
+        assert!(
+            serde_json::to_value(Builtin::Send.declaration())
+                .unwrap()
+                .get("code_direct")
+                .is_none()
+        );
     }
 }
