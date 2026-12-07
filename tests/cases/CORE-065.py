@@ -539,11 +539,20 @@ def classes(ctx, wire):
                   (permit["dispatch_now"], retried["reserved_requests"], retried["attempts"]), (True, 1, 2))
         dispatched("rate-worked", safe=True)
         receipt = refuse("rate-worked", 429, {"error": {"type": "rate_limit_exceeded"}},
-                         json.dumps({"input": 5, "output": 0, "total": 0}))
-        ctx.equal("a rate limit that reports any positive usage count earns no retry",
+                         json.dumps({"input": 5, "output": 3, "total": 8}))
+        ctx.equal("a rate limit that reports billed usage earns no retry",
                   (receipt.get("refusal"), receipt["retry_proof"], receipt["not_accepted"]), ("rate_limited", False, False))
         op("model", "dispatch", "rate-worked", "rate-worked:1", ok=False,
-           name="a second attempt after a refusal that reported usage is refused")
+           name="a second attempt after a refusal that reported billed usage is refused")
+        # CORE-055's contract: a proven unbilled rate limit that counted input keeps its one retry on the
+        # same profile, and since the provider worked on it, it never moves to a fallback.
+        input_root = dispatched("rate-input", safe=True)
+        receipt = refuse("rate-input", 429, {"error": {"type": "rate_limit_exceeded"}}, json.dumps({"input": 5}))
+        ctx.equal("a proven unbilled rate limit that counted only input keeps its one retry, as before the chain",
+                  (receipt.get("refusal"), receipt["retry_proof"], receipt["not_accepted"]), ("rate_limited", True, False))
+        op("model", "dispatch", "rate-input", "rate-input:1", name="the input-counted rate-limit retry dispatches")
+        ctx.equal("that retry reuses its logical reservation",
+                  op("model", "usage", input_root, name="the input-counted retry root reports its usage")["attempts"], 2)
         dispatched("quota-old", safe=True)
         refuse("quota-old", 429, QUOTA, json.dumps({"output": 0, "total": 0}))
         dispatched("rate-old", safe=True)
