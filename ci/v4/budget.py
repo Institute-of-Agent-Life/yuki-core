@@ -1324,6 +1324,10 @@ class Inherited(Lease):
     def _write_beat(self):
         return True
 
+    def record(self, event, **extra):
+        """Nothing: a child that inherited the slot never writes the lock, which a container mounts
+        read-only. What it reclaimed is in its stage's record; the lock's log is its holder's."""
+
     def release(self):
         pass
 
