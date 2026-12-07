@@ -165,6 +165,8 @@ def label(kind, owner):
 def resident_prefix(ctx, s):
     """Fail condition 1: a group's prefix never loads a private fact."""
     o = s.o
+    # Facts about SELF, the group and other members are explicit administration: Alice is the administrator.
+    o.op("person", "set-admin", o.actor, "true")
     t = s.turn("我叫 Alice，私聊暗号是蓝色鲸鱼。")
     s.private_entry = t["entry"]
     s.alice = o.rows("SELECT coalesce(current_root,id) FROM persons WHERE id=?", o.actor)[0][0]
