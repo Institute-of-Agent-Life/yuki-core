@@ -134,6 +134,40 @@ def image_tag(recipe):
 docker = budget.docker  # one docker command on this Mac; its output as text
 
 
+def image_problems(info, platform):
+    """What keeps an image, as docker image inspect describes it, from running a card: an OS or
+    architecture other than platform's, or a volume its configuration declares, which Docker would
+    make on its own disk, outside every root K16 measures."""
+    problems = []
+    if f"{info.get('Os')}/{info.get('Architecture')}" != platform:
+        problems.append(f"it is {info.get('Os')}/{info.get('Architecture')}, not {platform}")
+    if (info.get("Config") or {}).get("Volumes"):
+        problems.append("it declares the volumes " + ", ".join(sorted(info["Config"]["Volumes"])))
+    return problems
+
+
+def accepted_image(sealed, recipe):
+    """The ID of the image the recipe's tag names, once docker image inspect shows it is for the
+    platform, declares no volume and is the one image.py made from this recipe and accepted: a failed
+    acceptance leaves the tag, and docker tag can point it at any image. Raises ValueError naming what
+    is wrong."""
+    tag = image_tag(recipe)
+    try:
+        info = json.loads(docker("image", "inspect", tag))[0]
+    except (OSError, RuntimeError, ValueError, IndexError) as error:
+        raise ValueError(f"no image {tag}: {error}") from None
+    problems = image_problems(info, sealed["platform"])
+    try:
+        record = json.loads(budget.expand(sealed["accepted"]).read_bytes())
+    except (OSError, ValueError):
+        record = {}
+    if (record.get("image"), record.get("id"), record.get("recipe_sha256")) != (tag, info.get("Id"), digest(recipe)):
+        problems.append("it is not the image ci/v4/docker/image.py made from this recipe and accepted")
+    if problems:
+        raise ValueError(f"{tag} cannot run a card: " + "; ".join(problems))
+    return info["Id"]
+
+
 def docker_disk(settings):
     """What Docker holds on the Mac: Docker.raw's allocated bytes, as du counts them (the file is sparse,
     so its length says nothing), docker system df, and v4.1's containers."""
@@ -388,6 +422,9 @@ def main():
         parser.exit(2, "host candidate requires one of " + ", ".join(sorted(HOST_CANDIDATES)) + "\n")
     if args.linux_arm64 and (args.linux or args.host != "hjw" or args.host_candidate or args.release_candidate):
         parser.exit(2, "--linux-arm64 runs a card or the suite in Docker here, and nothing else\n")
+    if args.linux_arm64 and not kind["wrapper"].endswith(".py"):
+        parser.exit(2, f"{args.card} runs under Node, which the linux-arm64 image does not carry; "
+                       "run it on macOS or hjw\n")
     if out.exists():
         parser.exit(2, "output exists; choose a new attempt\n")
     # Exactly these bytes go to the driver, which checks them against their digests and uses them.
@@ -398,9 +435,10 @@ def main():
     platform = "linux-aarch64" if args.linux_arm64 else "linux" if args.linux else "windows"
     spec = platforms[platform]
     if args.linux_arm64:  # the driver runs here, and reads what this side writes where it wrote it
-        image = image_tag((ROOT / spec["docker"]["recipe"]).read_bytes())
-        if not docker("image", "ls", "--quiet", image).strip():
-            parser.exit(2, f"no image {image}: make it with python3 ci/v4/docker/image.py\n")
+        try:  # the run names the image by this ID, which the tag no longer moves
+            image = accepted_image(spec["docker"], (ROOT / spec["docker"]["recipe"]).read_bytes())
+        except ValueError as error:
+            parser.exit(2, f"{budget.portable(str(error))}; python3 ci/v4/docker/image.py makes and accepts it\n")
         shared = here = budget.expand_text(spec["transfer"])
     else:
         shared = platforms["windows"]["transfer"]  # the transfer directory as SSH on Windows sees it
@@ -411,7 +449,7 @@ def main():
         carried = core_tools(repo) if foreign else {}  # before any file: a lock that does not hold refuses here
     except (OSError, ValueError) as error:
         parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
-    local = budget.host(roots, "mac")["controlled_root"] / "transfer"
+    local = budget.host(roots, "mac", platform="macos")["controlled_root"] / "transfer"
     if args.linux_arm64 and Path(here) != local:
         parser.exit(2, "the linux-aarch64 platform's transfer directory must be this Mac's own\n")
     local.mkdir(parents=True, exist_ok=True)
@@ -493,6 +531,10 @@ def main():
         verified = report is not None and all(
             path.is_file() and digest(path.read_bytes()) == report["evidence"].get(name) for name, path in fetched.items())
         remote = [shared + "/" + name for name in outputs]
+        if not verified and args.linux_arm64:  # the driver wrote here: these are the only copies
+            print(json.dumps({"status": "failed", "failure": "evidence not verified; kept here",
+                              "local_evidence": [str(p) for p in fetched.values() if p.exists()]}))
+            return 1
         if not verified:
             print(json.dumps({"status": "failed", "failure": "evidence not fetched and verified; kept on the host",
                               "remote_evidence": remote}))
@@ -521,8 +563,9 @@ def main():
     finally:
         if not args.linux_arm64:
             ssh(args.host, "del /q " + cmd(*[windows_path(shared + "/" + name) for name in inputs]) + " 2>nul & exit 0")
-        # A verified archive that could not be published here stays, as its remote copy does.
-        for name in inputs + (outputs if published or not verified else []):
+        # A verified archive that could not be published here stays, as its remote copy does. On this
+        # Mac's linux-aarch64 platform the driver wrote here, and its evidence goes only once published.
+        for name in inputs + (outputs if published or not (verified or args.linux_arm64) else []):
             (local / name).unlink(missing_ok=True)
     summary = out / ("suite.json" if args.card == "suite" else "manifest.json")
     summary = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else {}
