@@ -32,9 +32,9 @@ def exercise(ctx,wire,sdk,Plugin):
             bot=o.op('account','open','acp','personal','yuki-acp',1,'--start',1)['assignment']
             conv=o.op('entry','private',acp,bot,'--topic',key())['entry'];ch={'X-Yuki-Conversation':conv}
             o.human('accept this QQ Work');_,q=o.wire(model)
-            reply(q,calls=[call('accept','task_control',{'action':'accept','goal':'keep original QQ source'})])
+            reply(q,calls=[call('accept','manage_task',{'action':'start','goal':'keep original QQ source'})])
             body,q=o.wire(model)
-            work=json.loads(next(m['content'] for m in body['messages'] if m.get('tool_call_id')=='accept'))['result']['work_id']
+            work=json.loads(next(m['content'] for m in body['messages'] if m.get('tool_call_id')=='accept'))['work_id']
             url='/client/v1/works/'+work
             original=o.rows('SELECT principal,entry,owner_execution,budget FROM work_nodes WHERE id=?',work)
             o.op('person','merge',o.actor,b)

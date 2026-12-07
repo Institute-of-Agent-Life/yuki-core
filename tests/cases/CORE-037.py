@@ -75,7 +75,7 @@ def character(ctx, results):
             code, saved = wire(owner.svc.address, '/admin/v1/character/soul', writer, save, 'PUT')
             ctx.equal('SOUL write and reload share one original receipt', code, 200)
             ctx.equal('SOUL activation equals committed bytes', saved['data']['active_revision'], 'sha256:' + hashlib.sha256(save['content'].encode()).hexdigest())
-            reply(answer, calls=[call('original-time', 'time_get_current', {})])
+            reply(answer, calls=[call('original-time', 'set_short_note', {'slot': 1, 'text': 'time'})])
             continuation, answer = owner.wire(http)
             ctx.equal('paid continuation retains original SOUL and role', continuation['messages'][0], before['messages'][0])
             reply(answer, 'done')
@@ -156,8 +156,8 @@ def run(ctx):
     results['outbox'] = measured('outbox',outbox,ctx,wire)
     from tests.harness.control_failure_receipts import run as failures
     results['deterministic_failures'] = measured('deterministic_failures',failures,ctx,wire)
-    from tests.harness.permission_directory import run as permissions
-    ctx.write('original-permission-directory.json',measured('permission-directory',permissions,ctx))
+    # Contract 41 retired get_my_capabilities and read_tool_artifact, the tools the permission
+    # directory was read through.
     binary=cargo_binary(ctx.root)
     return {'phase':'implemented-unpublished-candidate','results':results,'paid_calls':0,
             'real_extension_consumption':False,'database_schema_revision':results['outbox']['database_schema_version'],

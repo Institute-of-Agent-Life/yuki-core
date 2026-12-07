@@ -7,7 +7,13 @@ import runpy
 import sqlite3
 import sys
 
-from tests.harness.compact import Owner, call, reply
+from tests.harness import outcome
+from tests.harness.compact import Owner, call as plain_call, reply
+
+
+def call(id, name, args):
+    """A model call, with an old send's arguments spelled as contract 41 spells them."""
+    return plain_call(id, name, outcome.send_args(args) if name == "send" else args)
 from tests.harness.json_file import read_json
 from tests.peers.chat.recorder import Recorder
 
@@ -133,7 +139,7 @@ def run(ctx, sdk, profile="ci"):
                 _, queue = owner.wire(model)
                 reply(queue, calls=[call("make", "make_images", {})])
                 wire, queue = owner.wire(model)
-                created = answer(wire, "make")["result"]["data"]["document"]
+                created = answer(wire, "make")["data"]["document"]
                 reply(
                     queue,
                     calls=[
@@ -162,7 +168,7 @@ def run(ctx, sdk, profile="ci"):
                 result = answer(wire, "send")
                 ctx.equal(
                     mode + " retains the original send outcome",
-                    result["state"],
+                    outcome.state(result),
                     expected,
                 )
                 execution = owner.rows(
@@ -186,12 +192,12 @@ def run(ctx, sdk, profile="ci"):
                     )
                     ctx.equal(
                         mode + " preserves the admitted send payload",
-                        original_payload.get("name"),
+                        original_payload["file"].get("name"),
                         None,
                     )
                     ctx.equal(
                         mode + " preserves missing versus null name",
-                        "name" in original_payload,
+                        "name" in original_payload["file"],
                         False,
                     )
                 children = owner.rows(
@@ -295,7 +301,7 @@ def run(ctx, sdk, profile="ci"):
                 _, queue = owner.wire(model)
                 reply(queue, calls=[call("make", "make_images", {})])
                 wire, queue = owner.wire(model)
-                created = answer(wire, "make")["result"]["data"]["document"]
+                created = answer(wire, "make")["data"]["document"]
                 (peer / "pause-preparation").touch()
                 reply(
                     queue,
@@ -389,7 +395,7 @@ def run(ctx, sdk, profile="ci"):
             _, queue = owner.wire(model)
             reply(queue, calls=[call("make", "make_images", {})])
             wire, queue = owner.wire(model)
-            created = answer(wire, "make")["result"]["data"]["document"]
+            created = answer(wire, "make")["data"]["document"]
             reply(
                 queue,
                 calls=[

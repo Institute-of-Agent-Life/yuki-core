@@ -7,6 +7,7 @@ import select
 from contextlib import closing
 from tests.harness.compact import Owner,call,reply
 from tests.harness.crash import kill_writer
+from tests.harness import outcome
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer as QQ
 
@@ -24,7 +25,8 @@ def run(ctx):
         env={**os.environ,'RECALL_QQ':'original-recall','RECALL_QQ_OTHER':'alternate-recall'}
         def connect(bot='100'):
             peer=QQ(o.svc.address,bot,'original-recall' if bot=='100' else 'alternate-recall');o.until(lambda:o.op('qq','status',bot)['online']);return peer
-        def receipt(wire,key):return json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')==key))
+        def receipt(wire,key):return outcome.receipt(json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')==key)))
+        def operation(key):return o.rows('SELECT operation_id FROM model_tool_intents WHERE call_id=?',key)[0][0]
         sent=[]
         with o.svc.running(environment=env):
             peer=connect()
@@ -52,10 +54,10 @@ def run(ctx):
                 current=o.human('Recall the original messages from my authorized group')
                 wire,q=o.wire(model)
                 fixture=json.loads((ctx.root/'fixtures/social/v4-recall.json').read_text(encoding='utf-8'))
-                ctx.equal('Main preserves the original recall declaration',next(t['function'] for t in wire['tools'] if t['function']['name']=='recall_own_message'),fixture['declarations'][0])
+                ctx.equal('Main declares recall_message as contract 41 pins it',next(t['function'] for t in wire['tools'] if t['function']['name']=='recall_message'),outcome.declaration('recall_message'))
                 def invoke(key,event,physical=False,response='ok'):
                     nonlocal q
-                    reply(q,calls=[call(key,'recall_own_message',{'event_id':event})])
+                    reply(q,calls=[call(key,'recall_message',{'event_id':event})])
                     packet=None
                     if physical:
                         packet=peer.receive();ctx.equal('recall uses original native action',packet['action'],'delete_msg')
@@ -66,8 +68,8 @@ def run(ctx):
                 ctx.equal('paused and rerouted group recalls through the original sender',result['state'],'confirmed')
                 ctx.equal('recall reports original Presence',result['result']['presence_id'],o.bot['assignment'])
                 expected=dict(fixture['original_results'][0]['result'])
-                expected.update(operation_id=result['id'],presence_id=o.bot['assignment'],target={'kind':'space','id':o.rows('SELECT id FROM contact_spaces WHERE space_key=?',group)[0][0]})
-                ctx.equal('confirmed recall preserves every original result field',result['result'],expected)
+                expected.update(operation_id=operation('confirmed-recall'),presence_id=o.bot['assignment'],target={'kind':'space','id':o.rows('SELECT id FROM contact_spaces WHERE space_key=?',group)[0][0]})
+                ctx.equal('confirmed recall preserves every original result field',result['result'],outcome.data(expected))
                 ctx.equal('confirmed native recall marks the original outbound',o.rows('SELECT recalled FROM social_outbound WHERE locator=?','4000'),[(1,)])
                 result,_=invoke('retained-recall',sent[0]);ctx.equal('second call consumes confirmed receipt without a new packet',result['state'],'confirmed')
                 result,_=invoke('unknown-recall',sent[1],True,'unrecognized')
@@ -85,7 +87,7 @@ def run(ctx):
             finally:peer.close();other.close()
         with o.svc.running(environment=env):
             event=o.human('Read original unknown recall after restart')
-            _,q=o.wire(model);reply(q,calls=[call('cold-unknown','recall_own_message',{'event_id':sent[1]})])
+            _,q=o.wire(model);reply(q,calls=[call('cold-unknown','recall_message',{'event_id':sent[1]})])
             wire,q=o.wire(model);cold=receipt(wire,'cold-unknown')
             ctx.equal('cold offline replay retains unknown',cold['state'],'unknown')
             ctx.equal('cold replay acquires no new physical intent',o.rows('SELECT count(*) FROM social_recalls'),[(3,)])
@@ -93,7 +95,7 @@ def run(ctx):
             other=connect('101')
             try:
                 offline_event=o.human('Original sender is offline; replacement must not recall')
-                _,q=o.wire(model);reply(q,calls=[call('offline-original','recall_own_message',{'event_id':sent[3]})])
+                _,q=o.wire(model);reply(q,calls=[call('offline-original','recall_message',{'event_id':sent[3]})])
                 wire,q=o.wire(model);offline=receipt(wire,'offline-original')
                 ctx.equal('offline original rejects even when replacement is online',offline['state'],'failed')
                 ctx.equal('offline original acquires no recall',o.rows('SELECT count(*) FROM social_recalls'),[(3,)])
@@ -101,20 +103,20 @@ def run(ctx):
                 reply(q);o.finished(offline_event)
             finally:other.close()
             crash_exec=o.rows('SELECT id FROM executions WHERE source=?',offline_event)[0][0]
-            o.op('effect','intent',crash_exec,'crash-recall',o.actor,'external','recall_own_message',json.dumps({'event_id':sent[3]}))
+            o.op('effect','intent',crash_exec,'crash-recall',o.actor,'external','recall_message',json.dumps({'event_id':sent[3]}))
         kill_writer(ctx,o.svc.data,'model_recall_crash_child','after',{'YUKI_MODEL_RECALL_TEST':json.dumps([crash_exec,o.actor,'crash-recall',o.bot['assignment']])})
         ctx.equal('crash preserves committed original recall claim',o.rows("SELECT state FROM operations WHERE namespace=? AND operation_id='crash-recall'",crash_exec),[('dispatched',)])
         with o.svc.running(environment=env):
             ctx.equal('cold owner settles a committed claim as unknown',o.rows("SELECT state FROM operations WHERE namespace=? AND operation_id='crash-recall'",crash_exec),[('unknown',)])
             crash_event=o.human('Never retry the committed original recall after crash')
-            _,q=o.wire(model);reply(q,calls=[call('after-crash','recall_own_message',{'event_id':sent[3]})])
+            _,q=o.wire(model);reply(q,calls=[call('after-crash','recall_message',{'event_id':sent[3]})])
             wire,q=o.wire(model);crashed=receipt(wire,'after-crash')
             ctx.equal('new model call preserves original crash uncertainty',crashed['state'],'unknown')
             ctx.equal('restart and new operation preserve four original keys',o.rows('SELECT count(*) FROM social_recalls'),[(4,)])
             reply(q);o.finished(crash_event)
             o.op('privacy','erase','erase-original-recalled-source',o.actor,json.dumps([source]))
             event=o.human('Check erased original event')
-            _,q=o.wire(model);reply(q,calls=[call('erased-recall','recall_own_message',{'event_id':sent[2]})])
+            _,q=o.wire(model);reply(q,calls=[call('erased-recall','recall_message',{'event_id':sent[2]})])
             wire,q=o.wire(model);erased=receipt(wire,'erased-recall')
             ctx.equal('erased original cannot be dispatched again',erased['state'],'failed')
             ctx.equal('erasure retains minimal original recall keys',o.rows('SELECT count(*) FROM social_recalls'),[(4,)])

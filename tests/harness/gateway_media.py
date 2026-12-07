@@ -6,6 +6,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.harness.json_file import read_json
 from tests.peers.chat.recorder import Recorder
@@ -16,12 +17,13 @@ def refused_media_send(ctx, owner, model, queue, execution, arguments, reason):
     reply(queue, calls=[call(reason, "send", arguments)])
     wire, queue = owner.wire(model)
     receipt = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == reason))
-    ctx.equal(f"{reason} returns to the requesting Main", (receipt["state"], receipt["result"]),
-              ("failed", {"error": reason}))
+    ctx.equal(f"{reason} returns to the requesting Main", (outcome.state(receipt), receipt["error"]),
+              ("failed", reason))
     ctx.equal(f"{reason} does not plan or dispatch any part",
               owner.rows("SELECT count(*) FROM host_calls WHERE execution=? AND method IN ('gateway.plan_send','gateway.dispatch_part')", execution), before)
     ctx.equal(f"{reason} can be read by original operation",
-              owner.op("effect", "read", execution, receipt["id"], owner.actor)["result"], receipt["result"])
+              owner.op("effect", "read", execution, outcome.operation(owner, reason), owner.actor)["result"],
+              {"error": reason})
     return queue
 
 
@@ -81,15 +83,16 @@ def run(ctx, sdk):
                     refused = json.loads(next(m["content"] for m in wire["messages"]
                                               if m.get("tool_call_id") == "send-without-grant"))
                     ctx.equal("an ingress-only installation returns a final refusal to Main",
-                              (refused["state"], refused["result"]), ("failed", {"error": "gateway_send_not_granted"}))
+                              (outcome.state(refused), refused["error"]), ("failed", "gateway_send_not_granted"))
                     ctx.equal("a denied send creates no plan or physical dispatch handles",
                               o.rows("SELECT count(*) FROM host_calls WHERE execution=? AND method IN ('gateway.plan_send','gateway.dispatch_part')", exec_id),
                               [(0,)])
                     ctx.equal("reading the original denied operation returns its immutable receipt",
-                              o.op("effect", "read", exec_id, refused["id"], o.actor)["result"], refused["result"])
+                              o.op("effect", "read", exec_id, outcome.operation(o, "send-without-grant"), o.actor)["result"],
+                              {"error": "gateway_send_not_granted"})
                 else:
                     q = refused_media_send(ctx, o, model, q, exec_id,
-                                           {"artifact_id": "unread-version", "attachment_kind": "file"},
+                                           {"file": {"artifact_id": "unread-version"}, "as_file": True},
                                            "gateway_media_read_not_granted")
                 pin(exec_id,event,0,"pin-good")
                 h=hashlib.sha256(data).hexdigest()

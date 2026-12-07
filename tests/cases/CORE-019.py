@@ -7,6 +7,7 @@ import time
 from contextlib import closing
 from tests.harness.service import Service
 from tests.peers.chat.recorder import Recorder
+from tests.harness import outcome
 
 
 def run(ctx):
@@ -35,8 +36,8 @@ def run(ctx):
     for num, (dialect, choice, native) in enumerate(
         [
             ("openai_responses", "auto", True),
-            ("deepseek_responses_legacy", "get", False),
-            ("deepseek_responses", "get", False),
+            ("deepseek_responses_legacy", "set_short_note", False),
+            ("deepseek_responses", "set_short_note", False),
             ("deepseek_responses_legacy", "none", True),
         ]
     ):
@@ -165,7 +166,7 @@ def run(ctx):
                     ctx.equal(
                         "documented named selection",
                         request["tool_choice"],
-                        {"type": "function", "name": "get"},
+                        {"type": "function", "name": "set_short_note"},
                     )
                 reason = {
                     "id": "rs-item",
@@ -184,8 +185,8 @@ def run(ctx):
                     "type": "function_call",
                     "id": "item-not-call",
                     "call_id": "link-original",
-                    "name": "get",
-                    "arguments": '{"target":"key"}',
+                    "name": "set_short_note",
+                    "arguments": '{"slot":1,"text":"key"}',
                     "status": "completed",
                 }
                 items = [reason, msg]
@@ -236,7 +237,7 @@ def run(ctx):
                     "function_call_output links call_id and a true receipt",
                     follow[-1]["type"] == "function_call_output"
                     and follow[-1]["call_id"] == "link-original"
-                    and json.loads(follow[-1]["output"])["state"] == "confirmed",
+                    and outcome.state(json.loads(follow[-1]["output"])) == "confirmed",
                 )
                 q.put(({"id": "fin", "status": "completed", "output": [msg]}, 0))
                 terminal = "completed" if choice == "auto" else "held"

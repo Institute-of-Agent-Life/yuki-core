@@ -14,6 +14,7 @@ from contextlib import closing
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
+from tests.harness import outcome
 
 
 def png():
@@ -88,13 +89,13 @@ def profile_cases(ctx, env, original_png):
                 peer.send(frame(771, segments))
                 _, q = o.wire(http)
                 event = o.rows("SELECT event_id FROM event_locators WHERE native_id='771'")[0][0]
-                args = {"event_id": event, "attachment_index": 0, "question": "inspect"}
+                args = {"event_id": event, "attachment": 0, "question": "inspect"}
                 def messages(blocks, stop):
                     return ({"type":"message", "role":"assistant", "id":"media-profile",
                         "content":blocks, "stop_reason":stop,
                         "usage":{"input_tokens":12,"output_tokens":3}}, 0)
                 if visual:
-                    tool = {"type":"tool_use","id":"picture","name":"inspect_conversation_attachment","input":args}
+                    tool = {"type":"tool_use","id":"picture","name":"view_file","input":args}
                     q.put(messages([tool], "tool_use"))
                     action = peer.receive()
                     ctx.equal("Messages resolves image on original receiver", action["action"], "get_image")
@@ -108,9 +109,9 @@ def profile_cases(ctx, env, original_png):
                     ctx.write("paid-messages-image.json", body)
                     q.put(messages([{"type":"text","text":"done"}],"end_turn"))
                 else:
-                    reply(q, calls=[call("picture","inspect_conversation_attachment",args)])
+                    reply(q, calls=[call("picture","view_file",args)])
                     body, q = o.wire(http)
-                    receipt = pair(body, "picture")["result"]
+                    receipt = pair(body, "picture")
                     ctx.equal("without vision the actual result stays unread",
                         (receipt["state"], receipt["reason"]), ("unread","profile_has_no_vision"))
                     ctx.check("no image fetch, image bytes or extra paid profile",
@@ -207,10 +208,10 @@ def run(ctx):
                 calls=[
                     call(
                         "inspect",
-                        "inspect_conversation_attachment",
+                        "view_file",
                         {
                             "event_id": event,
-                            "attachment_index": 1,
+                            "attachment": 1,
                             "question": "inspect original",
                         },
                     )
@@ -228,9 +229,9 @@ def run(ctx):
             ctx.equal(
                 "immutable native image receipt binds the digest",
                 (
+                    outcome.state(receipt),
+                    receipt["sha256"],
                     receipt["state"],
-                    receipt["result"]["sha256"],
-                    receipt["result"]["state"],
                 ),
                 ("confirmed", image_sha, "native_image"),
             )
@@ -356,9 +357,8 @@ def run(ctx):
                         "send-file",
                         "send",
                         {
-                            "artifact_id": version["artifact_id"],
-                            "attachment_kind": "file",
-                            "name": "report.txt",
+                            "file": {"artifact_id": version["artifact_id"], "name": "report.txt"},
+                            "as_file": True,
                         },
                     )
                 ],
@@ -373,7 +373,7 @@ def run(ctx):
             final, q = o.wire(http)
             ctx.equal(
                 "physical delivery succeeded",
-                pair(final, "send-file")["state"],
+                outcome.state(pair(final, "send-file")),
                 "confirmed",
             )
             reply(q, "done")

@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 from tests.harness.compact import Owner, reply
 from tests.peers.chat.recorder import Recorder
+from tests.harness import outcome
 from tests.harness.cargo_target import cargo_binary
 
 
@@ -1631,8 +1632,8 @@ def tool_receipts(ctx, sdk, aux):
                 calls=[
                     call(
                         "accept",
-                        "task_control",
-                        {"action": "accept", "goal": "original work"},
+                        "manage_task",
+                        {"action": "start", "goal": "original work"},
                     )
                 ],
             )
@@ -1642,7 +1643,7 @@ def tool_receipts(ctx, sdk, aux):
                 calls=[
                     call(
                         "child",
-                        "subagent_start",
+                        "start_subtask",
                         {"goal": "make original receipt", "context": "private worker"},
                     )
                 ],
@@ -1658,11 +1659,9 @@ def tool_receipts(ctx, sdk, aux):
                 calls=[
                     call(
                         "original-tool",
-                        "put",
-                        {
-                            "target": "reflection",
-                            "value": "Original child receipt 035.",
-                        },
+                        # Contract 41 retired put; a short note is the child's local write.
+                        "set_short_note",
+                        {"slot": 1, "text": "Original child receipt 035."},
                     )
                 ],
             )
@@ -1674,7 +1673,7 @@ def tool_receipts(ctx, sdk, aux):
                     if m.get("tool_call_id") == "original-tool"
                 )
             )
-            ctx.equal("actual Work child tool succeeded", receipt["state"], "confirmed")
+            ctx.equal("actual Work child tool succeeded", outcome.state(receipt), "confirmed")
             execution, operation = o.rows(
                 "SELECT execution,operation_id FROM model_tool_intents WHERE call_id='original-tool'"
             )[0]
@@ -1691,8 +1690,8 @@ def tool_receipts(ctx, sdk, aux):
                 calls=[
                     call(
                         "done",
-                        "task_control",
-                        {"action": "complete", "result": "child retained result"},
+                        "manage_task",
+                        {"action": "finish", "result": "child retained result"},
                     )
                 ],
             )
@@ -1705,8 +1704,8 @@ def tool_receipts(ctx, sdk, aux):
                 calls=[
                     call(
                         "parent-done",
-                        "task_control",
-                        {"action": "complete", "result": "retained parent result"},
+                        "manage_task",
+                        {"action": "finish", "result": "retained parent result"},
                     )
                 ],
             )
@@ -1736,8 +1735,8 @@ def tool_receipts(ctx, sdk, aux):
                     calls=[
                         call(
                             "fresh-complete",
-                            "task_control",
-                            {"action": "complete", "result": "retained parent result"},
+                            "manage_task",
+                            {"action": "finish", "result": "retained parent result"},
                         )
                     ],
                 )
@@ -1819,7 +1818,7 @@ def tool_receipts(ctx, sdk, aux):
             )
             ctx.equal(
                 "full tool content contains the actual retained value",
-                json.loads(raw)["result"]["value"]["value"],
+                json.loads(raw)["result"]["text"],
                 "Original child receipt 035.",
             )
             refs = [

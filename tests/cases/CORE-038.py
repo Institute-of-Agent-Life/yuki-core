@@ -4,13 +4,19 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib, json, os, struct, subprocess, sys, time, uuid, zlib
 from pathlib import Path
-from tests.harness.compact import Owner, call, reply
+from tests.harness import outcome
+from tests.harness.compact import Owner, call as plain_call, reply
 from tests.harness.gateway_media import refused_media_send, run as gateway_inbound
 from tests.harness.selected_processor import run as selected_processor
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 from contextlib import closing
 from tests.harness.cargo_target import cargo_binary
+
+
+def call(id, name, args):
+    """A model call, with an old send's arguments spelled as contract 41 spells them."""
+    return plain_call(id, name, outcome.send_args(args) if name == "send" else args)
 
 
 def png(pixel):
@@ -157,7 +163,7 @@ def gateway_delivery(ctx, sdk, paper):
                     for m in wire["messages"]
                     if m.get("tool_call_id") == "make"
                 )
-            )["result"]["data"]["document"]
+            )["data"]["document"]
             args = {
                 "artifact_id": created["artifact_id"],
                 "attachment_kind": "file",
@@ -167,8 +173,9 @@ def gateway_delivery(ctx, sdk, paper):
             for arguments, reason in [
                 ({"emoji": {"goal": "greet"}}, "gateway_media_unsupported"),
                 ({**args, "artifact_id": "unread-version"}, "gateway_artifact_unavailable"),
-                ({**args, "attachment_kind": "image"}, "gateway_attachment_kind_mismatch"),
-                ({"text":"outside reply", "reply_to_event_id":-1}, "gateway_reply_unavailable"),
+                # Contract 41 sends a file as its stored kind or as a file, so no call can name a
+                # mismatched kind; gateway_attachment_kind_mismatch is unreachable.
+                ({"text":"outside reply", "reply_to_event_id":999_999_999}, "gateway_reply_unavailable"),
             ]:
                 q = refused_media_send(ctx, owner, model, q, execution, arguments, reason)
             (peer / "tamper-plan").touch()
@@ -183,7 +190,7 @@ def gateway_delivery(ctx, sdk, paper):
             )
             ctx.check(
                 "tampered gateway plan rejected before any physical part",
-                refusal["state"] == "failed" and not (peer / "routed.json").exists(),
+                outcome.state(refusal) == "failed" and not (peer / "routed.json").exists(),
             )
             (peer / "tamper-plan").unlink()
             reply(q, calls=[call("right-version", "send", args)])
@@ -199,7 +206,7 @@ def gateway_delivery(ctx, sdk, paper):
             ctx.equal(
                 "original remote receiver reads bounded bytes for its own frozen route",
                 (
-                    settled["state"],
+                    outcome.state(settled),
                     routed["digest"],
                     routed["version"],
                     routed["route"]["chat"],
@@ -216,7 +223,7 @@ def gateway_delivery(ctx, sdk, paper):
             wire, q = owner.wire(model)
             rejected = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "changed-reply"))
             ctx.check("changed quoted native ID stops before physical dispatch",
-                      rejected["state"] == "failed" and not (peer / "reply-dispatched.json").exists())
+                      outcome.state(rejected) == "failed" and not (peer / "reply-dispatched.json").exists())
             (peer / "tamper-reply").unlink()
             reply(q, calls=[call("original-reply", "send", {"text":"original reply", "reply_to_event_id":event})])
             wire, q = owner.wire(model)
@@ -225,18 +232,18 @@ def gateway_delivery(ctx, sdk, paper):
                       quoted["reply"], {"event_id":event, "native_id":"99"})
             ctx.equal("quoted dispatch preserves the plan's first immutable part", quoted["part"]["reply"], quoted["reply"])
             ctx.equal("quoted send succeeds on its original operation",
-                      json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "original-reply"))["state"], "confirmed")
+                      outcome.state(json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "original-reply"))), "confirmed")
             sent = owner.rows("SELECT d.event,o.locator,o.child FROM personal_deliveries d JOIN social_outbound o ON o.id=d.outbound WHERE o.namespace=? ORDER BY o.id", execution)
             ctx.equal("two original gateway deliveries have public event identities", len(sent), 2)
             recall_results = {}
             for name, original in [("recall-original", sent[-1]), ("recall-again", sent[-1]), ("recall-refused", sent[0])]:
                 if name == "recall-refused":
                     (peer / "recall-failed").touch()
-                reply(q, calls=[call(name, "recall_own_message", {"event_id": original[0]})])
+                reply(q, calls=[call(name, "recall_message", {"event_id": original[0]})])
                 wire, q = owner.wire(model)
                 result = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == name))
                 recall_results[name] = result
-                ctx.equal(name + " retains the original terminal state", result["state"], "failed" if name == "recall-refused" else "confirmed")
+                ctx.equal(name + " retains the original terminal state", outcome.state(result), "failed" if name == "recall-refused" else "confirmed")
             (peer / "recall-failed").unlink()
             physical = [json.loads(line) for line in (peer / "recalls.ndjson").read_bytes().splitlines()]
             ctx.equal("two logical recalls share one physical original recall", len(physical), 2)
@@ -248,10 +255,10 @@ def gateway_delivery(ctx, sdk, paper):
             wire, q = owner.wire(model)
             uncertain_event = owner.rows("SELECT d.event FROM personal_deliveries d JOIN social_outbound o ON o.id=d.outbound WHERE o.namespace=? ORDER BY o.id DESC LIMIT 1", execution)[0][0]
             (peer / "recall-lost").touch()
-            reply(q, calls=[call("recall-lost", "recall_own_message", {"event_id":uncertain_event})])
+            reply(q, calls=[call("recall-lost", "recall_message", {"event_id":uncertain_event})])
             wire, q = owner.wire(model)
             uncertain = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "recall-lost"))
-            ctx.equal("lost native recall retains unknown on the original operation", uncertain["state"], "unknown")
+            ctx.equal("lost native recall retains unknown on the original operation", outcome.state(uncertain), "unknown")
             (peer / "recall-lost").unlink()
             routed["recalls"] = {"results":recall_results,"lost":uncertain,"physical":3}
             reply(q, "done")
@@ -296,18 +303,18 @@ def gateway_delivery(ctx, sdk, paper):
                 ("cold-failed", sent[0][0], "failed"),
                 ("cold-unknown", uncertain_event, "unknown"),
             ]:
-                reply(q, calls=[call(name, "recall_own_message", {"event_id":original_event})])
+                reply(q, calls=[call(name, "recall_message", {"event_id":original_event})])
                 wire, q = owner.wire(model)
                 retained = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == name))
-                ctx.equal(name + " reads the original receipt", retained["state"], expected)
+                ctx.equal(name + " reads the original receipt", outcome.state(retained), expected)
             reply(q, calls=[call("ungranted-source", "send", {"text":"requires a fresh recall grant"})])
             wire, q = owner.wire(model)
             ungranted_event = owner.rows("SELECT d.event FROM personal_deliveries d JOIN social_outbound o ON o.id=d.outbound ORDER BY o.id DESC LIMIT 1")[0][0]
             for name, original_event in [("ungranted-recall", ungranted_event), ("foreign-recall", event)]:
-                reply(q, calls=[call(name, "recall_own_message", {"event_id":original_event})])
+                reply(q, calls=[call(name, "recall_message", {"event_id":original_event})])
                 wire, q = owner.wire(model)
                 denied = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == name))
-                ctx.equal(name + " fails before a native request", denied["state"], "failed")
+                ctx.equal(name + " fails before a native request", outcome.state(denied), "failed")
             ctx.equal("new logical requests after cold start produce zero physical recalls",
                       len((peer / "recalls.ndjson").read_bytes().splitlines()), 3)
             reply(q, "done")
@@ -628,7 +635,7 @@ def run(ctx):
                     [(("ready" if vision else "no_vision"),)] * 2 + [("unavailable",)],
                 )
                 ctx.equal(
-                    "handler effect remains confirmed", receipt["state"], "confirmed"
+                    "handler effect remains confirmed", outcome.state(receipt), "confirmed"
                 )
                 images = [
                     part["image_url"]["url"]
@@ -649,7 +656,7 @@ def run(ctx):
                         else []
                     ),
                 )
-                published = receipt["result"]["data"]["document"]
+                published = receipt["data"]["document"]
                 ctx.check(
                     "published document digest comes from the open original file",
                     published["version"] == hashlib.sha256(paper).hexdigest()
@@ -692,7 +699,7 @@ def run(ctx):
                 )
                 ctx.equal(
                     "presentation and actual Social part keep separate receipts",
-                    original["state"],
+                    outcome.state(original),
                     "confirmed",
                 )
                 reply(q, "done")

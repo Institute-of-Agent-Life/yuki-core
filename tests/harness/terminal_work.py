@@ -83,8 +83,8 @@ def exercise(ctx, sdk, profile="ci"):
             calls=[
                 call(
                     "accept",
-                    "task_control",
-                    {"action": "accept", "goal": "run the original job"},
+                    "manage_task",
+                    {"action": "start", "goal": "run the original job"},
                 )
             ],
         )
@@ -96,7 +96,7 @@ def exercise(ctx, sdk, profile="ci"):
                 if m.get("tool_call_id") == "accept"
             )
         )
-        return value["result"]["work_id"], q
+        return value["work_id"], q
 
     def edit(stmt, *args):
         with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db:

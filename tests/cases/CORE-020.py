@@ -53,7 +53,7 @@ def run(ctx):
     profiles = [
         (
             w["thinking_enabled"],
-            w["requested_choice"].replace("inspect", "get"),
+            w["requested_choice"].replace("inspect", "set_short_note"),
             w["body"],
         )
         for w in oracle["wires"]
@@ -144,7 +144,7 @@ def run(ctx):
                 if base:
                     expected = {**base["tool_choice"]}
                     if expected.get("name") == "inspect":
-                        expected["name"] = "get"
+                        expected["name"] = "set_short_note"
                     ctx.equal(
                         "logical choice matches original physical adapter",
                         first["tool_choice"],
@@ -163,16 +163,18 @@ def run(ctx):
                 blocks = [
                     signature,
                     hidden,
-                    call("get", "origin-read", {"target": "k"}),
+                    # Contract 41 retired get, put and complete: two local notes, then a
+                    # Manager command the 503 binding leaves uncertain.
+                    call("set_short_note", "origin-read", {"slot": 1, "text": "k"}),
                 ]
-                if choice != "get":
+                if choice != "set_short_note":
                     blocks.append(
-                        call("put", "origin-write", {"target": "k", "value": "written"})
+                        call("set_short_note", "origin-write", {"slot": 2, "text": "written"})
                     )
                 if choice == "auto":
                     blocks.append(
                         call(
-                            "complete", "origin-failed", {"summary": "fixture rejects"}
+                            "run_command", "origin-failed", {"command": "fixture rejects"}
                         )
                     )
                 q.put((answer(blocks, "tool_use"), 0))
@@ -234,7 +236,7 @@ def run(ctx):
                 }
                 invalid = [
                     ("zero", [txt], "end_turn"),
-                    ("wrong", [call("get", "x", {"target": "k"})], "tool_use"),
+                    ("wrong", [call("set_short_note", "x", {"slot": 1, "text": "k"})], "tool_use"),
                     (
                         "two",
                         [
@@ -346,8 +348,8 @@ def run(ctx):
                             "duplicate",
                             answer(
                                 [
-                                    call("put", "dup", {"target": "x", "value": 1}),
-                                    call("put", "dup", {"target": "x", "value": 2}),
+                                    call("set_short_note", "dup", {"slot": 1, "text": "one"}),
+                                    call("set_short_note", "dup", {"slot": 2, "text": "two"}),
                                 ],
                                 "tool_use",
                             ),
@@ -355,7 +357,7 @@ def run(ctx):
                         (
                             "truncated",
                             answer(
-                                [call("put", "unsafe", {"target": "x", "value": 9})],
+                                [call("set_short_note", "unsafe", {"slot": 3, "text": "nine"})],
                                 "max_tokens",
                             ),
                         ),

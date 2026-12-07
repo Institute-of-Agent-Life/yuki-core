@@ -365,3 +365,31 @@ pub async fn plan(
     }
     Ok(parts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v63_sends_still_parse_after_upgrade() {
+        let part = Message::parse(r#"{"artifact_id":"a1","attachment_kind":"file"}"#).unwrap();
+        assert_eq!(part.artifact().map(String::as_str), Some("a1"));
+        assert!(part.as_file);
+        let call = Message::parse(
+            r#"{"target":{"kind":"space","target_id":"00000000-0000-4000-8000-000000000001","conversation_id":null,"binding_id":null},"text":"hi","emoji":{"goal":"wave"},"reply_to_event_id":3}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            stored_target(call.target.as_ref()).unwrap(),
+            Some(Stored::Canonical(_))
+        ));
+        assert_eq!(call.sticker.map(|s| s.goal).as_deref(), Some("wave"));
+        assert_eq!(call.reply_to, Some(3));
+        let legacy = Message::parse(r#"{"target":{"kind":"person","id":"x"},"text":"hi"}"#).unwrap();
+        assert!(matches!(
+            stored_target(legacy.target.as_ref()).unwrap(),
+            Some(Stored::Legacy { .. })
+        ));
+        assert!(Message::parse(r#"{"artifact_id":"a1"}"#).is_err());
+    }
+}

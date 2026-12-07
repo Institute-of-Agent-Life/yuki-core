@@ -17,6 +17,7 @@ from tests.harness.native_preparation import run as native_preparation
 from tests.harness.gateway_text import run as gateway_text
 from tests.harness.gateway_mentions import run as gateway_mentions
 from tests.harness.service import Service, previous_schema
+from tests.harness import outcome
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer as OneBot
 
@@ -480,10 +481,10 @@ grants=["observe.metadata","tool.call"]
             r = json.loads(json.loads(follow)["messages"][-1]["content"])
             ctx.equal(
                 "reverse status was processed during pending host call",
-                r["result"]["data"]["status"]["state"],
+                r["data"]["status"]["state"],
                 "dispatched",
             )
-            handle = r["result"]["data"]["status"]["handle"]
+            handle = r["data"]["status"]["handle"]
             ctx.check(
                 "a different plugin with same method grant cannot read call",
                 "error" in record("observer", "tool.status", {"handle": handle}),
@@ -522,7 +523,7 @@ grants=["observe.metadata","tool.call"]
                 })
                 raise
             rust_envelope = json.loads(json.loads(follow)["messages"][-1]["content"])
-            if "data" not in rust_envelope.get("result", {}):
+            if "data" not in rust_envelope:
                 ctx.write("host-rust-result-diagnostic.json", {
                     "result": rust_envelope,
                     "executions": rows("SELECT id,state FROM executions"),
@@ -530,7 +531,7 @@ grants=["observe.metadata","tool.call"]
                     "calls": rows("SELECT plugin,method,state FROM host_calls"),
                     "plugins": rows("SELECT plugin,enabled,online,generation FROM host_installations"),
                 })
-            rust_result = rust_envelope["result"]["data"]
+            rust_result = rust_envelope["data"]
             ctx.check(
                 "installed Rust SDK handles interleaved opposite-direction status",
                 rust_result["rust_sdk"]
@@ -546,13 +547,13 @@ grants=["observe.metadata","tool.call"]
             ]
             raw, q = peer.receive()
             recipient, entry = rows("SELECT raw_actor,entry_id FROM events WHERE id=?", second["event"])[0]
-            wrong = {"kind":"space","target_id":"ffffffff-ffff-4fff-8fff-ffffffffffff","conversation_id":entry}
+            wrong = {"space_id":"ffffffff-ffff-4fff-8fff-ffffffffffff"}
             q.put((reply([tool("send","wrong-gateway-kind",{"text":"must not deliver","target":wrong})]),0))
             denied,q=peer.receive()
             refused=json.loads(next(m["content"] for m in json.loads(denied)["messages"] if m.get("tool_call_id")=="wrong-gateway-kind"))
-            ctx.equal("private gateway cannot match a space through absent native IDs",refused["state"],"failed")
+            ctx.equal("private gateway cannot match a space through absent native IDs",outcome.state(refused),"failed")
             ctx.equal("invalid gateway destination did not reach the plugin",len((areas["tg"]/"deliveries.jsonl").read_text().splitlines()),delivery_start)
-            valid={"kind":"person","target_id":recipient,"conversation_id":entry,"binding_id":"ffffffff-ffff-4fff-8fff-ffffffffffff"}
+            valid={"person_id":recipient}
             q.put((reply([tool("send","wire-send",{"text":"one|two|three","target":valid})]),0))
             until(lambda: offline("tg"), "lost physical receipt")
             parts = rows(

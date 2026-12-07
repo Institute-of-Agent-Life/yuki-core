@@ -460,11 +460,11 @@ def original_wait(ctx, sdk, aux, plugin_root=False):
                 event = owner.human("Wait for my original subscription update")
                 principal = owner.actor
             _, q = owner.wire(http)
-            reply(q, calls=[call("accept","task_control",{"action":"accept","goal":"original subscription Work"})])
+            reply(q, calls=[call("accept","manage_task",{"action":"start","goal":"original subscription Work"})])
             _, q = owner.wire(http)
             work = owner.rows("SELECT id FROM work_nodes")[0][0]
-            reply(q, calls=[call("wait","task_control",{"action":"wait","conditions":[{
-                "kind":"plugin_event","plugin_id":plugin,"event_type":"subscription_update","external_source":"feed-fixture"}]})])
+            reply(q, calls=[call("wait","wait",{"for":[{"plugin_event":{
+                "plugin_id":plugin,"event_type":"subscription_update","source":"feed-fixture"}}]})])
             owner.until(lambda: owner.rows("SELECT id FROM work_waits WHERE work=? AND state='armed'", work))
             wrong = peer.call("notification.publish", {**params,"event_key":"other-topic","text":"",
                 "resume_waiting_work":True,"target":{**params["target"],"conversation_id":alternate}})
@@ -484,7 +484,7 @@ def original_wait(ctx, sdk, aux, plugin_root=False):
             ctx.equal("publication resumes one original Work", owner.rows("SELECT id,principal FROM work_nodes"), [(work,principal)])
             ctx.equal("notification continuation keeps one original paid root", owner.rows("SELECT count(*) FROM root_budgets"), [(preparation_roots+1,)])
             ctx.equal("matched Work consumes the request for Main evaluation", right["agent_execution"], None)
-            reply(q, calls=[call("done","task_control",{"action":"complete","result":"Original update processed"})])
+            reply(q, calls=[call("done","manage_task",{"action":"finish","result":"Original update processed"})])
             owner.until(lambda: owner.rows("SELECT id FROM work_nodes WHERE id=? AND status='completed'", work))
             ctx.equal("original Work completion buys no confirmation request", owner.rows("SELECT count(*) FROM model_requests"), [(preparation_requests+3,)])
             ctx.check("no additional physical request follows completed Work", http.wires.empty())

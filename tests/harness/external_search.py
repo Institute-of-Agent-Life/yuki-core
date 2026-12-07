@@ -4,6 +4,7 @@ import hashlib
 import json
 import sys
 import uuid
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.harness.json_file import read_json
 from tests.harness.terminal_work import Peer
@@ -56,10 +57,10 @@ def search_readiness(ctx, owner, model, provider, folder):
                 if m.get("tool_call_id") == "search"
             )
         )
-        ctx.equal(label, result["state"], "failed")
+        ctx.equal(label, outcome.state(result), "failed")
         reply(response, "")
         owner.finished(event)
-        return result["result"]
+        return result
 
     def approve(selected):
         state = owner.op("control", "read", "plugin.get", '{"plugin_id":"search"}')
@@ -88,7 +89,8 @@ def search_readiness(ctx, owner, model, provider, folder):
     error = refused(ev, q, "disconnect after pinning prevents dispatch")
     ctx.equal(
         "unavailable original peer has an explicit reason",
-        error.get("error"),
+        # An uncoded reason reaches the model as the failure's message.
+        error.get("message"),
         "original plugin instance unavailable",
     )
     owner.op("host", "enable", "search", "true")

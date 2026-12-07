@@ -1,3 +1,4 @@
+from tests.harness import outcome
 import json, sqlite3, time, uuid
 from contextlib import closing
 from tests.harness.service import Service, previous_schema
@@ -81,16 +82,13 @@ def run(ctx):
             event = record(aa, "current", text="current contacts", accept=True)
             raw, q = model.receive()
             wire = json.loads(raw)
-            original = json.loads(
-                (ctx.root / "fixtures/contacts/v4-declarations.json").read_bytes()
-            )
             declared = {t["function"]["name"]: t["function"] for t in wire["tools"]}
-            for tool in original["tools"]:
-                ctx.equal(
-                    "normal Main retains fixed " + tool["name"] + " schema",
-                    declared[tool["name"]]["parameters"],
-                    tool["parameters"],
-                )
+            # Contract 41 folds find_conversations into find_contacts' conversation targets.
+            ctx.equal(
+                "normal Main declares find_contacts as contract 41 pins it",
+                declared["find_contacts"],
+                outcome.declaration("find_contacts"),
+            )
 
             def invoke(name, args):
                 nonlocal q
@@ -123,23 +121,21 @@ def run(ctx):
                 )
                 wire, q = model.receive()
                 parsed = json.loads(wire)
-                receipt = json.loads(
+                receipt = outcome.receipt(json.loads(
                     next(
                         m["content"]
                         for m in parsed["messages"]
                         if m.get("tool_call_id") == key
                     )
-                )
+                ))
                 ctx.equal(
                     "normal paid " + name + " completed", receipt["state"], "confirmed"
                 )
                 return receipt["result"]
 
-            actor = invoke(
-                "find_contacts", {"kind": "person", "subject_ref": "current_speaker"}
-            )
+            actor = invoke("find_contacts", {"target": {"person_id": a}})
             ctx.equal(
-                "current speaker survives original subject selection",
+                "a person_id target selects that person",
                 actor["target_id"],
                 a,
             )
@@ -148,18 +144,18 @@ def run(ctx):
                 sorted(x["binding_id"] for x in actor["bindings"]),
                 sorted([aa["assignment"], alternate["assignment"]]),
             )
-            upper = invoke("find_contacts", {"kind": "person", "target_id": a.upper()})
+            upper = invoke("find_contacts", {"target": {"person_id": a.upper()}})
             ctx.equal(
                 "original UUID parsing is case-insensitive", upper["target_id"], a
             )
             first = invoke(
-                "find_contacts", {"kind": "person", "display_name": "same", "limit": 1}
+                "find_contacts", {"type": "person", "name": "same", "limit": 1}
             )
             second = invoke(
                 "find_contacts",
                 {
-                    "kind": "person",
-                    "display_name": "same",
+                    "type": "person",
+                    "name": "same",
                     "limit": 1,
                     "cursor": first["next_cursor"],
                 },
@@ -173,26 +169,17 @@ def run(ctx):
                 "duplicate display names remain explicit candidates",
                 first["has_more"]
                 and not second["has_more"]
-                and second["next_cursor"] is None,
+                # The model payload drops null fields, so the last page carries no cursor.
+                and second.get("next_cursor") is None,
             )
-            mismatch = invoke(
-                "find_contacts", {"kind": "person", "source": {"scope": "group"}}
-            )
-            ctx.equal(
-                "scope is an intersection with person/private kind",
-                mismatch["items"],
-                [],
-            )
-            private = invoke(
-                "find_conversations", {"source": {"scope": "private", "platform": "qq"}}
-            )
+            private = invoke("find_contacts", {"target": {"binding_id": aa["assignment"]}})
             ctx.check(
                 "private conversation discovery does not enumerate a peer's history",
                 private["items"] and all(x["person_id"] == a for x in private["items"]),
             )
             group = invoke(
                 "find_contacts",
-                {"kind": "space", "source": {"platform": "qq", "scope": "group"}},
+                {"type": "group", "platform": "qq"},
             )
             ctx.equal(
                 "one canonical group entry has a real observed binding",
@@ -205,11 +192,8 @@ def run(ctx):
                 str(uuid.UUID(group_id)) == group_id,
             )
             history = invoke(
-                "find_conversations",
-                {
-                    "target": {"space_id": group_id},
-                    "source": {"scope": "group", "platform": "qq"},
-                },
+                "find_contacts",
+                {"target": {"binding_id": group["items"][0]["bindings"][0]["binding_id"]}},
             )
             ctx.check(
                 "contact and historical conversation identify the same canonical group",
@@ -221,7 +205,7 @@ def run(ctx):
                     for x in history["items"]
                 ),
             )
-            unseen = invoke("find_contacts", {"kind": "person", "target_id": c})
+            unseen = invoke("find_contacts", {"target": {"person_id": c}})
             ctx.equal(
                 "unknown private subject remains outside original metadata scope",
                 unseen["items"],
