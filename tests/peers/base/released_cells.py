@@ -292,8 +292,8 @@ def web_fetch(host, unpacked, output, work):
             with host.running():
                 starts.append(wait_until(lambda: host.online(manifest["id"]), 30))
             (output / "upstream.json").write_text(json.dumps(
-                {"model_requests": len(server.models), "proxied": server.proxied}, indent=1), encoding="utf-8")
-            return {"starts": starts, "transcript": log, "inbound": recorded, "models": len(server.models),
+                {"model_requests": server.models, "proxied": server.proxied}, indent=1), encoding="utf-8")
+            return {"starts": starts, "transcript": log, "inbound": recorded, "model_requests": server.models,
                     "proxied": server.proxied}
         finally:
             server.shutdown()

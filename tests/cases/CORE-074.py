@@ -11,6 +11,7 @@ ci/check.py before the case starts (ci/released_host.py); the case hashes each a
 
 import contextlib
 import copy
+import errno
 import hashlib
 import importlib
 import importlib.util
@@ -22,11 +23,13 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import urllib.request
 import zipfile
 from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from tests.peers.base import released_cells as cells
@@ -237,6 +240,19 @@ def refusal_verdict(seen):
             "field": code(answered(declared, field)), "method": code(answered(declared, method))}
 
 
+def refusal_problems(sc, seen, methods, handshake):
+    """What the 1.4 contract refuses in the frames of the refusal's two connections, as (label, frame number, why),
+    leaving out frames 8 and 9, which carry the candidate's field and method."""
+    judged = {label: [row for row in seen.get(label, []) if row["frame"].get("id") not in (8, 9)] for label in REFUSAL}
+    return [(label, number, why) for label, rows in judged.items()
+            for number, why in sc.frame_problems(rows, methods, handshake)]
+
+
+def handed_back(models, answer):
+    """Whether the main model's requests show the released Host handing web-fetch's answer back to it."""
+    return len(models) >= 2
+
+
 def raised(action):
     """The exception action raises, an interruption included, or None."""
     try:
@@ -282,6 +298,50 @@ class Served:
         if self.failure:
             raise self.failure
         return b""
+
+
+class Clock:
+    """A fake of released_host's clock: monotonic() is the moment the fake response last set."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+
+class Timed(Served):
+    """A fake response whose blocks, the empty one that ends it included, each come at a set moment of clock."""
+
+    def __init__(self, timed, landed, clock):
+        super().__init__([], landed)
+        self.timed, self.clock = list(timed), clock
+
+    def read1(self, size):
+        self.clock.now, block = self.timed.pop(0)
+        return block
+
+
+class Stalling(BaseHTTPRequestHandler):
+    """A release host whose redirect never ends: a 302 whose body comes one byte at a time, each well inside a read's
+    timeout, until the client goes."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", "/next")
+        self.send_header("Content-Length", "100000")
+        self.end_headers()
+        try:
+            for _ in range(100000):
+                self.wfile.write(b"x")
+                self.wfile.flush()
+                self.server.trickled += 1
+                time.sleep(0.2)
+        except OSError:
+            pass
 
 
 def forge_extension(root, path, data):
@@ -478,8 +538,11 @@ def prove_released_host(ctx, sc, seen, lock, plugins, methods, handshake):
                      if row["direction"] == "from_host" and row["frame"].get("method") == "tool.call"]
             answer = (answered(rows, calls[0], "from_host") or {}) if len(calls) == 1 else {}
             data = (answer.get("result") or {}).get("data") or {}
+            models = found.pop("model_requests", [])
             found["business"] = {"calls": calls, "reply": answer, "proxied": found.get("proxied"),
-                                 "model_requests": found.get("models")}
+                                 "model_requests": len(models),
+                                 "handed_back": [m for m in (models[1:2] or [{}])[0].get("messages", [])
+                                                 if isinstance(m, dict) and m.get("role") == "tool"]}
             ctx.check(f"{tag}: the released Host sends it one tool.call for web_fetch of the fixed document, it "
                       "answers with the document's bytes read through the loopback proxy, and the Host hands them on "
                       "to the model",
@@ -488,7 +551,9 @@ def prove_released_host(ctx, sc, seen, lock, plugins, methods, handshake):
                       and (answer.get("result") or {}).get("ok") is True
                       and [data.get(k) for k in ("state", "status", "source")] == ["read", 200, cells.DOCUMENT]
                       and data.get("original_hex") == cells.PAGE.hex() and found.get("proxied") == cells.PROXIED
-                      and (found.get("models") or 0) >= 2)
+                      and handed_back(models, answer))
+            ctx.check(f"{tag}: two model requests whose conversations are empty do not pass for the Host handing the "
+                      "answer back", not handed_back([{"messages": []}, {"messages": []}], answer))
         if plugin["id"] == "memory-maintenance":
             audits = [row["frame"] for row in rows
                       if row["direction"] == "from_plugin" and row["frame"].get("method") == "maintenance.audit"]
@@ -514,13 +579,36 @@ def prove_released_host(ctx, sc, seen, lock, plugins, methods, handshake):
     ctx.equal("the released Host negotiates gateway.inbound only for the installation that declares it",
               (cells.negotiated(undeclared), cells.negotiated(declared)), (opened["undeclared"], opened["declared"]))
     verdict = refusal["verdict"] = refusal_verdict(rows)
-    # Frames 8 and 9 carry the candidate's field and method, which the 1.4 contract refuses by design.
-    judged = [row for row in undeclared + declared if row["frame"].get("id") not in (8, 9)]
     ctx.check("a released 1.4 Host process refuses a plugin's call while its declaration is missing and takes the "
               "same frame once it is declared",
               (verdict["undeclared"], verdict["declared"]) == (VERDICT["undeclared"], VERDICT["declared"])
               and methods[call["method"]]["direction"] == "plugin_to_host"
-              and sc.frame_problems(judged, methods, handshake) == [])
+              and refusal_problems(sc, rows, methods, handshake) == [])
+
+    def planted(changes):
+        """The refusal's frames with each declared-connection frame keyed (direction, id) in changes rewritten."""
+        return {label: [dict(row, frame=changes[(row["direction"], row["frame"].get("id"))](copy.deepcopy(row["frame"])))
+                        if label == "declared" and (row["direction"], row["frame"].get("id")) in changes else row
+                        for row in frames] for label, frames in rows.items()}
+
+    def unwrapped(frame):
+        frame.pop("jsonrpc", None)
+        return frame
+
+    def widened(frame):
+        frame["params"]["planted_field"] = "fixture"
+        return frame
+
+    broken = {"the Host's replies to 8 and 9 without jsonrpc": {("from_host", 8): unwrapped, ("from_host", 9): unwrapped},
+              "the Host's reply to 8 without jsonrpc": {("from_host", 8): unwrapped},
+              "the Host's reply to 9 without jsonrpc": {("from_host", 9): unwrapped},
+              "request 9 without jsonrpc": {("from_plugin", 9): unwrapped},
+              "request 8 carrying a field besides the candidate's": {("from_plugin", 8): widened}}
+    ctx.equal("every frame of the refusal's two connections, the Host's replies to the candidate's two requests "
+              "included, keeps the JSON-RPC 2.0 envelope and the 1.4 contract, those requests excused only the error "
+              "each is sent to cause: any other problem turns the refusal red",
+              {label: bool(refusal_problems(sc, planted(changes), methods, handshake)) for label, changes in broken.items()},
+              {label: True for label in broken})
     ctx.equal("on the declared connection the released Host still refuses the candidate's field, and the candidate's "
               "method by name", (verdict["field"], verdict["method"]), (VERDICT["field"], VERDICT["method"]))
     unsent = {}
@@ -610,48 +698,83 @@ def prove_fetching(ctx, root):
     ctx.check("a release download into a file that is already there is refused and leaves that file as it was",
               isinstance(taken[0], FileExistsError) and (folder / "taken").read_bytes() == b"another's bytes")
 
+    clock = Clock()
+    with patched(rh, urlopen=serving(Timed([(4, body), (5.25, b"")], landed, clock)), time=clock):
+        ended = raised(lambda: rh.download(asset, folder / "late-end", len(body), sha(body), 5))
+    ctx.check("a release download whose last byte comes before the deadline but whose end comes after it is refused, "
+              "and leaves no partial file", getattr(ended, "rule", None) == "deadline"
+              and not (folder / "late-end").exists())
+
+    tmpdir = Path(os.environ["TMPDIR"]).resolve()
     reports, held = [], {}
 
-    def stub(root, folder, deadline, here=rh.HERE, loader=None):
-        (folder / "partial.zip").write_bytes(b"part")
-        return {"platform": here}
+    def child(name, body):
+        """A stand-in for the fetch's child process, as a script: what it does in the folder it is given."""
+        script = ctx.working / f"child-{name}.py"
+        script.write_text("import json, pathlib, sys, time\nout = pathlib.Path(sys.argv[1])\nout.mkdir()\n"
+                          "(out / 'partial.zip').write_bytes(b'part')\n" + body + "\n", encoding="utf-8")
+        return lambda out, seconds: [sys.executable, str(script), str(out)]
 
-    def interrupted(root, folder, deadline, here=rh.HERE, loader=None):
-        (folder / "partial.zip").write_bytes(b"part")
-        held["interrupted"] = folder
-        raise KeyboardInterrupt
+    def run_in(label, command, failure=None, seconds=60, **patches):
+        with patched(rh, child=command, **patches):
+            with rh.fetched(root, time.monotonic() + seconds, reports.append) as (named, inputs):
+                held[label] = named.parent
+                held[label + " inputs"] = (read(named) == inputs == {"platform": "fixture"}
+                                           and (named.parent / "bytes/partial.zip").is_file())
+                if failure:
+                    raise failure
 
-    def run_in(label, failure=None):
-        with rh.fetched(root, time.monotonic() + 60, reports.append) as (named, inputs):
-            held[label] = named.parent
-            held[label + " inputs"] = read(named) == inputs
-            if failure:
-                raise failure
+    def staged():
+        return sorted(path.name for path in tmpdir.glob("released-host-*"))
 
-    with patched(rh, acquire=stub):
-        passed = raised(lambda: run_in("passed"))
-        failed = raised(lambda: run_in("failed", LookupError("the case failed")))
-    with patched(rh, acquire=interrupted):
-        broke = raised(lambda: run_in("never"))
-    tmpdir = Path(os.environ["TMPDIR"]).resolve()
-    ctx.check("the released bytes are fetched into a new folder made in the controlled TMPDIR by name, and it goes "
-              "when the run ends, whether the run passed or failed or the fetch was interrupted",
-              passed is None and isinstance(failed, LookupError) and isinstance(broke, KeyboardInterrupt)
-              and held["passed"].parent.resolve() == tmpdir and held["passed inputs"] and reports == []
-              and not any(held[label].exists() for label in ("passed", "failed", "interrupted")))
+    fetches = child("fetches", "print(json.dumps({'platform': 'fixture'}))")
+    before = staged()
+    outcomes = {"passed": raised(lambda: run_in("passed", fetches)),
+                "failed": raised(lambda: run_in("failed", fetches, LookupError("the case failed"))),
+                "interrupted": raised(lambda: run_in("interrupted", fetches, KeyboardInterrupt())),
+                "fetch failed": raised(lambda: run_in("fetch failed", child("fails", "sys.exit('fixture: failed')")))}
+    ctx.equal("the released bytes are fetched by a child process into a new folder made in the controlled TMPDIR by "
+              "name, and it goes when the run ends, whether the run passed, failed or was interrupted, or the fetch "
+              "itself failed",
+              ({label: (type(error).__name__ if error else None, getattr(error, "rule", None))
+                for label, error in outcomes.items()},
+               held.get("passed") is not None and held["passed"].parent.resolve() == tmpdir, held.get("passed inputs"),
+               reports, staged() == before),
+              ({"passed": (None, None), "failed": ("LookupError", None), "interrupted": ("KeyboardInterrupt", None),
+                "fetch failed": ("Refused", "fetch")}, True, True, [], True))
+    started = time.monotonic()
+    stalled = raised(lambda: run_in("stalled", child("stalls", "time.sleep(600)"), seconds=2))
+    took = time.monotonic() - started
+    ctx.check("a fetch still running at the card's deadline is stopped there: its child is killed and its folder "
+              "removed", getattr(stalled, "rule", None) == "deadline" and took < 2 + 20 and staged() == before)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Stalling) as server:
+        server.trickled = 0
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        redirect = child("redirect", f"sys.path.insert(0, {str(root / 'ci')!r})\nimport released_host as rh\n"
+                                     "rh.allowed = lambda address: True\n"
+                                     f"rh.download('http://127.0.0.1:{server.server_port}/asset', out / 'asset.zip', "
+                                     "10, '0' * 64, time.monotonic() + 600)")
+        started = time.monotonic()
+        stopped = raised(lambda: run_in("redirect", redirect, seconds=4))
+        took = time.monotonic() - started
+        server.shutdown()
+    ctx.check("a release download whose redirect stalls, its body coming a byte at a time inside every read's timeout, "
+              "is stopped at the card's deadline", getattr(stopped, "rule", None) == "deadline" and took < 4 + 20
+              and server.trickled > 0 and staged() == before)
 
     def refusing(path, *args, **kwargs):
         raise PermissionError(13, "fixture: not removable", str(path))
 
-    with patched(rh, acquire=stub, rmtree=refusing):
-        kept_clean = raised(lambda: run_in("kept clean"))
-        kept_failed = raised(lambda: run_in("kept failed", LookupError("the case failed")))
-    left = [held["kept clean"], held["kept failed"]]
+    kept_clean = raised(lambda: run_in("kept clean", fetches, rmtree=refusing))
+    kept_failed = raised(lambda: run_in("kept failed", fetches, LookupError("the case failed"), rmtree=refusing))
+    left = [held.get("kept clean"), held.get("kept failed")]
     for path in left:
-        shutil.rmtree(path)
+        if path is not None and path.exists():
+            shutil.rmtree(path)
     ctx.check("a fetched folder that cannot be removed is reported by name, and fails a run that had not failed "
               "already", getattr(kept_clean, "rule", None) == "cleanup" and isinstance(kept_failed, LookupError)
-              and len(reports) == 2 and all(path.name in report for path, report in zip(left, reports)))
+              and len(reports) == 2 and all(path is not None and path.name in report
+                                            for path, report in zip(left, reports)))
     saved = os.environ.pop("TMPDIR")
     try:
         unset = raised(rh.staging)
@@ -659,6 +782,10 @@ def prove_fetching(ctx, root):
         os.environ["TMPDIR"] = saved
     ctx.equal("with no controlled TMPDIR the released bytes are not fetched at all",
               getattr(unset, "rule", None), "tmpdir")
+
+    def interrupted(root, folder, deadline, here=rh.HERE, loader=None):
+        (folder / "partial.zip").write_bytes(b"part")
+        raise KeyboardInterrupt
 
     out, printed = ctx.working / "standalone", io.StringIO()
     with patched(rh, acquire=interrupted), contextlib.redirect_stderr(printed):
@@ -713,6 +840,27 @@ def prove_fetching(ctx, root):
     ctx.check("acquire() runs that check before it reads a record or downloads a byte",
               getattr(ordered, "rule", None) == "runtime" and calls == [])
 
+    programs = [guest / "yuki-core", guest / "yuki-web-fetch"]
+    for program in programs:
+        program.write_bytes(b"")
+
+    def listing(missing):
+        """A guest loader that reports glibc 2.39 and, asked to --list an executable named missing, a library it
+        cannot find."""
+        script = guest / f"ld-list-{missing}.py"
+        script.write_text("import sys\nif sys.argv[1] == '--version':\n"
+                          "    print('ld.so (GNU libc) stable release version 2.39.')\n"
+                          f"elif sys.argv[2].endswith({missing!r}):\n    print('\\tlibfixture.so.1 => not found')\n"
+                          "else:\n    print('\\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6')\n", encoding="utf-8")
+        return [sys.executable, str(script)]
+
+    linked = {"every library found": raised(lambda: rh.linked(root, emulated, programs, listing("absent-program"))),
+              "web-fetch lacking one": raised(lambda: rh.linked(root, emulated, programs, listing("yuki-web-fetch")))}
+    ctx.check("once the Host and plugins are unpacked, the arm64 guest's loader resolves every executable's libraries "
+              "before any of them starts, and one lacking a library is refused by its file's name",
+              linked["every library found"] is None and getattr(linked["web-fetch lacking one"], "rule", None) == "runtime"
+              and "yuki-web-fetch" in str(linked["web-fetch lacking one"]))
+
 
 def prove_admission(ctx, root):
     """cells.admit() on zips made here: a released plugin is unpacked only from a zip whose plugin.toml is the
@@ -752,6 +900,70 @@ def prove_admission(ctx, root):
     ctx.equal("a released plugin's zip is admitted only when its plugin.toml is the pinned one, byte for byte, and its "
               "program a regular file at its top level; any other is refused before a byte of it is unpacked",
               outcomes, {"conforming": True, **{label: [] for label in zips if label != "conforming"}})
+
+
+def prove_relay(ctx):
+    """relay.py, as the web-fetch cell starts it, under each proxy setting the released Host could hand it: the Host
+    passes on only the variables plugin.toml names, and only those that are set, and the released plugin given no
+    proxy, or an empty one, has curl connect straight to the document's public address."""
+    expected = "http://127.0.0.1:9"
+    program = ctx.working / "relay-child.py"
+    program.write_text("import pathlib, sys\npathlib.Path(sys.argv[1]).write_text('started')\n", encoding="utf-8")
+    settings = {"the expected proxy and an empty NO_PROXY": {"YUKI_WEB_FETCH_HTTP_PROXY": expected,
+                                                             "YUKI_WEB_FETCH_NO_PROXY": ""},
+                "no proxy": {"YUKI_WEB_FETCH_NO_PROXY": ""},
+                "an empty proxy": {"YUKI_WEB_FETCH_HTTP_PROXY": "", "YUKI_WEB_FETCH_NO_PROXY": ""},
+                "another proxy": {"YUKI_WEB_FETCH_HTTP_PROXY": "http://127.0.0.1:10", "YUKI_WEB_FETCH_NO_PROXY": ""},
+                "no NO_PROXY": {"YUKI_WEB_FETCH_HTTP_PROXY": expected},
+                "a NO_PROXY naming the document's host": {"YUKI_WEB_FETCH_HTTP_PROXY": expected,
+                                                          "YUKI_WEB_FETCH_NO_PROXY": "93.184.216.34"}}
+    base = {key: value for key, value in os.environ.items() if not key.startswith("YUKI_WEB_FETCH_")}
+    outcomes = {}
+    for number, (label, setting) in enumerate(settings.items()):
+        started, log = ctx.working / f"relay-{number}.started", ctx.working / f"relay-{number}.jsonl"
+        done = subprocess.run([sys.executable, str(cells.RELAY), "--web-fetch-proxy", expected, sys.executable, str(log),
+                               str(ctx.working), "none", str(program), str(started)], cwd=ctx.working,
+                              env=dict(base, **setting), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        outcomes[label] = (started.exists(), done.returncode == 0)
+    ctx.equal("the relay starts web-fetch only when the Host hands it the loopback proxy the fixture expects and an "
+              "empty NO_PROXY: with the proxy missing, empty or another, or NO_PROXY missing or set, it exits before "
+              "the plugin starts", outcomes,
+              {label: (number == 0, number == 0) for number, label in enumerate(settings)})
+
+
+def prove_lock_wait(ctx):
+    """cells.unlocked(), what the memory-maintenance cell waits on before its cold restart, against a lock held here
+    and a lock call that fails."""
+    path = ctx.working / "worker.lock"
+    path.write_bytes(b"")
+    if os.name == "nt":
+        import msvcrt
+        module, name = msvcrt, "locking"
+
+        def hold(handle, release=False):
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK if release else msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        module, name = fcntl, "flock"
+
+        def hold(handle, release=False):
+            fcntl.flock(handle, fcntl.LOCK_UN if release else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    free = cells.unlocked(path)
+    with path.open("r+b") as other:
+        hold(other)
+        try:
+            contended = cells.unlocked(path)
+        finally:
+            hold(other, release=True)
+
+    def failing(*args):
+        raise OSError(errno.EIO, "fixture: the lock call failed")
+
+    with patched(module, **{name: failing}):
+        failed = raised(lambda: cells.unlocked(path))
+    ctx.check("the wait for the maintenance worker's job lock retries only while another holder has it: a free lock "
+              "is taken and let go, a held one waited on, and any other failure surfaces with its cause",
+              free is True and contended is False and isinstance(failed, OSError) and failed.errno == errno.EIO)
 
 
 def capability_steps(initialized):
@@ -1168,10 +1380,17 @@ def run(ctx):
     released_rust, released_build, released_probe = rust_probe(ctx, reproduction["crate"], steps + probe, "released 1.4")
     sys.path.insert(0, str(root / "ci/v4"))
     runner = importlib.import_module("windows")
+    cards = read(root / "ci/checks.json")["cards"]
+    fetched = runner.prefetches(cards["CORE-074"])
+    locks = fetched if isinstance(fetched, list) else []
     probed = registry_crates(root / "sdk/rust/Cargo.lock") | registry_crates(reproduction["crate"] / "Cargo.lock")
-    ctx.equal("the hjw runner fetches the locked crates before this card runs, and they hold every registry crate its "
-              "probes build offline", (runner.prefetches(read(root / "ci/checks.json")["cards"]["CORE-074"]),
-                                       sorted(probed - registry_crates(root / "Cargo.lock"))), (True, []))
+    ctx.equal("the hjw runner fetches, before this card runs, only the lock its probes build from, the Rust SDK's, "
+              "and it holds every registry crate they build offline",
+              (fetched, sorted(probed - set().union(*(registry_crates(root / lock) for lock in locks)))),
+              (["sdk/rust/Cargo.lock"], []))
+    ctx.equal("every other card's prefetch is what it was before this card: the root lock for a Rust card, none for "
+              "any other", {card: runner.prefetches(spec) for card, spec in cards.items() if card != "CORE-074"},
+              {card: ["Cargo.lock"] if spec.get("rust") else [] for card, spec in cards.items() if card != "CORE-074"})
     released_python = python_probe(ctx, reproduction["wheel"], steps + probe, "released 1.4")
     old_rust, old_python = released_rust[tail:], released_python[tail:]
     released_rust, released_python = released_rust[:tail], released_python[:tail]
@@ -1194,6 +1413,11 @@ def run(ctx):
     generated_rows = [r for r in reproduction["rows"] if r["kind"] == "generated"]
     ctx.check("this checkout's generator reproduces the released 1.4 SDKs' generated sources byte for byte, Rust and Python",
               len(generated_rows) == 5 and all(r["equal"] for r in generated_rows))
+    featured_rows = [r for r in sc.reproduce(featured, ctx.working / "featured-reproduction")["rows"]
+                     if r["kind"] == "generated"]
+    ctx.check("the released 1.4 SDKs are rebuilt from 1.4's own handshake and surface, the support package's: from a "
+              "checkout whose initialize contract adds a feature, all 5 generated files are still the released bytes",
+              len(featured_rows) == 5 and all(r["equal"] for r in featured_rows))
     record, surface, candidate_files = sc.handoff(root, work, SELECTION)
     ctx.equal("the candidate handoff conforms to capability-handoff-schema.json and extends the locked 1.4",
               sc.handoff_problems(record, root), [])
@@ -1289,6 +1513,24 @@ def run(ctx):
     (folder / changed["promotion"]["consumer_witness"]["path"]).write_bytes(b"{}\n")
     ctx.check("a handoff qualified on a witness whose bytes differ from the digest it records is refused",
               "witness" in rules(sc.handoff_problems(changed, root, folder)))
+    shipped = {kind: {path.relative_to(work / "candidate").as_posix(): sha(path.read_bytes())
+                      for path in sorted((work / "candidate/sdk" / kind).rglob("*")) if path.is_file()}
+               for kind in ("rust", "python")}
+    ctx.equal("the handoff, and so each witness that must name its SDKs, carries the digest of every file of the Rust "
+              "crate and the Python package generated for the candidate, hand-written ones included",
+              {kind: record["sdks"][kind].get("files") for kind in shipped}, shipped)
+    # The SDKs as the round before shipped them: lib.rs and connection.py as the released 1.4 crate and wheel hold
+    # them, every generated file the same.
+    planted = planter.copy()
+    for path, (kind, member) in sc.HANDWRITTEN.items():
+        shutil.copyfile({"rust": reproduction["crate"], "python": reproduction["wheel"]}[kind] / member, planted / path)
+    target = ctx.working / "earlier-sdks"
+    target.mkdir()
+    earlier, _, _ = sc.handoff(planted, target, SELECTION)
+    stale = qualified(record, witness(folder, earlier, "producer-measurement"), witness(folder, earlier, "consumer-witness"))
+    ctx.check("a handoff qualified on witnesses made for another build of its SDKs, every generated file the same but "
+              "the hand-written lib.rs and connection.py the released 1.4 ones, is refused",
+              "witness" in rules(sc.handoff_problems(stale, root, folder)))
     for number, (label, selection) in enumerate((
             ("making a stable method new again", {"participation.feedback": {"new_method": True}}),
             ("adding a method the IDL lacks", {"fixture.absent": {"new_method": True}}),
@@ -1340,7 +1582,13 @@ def run(ctx):
     ctx.check("the candidate Rust and Python SDKs decide every step alike", same_decisions(candidate_rust, candidate_python))
 
     # -- an additive minor's new feature is offered, never required ---------------------------------------------
-    featured_probe, _ = rust_build(ctx, featured / "sdk/rust", "featured")
+    # Built as a clock set back ten years would have it, its sources dated then, after the candidate crate of the same
+    # name and version was built in the same target: the probe must still be this crate's own.
+    past = time.time() - 10 * 365 * 86400
+    for path in (featured / "sdk/rust").rglob("*"):
+        os.utime(path, (past, past))
+    with patched(time, time=lambda: past):
+        featured_probe, _ = rust_build(ctx, featured / "sdk/rust", "featured")
     offering = [{"op": "offer", "binding": BINDING}]
     offers = {"rust": rust_run(ctx, featured_probe, offering, "featured")[0],
               "python": python_probe(ctx, featured / "sdk/python", offering, "featured")[0]}
@@ -1380,6 +1628,8 @@ def run(ctx):
     # -- what only the released 1.4 Host, run on this platform, can show ----------------------------------------
     prove_fetching(ctx, root)
     prove_admission(ctx, root)
+    prove_relay(ctx)
+    prove_lock_wait(ctx)
     host_run = released_host(ctx, lock, plugins)
     schema = read(root / sc.HANDOFF_SCHEMA)
     ctx.write("capability-handoff-schema.json", schema)
