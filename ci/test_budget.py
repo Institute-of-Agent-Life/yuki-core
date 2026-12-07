@@ -1,5 +1,6 @@
 """The Mac's one K16 slot as its two platforms share it: macOS natively, and linux-aarch64 in Docker, where a
 card inherits the slot from the holder that started its container."""
+import ast
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'v4'))
 import budget  # noqa: E402
 
 POLICY = budget.load_policy()
+CASES = Path(__file__).resolve().parents[1] / 'tests/cases'
 LABEL = 'yuki-v41.slot'  # each container a holder starts carries its slot's identity under it
 ARM64 = 'yuki-v41-suite-' + 'a' * 32  # an earlier linux-aarch64 holder's container
 # The fixture's host has a name of its own: in the Mac's arm64 container YUKI_V4_HOST names the Mac, and the
@@ -282,6 +284,28 @@ class Handover(unittest.TestCase):
             self.assertEqual([p for p in left if not p.exists()], [])
             self.assertFalse((base / 'mac/lock/lease.0.recovered').exists())
             self.assertIn('Docker', (recovery or [{}])[0].get('temporary_refused', ''), recovery)
+
+
+def longest_data_folder():
+    """CORE-060's LONGEST_DATA_FOLDER: the longest data folder a card gives an owner (CORE-048's profile wires)."""
+    tree = ast.parse((CASES / 'CORE-060.py').read_text(encoding='utf-8'))
+    return next(node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                and [getattr(target, 'id', None) for target in node.targets] == ['LONGEST_DATA_FOLDER'])
+
+
+class Sockets(unittest.TestCase):
+    def test_the_longest_owner_socket_a_card_makes_fits_sun_path_on_each_platform_of_the_mac(self):
+        # CORE-060's check, for each platform of the Mac as roots.json registers it, under this machine's home
+        # (the Mac's, also in its container): a card that builds works in yc-XXXXXXXX in its platform's
+        # controlled TMPDIR, where an owner binds <data folder>/operator.sock. sun_path holds 104 bytes on macOS
+        # and 108 on Linux, with the NUL.
+        registered = budget.load_roots(budget.HERE / 'roots.json')
+        for platform, room in (('macos', 104), ('linux-aarch64', 108)):
+            cfg = budget.host(registered, 'mac', workspace=Path('/workspace'), platform=platform)
+            path = (Path(cfg['env_root']) / POLICY['controlled_env']['TMPDIR'] / 'yc-xxxxxxxx' / longest_data_folder()
+                    / 'operator.sock')
+            with self.subTest(platform):
+                self.assertLess(len(os.fsencode(str(path))), room, path)
 
 
 if __name__ == '__main__':
