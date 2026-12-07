@@ -46,6 +46,10 @@ pub struct Message {
     pub sticker: Option<Emoji>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
+    /// A v63 call named the kind its attachment binding was authorized as; another kind is
+    /// refused, as v63 refused it.
+    #[serde(skip)]
+    pub authorized_kind: Option<String>,
 }
 /// A send as v63 stored it, a model call or a notification part: a pending one is still
 /// delivered after the upgrade, under its original operation.
@@ -78,6 +82,7 @@ impl V63Message {
             as_file: self.attachment_kind.as_deref() == Some("file"),
             sticker: self.emoji,
             reply_to: self.reply_to_event_id,
+            authorized_kind: self.attachment_kind,
         })
     }
 }
@@ -186,6 +191,12 @@ impl Message {
     /// An image goes out as a chat picture unless the call asked for the original file.
     pub fn kind<'a>(&self, stored: &'a str) -> &'a str {
         if self.as_file { "file" } else { stored }
+    }
+    /// Whether a v63 call's attachment kind is the kind its binding was authorized as.
+    pub fn kind_authorized(&self, stored: &str) -> bool {
+        self.authorized_kind
+            .as_deref()
+            .is_none_or(|kind| kind == stored)
     }
 }
 pub fn outbound_text(raw: &str) -> String {
@@ -414,6 +425,9 @@ pub async fn plan(
         let row=sqlx::query("SELECT b.kind,b.filename,b.peer_reference FROM social_media_bindings b JOIN media_version_readers r ON r.version=b.id AND r.producer=b.execution WHERE b.id=? AND r.reader=?")
             .bind(asset).bind(exec).fetch_optional(&mut *conn).await?.ok_or(UnavailableVersion)?;
         let stored: String = row.try_get("kind")?;
+        if !msg.kind_authorized(&stored) {
+            return Err("attachment kind differs from authorized binding".into());
+        }
         let kind = msg.kind(&stored).to_owned();
         let reference: String = row.try_get("peer_reference")?;
         if kind == "image" {
@@ -444,6 +458,7 @@ mod tests {
     #[test]
     fn v63_sends_still_parse_after_upgrade() {
         let part = Message::parse(r#"{"artifact_id":"a1","attachment_kind":"file"}"#).unwrap();
+        assert!(part.kind_authorized("file") && !part.kind_authorized("image"));
         assert_eq!(part.artifact().map(String::as_str), Some("a1"));
         assert!(part.as_file);
         let call = Message::parse(

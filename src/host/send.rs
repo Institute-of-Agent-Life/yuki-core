@@ -158,6 +158,9 @@ impl Hub {
             .await?
             .ok_or(Refused("gateway_artifact_unavailable"))?;
             message["artifact_id"] = json!(id);
+            if !call.kind_authorized(&kind) {
+                return Err(Refused("gateway_attachment_kind_mismatch").into());
+            }
             message["attachment_kind"] = json!(call.kind(&kind));
             let selected = json!({"artifact_id":id,"version":digest});
             if message["name"].is_null() {

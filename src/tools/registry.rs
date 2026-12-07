@@ -97,7 +97,14 @@ impl std::fmt::Display for Retired {
 }
 impl std::error::Error for Retired {}
 pub fn frozen(body: &str) -> Result<Manifest> {
-    serde_json::from_str(body).map_err(|_| Retired.into())
+    if let Ok(manifest) = serde_json::from_str(body) {
+        return Ok(manifest);
+    }
+    // v63 froze a bare name-to-tool map. Its paid calls still settle: a name contract 41 keeps
+    // runs as stored, and a retired name is refused at dispatch, never run.
+    serde_json::from_str::<BTreeMap<String, Tool>>(body)
+        .map(|tools| Manifest { contract: 0, tools })
+        .map_err(|_| Retired.into())
 }
 pub async fn pinned(
     conn: &mut SqliteConnection,
@@ -192,6 +199,11 @@ mod tests {
         assert_eq!(Manifest::core(true).tools.len(), 27);
         assert_eq!(Manifest::core(false).tools.len(), 25);
         assert!(frozen(r#"{"get":{"name":"get"}}"#).is_err());
+        let v63 = frozen(r#"{"send":{"name":"send","description":"d","schema":{"type":"object"},"parallel_read":false,"cacheable":false,"code_direct":true}}"#).unwrap();
+        assert_eq!(
+            (v63.contract, v63.get("send").map(|t| t.parallel_read)),
+            (0, Some(false))
+        );
     }
     #[test]
     fn a_v63_tool_serializes_code_direct_back() {

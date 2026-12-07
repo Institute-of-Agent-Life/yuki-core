@@ -147,6 +147,14 @@ impl Dispatch {
             .await?;
             return Ok(());
         }
+        if crate::tools::contract::retired(&t.target) {
+            // A paid call under a retired name, frozen before the upgrade, settles without running.
+            let refusal = crate::tools::contract::Refusal::new(
+                "tool_contract_retired",
+                format!("{} 已退役，未执行", t.target),
+            );
+            return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
+        }
         let Some(tool) = Builtin::from_name(&t.target) else {
             // Plugin tools, and internal effects such as notification parts, keep their provider.
             let args = serde_json::from_str(&t.payload)?;
