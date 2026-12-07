@@ -53,15 +53,19 @@ def fill(root):
 
 class Daemon:
     """Docker as a slot holder asks it: its containers by name, each with its labels, and every call. Those named in
-    stuck stay, whatever docker rm --force says."""
+    stuck stay, whatever docker rm --force says. With answering, only that many calls answer, and every later one
+    times out; each command named in slow times out without doing anything."""
 
-    def __init__(self, containers, events, answers=True, stuck=()):
+    def __init__(self, containers, events, answers=True, stuck=(), answering=None, slow=()):
         self.containers, self.events, self.answers, self.stuck = dict(containers), events, answers, set(stuck)
+        self.answering, self.slow = answering, set(slow)
 
     def __call__(self, *args, check=True, timeout=None):
         self.events.append(('docker', *args[:2]))
         if not self.answers:
             raise RuntimeError(f'docker {args[0]} failed: Cannot connect to the Docker daemon')
+        if args[0] in self.slow or self.answering is not None and len(self.events) > self.answering:
+            raise RuntimeError(f'docker {args[0]} did not answer within 120 seconds')
         if args[:2] == ('ps', '--all'):
             key, _, slot = args[args.index('--filter') + 1].removeprefix('label=').partition('=')
             return ''.join(name + '\n' for name, labels in self.containers.items() if labels.get(key) == slot)
@@ -379,6 +383,41 @@ class Handover(unittest.TestCase):
                 later.release()
             self.assertEqual(later.containers, {'removed': [ARM64]})
             self.assertEqual(daemon.containers, {})
+
+    def test_once_docker_listed_an_earlier_container_the_next_holder_builds_nothing_until_docker_says_it_is_gone(self):
+        # Docker listed the container, and then docker rm --force, or the listing after it, did not answer: the
+        # container may still write in the slot's roots. The next holder, of either platform, builds nothing and
+        # deletes nothing until a later one sees Docker list it no more. Only a first listing that does not answer
+        # lets macOS build natively, emptying no root of a platform in Docker.
+        cases = {'docker rm --force does not answer': {'slow': {'rm'}},
+                 'Docker answers nothing after its first listing': {'answering': 1},
+                 'the listing after docker rm --force does not answer': {'answering': 2}}
+        for label, given in cases.items():
+            events, built = [], []
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                slot = bound(base)
+                left = died(base, base / 'arm64') + fill(base / 'arm64')
+                daemon = Daemon({ARM64: {LABEL: slot}}, events, **given)
+                cfg = budget.host(roots(base), HOST, platform='macos')
+                with patch.object(budget, 'docker', daemon, create=True), patch.object(budget.time, 'sleep'):
+                    refused = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+                    with self.assertRaises(budget.Busy) as caught:
+                        refused.acquire(timeout=0)
+                        built.append('macos')
+                        refused.release()
+                    self.assertEqual(built, [])
+                    self.assertIn(ARM64, str(caught.exception))
+                    self.assertEqual([p for p in left if not p.exists()], [])
+                    self.assertFalse((base / 'mac/lock/lease.0.recovered').exists())
+                    self.assertFalse(refused.held)
+
+                    daemon.answering, daemon.slow = None, set()  # Docker answers again
+                    later = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+                    later.acquire(timeout=0)
+                    later.release()
+                self.assertEqual(daemon.containers, {})
+                self.assertNotIn('error', later.containers)
 
     def test_when_docker_cannot_answer_the_linux_aarch64_root_is_not_emptied(self):
         with TemporaryDirectory() as tmp:
