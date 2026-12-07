@@ -15,6 +15,7 @@ import subprocess
 import sys
 from contextlib import closing
 
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
@@ -101,6 +102,15 @@ OTHER_SPACE = "00000000-0000-4000-8000-0000000000ff"
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4"
                     "000000000049454e44ae426082")
+# copy_file calls that name no single source, or an old parameter, each with the code that refuses it.
+COPY_REFUSED = [
+    ("two-sources", {"path": "a", "artifact_id": "art-1", "destination": "b"}, "choose_one_source"),
+    ("event-without-attachment", {"event_id": 3, "destination": "b"}, "choose_one_source"),
+    ("attachment-without-event", {"attachment": 0, "destination": "b"}, "choose_one_source"),
+    ("device-without-path", {"artifact_id": "art-1", "device": "dev-1", "destination": "b"}, "choose_one_source"),
+    ("no-source", {"destination": "b"}, "choose_one_source"),
+    ("old-destination-device", {"path": "a", "destination": "b", "destination_device": "dev-2"}, "tool_input_validation_failed"),
+]
 
 
 def card(ctx, name):
@@ -401,6 +411,8 @@ def manager(ctx):
                 call("artifact-copy", "copy_file", {"artifact_id": "art-1", "destination": "b.txt"}),
                 call("device-view", "view_file", {"path": "C:/a.txt", "device": "dev-1"}),
             ]
+            calls += [call(key, "copy_file", args) for key, args, _ in COPY_REFUSED]
+            calls.append(call("bad-cursor", "read_command", {"id": "run-7", "cursor": "next"}))
             reply(answer, calls=calls)
             received = {}
             for key, method, data in [
@@ -451,6 +463,18 @@ def manager(ctx):
             for key in ("device-run", "device-copy", "to-device", "artifact-copy", "device-view"):
                 ctx.equal(key + " is refused before dispatch as not supported",
                           (seen[key].get("ok"), seen[key].get("error")), (False, "not_supported"))
+
+            execution = owner.rows("SELECT execution FROM model_tool_intents WHERE call_id='copy'")[0][0]
+
+            def hosted_calls(key):
+                return owner.rows("SELECT count(*) FROM host_calls WHERE execution=? AND operation=?",
+                                  execution, outcome.effect(owner, execution, key))
+            for key, _, error in COPY_REFUSED:
+                ctx.equal(key + " is refused as " + error, (seen[key].get("ok"), seen[key].get("error")), (False, error))
+                ctx.equal(key + " never reaches the effect provider", hosted_calls(key), [(0,)])
+            ctx.equal("a cursor that is not a returned one is refused",
+                      (seen["bad-cursor"].get("ok"), seen["bad-cursor"].get("error")), (False, "invalid_cursor"))
+            ctx.equal("a refused cursor never reaches the provider", hosted_calls("bad-cursor"), [(0,)])
             ctx.equal("no refused file or device call reached the Manager",
                       len(list(peer.folder.glob("call-*.json"))), 3)
             reply(answer, "done")
@@ -627,5 +651,6 @@ def run(ctx):
     ctx.write("copy-direction-cases.json", {"copied": {"request": hosted["received"]["copy"], "result": hosted["results"]["copy"],
                                                        "destination_sha256": hosted["copied_sha256"]},
                                             "refused": {k: hosted["results"][k] for k in
-                                                        ("device-copy", "to-device", "artifact-copy")}})
+                                                        ("device-copy", "to-device", "artifact-copy",
+                                                         *(key for key, _, _ in COPY_REFUSED))}})
     ctx.write("domain-source-review.json", source)
