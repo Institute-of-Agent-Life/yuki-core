@@ -8735,7 +8735,7 @@
  },
  "platforms": {
   "CORE-053": {
-   "linux": {
+   "linux-x86_64": {
     "CLI build-sdks succeeds": 1,
     "CLI init succeeds": 1,
     "CLI plan succeeds": 1,
@@ -8887,7 +8887,7 @@
    }
   },
   "CORE-057": {
-   "linux": {
+   "linux-x86_64": {
     "ASR inherits one complete Qwen credential pair": 4,
     "ASR retains original full credential pair": 4,
     "SQL failure reports published file with unconfirmed retirement": 1,
@@ -9210,7 +9210,7 @@
    }
   },
   "CORE-055": {
-   "linux": {
+   "linux-x86_64": {
     "absent sample coverage stays zero": 1,
     "absent samples have no ratio": 1,
     "actual Admin usage query succeeds": 15,
@@ -9494,7 +9494,7 @@
    }
   },
   "CORE-037": {
-   "linux": {
+   "linux-x86_64": {
     "Admin bindings/<uuid> status": 10,
     "Admin bindings/<uuid>/disable status": 1,
     "Admin bindings/<uuid>/enable status": 3,
@@ -11188,7 +11188,7 @@
    }
   },
   "CORE-048": {
-   "linux": {
+   "linux-x86_64": {
     "Admin response contains no private material": 33,
     "OS socket and bearer read same original revision": 1,
     "OpenAI Chat profile preserves token dialect": 1,
@@ -11630,7 +11630,7 @@
    }
   },
   "CORE-058": {
-   "linux": {
+   "linux-x86_64": {
     "Main evaluation keeps its plugin origin": 1,
     "Main quiet keeps publication separate from public delivery": 1,
     "UTC-normalized replay retains original publication and event": 1,
@@ -12040,7 +12040,7 @@
    }
   },
   "CORE-051": {
-   "linux": {
+   "linux-x86_64": {
     "abnormal process termination": 3,
     "actorless model runs have no fabricated conversation": 1,
     "actual peer negotiates all session methods": 1,
@@ -13341,7 +13341,7 @@
    }
   },
   "CORE-035": {
-   "linux": {
+   "linux-x86_64": {
     "Work receipt erasure includes original human source": 1,
     "a reset starts an empty reflection context": 1,
     "actual Work child tool succeeded": 1,
@@ -13795,7 +13795,7 @@
    }
   },
   "CORE-036": {
-   "linux": {
+   "linux-x86_64": {
     "SELF content and hash are invariant after late echo": 1,
     "SELF feedback uses the original acknowledged send time": 1,
     "SELF has no borrowed person or event": 1,
@@ -14465,7 +14465,7 @@
    }
   },
   "CORE-034": {
-   "linux": {
+   "linux-x86_64": {
     "32 child reservations and zero parent reservation": 1,
     "32 original VM feed points retained": 1,
     "A to B to A creates no recursive A child": 1,
@@ -14875,7 +14875,7 @@
    }
   },
   "CORE-001": {
-   "linux": {
+   "linux-x86_64": {
     "HTTP responses are complete acknowledgements": 2,
     "deterministic replay": 1,
     "empty exits nonzero": 1,
@@ -14949,7 +14949,7 @@
    }
   },
   "CORE-002": {
-   "linux": {
+   "linux-x86_64": {
     "a changed native signature fails the comparison": 1,
     "a lost delivery fails the comparison": 1,
     "actual v4 evidence: app_work": 1,
@@ -14990,7 +14990,7 @@
    }
   },
   "CORE-003": {
-   "linux": {
+   "linux-x86_64": {
     "0.4.3 comes from installed METADATA": 1,
     "0156 comes from SQLite": 1,
     "WAL-only original Work visible": 1,
@@ -15058,7 +15058,7 @@
    }
   },
   "CORE-004": {
-   "linux": {
+   "linux-x86_64": {
     "arrival order cannot select route or key": 1,
     "changed image requires fresh capture": 1,
     "current QQ evidence admits designated ingress only": 1,
@@ -15108,7 +15108,7 @@
    }
   },
   "CORE-049": {
-   "linux": {
+   "linux-x86_64": {
     "200 with no server event never establishes search": 1,
     "HTTP rejection separate": 1,
     "JSON search output: {\"results\":[{\"title\":\"IANA\",\"url\":\"https://example.org/\"}]}": 1,
@@ -15158,7 +15158,7 @@
    }
   },
   "CORE-005": {
-   "linux": {
+   "linux-x86_64": {
     "FTS5 compiled in": 1,
     "SIGTERM closes writer before releasing owner": 1,
     "WAL enabled": 1,
@@ -15249,7 +15249,7 @@
    }
   },
   "CORE-006": {
-   "linux": {
+   "linux-x86_64": {
     "A and B flattened to C": 1,
     "accountless C can still administer": 1,
     "command migrate succeeds": 1,
@@ -15359,7 +15359,7 @@
    }
   },
   "CORE-007": {
-   "linux": {
+   "linux-x86_64": {
     "NULL topic de-duplicates": 1,
     "command migrate succeeds": 1,
     "command operator account enabled <uuid> false 15 succeeds": 1,
@@ -15508,7 +15508,7 @@
    }
   },
   "CORE-008": {
-   "linux": {
+   "linux-x86_64": {
     "abnormal process termination": 2,
     "accepted source discoverable after restart": 2,
     "after persisted atomic event and admission": 1,
@@ -15690,7 +15690,7 @@
    }
   },
   "CORE-009": {
-   "linux": {
+   "linux-x86_64": {
     "B now routes to B": 1,
     "B survives A reconnection": 1,
     "absent card remains absent": 1,
@@ -15774,7 +15774,7 @@
    }
   },
   "CORE-010": {
-   "linux": {
+   "linux-x86_64": {
     "R1 replay yields exact original result": 1,
     "abnormal process termination": 2,
     "after reached SQLite commit barrier": 1,
@@ -15998,7 +15998,7 @@
    }
   },
   "CORE-038": {
-   "linux": {
+   "linux-x86_64": {
     "a denied send creates no plan or physical dispatch handles": 1,
     "a repeated projection still reports the original transcript stored": 1,
     "activity belongs to the original gateway chat": 1,
@@ -16606,7 +16606,7 @@
    }
   },
   "CORE-033": {
-   "linux": {
+   "linux-x86_64": {
     "ACP message stays on selected thread": 2,
     "ACP receipt is independent of same UUID in other threads": 2,
     "ACP source is original binding and topic": 2,
@@ -17472,7 +17472,7 @@
    }
   },
   "CORE-039": {
-   "linux": {
+   "linux-x86_64": {
     "Host fixes original Work, installation and launch key": 1,
     "Rust probe answers the second original model request": 1,
     "a different plugin with same method grant cannot read call": 1,
@@ -18837,7 +18837,7 @@
    }
   },
   "CORE-032": {
-   "linux": {
+   "linux-x86_64": {
     "Host fixes original Work, installation and launch key": 1,
     "Rust probe answers the second original model request": 1,
     "a different plugin with same method grant cannot read call": 1,
@@ -20057,7 +20057,7 @@
    }
   },
   "CORE-031": {
-   "linux": {
+   "linux-x86_64": {
     "Python IDs remain scoped and typed": 1,
     "Python changed declaration cannot replace manifest": 1,
     "Python fresh connection may use ID 1": 1,
@@ -20182,7 +20182,7 @@
    }
   },
   "CORE-056": {
-   "linux": {
+   "linux-x86_64": {
     "command migrate succeeds": 1,
     "command operator account open qq lab 10001 1 --start 1 succeeds": 1,
     "command operator account open qq lab 10002 1 --start 1 succeeds": 1,
@@ -20292,7 +20292,7 @@
    }
   },
   "CORE-030": {
-   "linux": {
+   "linux-x86_64": {
     "B Work genuinely consumed A private-source fact body": 1,
     "absent owner is assigned a durable obligation": 1,
     "additive migration to stored public fragments": 2,
@@ -20546,7 +20546,7 @@
    }
   },
   "CORE-029": {
-   "linux": {
+   "linux-x86_64": {
     "500 unauthorized vectors were excluded before selection": 1,
     "actual Main result preserves original scope and facts": 1,
     "additive migration to stored public fragments": 1,
@@ -20713,7 +20713,7 @@
    }
   },
   "CORE-028": {
-   "linux": {
+   "linux-x86_64": {
     "actual query vector": 1,
     "actual unknown physical attempt retained": 1,
     "additive migration to stored public fragments": 1,
@@ -20861,7 +20861,7 @@
    }
   },
   "CORE-027": {
-   "linux": {
+   "linux-x86_64": {
     "abnormal process termination": 1,
     "active interactive Main starts before background extraction": 1,
     "add source-batch origin without losing original children": 9,
@@ -21091,7 +21091,7 @@
    }
   },
   "CORE-026": {
-   "linux": {
+   "linux-x86_64": {
     "FTS follows current original key and category": 1,
     "FTS includes exactly restored current text": 1,
     "QQ command delivers every original character": 4,
@@ -23123,7 +23123,7 @@
    }
   },
   "CORE-018": {
-   "linux": {
+   "linux-x86_64": {
     "SELF carries its own original identity and no human ID": 1,
     "SELF never inherits the conversation's most recent human": 1,
     "abnormal process termination": 1,
@@ -23338,7 +23338,7 @@
    }
   },
   "CORE-017": {
-   "linux": {
+   "linux-x86_64": {
     "QQ response hits one Work without another neutral execution": 1,
     "a partial ALL input is retained without new purchase": 1,
     "all delivers current matching input": 1,
@@ -23613,7 +23613,7 @@
    }
   },
   "CORE-025": {
-   "linux": {
+   "linux-x86_64": {
     "Messages embeds exact original bytes in typed block": 1,
     "Messages resolves image on original receiver": 1,
     "additive migration to stored public fragments": 3,
@@ -23717,7 +23717,7 @@
    }
   },
   "CORE-023": {
-   "linux": {
+   "linux-x86_64": {
     "E focus comes from the actual bound Work": 1,
     "E paid once": 2,
     "E uses original paid input plus instruction, with the complete paired batch": 2,
@@ -23947,7 +23947,7 @@
    }
   },
   "CORE-022": {
-   "linux": {
+   "linux-x86_64": {
     "abnormal process termination": 1,
     "additive migration to stored public fragments": 10,
     "after new no legal manual P or private fallback": 1,
@@ -24231,7 +24231,7 @@
    }
   },
   "CORE-016": {
-   "linux": {
+   "linux-x86_64": {
     "abnormal process termination": 3,
     "accept returns current Work": 1,
     "actual recipient got the child effect": 1,
@@ -24476,7 +24476,7 @@
    }
   },
   "CORE-015": {
-   "linux": {
+   "linux-x86_64": {
     "JSON artifacts cannot masquerade as native image": 1,
     "Unicode pages reconstruct the original string": 1,
     "actual paid declarations match frozen direct view": 3,
@@ -25126,7 +25126,7 @@
    }
   },
   "CORE-014": {
-   "linux": {
+   "linux-x86_64": {
     "Main offers the real bound history tool": 1,
     "Main pairs canonical original event identity": 1,
     "Main pairs original source material": 1,
@@ -26517,7 +26517,7 @@
    }
   },
   "CORE-013": {
-   "linux": {
+   "linux-x86_64": {
     "127 byte payload uses only the 16-bit extended length": 1,
     "ACK retains dispatch-time actor after transfer": 1,
     "Main exposes the original canonical target declaration": 1,
@@ -27215,7 +27215,7 @@
    }
   },
   "CORE-021": {
-   "linux": {
+   "linux-x86_64": {
     "JSON schema mode sends actual schema": 4,
     "command init --memory-mode lexical-only succeeds": 3,
     "command operator account open qq google 100 1 --start 1 succeeds": 3,
@@ -27349,7 +27349,7 @@
    }
   },
   "CORE-020": {
-   "linux": {
+   "linux-x86_64": {
     "command init --memory-mode lexical-only succeeds": 5,
     "command operator account open qq test 100 1 --start 1 succeeds": 5,
     "command operator account open qq test 200 1 --person <uuid> --start 1 succeeds": 5,
@@ -27489,7 +27489,7 @@
    }
   },
   "CORE-019": {
-   "linux": {
+   "linux-x86_64": {
     "HTTP 200 does not turn a failed native event into a success": 1,
     "Responses native json_schema format": 3,
     "Responses native text_json format": 3,
@@ -27644,7 +27644,7 @@
    }
   },
   "CORE-012": {
-   "linux": {
+   "linux-x86_64": {
     "Memory guidance comes from the fixed behavior baseline": 1,
     "Memory guidance preserves the exact original rule": 1,
     "actual status retained": 2,
@@ -28021,7 +28021,7 @@
    }
   },
   "CORE-024": {
-   "linux": {
+   "linux-x86_64": {
     "additive migration to stored public fragments": 1,
     "broken physical response yields unknown": 3,
     "budget exhaustion occurs before physical HTTP": 1,
@@ -28308,7 +28308,7 @@
    }
   },
   "CORE-011": {
-   "linux": {
+   "linux-x86_64": {
     "actual bounded retry starts with complete mock 429": 1,
     "bounded retries use the original exact request bytes": 1,
     "cancel never grants a new attempt": 1,
@@ -28547,7 +28547,7 @@
    }
   },
   "CORE-052": {
-   "linux": {
+   "linux-x86_64": {
     "abnormal process termination": 1,
     "actual external one retains its source": 1,
     "actual external two retains its source": 1,
@@ -28789,7 +28789,7 @@
    }
   },
   "CORE-045": {
-   "linux": {
+   "linux-x86_64": {
     "a host whose own target is published runs it natively even with an emulator": 1,
     "candidate-host_candidate-plugin confirmed has zero restart effects": 1,
     "candidate-host_candidate-plugin confirmed preserves the original effect": 1,
@@ -28908,7 +28908,7 @@
    }
   },
   "CORE-044": {
-   "linux": {
+   "linux-x86_64": {
     "changed original dispatch semantics prevent projection": 1,
     "command init --memory-mode lexical-only succeeds": 2,
     "command migrate rejects": 1,
@@ -28967,7 +28967,7 @@
    }
   },
   "CORE-040": {
-   "linux": {
+   "linux-x86_64": {
     "additive migration to stored public fragments": 7,
     "admitted Person, original-zone clock and bot mention render as in the original": 1,
     "all fifteen physical requests retain the original public sources and checkpoints: adopt": 1,
@@ -29233,7 +29233,7 @@
    }
   },
   "CORE-050": {
-   "linux": {
+   "linux-x86_64": {
     "Jev records the physical response": 1,
     "Jev retains known usage without filling missing totals": 1,
     "Jev reuses original logical identity during dispatch": 1,
@@ -29931,7 +29931,7 @@
    }
   },
   "CORE-061": {
-   "linux": {
+   "linux-x86_64": {
     "CI builds one crate at a time whatever the caller set": 1,
     "CI keeps no incremental state whatever the caller set": 1,
     "CI prepares with the ci profile": 1,
@@ -30554,7 +30554,7 @@
    }
   },
   "CORE-059": {
-   "linux": {
+   "linux-x86_64": {
     "a CACHEDIR.TAG that is a directory does not mark its tree as build output": 1,
     "a CACHEDIR.TAG that is empty does not mark its tree as build output": 1,
     "a CACHEDIR.TAG that is half written does not mark its tree as build output": 1,
@@ -31319,7 +31319,7 @@
    }
   },
   "CORE-060": {
-   "linux": {
+   "linux-x86_64": {
     "CORE-031 and CORE-053 reach contract.install, so they build": 1,
     "CORE-045 prepares its consumer inputs only inside its K16 stage, after the stage's first measurement": 1,
     "Ctrl-C inside a card's K16 stage writes the failing stage record and runs the stage's cleanup, then re-raises": 1,
@@ -32705,7 +32705,7 @@
    }
   },
   "CORE-062": {
-   "linux": {
+   "linux-x86_64": {
     "#749 user projection in the current oracle is rejected": 1,
     "Code execute_code in the current oracle is rejected": 1,
     "committed: 0160 downgrade drops both fact tables and the map loses them": 1,
@@ -33261,7 +33261,7 @@
  },
  "derived_from": {
   "CORE-053": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-053/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -33335,7 +33335,7 @@
    ]
   },
   "CORE-057": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-057/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -33409,7 +33409,7 @@
    ]
   },
   "CORE-055": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-055/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -33483,7 +33483,7 @@
    ]
   },
   "CORE-037": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-037/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -33563,7 +33563,7 @@
    ]
   },
   "CORE-048": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "gate2/hjw/CORE-048-linux/manifest.json",
      "commit": "2123e000dbabe8edaf51203b1db3ae835380f42c",
@@ -33587,7 +33587,7 @@
    ]
   },
   "CORE-058": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-058/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -33667,7 +33667,7 @@
    ]
   },
   "CORE-051": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-051/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -33747,7 +33747,7 @@
    ]
   },
   "CORE-035": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "gate2/hjw/CORE-035-linux/manifest.json",
      "commit": "2123e000dbabe8edaf51203b1db3ae835380f42c",
@@ -33771,7 +33771,7 @@
    ]
   },
   "CORE-036": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "gate2/hjw/CORE-036-linux/manifest.json",
      "commit": "2123e000dbabe8edaf51203b1db3ae835380f42c",
@@ -33795,7 +33795,7 @@
    ]
   },
   "CORE-034": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-034/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -33875,7 +33875,7 @@
    ]
   },
   "CORE-001": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-001/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -33955,7 +33955,7 @@
    ]
   },
   "CORE-002": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-002/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34035,7 +34035,7 @@
    ]
   },
   "CORE-003": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-003/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34115,7 +34115,7 @@
    ]
   },
   "CORE-004": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-004/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34195,7 +34195,7 @@
    ]
   },
   "CORE-049": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-049/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34269,7 +34269,7 @@
    ]
   },
   "CORE-005": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-005/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34349,7 +34349,7 @@
    ]
   },
   "CORE-006": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-006/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34429,7 +34429,7 @@
    ]
   },
   "CORE-007": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-007/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34509,7 +34509,7 @@
    ]
   },
   "CORE-008": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-008/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34589,7 +34589,7 @@
    ]
   },
   "CORE-009": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "gate2/hjw/CORE-009-linux/manifest.json",
      "commit": "2123e000dbabe8edaf51203b1db3ae835380f42c",
@@ -34613,7 +34613,7 @@
    ]
   },
   "CORE-010": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-010/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34693,7 +34693,7 @@
    ]
   },
   "CORE-038": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-038/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34767,7 +34767,7 @@
    ]
   },
   "CORE-033": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-033/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34841,7 +34841,7 @@
    ]
   },
   "CORE-039": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-039/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34921,7 +34921,7 @@
    ]
   },
   "CORE-032": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-032/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -34995,7 +34995,7 @@
    ]
   },
   "CORE-031": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-031/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35069,7 +35069,7 @@
    ]
   },
   "CORE-056": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-056/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35143,7 +35143,7 @@
    ]
   },
   "CORE-030": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-030/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35217,7 +35217,7 @@
    ]
   },
   "CORE-029": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-029/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35291,7 +35291,7 @@
    ]
   },
   "CORE-028": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "gate2/hjw/CORE-028-linux/manifest.json",
      "commit": "2123e000dbabe8edaf51203b1db3ae835380f42c",
@@ -35315,7 +35315,7 @@
    ]
   },
   "CORE-027": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-027/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35389,7 +35389,7 @@
    ]
   },
   "CORE-026": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "gate3/hjw/CORE-026-linux/manifest.json",
      "commit": "a86a33376e7d01b30cb6a610a125aca94daa2e43",
@@ -35413,7 +35413,7 @@
    ]
   },
   "CORE-018": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-018/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35487,7 +35487,7 @@
    ]
   },
   "CORE-017": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-017/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35567,7 +35567,7 @@
    ]
   },
   "CORE-025": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "gate2/hjw/CORE-025-linux/manifest.json",
      "commit": "2123e000dbabe8edaf51203b1db3ae835380f42c",
@@ -35591,7 +35591,7 @@
    ]
   },
   "CORE-023": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-023/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35671,7 +35671,7 @@
    ]
   },
   "CORE-022": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-022/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35751,7 +35751,7 @@
    ]
   },
   "CORE-016": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-016/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35831,7 +35831,7 @@
    ]
   },
   "CORE-015": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-015/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35911,7 +35911,7 @@
    ]
   },
   "CORE-014": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-014/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -35991,7 +35991,7 @@
    ]
   },
   "CORE-013": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-013/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36071,7 +36071,7 @@
    ]
   },
   "CORE-021": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-021/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36151,7 +36151,7 @@
    ]
   },
   "CORE-020": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-020/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36231,7 +36231,7 @@
    ]
   },
   "CORE-019": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-019/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36311,7 +36311,7 @@
    ]
   },
   "CORE-012": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-012/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36391,7 +36391,7 @@
    ]
   },
   "CORE-024": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-024/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36465,7 +36465,7 @@
    ]
   },
   "CORE-011": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-011/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36545,7 +36545,7 @@
    ]
   },
   "CORE-052": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-052/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36619,7 +36619,7 @@
    ]
   },
   "CORE-045": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-72c-lin/CORE-045/ci/manifest.json",
      "commit": "72c79d740d023b948aa33fe76199ef94eb85cb79",
@@ -36657,7 +36657,7 @@
    ]
   },
   "CORE-044": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-044/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36731,7 +36731,7 @@
    ]
   },
   "CORE-040": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-040/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36805,7 +36805,7 @@
    ]
   },
   "CORE-050": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-050/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36885,7 +36885,7 @@
    ]
   },
   "CORE-061": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "hjw-r6-linux/manifest.json",
      "commit": "f8048485cbff82b569a5adffe92e271a01af7eed",
@@ -36911,7 +36911,7 @@
    ]
   },
   "CORE-059": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-059/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -36979,7 +36979,7 @@
    ]
   },
   "CORE-060": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-af4-lin/CORE-060/ci/manifest.json",
      "commit": "af458110bdc7a0bae9a097d1bc4a52932a58e9dd",
@@ -37005,7 +37005,7 @@
    ]
   },
   "CORE-062": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "suite-159d-lin/CORE-062/ci/manifest.json",
      "commit": "e8091e1b5d60e8f6575f85c3e69a9acf90bb8ec1",
