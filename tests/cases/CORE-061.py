@@ -2139,7 +2139,8 @@ def normalization_tests(ctx, check, evidence):
               and "127.0.0.1:<port>" in shapes['"expected_revision": 226030489350706, "base_url": "http://127.0.0.1:42939/v1"']
               and shapes["at 2026-12-06T08:37:07+00:00 with 0123456789abcdef0123"] == "at <time> with <id>"
               and all(normalized(value) == value for value in shapes.values()))
-    windows = ((registry.get("platforms") or {}).get("CORE-048") or {}).get("windows") or {}
+    # What a Windows run must pass: CORE-048's own Windows entry, or every platform's while it has none.
+    windows = check.required_assertions("CORE-048", "windows")[0]
     operations = next((name for name in windows if name.startswith("fixed Admin response /admin/v1/operations/")), None)
 
     def instance(name):  # a name as a run would print it: each placeholder a value of its own
