@@ -168,6 +168,15 @@ def accepted_image(sealed, recipe):
     return info["Id"]
 
 
+def masked(argv, token):
+    """A docker run line as a record may show it: each --env value masked, since they carry the lease's
+    token and the home directory, the token masked too where it names the run's directory, and every
+    path written portably."""
+    shown = [arg.partition("=")[0] + "=<masked>" if at and argv[at - 1] == "--env" else arg
+             for at, arg in enumerate(argv)]
+    return budget.portable(shlex.join(shown)).replace(token, "<token>")
+
+
 def docker_disk(settings):
     """What Docker holds on the Mac: Docker.raw's allocated bytes, as du counts them (the file is sparse,
     so its length says nothing), docker system df, and v4.1's containers."""
@@ -307,7 +316,10 @@ def drive(S, roots, policy, measure=None):
                 answering.start()
                 try:
                     if S["mode"] == "suite" or cards.get(S["card"], {}).get("rust"):
-                        budget.fetch_crates(None, dict(os.environ), wrap=container)
+                        try:
+                            budget.fetch_crates(None, dict(os.environ), wrap=container)
+                        except subprocess.CalledProcessError as error:  # the stage records its text
+                            raise RuntimeError(f"{masked(error.cmd, lease.token)} exited {error.returncode}") from None
                     result["exit_code"] = budget.execute(container(command)).returncode
                 finally:
                     stop.set()
