@@ -606,7 +606,7 @@ async fn reject(
     let body_valid = valid_json(raw).is_ok();
     let usage_value = valid_json(usage).unwrap_or(Value::Null);
     let old = sqlx::query(
-        "SELECT state,status_code,response,usage_json,retry_proof,ever_unknown FROM model_attempts WHERE id=?",
+        "SELECT state,status_code,response,usage_json,retry_proof,ever_unknown,refusal,not_accepted FROM model_attempts WHERE id=?",
     )
     .bind(attempt)
     .fetch_one(&mut *conn)
@@ -632,13 +632,28 @@ async fn reject(
     let retry = unbilled && class != "quota_exhausted";
     let not_accepted = refused && !worked && !old.try_get::<bool, _>("ever_unknown")?;
     if state == "rejected" {
+        // A replay is the same receipt when it carries the original status, body and usage. It
+        // answers as that receipt does now: a quota refusal stored before 0065 with retry
+        // authority still earns no retry. Proof that arrives later is accounting evidence only.
         if old.try_get::<Option<i64>, _>("status_code")? != Some(status)
             || old.try_get::<Option<&str>, _>("response")? != Some(raw)
             || old.try_get::<Option<&str>, _>("usage_json")? != Some(usage)
-            || old.try_get::<bool, _>("retry_proof")? != retry
         {
             return Err("original rejection conflicts".into());
         }
+        if unbilled {
+            sqlx::query("INSERT OR IGNORE INTO model_usage_unbilled(attempt) VALUES(?)")
+                .bind(attempt)
+                .execute(&mut *conn)
+                .await?;
+        }
+        let class = old
+            .try_get::<Option<String>, _>("refusal")?
+            .unwrap_or_else(|| class.into());
+        let retry = old.try_get::<bool, _>("retry_proof")? && class != "quota_exhausted";
+        return Ok(
+            json!({"attempt":attempt,"state":"rejected","retry_proof":retry,"refusal":class,"not_accepted":old.try_get::<bool,_>("not_accepted")?}),
+        );
     } else {
         if !matches!(state.as_str(), "dispatched" | "unknown") {
             return Err("attempt cannot accept this rejection".into());

@@ -136,10 +136,11 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
         return Err("validation_error".into());
     }
     // Each fallback hop is its own invocation of its own profile; a request without
-    // fallbacks keeps one invocation under its route's dimensions.
-    let rows=sqlx::query("SELECT d.logical,d.task,coalesce(t.provider,d.provider) AS provider,coalesce(t.model,d.model) AS model,
+    // fallbacks keeps one invocation under its route's dimensions. A request names the
+    // purpose it served; rows from before 0065 keep the dimension captured for them.
+    let rows=sqlx::query("SELECT d.logical,coalesce(r.route_task,d.task) AS task,coalesce(t.provider,d.provider) AS provider,coalesce(t.model,d.model) AS model,
         coalesce(t.profile_id,d.profile_id) AS profile_id,t.hop,t.ordinal,t.state,t.usage_json,EXISTS(SELECT 1 FROM model_usage_unbilled u WHERE u.attempt=t.id) AS unbilled,
-        t.dispatched_at,t.received_at FROM model_usage_dimensions d JOIN model_attempts t ON t.logical=d.logical ORDER BY d.logical,t.ordinal").fetch_all(db).await?;
+        t.dispatched_at,t.received_at FROM model_usage_dimensions d JOIN model_requests r ON r.id=d.logical JOIN model_attempts t ON t.logical=d.logical ORDER BY d.logical,t.ordinal").fetch_all(db).await?;
     let mut logical = BTreeMap::<
         (String, i64),
         (
