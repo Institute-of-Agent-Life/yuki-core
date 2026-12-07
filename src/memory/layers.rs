@@ -453,7 +453,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         Change::EpisodesSet { entry, facts, zone } => set_memorable(conn, entry, facts, zone).await,
         Change::EpisodesLock { entry, locked } => {
             let aud = audience(conn, entry).await?;
-            let done = sqlx::query("UPDATE memory_episode_indexes SET locked=?,updated_at=? WHERE owner_kind=? AND owner_id=?")
+            // A lock change is a change: a plan or a run that saw the row before it no longer applies.
+            let done = sqlx::query("UPDATE memory_episode_indexes SET revision=revision+(locked!=?1),locked=?1,updated_at=?2 WHERE owner_kind=?3 AND owner_id=?4")
                 .bind(locked).bind(now()).bind(aud.kind()).bind(aud.id()).execute(&mut *conn).await?;
             if done.rows_affected() != 1 {
                 return Err(format!("no_index_row: {}", aud.label()).into());
@@ -854,6 +855,11 @@ async fn write_set(
     if wanted.len() > MAX_SET {
         return Err(format!("at most {MAX_SET} facts per owner").into());
     }
+    if let Some(space) = owner
+        && !valid_owner(conn, &Audience::Space(space.clone())).await?
+    {
+        return Err(format!("owner_invalid: space:{space}").into());
+    }
     if wanted.iter().collect::<HashSet<_>>().len() != wanted.len() {
         return Err("duplicate fact IDs".into());
     }
@@ -1158,6 +1164,7 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
         )
         .collect();
     let evidence = origins(conn, wanted).await?;
+    let roots = Roots::load(conn, through).await?;
     let shown = |n: i64| {
         facts.get(&n).is_some_and(|f| {
             f.eligible
@@ -1189,9 +1196,10 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
     by_key(&mut kept);
     by_key(&mut recent_kept);
     let indexed: HashSet<i64> = kept.iter().chain(&recent_kept).copied().collect();
+    // New since the watermark by the episode it started from: a rewrite of an archived episode is not new.
     let mut tail: Vec<i64> = facts
         .values()
-        .filter(|f| f.number > through && !indexed.contains(&f.number))
+        .filter(|f| roots.of(f.number) > through && !indexed.contains(&f.number))
         .map(|f| f.number)
         .filter(|n| shown(*n))
         .collect();
@@ -1458,6 +1466,33 @@ impl Plan {
     }
 }
 
+/// Rewrites above `floor`, each back to the episode it rewrites: an episode is new only when the
+/// episode it started from is. Equivalences are not rewrites and stay out of this.
+struct Roots {
+    chain: HashMap<i64, i64>,
+    floor: i64,
+}
+impl Roots {
+    async fn load(conn: &mut SqliteConnection, floor: i64) -> Result<Self> {
+        let mut chain = HashMap::new();
+        for r in sqlx::query("SELECT n.number AS next,o.number AS origin FROM memory_attributions a JOIN memory_facts n ON n.id=a.fact JOIN memory_facts o ON o.id=a.supersedes WHERE n.number>?")
+            .bind(floor).fetch_all(&mut *conn).await?
+        {
+            chain.insert(r.try_get("next")?, r.try_get("origin")?);
+        }
+        Ok(Roots { chain, floor })
+    }
+    fn of(&self, n: i64) -> i64 {
+        let mut at = n;
+        while at > self.floor
+            && let Some(&up) = self.chain.get(&at)
+        {
+            at = up;
+        }
+        at
+    }
+}
+
 /// Every audience a run at `snapshot` keeps: current rows, and audiences with a new episode. An
 /// episode is new when its root (followed back through rewrites) is above the row's through, or
 /// above the run's floor without a row; nothing above the snapshot is new in this run.
@@ -1468,21 +1503,7 @@ async fn prepare(
     floor: i64,
 ) -> Result<(Vec<Plan>, Visible)> {
     let rows = load_rows(conn).await?;
-    let mut chain: HashMap<i64, i64> = HashMap::new();
-    for r in sqlx::query("SELECT n.number AS next,o.number AS origin FROM memory_attributions a JOIN memory_facts n ON n.id=a.fact JOIN memory_facts o ON o.id=a.supersedes WHERE n.number>?")
-        .bind(floor).fetch_all(&mut *conn).await?
-    {
-        chain.insert(r.try_get("next")?, r.try_get("origin")?);
-    }
-    let root = |n: i64| {
-        let mut at = n;
-        while at > floor
-            && let Some(&up) = chain.get(&at)
-        {
-            at = up;
-        }
-        at
-    };
+    let roots = Roots::load(conn, floor).await?;
     let mut vis = visible(conn, zone).await?;
     let listed: Vec<i64> = rows
         .values()
@@ -1494,7 +1515,7 @@ async fn prepare(
         })
         .collect();
     let current = current(conn, zone, &listed, &mut vis.facts).await?;
-    let is_new = |n: i64, through: i64| n <= snapshot && root(n) > through;
+    let is_new = |n: i64, through: i64| n <= snapshot && roots.of(n) > through;
     let mut owners: Vec<Audience> = rows.keys().cloned().collect();
     owners.extend(
         vis.by
@@ -1912,6 +1933,9 @@ async fn set_memorable(
     zone: &str,
 ) -> Result<Value> {
     let aud = audience(conn, entry).await?;
+    if !valid_owner(conn, &aud).await? {
+        return Err(format!("owner_invalid: {}", aud.label()).into());
+    }
     let vis = visible(conn, zone).await?;
     if let Some((code, ids)) = check_memorable(&vis, &aud, facts) {
         return Err(format!("{code}: {ids:?}").into());
@@ -1970,39 +1994,82 @@ fn check_memorable(
     (!missing.is_empty()).then_some(("unavailable_fact", missing))
 }
 
-async fn generate(conn: &mut SqliteConnection, entry: Option<&str>, zone: &str) -> Result<Value> {
-    let rows = load_rows(conn).await?;
-    let mut vis = visible(conn, zone).await?;
-    let through = max_number(conn).await?;
-    let owners = match entry {
-        Some(entry) => vec![audience(conn, entry).await?],
-        None => vis.by.keys().cloned().collect(),
-    };
+/// The current form of every impression a row keeps.
+async fn impressions(
+    conn: &mut SqliteConnection,
+    zone: &str,
+    rows: &BTreeMap<Audience, IndexRow>,
+    vis: &mut Visible,
+) -> Result<HashMap<i64, (i64, bool)>> {
     let listed: Vec<i64> = rows
         .values()
         .flat_map(|r| r.memorable.iter().map(|m| m.fact_id))
         .collect();
-    let current = current(conn, zone, &listed, &mut vis.facts).await?;
+    current(conn, zone, &listed, &mut vis.facts).await
+}
+
+/// What the core generates for one audience at `through`: the last 15 episodes shown up to it, the
+/// older ones as the pool, and the row's impressions still shown. A plan may change only its selection.
+fn plan_for(
+    vis: &Visible,
+    row: Option<&IndexRow>,
+    current: &HashMap<i64, (i64, bool)>,
+    aud: &Audience,
+    through: i64,
+) -> (Vec<i64>, Vec<i64>, Vec<i64>) {
+    let shown: Vec<i64> = vis
+        .by
+        .get(aud)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|n| *n <= through)
+        .collect();
+    let recent = shown[shown.len().saturating_sub(RECENT)..].to_vec();
+    let mut generated: Vec<i64> = vec![];
+    for m in row.iter().flat_map(|r| &r.memorable) {
+        if let Some(&(c, _)) = current.get(&m.fact_id)
+            && shown.contains(&c)
+            && !generated.contains(&c)
+        {
+            generated.push(c);
+        }
+    }
+    generated.truncate(MEMORABLE);
+    let pool = shown
+        .iter()
+        .copied()
+        .filter(|n| !recent.contains(n))
+        .collect();
+    (recent, pool, generated)
+}
+
+async fn generate(conn: &mut SqliteConnection, entry: Option<&str>, zone: &str) -> Result<Value> {
+    let rows = load_rows(conn).await?;
+    let mut vis = visible(conn, zone).await?;
+    let through = max_number(conn).await?;
+    let mut owners = vec![];
+    match entry {
+        Some(entry) => {
+            let aud = audience(conn, entry).await?;
+            if !valid_owner(conn, &aud).await? {
+                return Err(format!("owner_invalid: {}", aud.label()).into());
+            }
+            owners.push(aud);
+        }
+        None => {
+            for aud in vis.by.keys().cloned().collect::<Vec<_>>() {
+                if valid_owner(conn, &aud).await? {
+                    owners.push(aud);
+                }
+            }
+        }
+    }
+    let current = impressions(conn, zone, &rows, &mut vis).await?;
     let mut plans = vec![];
     for aud in owners {
         let row = rows.get(&aud);
-        let shown = vis.by.get(&aud).cloned().unwrap_or_default();
-        let recent = shown[shown.len().saturating_sub(RECENT)..].to_vec();
-        let mut generated: Vec<i64> = vec![];
-        for m in row.iter().flat_map(|r| &r.memorable) {
-            if let Some(&(c, _)) = current.get(&m.fact_id)
-                && shown.contains(&c)
-                && !generated.contains(&c)
-            {
-                generated.push(c);
-            }
-        }
-        generated.truncate(MEMORABLE);
-        let pool = shown
-            .iter()
-            .copied()
-            .filter(|n| !recent.contains(n))
-            .collect();
+        let (recent, pool, generated) = plan_for(&vis, row, &current, &aud, through);
         plans.push(Planned {
             owner: aud.label(),
             base_revision: row.map_or(0, |r| r.revision),
@@ -2018,67 +2085,71 @@ async fn generate(conn: &mut SqliteConnection, entry: Option<&str>, zone: &str) 
 }
 
 async fn apply_plans(conn: &mut SqliteConnection, plans: &[Planned], zone: &str) -> Result<Value> {
-    let vis = visible(conn, zone).await?;
+    let rows = load_rows(conn).await?;
+    let mut vis = visible(conn, zone).await?;
+    let current = impressions(conn, zone, &rows, &mut vis).await?;
+    let top = max_number(conn).await?;
     let (mut applied, mut rejected) = (vec![], vec![]);
     let at = now();
     for plan in plans {
-        let (kind, id) = plan.owner.split_once(':').ok_or("plan owner is kind:id")?;
-        let aud = Audience::parse(kind, id)?;
-        let current_owner = match &aud {
-            Audience::Space(_) => true,
-            Audience::Private(p) => {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM persons WHERE id=? AND current_root IS NULL)",
-                )
-                .bind(p)
-                .fetch_one(&mut *conn)
-                .await?
+        let reject =
+            |code: &str, ids: Vec<i64>| json!({"owner":plan.owner,"code":code,"fact_ids":ids});
+        let aud = match plan
+            .owner
+            .split_once(':')
+            .map(|(k, i)| Audience::parse(k, i))
+        {
+            Some(Ok(aud)) if valid_owner(conn, &aud).await? => aud,
+            _ => {
+                rejected.push(reject("owner_invalid", vec![]));
+                continue;
             }
         };
         let row = load_row(conn, &aud).await?;
-        let reject =
-            |code: &str, ids: Vec<i64>| json!({"owner":plan.owner,"code":code,"fact_ids":ids});
-        let code = if !current_owner {
-            Some(("owner_changed", vec![]))
-        } else if row.as_ref().map_or(0, |r| r.revision) != plan.base_revision {
-            Some(("revision_changed", vec![]))
+        let code = if plan.through > top {
+            Some(("through_ahead", vec![]))
         } else if row.as_ref().is_some_and(|r| r.locked) != plan.base_locked {
             Some(("lock_changed", vec![]))
+        } else if row.as_ref().map_or(0, |r| r.revision) != plan.base_revision {
+            Some(("revision_changed", vec![]))
         } else if plan.base_locked {
             // A locked row takes only the owner's own `set`, never a generated plan.
             Some(("locked", vec![]))
+        } else if plan_for(&vis, row.as_ref(), &current, &aud, plan.through)
+            != (
+                plan.recent.clone(),
+                plan.pool.clone(),
+                plan.generated.clone(),
+            )
+        {
+            Some(("plan_changed", vec![]))
         } else {
-            let shown = vis.by.get(&aud).cloned().unwrap_or_default();
-            let unavailable: Vec<i64> = plan
-                .recent
-                .iter()
-                .copied()
-                .filter(|n| !shown.contains(n))
-                .collect();
             check_memorable(&vis, &aud, &plan.memorable)
-                .or((!unavailable.is_empty()).then_some(("unavailable_fact", unavailable)))
         };
         if let Some((code, ids)) = code {
             rejected.push(reject(code, ids));
             continue;
         }
         let edited = plan.memorable != plan.generated;
+        // An impression the row keeps keeps its source and since; the rest are the owner's additions.
         let mut memorable: Vec<Memorable> = plan
             .memorable
             .iter()
-            .map(|n| Memorable {
-                fact_id: *n,
-                since: row
-                    .iter()
+            .map(|n| {
+                row.iter()
                     .flat_map(|r| &r.memorable)
-                    .find(|m| m.fact_id == *n)
-                    .map_or(at.clone(), |m| m.since.clone()),
-                source: if plan.generated.contains(n) {
-                    "dream"
-                } else {
-                    "owner"
-                }
-                .into(),
+                    .find(|m| current.get(&m.fact_id).map_or(m.fact_id, |c| c.0) == *n)
+                    .map_or_else(
+                        || Memorable {
+                            fact_id: *n,
+                            since: at.clone(),
+                            source: "owner".into(),
+                        },
+                        |m| Memorable {
+                            fact_id: *n,
+                            ..m.clone()
+                        },
+                    )
             })
             .collect();
         memorable.sort_by_key(|m| vis.facts.get(&m.fact_id).map(|f| f.key()));
