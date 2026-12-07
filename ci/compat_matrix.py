@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from urllib.parse import urlsplit
@@ -18,6 +19,8 @@ from verify_dist import native_target
 from verify_base import verify_base
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ci/v4"))
+import budget  # noqa: E402
 
 
 def sha(path):
@@ -82,12 +85,15 @@ def guest_runtime(lock, target, binaries, loader=None):
     return found.group(1)
 
 
-def asset_path(root, asset):
+def asset_path(asset):
+    """Where a public input is kept: in the cache of this host's controlled environment, beside uv's and
+    pip's, where K16 measures it and where a run whose checkout is read-only, as in a container, can still
+    write. prepare_asset() downloads into it and original_assets() reads from it."""
     if not re.fullmatch(r"[a-f0-9]{64}", asset["sha256"]):
         raise ValueError("invalid asset digest")
     if Path(asset["name"]).name != asset["name"]:
         raise ValueError("invalid asset name")
-    return root / ".cache/compat" / asset["sha256"] / asset["name"]
+    return budget.host(budget.load_roots())["env_root"] / "cache/compat" / asset["sha256"] / asset["name"]
 
 
 def verify_asset(path, asset):
@@ -96,8 +102,8 @@ def verify_asset(path, asset):
     return path
 
 
-def prepare_asset(root, asset):
-    path = asset_path(root, asset)
+def prepare_asset(asset):
+    path = asset_path(asset)
     if path.exists():
         return verify_asset(path, asset)
     url = urlsplit(asset["url"])
@@ -184,7 +190,7 @@ def prepare(root=ROOT):
         selected["stable"],
         selected["candidate"],
     ]
-    return {asset["name"]: str(prepare_asset(root, asset)) for asset in assets}
+    return {asset["name"]: str(prepare_asset(asset)) for asset in assets}
 
 
 def original_assets(root, work):
@@ -193,8 +199,8 @@ def original_assets(root, work):
     check_runtime(lock, emulation)
     platform = "-".join(target)
     selected = lock["platforms"][platform]
-    key = verify_asset(asset_path(root, lock["signer"]), lock["signer"])
-    base = verify_asset(asset_path(root, selected["base"]), selected["base"])
+    key = verify_asset(asset_path(lock["signer"]), lock["signer"])
+    base = verify_asset(asset_path(selected["base"]), selected["base"])
     manifest = verify_base(base, key, selected["base"]["sha256"], lock["base_commit"], target)
     host = work / Path(manifest["binary"]).name
     with zipfile.ZipFile(base) as archive:
@@ -203,7 +209,7 @@ def original_assets(root, work):
     packages = {}
     for variant in ("stable", "candidate"):
         asset = selected[variant]
-        archive = verify_asset(asset_path(root, asset), asset)
+        archive = verify_asset(asset_path(asset), asset)
         destination = work / variant
         destination.mkdir()
         prefix = "evidence/native/packages/" if variant == "candidate" else ""
