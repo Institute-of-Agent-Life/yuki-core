@@ -171,6 +171,10 @@ def exercise(ctx, sdk, profile="ci"):
             ]:
                 reply(q, calls=[call("step-" + mode, name, args)])
                 f = take()
+                if mode == "read":
+                    ctx.equal("read_command reaches the Manager with the run and cursor the model was shown",
+                              {k: f["params"]["arguments"].get(k) for k in ("run_id", "cursor")},
+                              {"run_id": receipt["run_id"], "cursor": 0})
                 scope = p.rpc("terminal.scope", {"handle": f["params"]["handle"]})
                 ctx.equal(
                     "read or input targets only the original run",

@@ -100,10 +100,8 @@ def contract(ctx):
 
 OTHER_SPACE = "00000000-0000-4000-8000-0000000000ff"
 # The Manager methods the test plugin installs, each backing a built-in.
-METHODS = ["environment_status", "computer_action", "workspace_copy", "terminal_exec", "terminal_read"]
-# A launch as a Manager answers it, and as A1's command_view shows it to the model.
-LAUNCH = {"run_id": "run-7", "request_id": "rq-7", "pending": True, "cursor": 0, "next_cursor": 3, "output": "a\n"}
-LAUNCH_VIEW = {"id": "run-7", "status": "running", "next_cursor": "3", "output": "a\n"}
+# Command tools need an active Work and the terminal.work grant; CORE-032's terminal Work runs them.
+METHODS = ["environment_status", "computer_action", "workspace_copy"]
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4"
                     "000000000049454e44ae426082")
@@ -410,7 +408,6 @@ def manager(ctx):
                 call("environment", "get_environment", {}),
                 call("screen", "computer", {"action": "screenshot"}),
                 call("copy", "copy_file", {"path": "notes/a.txt", "destination": "/workspace/b.txt"}),
-                call("run", "run_command", {"command": "ls"}),
                 call("device-run", "run_command", {"command": "ls", "device": "dev-1"}),
                 call("device-copy", "copy_file", {"path": "C:/a.txt", "device": "dev-1", "destination": "b.txt"}),
                 call("to-device", "copy_file", {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": "dev-2"}),
@@ -425,7 +422,6 @@ def manager(ctx):
                 ("environment", "environment_status", {"sandbox": "ready", "devices": []}),
                 ("screen", "computer_action", {"windows": [], "width": 1, "height": 1}),
                 ("copy", "workspace_copy", None),
-                ("run", "terminal_exec", LAUNCH),
             ]:
                 frame = peer.take()
                 received[key] = frame["params"]
@@ -452,7 +448,6 @@ def manager(ctx):
                       {"path": "/workspace/b.txt", "size": len(source), "sha256": hashlib.sha256(source).hexdigest()})
             ctx.equal("environment returns the Manager's business data", seen["environment"], {"sandbox": "ready", "devices": []})
             ctx.equal("screen returns the Manager's business data", seen["screen"], {"windows": [], "width": 1, "height": 1})
-            ctx.equal("a command result reaches the model as A1 projects it", seen["run"], LAUNCH_VIEW)
             ops = {r[0]: (r[1], json.loads(r[2]), r[3]) for r in owner.rows(
                 "SELECT i.call_id,o.target,o.payload,o.state FROM model_tool_intents i JOIN operations o"
                 " ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE i.call_id IN ('environment','screen','copy')")}
@@ -482,19 +477,8 @@ def manager(ctx):
             ctx.equal("a cursor that is not a returned one is refused",
                       (seen["bad-cursor"].get("ok"), seen["bad-cursor"].get("error")), (False, "invalid_cursor"))
             ctx.equal("a refused cursor never reaches the provider", hosted_calls("bad-cursor"), [(0,)])
-            # The next read takes the id and cursor from the result the model received.
-            reply(answer, calls=[call("read", "read_command", {"id": seen["run"].get("id"), "cursor": seen["run"].get("next_cursor")})])
-            frame = peer.take()
-            ctx.equal("read_command reaches the Manager with the run and cursor the model was shown",
-                      (frame["params"]["name"], frame["params"]["arguments"]), ("terminal_read", {"run_id": "run-7", "cursor": 3}))
-            peer.answer(frame, {"run_id": "run-7", "pending": False, "exit_code": 0, "output": "b\n", "next_cursor": 5, "uncertain": False})
-            wire, answer = owner.wire(model)
-            following, _ = results(wire, {"read"})
-            ctx.equal("a finished read shows its exit code and the next cursor as a string",
-                      following["read"], {"id": "run-7", "exit_code": 0, "output": "b\n", "next_cursor": "5"})
-            received["read"] = frame["params"]
             ctx.equal("no refused file or device call reached the Manager",
-                      len(list(peer.folder.glob("call-*.json"))), 5)
+                      len(list(peer.folder.glob("call-*.json"))), 3)
             reply(answer, "done")
             owner.finished(event)
     return {"received": received, "results": seen, "copied_sha256": hashlib.sha256(copied).hexdigest()}
