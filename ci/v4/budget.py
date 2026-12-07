@@ -692,6 +692,7 @@ class Lease:
         self._write_beat()
         self.recovery = self._recover()
         self._prune()
+        self._make_roots()
         self.record("acquired", recovered=bool(self.recovery))
         self._beat_thread = threading.Thread(target=self._heartbeat, daemon=True)
         self._beat_thread.start()
@@ -805,6 +806,23 @@ class Lease:
             exclusive(self.directory / f"lease.{n}.recovered", json.dumps(entry).encode())
             self.record("recovered", **entry)
         return results or None
+
+    def _make_roots(self):
+        """Make, empty, each registered root of the host that this side reaches and that does not exist yet,
+        as a platform that never ran leaves it, so the host can be measured. Each is made as make_real_dir()
+        makes it, never through a link; one that cannot be made, behind a link or without permission, stays
+        missing and the observation fails on it, as on one that exists but is a link or not a directory."""
+        made, refused = [], {}
+        for top in (self.host or {}).get("measured", []):
+            if top.startswith(WSL) or os.path.lexists(top):
+                continue
+            try:
+                make_real_dir(top)
+                made.append(top)
+            except OSError as error:
+                refused[top] = str(error)
+        if made or refused:
+            self.record("made roots", made=made, refused=refused)
 
     def _prune(self):
         """Delete ended generations below this holder's predecessor, the format before generations
