@@ -92,6 +92,34 @@ class Cutter:
                 self.requests.append(body)
 
 
+class Silent:
+    """A TCP listener nobody answers, to show whether anything connected to it."""
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.sock.close()
+
+    @property
+    def port(self):
+        return self.sock.getsockname()[1]
+
+    def connected(self):
+        self.sock.settimeout(0.2)
+        try:
+            conn, _ = self.sock.accept()
+        except OSError:
+            return False
+        conn.close()
+        return True
+
+
 def profile_owner(ctx, name, http, profiles, fallbacks, extra=""):
     """An owner whose Main reads the model profile file: profiles maps id -> (base_url, model[, fields]),
     where fields override the profile's defaults; extra is appended to the [main] section."""
@@ -285,6 +313,85 @@ def continuation(ctx, evidence):
                        ("main", 1, "backup")])
         evidence["continuation"] = {"protocol": "gemini", "chain": ["head", "backup"],
                                     "attempts": [{"kind": k, "hop": h, "profile_id": p} for k, h, p in hops]}
+
+
+EXTRACTION = ('\n[extraction]\nmode="json_schema"\ntrigger_count=1\n[extraction.profile]\nendpoint="{url}"\n'
+              'model="unused-flat-profile"\nname="Yuki"\nmerge_ms=0\nroot_slots=4\nmax_input_units=300000\n'
+              'max_output=4096\n')
+CLAIMS = json.dumps({"claims": []})
+
+
+def extraction_owner(ctx, name, head, profiles, chain, extra=""):
+    owner = profile_owner(ctx, name, head, profiles, {"memory_extraction": chain}, extra)
+    with (owner.svc.data / "yuki.toml").open("a") as settings:
+        settings.write(EXTRACTION.format(url=head.url))
+    return owner
+
+
+def extraction_chain(ctx, evidence):
+    """An extraction chain records its own head, skips unsent the hops its purpose may not reach or that cannot
+    hold the request, reserves each sent hop from its own body, and a Responses fallback gets its own body."""
+    events = card_module(ctx, "CORE-050")
+    with Recorder() as head, Recorder() as small, Recorder() as backup, Silent() as remote:
+        # Main may reach HTTPS endpoints; extraction keeps its own loopback-only permission.
+        owner = extraction_owner(ctx, "fallback-extraction", head, {
+            "head": (base(head), "head-model"),
+            "remote": (f"https://127.0.0.1:{remote.port}/v1", "remote-model"),
+            "small": (base(small), "small-model", {"max_input_tokens": 8}),
+            "backup": (base(backup), "backup-model"),
+        }, ["remote", "small", "backup"], "allow_remote=true\n")
+        with owner.svc.running():
+            events.event(owner, "extract-chain", "Extraction chain fact")
+            raw, q = head.receive()
+            logical = owner.rows("SELECT logical FROM extraction_batches")[0][0]
+            q.put((QUOTA, 0, 429))
+            owner.until(lambda: owner.rows("SELECT 1 FROM model_attempts WHERE logical=? AND ordinal=0 "
+                                           "AND state='rejected'", logical))
+            first = owner.rows("SELECT profile_id,provider,model FROM model_attempts WHERE logical=? AND ordinal=0",
+                               logical)
+            ctx.write("extraction-head.json", first)
+            ctx.equal("the extraction's first attempt names its own frozen profile, provider and model", first,
+                      [("head", "fixture", "head-model")])
+            braw, bq = backup.receive()
+            bq.put(({"choices": [{"message": {"role": "assistant", "content": CLAIMS}, "finish_reason": "stop"}],
+                     "usage": USAGE}, 0))
+            owner.until(lambda: owner.rows("SELECT count(*) FROM extraction_batches WHERE state='committed'") == [(1,)])
+            ctx.equal("a hop the extraction may not reach and one that cannot hold its request are skipped unsent",
+                      (remote.connected(), small.wires.empty()), (False, True))
+            rows = attempts(owner, logical)
+            ctx.equal("only the hops that were sent leave attempts", [(r[1], r[2], r[3], r[5], r[6]) for r in rows],
+                      [(0, "head", "rejected", "quota_exhausted", 1), (3, "backup", "response", None, 0)])
+            snapshot = inspect(owner, logical, "<extraction logical>")
+            usage = owner.svc.command("operator", "model", "usage", snapshot["root"],
+                                      name="command operator model usage <extraction root> succeeds")
+            ctx.equal("skipped hops spend nothing and each sent hop reserves its own body",
+                      (usage["reserved_requests"], usage["reserved_units"]),
+                      (2, len(raw.encode()) + 128 + len(braw.encode()) + 128))
+    with Recorder() as head, Recorder("/v1/responses") as responses:
+        owner = extraction_owner(ctx, "fallback-extraction-responses", head, {
+            "head": (base(head), "head-model"),
+            "responses": (base(responses), "responses-model", {"protocol": "responses"}),
+        }, ["responses"])
+        with owner.svc.running():
+            events.event(owner, "extract-responses", "Responses fallback fact")
+            _, q = head.receive()
+            q.put((QUOTA, 0, 429))
+            rraw, rq = responses.receive()
+            body = json.loads(rraw)
+            ctx.check("a Responses fallback of a Chat head gets a Responses body of its own",
+                      body["model"] == "responses-model" and "messages" not in body and body["input"]
+                      and body["text"]["format"]["type"] == "json_schema")
+            rq.put(({"id": "resp_claims", "object": "response", "status": "completed",
+                     "output": [{"type": "message", "role": "assistant",
+                                 "content": [{"type": "output_text", "text": CLAIMS}]}],
+                     "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}}, 0))
+            owner.until(lambda: owner.rows("SELECT count(*) FROM extraction_batches WHERE state='committed'") == [(1,)])
+            logical = owner.rows("SELECT logical FROM extraction_batches")[0][0]
+            ctx.equal("the batch commits from the Responses fallback's answer",
+                      [(r[1], r[2], r[3]) for r in attempts(owner, logical)],
+                      [(0, "head", "rejected"), (1, "responses", "response")])
+    evidence["extraction"] = {"chain": ["head", "remote", "small", "backup"], "sent": [0, 3],
+                              "request_sha256": [sha(raw), sha(braw)], "responses_request_sha256": sha(rraw)}
 
 
 WORKED = [
@@ -666,6 +773,7 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    extraction_chain(ctx, evidence)
     continuation(ctx, evidence)
     walk(ctx, evidence)
     classes(ctx, wire)
