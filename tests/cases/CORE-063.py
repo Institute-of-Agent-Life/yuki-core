@@ -666,7 +666,13 @@ def v63_pending_send(ctx):
                 qq = Peer(upgraded.svc.address, "100", "v63-fixture")
                 upgraded.until(lambda: upgraded.op("qq", "status", "100")["online"])
                 if start == "first":
-                    ctx.check("the pending v63 send reaches QQ after the upgrade", not quiet(qq, 20))
+                    arrived = not quiet(qq, 20)
+                    ctx.write("v63-upgrade-state.json", {
+                        "turns": upgraded.rows("SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id"),
+                        "operations": upgraded.rows("SELECT operation_id,target,state FROM operations WHERE namespace IN"
+                                                    "(SELECT id FROM executions WHERE source=?)", event),
+                        "parts": upgraded.rows("SELECT operation_id,ordinal,state FROM social_parts")})
+                    ctx.check("the pending v63 send reaches QQ after the upgrade", arrived)
                     packet = qq.receive()
                     deliveries.append(packet["params"])
                     qq.send({"status": "ok", "retcode": 0, "data": {"message_id": 6390}, "echo": packet["echo"]})
