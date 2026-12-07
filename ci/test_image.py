@@ -26,10 +26,11 @@ INFO = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Con
 
 class Daemon:
     """Docker as image.py asks it, with the builder's cache records by ID and the image the build makes.
-    During the build another project's build adds records too."""
+    During the build another project's build adds records too. tested lists the ID of each image a container
+    ran; with moves, the tag names that image once the first container ran."""
 
-    def __init__(self, made=INFO, answers=None):
-        self.made, self.images, self.calls = made, {}, []
+    def __init__(self, made=INFO, answers=None, moves=None):
+        self.made, self.images, self.calls, self.tested, self.moves = made, {}, [], [], moves
         self.answers = answers or {command: start + 'x' for command, start in image.ANSWERS.items()}
         self.records = {'before': 'mount / from exec /bin/sh -c ' + 'make'}  # there before the build: never pruned
 
@@ -53,6 +54,10 @@ class Daemon:
             self.records.pop(args[-1].removeprefix('id='), None)
             return ''
         if args[0] == 'run':
+            named = args[args.index('sh') - 1]
+            self.tested.append(self.images[named]['Id'] if named in self.images else named)
+            if self.moves:
+                self.images[TAG] = self.moves
             return ''.join(f'== {command}\n{said}\n' for command, said in self.answers.items())
         if args[:2] == ('image', 'inspect'):
             info = self.images[args[-1]]
@@ -115,8 +120,22 @@ class Image(unittest.TestCase):
                     self.assertIsNone(accepted, 'an image that fails is never accepted, nor an earlier one kept')
             with self.subTest(label, part='self-test'):
                 runs = [call for call in daemon.calls if call[0] == 'run']
+                if label in ('for another platform', 'declaring a volume'):
+                    self.assertEqual(runs, [], 'what docker image inspect refuses never runs')
+                    continue
                 self.assertEqual([call[call.index('--platform') + 1] for call in runs if '--platform' in call],
                                  ['linux/arm64'], runs)
+                self.assertIn(INFO['Id'], runs[0], 'the self-test names the image by its ID, which no tag moves')
+
+    def test_the_image_accepted_is_the_one_inspected_and_self_tested(self):
+        # The tag can move between two docker commands: another build or a docker tag points it elsewhere.
+        moved = dict(INFO, Id='sha256:' + '2' * 64)
+        with TemporaryDirectory() as tmp:
+            daemon = Daemon(moves=moved)
+            outcome, accepted = make(Path(tmp), daemon)
+        self.assertEqual(outcome, 0)
+        self.assertEqual(daemon.tested, [INFO['Id']])
+        self.assertEqual((accepted or {}).get('id'), INFO['Id'], 'what was accepted is what ran')
 
 
 if __name__ == '__main__':
