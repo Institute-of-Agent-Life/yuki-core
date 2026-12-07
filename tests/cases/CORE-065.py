@@ -766,6 +766,11 @@ def source_review(ctx):
     named = {p for s in review["sources"] for part in s.get("rust", {}).values() for p in part}
     ctx.equal("every Rust producer, consumer and test the review names exists", sorted(p for p in named
                                                                                      if not (ctx.root / p).exists()), [])
+    timeout = review["sources"][ids.index("#697")]
+    ctx.equal("#697 registers its refused-connection and its connect-timeout result apart",
+              [(r.get("path"), r.get("status"), (r.get("reason") or "").startswith("live witness"))
+               for r in timeout.get("results", [])],
+              [("connection_refused", "verified", False), ("connect_timeout", "pending", True)])
     ctx.check("every unverified source says why",
               all(s["status"] in ("verified", "kept") or s.get("reason") for s in review["sources"]))
     ctx.write("domain-source-review.json", review)
@@ -773,6 +778,7 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    source_review(ctx)
     extraction_chain(ctx, evidence)
     continuation(ctx, evidence)
     walk(ctx, evidence)
@@ -784,6 +790,5 @@ def run(ctx):
     cut(ctx, evidence)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
-    source_review(ctx)
     # The worker writes the card's artifact, fallback-physical-attempts.json, from this value.
     return evidence
