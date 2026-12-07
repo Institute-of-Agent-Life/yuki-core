@@ -148,11 +148,12 @@ class FirstRun(unittest.TestCase):
             finally:
                 holder.release()
             self.assertIsInstance(total, int)
-            for root in (base / 'arm64', base / 'mac/transfer'):
-                self.assertEqual(sorted(os.listdir(budget.real_dir(root))), [], root)
+            # Empty but for the slot's identity, which the first holder binds every env root of the host to.
+            for root, names in ((base / 'arm64', ['slot-id']), (base / 'mac/transfer', [])):
+                self.assertEqual(sorted(os.listdir(budget.real_dir(root))), names, root)
 
     def test_a_root_reached_through_a_link_stays_a_failure(self):
-        # Nothing is made behind a link: the root stays missing, and the observation fails on it.
+        # Nothing is made or bound behind a link: the slot is not taken over it, and the root stays missing.
         with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
             (base / 'elsewhere').mkdir()
@@ -161,13 +162,14 @@ class FirstRun(unittest.TestCase):
             layout['hosts'][HOST]['platforms']['linux-aarch64']['controlled_root'] = str(base / 'linked/arm64')
             cfg = budget.host(layout, HOST, platform='macos')
             holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
-            holder.acquire(timeout=0)
             try:
                 with self.assertRaises(OSError):
+                    holder.acquire(timeout=0)
                     budget.observe_host(cfg)
             finally:
                 holder.release()
             self.assertEqual(os.listdir(base / 'elsewhere'), [])
+            self.assertFalse((base / 'yk41/slot-id').exists(), 'no root is bound')
 
 
 class Switch(unittest.TestCase):
@@ -188,6 +190,8 @@ class Switch(unittest.TestCase):
                     named = {'this slot': (Path(cfg['lock']) / 'slot-id').read_bytes(), 'another slot': b'0' * 32}
                     if label in named:  # as that slot's first linux-aarch64 holder bound it
                         (base / 'arm64/slot-id').write_bytes(named[label])
+                    else:  # unbound since this holder took the slot
+                        (base / 'arm64/slot-id').unlink(missing_ok=True)
                     switched = holder.reclaim_inactive()['linux-aarch64']
                 finally:
                     holder.release()
@@ -219,6 +223,54 @@ class Switch(unittest.TestCase):
             finally:
                 holder.release()
             self.assertEqual(len(list(target.rglob('unit.o'))), 2, sorted(target.rglob('*')))
+
+
+def clone(base, name):
+    """The Mac's roots as a clone at base/name expands them: {workspace} elsewhere, so its own lock and macOS
+    controlled root, and the same env roots under {home}."""
+    layout = roots(base)
+    entry = layout['hosts'][HOST]
+    entry['lock'] = str(base / name / 'lock')
+    entry['platforms']['macos']['controlled_root'] = str(base / name / 'mac')
+    return layout
+
+
+class TwoClones(unittest.TestCase):
+    """Two clones on one Mac expand {workspace} to two locks, yet share the env roots under {home}: the Mac has one
+    slot whichever clone, and whichever platform, takes it."""
+
+    def test_while_one_clone_holds_the_mac_another_never_holds_a_slot(self):
+        # Clone A builds natively while linux-aarch64 never ran; clone B starts a linux-aarch64 run.
+        with TemporaryDirectory() as tmp, quiet():
+            base = Path(tmp).resolve()
+            a = budget.host(clone(base, 'a'), HOST, platform='macos')
+            b = budget.host(clone(base, 'b'), HOST, platform='linux-aarch64')
+            holder = budget.Lease(a['lock'], 'check:CORE-001', POLICY, a)
+            holder.acquire(timeout=0)
+            try:
+                second = budget.Lease(b['lock'], 'core:suite', POLICY, b)
+                with self.assertRaises(budget.ForeignSlot):
+                    second.acquire(timeout=0)
+                    second.release()
+            finally:
+                holder.release()
+            self.assertFalse((base / 'b/lock').exists(), 'the refused lock is never made')
+            slot = (base / 'a/lock/slot-id').read_bytes()
+            self.assertEqual([(base / root / 'slot-id').read_bytes() for root in ('yk41', 'arm64')], [slot, slot],
+                             'the first holder binds every env root of the host to its slot')
+
+    def test_an_env_root_of_another_platform_bound_to_another_slot_refuses_the_lock(self):
+        with TemporaryDirectory() as tmp, quiet():
+            base = Path(tmp).resolve()
+            (base / 'arm64').mkdir()
+            (base / 'arm64/slot-id').write_bytes(b'0' * 32)  # as clone B's first linux-aarch64 holder bound it
+            cfg = budget.host(clone(base, 'a'), HOST, platform='macos')
+            holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+            with self.assertRaises(budget.ForeignSlot):
+                holder.acquire(timeout=0)
+                holder.release()
+            self.assertFalse((base / 'a/lock').exists(), 'the refused lock is never made')
+            self.assertFalse((base / 'yk41/slot-id').exists(), 'and binds nothing')
 
 
 class Handover(unittest.TestCase):
