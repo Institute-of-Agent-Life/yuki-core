@@ -123,7 +123,7 @@
   ],
   "$defs": {
     "witness": {
-      "description": "A promotion witness, written by the card that owns the capability: a passing run of the candidate's Host and both its SDKs with one consumer. A verified promotion entry names one by a path in the handoff's folder and its SHA-256; handoff_problems() reads it before it accepts qualified, and requires the candidate surface, the initialize schema and every generated SDK file it names to be the handoff's own.",
+      "description": "A promotion witness, written by the card that owns the capability: a passing run of the candidate's Host and both its SDKs with one consumer. A verified promotion entry names one by a path in the handoff's folder and its SHA-256; handoff_problems() reads it before it accepts qualified, and requires the candidate surface, the initialize schema and every SDK file it names, generated and hand-written, to be the handoff's own.",
       "type": "object",
       "required": ["kind", "status", "candidate_surface_sha256", "handshake_sha256", "host", "sdks", "consumer"],
       "properties": {
@@ -141,9 +141,9 @@
     "minor": {"type": "string", "pattern": "^1\\.(0|[1-9][0-9]*)\\.0$"},
     "sdk": {
       "type": "object",
-      "required": ["host_projection_sha256", "generated"],
+      "required": ["host_projection_sha256", "generated", "files"],
       "additionalProperties": false,
-      "properties": {"host_projection_sha256": {"$ref": "#/$defs/sha256"}, "generated": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/sha256"}}}
+      "properties": {"host_projection_sha256": {"$ref": "#/$defs/sha256"}, "generated": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/sha256"}}, "files": {"description": "Every file of the Rust crate or the Python package, generated and hand-written, by path: the exact SDK.", "type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/sha256"}}}
     },
     "evidence": {
       "oneOf": [
