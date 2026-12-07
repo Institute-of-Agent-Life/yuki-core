@@ -294,8 +294,8 @@ class Arm64Runner(unittest.TestCase):
         self.assertEqual(removed, [(own,)], 'the run removes its own container, never the new holder\'s')
         self.assertEqual((outcome, packed, kept), (1, False, True), 'nothing is packed, and the run directory stays')
         self.assertEqual(record['status'], 'fail')
-        kept = os.path.join('arm64', 'runs', '<token>')
-        self.assertTrue(any(kept in problem for problem in record['problems']), record['problems'])
+        where = os.path.join('arm64', 'runs', '<token>')
+        self.assertTrue(any(where in problem for problem in record['problems']), record['problems'])
 
     def test_a_failed_docker_command_leaves_the_record_no_value_of_its_environment(self):
         # The online crate fetch fails in its container. The K16 record, evidence that may be published,
