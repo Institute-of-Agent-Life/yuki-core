@@ -56,5 +56,6 @@ CREATE TRIGGER forget_episode_index AFTER INSERT ON forgotten_people BEGIN
 END;
 CREATE TABLE memory_dream_sets(
  run TEXT NOT NULL REFERENCES memory_dream_runs(id), space TEXT NOT NULL CHECK(length(space)>0),
+ offered TEXT NOT NULL CHECK(json_valid(offered) AND json_type(offered)='array'),
  fact_numbers TEXT NOT NULL CHECK(json_valid(fact_numbers) AND json_type(fact_numbers)='array'),
  PRIMARY KEY(run,space));

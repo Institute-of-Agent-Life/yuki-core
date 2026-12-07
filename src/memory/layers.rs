@@ -143,7 +143,7 @@ pub enum Dream {
     /// Start a run at the current fact snapshot; records each audience's base and returns its pool and room.
     Begin,
     /// Stage part of a running run, published by nothing until finish:
-    /// {"episodes": {label: {"offered"?, "selected", "reason"}}, "resident": {space: [..]}}.
+    /// {"episodes": {label: {"offered"?, "selected", "reason"}}, "resident": {space: {"offered", "selected"}}}.
     Stage { run: String, outcome: String },
     /// Finish a run: {"status", "episodes", "resident"}; claims it, stages the rest, then publishes what still
     /// matches. One finish holds a run at a time; --take-over resumes one that stopped mid-way.
@@ -190,7 +190,15 @@ pub struct Outcome {
     #[serde(default)]
     episodes: BTreeMap<String, Selection>,
     #[serde(default)]
-    resident: BTreeMap<String, Vec<i64>>,
+    resident: BTreeMap<String, Picked>,
+}
+/// A group's Dream choice (A1 ResidentSelection.select): the prefix of its unseen candidates the comparison
+/// was offered, and the set chosen from the kept facts and that prefix.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Picked {
+    offered: Vec<i64>,
+    selected: Vec<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -245,7 +253,7 @@ pub enum Change {
     DreamSets {
         run: String,
         claim: Option<String>,
-        sets: BTreeMap<String, Vec<i64>>,
+        sets: BTreeMap<String, Picked>,
     },
     DreamStage {
         run: String,
@@ -563,9 +571,9 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         }
         Change::DreamSets { run, claim, sets } => {
             running(conn, run, claim.as_deref()).await?;
-            for (space, facts) in sets {
-                sqlx::query("INSERT INTO memory_dream_sets(run,space,fact_numbers) VALUES(?,?,?) ON CONFLICT(run,space) DO UPDATE SET fact_numbers=excluded.fact_numbers")
-                    .bind(run).bind(space).bind(serde_json::to_string(facts)?).execute(&mut *conn).await?;
+            for (space, picked) in sets {
+                sqlx::query("INSERT INTO memory_dream_sets(run,space,offered,fact_numbers) VALUES(?,?,?,?) ON CONFLICT(run,space) DO UPDATE SET offered=excluded.offered,fact_numbers=excluded.fact_numbers")
+                    .bind(run).bind(space).bind(serde_json::to_string(&picked.offered)?).bind(serde_json::to_string(&picked.selected)?).execute(&mut *conn).await?;
             }
             Ok(
                 json!({"staged":sets.keys().map(|s| owner_label(&Some(s.clone()))).collect::<Vec<_>>()}),
@@ -954,17 +962,6 @@ async fn write_set(
     if wanted.iter().collect::<HashSet<_>>().len() != wanted.len() {
         return Err("duplicate fact IDs".into());
     }
-    // A run chooses among the facts its snapshot saw; a later fact waits for the next run.
-    if let Some(snapshot) = through {
-        let late: Vec<String> = wanted
-            .iter()
-            .filter(|n| **n > snapshot)
-            .map(|n| n.to_string())
-            .collect();
-        if !late.is_empty() {
-            return Err(format!("fact_after_snapshot: {}", late.join(",")).into());
-        }
-    }
     let facts = load(conn, DEFAULT_ZONE, Scope::Numbers(wanted.to_vec())).await?;
     let evidence = origins(conn, wanted.iter().copied()).await?;
     let invalid: Vec<String> = wanted
@@ -1093,20 +1090,96 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
     Ok(json!({"text":text,"fact_ids":rendered,"omitted_explicit":omitted}))
 }
 
-/// Groups due for the Dream selection: unlocked, with a candidate above the set's watermark or a
-/// listed entry no longer a candidate (cleanup). Candidates follow the writer's rule. The oldest
-/// pending time is a candidate's creation, as UTC.
-async fn resident_status(conn: &mut SqliteConnection) -> Result<Value> {
-    let candidates = load(conn, DEFAULT_ZONE, Scope::Candidates).await?;
-    let evidence = origins(conn, candidates.keys().copied()).await?;
+/// Each group's resident candidates in number order: its active facts and preferences that fit the writer's
+/// rule. Explicit ones are the group's pinned reference, never chosen.
+async fn candidates(conn: &mut SqliteConnection) -> Result<BTreeMap<String, Vec<i64>>> {
+    let found = load(conn, DEFAULT_ZONE, Scope::Candidates).await?;
+    let evidence = origins(conn, found.keys().copied()).await?;
     let mut by_space: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-    for f in candidates.values().filter(|f| !f.explicit) {
+    for f in found.values().filter(|f| !f.explicit) {
         if let Some(space) = &f.space
             && group_fits(f, space, &evidence)
         {
             by_space.entry(space.clone()).or_default().push(f.number);
         }
     }
+    by_space.values_mut().for_each(|list| list.sort());
+    Ok(by_space)
+}
+
+/// A group's set against its candidates (A1 ResidentQueue.review): the considered watermark, the listed
+/// facts still candidates, and the candidates above the watermark not listed, in number order.
+struct Review {
+    held: bool,
+    through: i64,
+    listed: Vec<i64>,
+    kept: Vec<i64>,
+    unseen: Vec<i64>,
+}
+async fn review(conn: &mut SqliteConnection, space: &str, candidates: &[i64]) -> Result<Review> {
+    let set = load_set(conn, &Some(space.into())).await?;
+    let through = set["considered_through"].as_i64().unwrap_or(0);
+    let listed: Vec<i64> = serde_json::from_value(set["fact_ids"].clone()).unwrap_or_default();
+    let kept: Vec<i64> = listed
+        .iter()
+        .copied()
+        .filter(|n| candidates.contains(n))
+        .collect();
+    let unseen = candidates
+        .iter()
+        .copied()
+        .filter(|n| *n > through && !kept.contains(n))
+        .collect();
+    Ok(Review {
+        held: set["source"] == "owner",
+        through,
+        listed,
+        kept,
+        unseen,
+    })
+}
+
+/// A Dream choice for one group, held to what the run could offer: a prefix of the unseen candidates its
+/// snapshot covers, and a set from the kept facts and that prefix. The considered watermark moves through
+/// the last offered candidate only, so one the comparison never saw stays pending (A1 L446-464).
+async fn dream_set(
+    conn: &mut SqliteConnection,
+    space: &str,
+    picked: &Picked,
+    snapshot: i64,
+    candidates: &[i64],
+) -> Result<Value> {
+    let r = review(conn, space, candidates).await?;
+    let unseen: Vec<i64> = r.unseen.into_iter().filter(|n| *n <= snapshot).collect();
+    if !unseen.starts_with(&picked.offered) {
+        return Err(format!("offered_not_a_prefix: {:?} of {unseen:?}", picked.offered).into());
+    }
+    if let Some(n) = picked
+        .selected
+        .iter()
+        .find(|n| !r.kept.contains(n) && !picked.offered.contains(n))
+    {
+        return Err(format!("not_offered: {n}").into());
+    }
+    let through = picked
+        .offered
+        .last()
+        .map_or(r.through, |n| r.through.max(*n));
+    write_set(
+        conn,
+        &Some(space.into()),
+        &picked.selected,
+        "dream",
+        Some(through),
+    )
+    .await
+}
+
+/// Groups due for the Dream selection, each with its kept facts and unseen candidates: unlocked, with an
+/// unseen candidate or a listed entry no longer a candidate (cleanup). The oldest pending time is an unseen
+/// candidate's creation, as UTC.
+async fn resident_status(conn: &mut SqliteConnection) -> Result<Value> {
+    let mut by_space = candidates(conn).await?;
     for space in sqlx::query_scalar::<_, String>(
         "SELECT owner_space FROM memory_resident_sets WHERE owner_kind='space' AND source='dream'",
     )
@@ -1115,21 +1188,18 @@ async fn resident_status(conn: &mut SqliteConnection) -> Result<Value> {
     {
         by_space.entry(space).or_default();
     }
-    let (mut due, mut oldest): (Vec<String>, Option<String>) = (vec![], None);
+    let (mut due, mut pending, mut oldest): (Vec<String>, Vec<Value>, Option<String>) =
+        (vec![], vec![], None);
     for (space, list) in &by_space {
-        let set = load_set(conn, &Some(space.clone())).await?;
-        if set["source"] == "owner" {
+        let r = review(conn, space, list).await?;
+        if r.held || (r.unseen.is_empty() && r.kept.len() == r.listed.len()) {
             continue;
         }
-        let through = set["considered_through"].as_i64().unwrap_or(0);
-        let listed: Vec<i64> = serde_json::from_value(set["fact_ids"].clone()).unwrap_or_default();
-        let fresh: Vec<i64> = list.iter().copied().filter(|n| *n > through).collect();
-        if fresh.is_empty() && listed.iter().all(|n| list.contains(n)) {
-            continue;
-        }
-        due.push(format!("space:{space}"));
+        let owner = format!("space:{space}");
+        pending.push(json!({"owner":owner,"kept":r.kept,"unseen":r.unseen}));
+        due.push(owner);
         let first: Option<String> = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%SZ',min(v.created_at)) FROM memory_versions v JOIN memory_facts f ON f.id=v.fact WHERE v.revision=1 AND f.number IN(SELECT value FROM json_each(?))")
-            .bind(serde_json::to_string(&fresh)?).fetch_one(&mut *conn).await?;
+            .bind(serde_json::to_string(&r.unseen)?).fetch_one(&mut *conn).await?;
         oldest = match (oldest, first) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1144,7 +1214,7 @@ async fn resident_status(conn: &mut SqliteConnection) -> Result<Value> {
         let owner: Option<String> = row.try_get("owner_space")?;
         sets.push(json!({"owner":owner_label(&owner),"core_set":load_set(conn, &owner).await?}));
     }
-    Ok(json!({"due_owners":due,"oldest_pending_at":oldest,"sets":sets}))
+    Ok(json!({"due_owners":due,"pending":pending,"oldest_pending_at":oldest,"sets":sets}))
 }
 
 // ------------------------------------------------------------------ episode index (P2.1)
@@ -2021,16 +2091,22 @@ async fn dream_publish(
             return Err(format!("audiences_pending: {}", pending.join(",")).into());
         }
         let (mut written, mut rejected) = (vec![], vec![]);
+        let groups = candidates(conn).await?;
         for row in sqlx::query(
-            "SELECT space,fact_numbers FROM memory_dream_sets WHERE run=? ORDER BY space",
+            "SELECT space,offered,fact_numbers FROM memory_dream_sets WHERE run=? ORDER BY space",
         )
         .bind(run)
         .fetch_all(&mut *conn)
         .await?
         {
-            let owner = Some(row.try_get::<String, _>("space")?);
-            let facts: Vec<i64> = serde_json::from_str(row.try_get("fact_numbers")?)?;
-            match write_set(conn, &owner, &facts, "dream", Some(r.snapshot)).await {
+            let space: String = row.try_get("space")?;
+            let picked = Picked {
+                offered: serde_json::from_str(row.try_get("offered")?)?,
+                selected: serde_json::from_str(row.try_get("fact_numbers")?)?,
+            };
+            let owner = Some(space.clone());
+            let list = groups.get(&space).map_or(&[][..], |l| l);
+            match dream_set(conn, &space, &picked, r.snapshot, list).await {
                 Ok(_) => written.push(json!(owner_label(&owner))),
                 Err(e) => rejected.push(json!({"owner":owner_label(&owner),"code":e.to_string()})),
             }
