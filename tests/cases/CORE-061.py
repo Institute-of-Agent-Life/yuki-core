@@ -2131,23 +2131,24 @@ def normalization_tests(ctx, check, evidence):
     samples = {"command operator media snapshot invalid-62 /Users/someone/.yk41/tmp/yc-q2wn_n37/media/outside/private "
                "from-input file rejects": "<tmp>/media/outside/private",
                "D:\\yuki-v41\\windows\\tmp\\yc-1czgpohc\\media\\outside\\private": "<tmp>\\media\\outside\\private",
-               '"expected_revision": 226030489350706, "base_url": "http://127.0.0.1:42939/v1"': "<number>",
+               '"expected_revision": 226030489350706, "base_url": "http://127.0.0.1:42939/v1"': "<id>",
                "at 2026-12-06T08:37:07+00:00 with 0123456789abcdef0123": "<time>"}
     shapes = {name: normalized(name) for name in samples}
     ctx.check("temporary paths, long numbers, loopback ports, timestamps and long hex identifiers become placeholders",
               all(part in shapes[name] for name, part in samples.items())
               and "127.0.0.1:<port>" in shapes['"expected_revision": 226030489350706, "base_url": "http://127.0.0.1:42939/v1"']
-              and shapes["at 2026-12-06T08:37:07+00:00 with 0123456789abcdef0123"] == "at <time> with <hex>"
+              and shapes["at 2026-12-06T08:37:07+00:00 with 0123456789abcdef0123"] == "at <time> with <id>"
               and all(normalized(value) == value for value in shapes.values()))
     windows = ((registry.get("platforms") or {}).get("CORE-048") or {}).get("windows") or {}
     operations = next((name for name in windows if name.startswith("fixed Admin response /admin/v1/operations/")), None)
 
     def instance(name):  # a name as a run would print it: each placeholder a value of its own
-        values = {"<uuid>": lambda: str(uuid.uuid4()), "<hex>": lambda: uuid.uuid4().hex,
-                  "<number>": lambda: str(10 ** 12 + int(uuid.uuid4().int % 10 ** 12)),
+        # <id> stands for a hex identifier or a number of any length past the threshold: 15 or 16 digits alike.
+        values = {"<uuid>": lambda: str(uuid.uuid4()),
+                  "<id>": lambda: (uuid.uuid4().hex, str(10 ** 14 + uuid.uuid4().int % 10 ** 16))[uuid.uuid4().int % 2],
                   "<port>": lambda: str(40000 + uuid.uuid4().int % 20000), "<time>": lambda: "2026-12-06T00:00:00Z",
                   "<tmp>": lambda: "/var/tmp/yc-" + uuid.uuid4().hex[:8]}
-        return re.sub(r"<(uuid|hex|number|port|time|tmp)>", lambda m: values[m.group(0)](), name)
+        return re.sub(r"<(uuid|id|port|time|tmp)>", lambda m: values[m.group(0)](), name)
     full = [{"name": instance(name), "passed": True} for name, count in windows.items() for _ in range(count)]
     short = [a for a in full if not a["name"].startswith("fixed Admin response /admin/v1/operations/")]
     evidence["normalized_names"] = {"operations": operations, "count": windows.get(operations), "removed": len(full) - len(short),
