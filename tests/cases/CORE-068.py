@@ -4,7 +4,8 @@ Every fact is written by the owner's own memory writer inside an original Main e
 derived row only through the operator's memory resident / episodes / dream commands, which the
 single writer applies. The model is a loopback recorder: no paid call, no real chat data. A few
 fixture rows are changed directly while the owner is stopped, to stand for what a later merge,
-rewrite or day leaves behind; each is named where it happens.
+rewrite or day leaves behind, and a fixture trigger orders one write between two of finish's steps;
+each is named where it happens.
 """
 
 import hashlib
@@ -39,6 +40,7 @@ def run(ctx):
         compared_once(ctx, s, states)
         group_index(ctx, s)
         locked_plans(ctx, s, states)
+        boundaries(ctx, s)
         forgotten_owner(ctx, s)
         counts = migration(ctx, s)
         s.stop()
@@ -61,22 +63,29 @@ MACHINE = {
         "lock": "unlocked -> locked, revision+1; absent is refused (no_index_row)",
         "unlock": "locked -> unlocked, revision+1; absent is refused (no_index_row)",
         "generate": "read only: a plan with the owner, base revision, base lock and snapshot; never writes",
-        "apply": "plan -> row when the owner is valid, the snapshot exists, the lock and revision equal the plan's,"
+        "apply": "plan -> row when the owner is valid, the plan's snapshot is the one the core generates now, the"
+                 " lock and revision equal the plan's,"
                  " the row is unlocked and the core's own fields equal what it generates at that snapshot; only the"
                  " selection is the owner's; a kept impression keeps its source and since; an edited plan locks the"
                  " row; revision+1",
-        "dream_begin": "one running run with the fact snapshot; records each audience's revision, lock, own"
-                       " watermark, pool and room, and returns the pools and rooms",
-        "dream_stage": "per audience, in batches of short transactions, into the run's staging only: window of 15,"
-                       " leavers compared once (unlocked: the caller's selection over begin's pool, within the room;"
-                       " locked: archived), months; no reader sees it",
-        "dream_finish": "stages the rest, then one short transaction publishes each staged audience whose revision,"
-                        " lock and pool still match begin's (through = snapshot) and the run's sets, which take no fact"
+        "dream_begin": "one running run with the fact snapshot; finds audiences without a row from the read"
+                       " watermark; records each audience's revision, lock, own watermark, pool, a digest of the"
+                       " pool's title, content and date as the comparator reads them, and room; returns the pools"
+                       " and rooms",
+        "dream_stage": "per audience, in batches of short transactions paged after the last audience staged, into"
+                       " the run's staging only: window of 15, leavers compared once (unlocked: the caller's"
+                       " selection over begin's pool, within the room; locked: archived), months; keeps the offered"
+                       " prefix, the selection and whether a reason was given, never the reason; no reader sees it;"
+                       " refused while a finish holds the run",
+        "dream_finish": "claims the run (a second finish is refused; a resumed one takes the claim over), stages"
+                        " the rest under that claim, then one short transaction refuses while an audience is still"
+                        " pending and publishes each staged audience whose revision, lock, pool and comparison"
+                        " inputs still match begin's (through = snapshot) and the run's sets, which take no fact"
                         " above the snapshot; an audience deferred, refused or in conflict keeps its own watermark;"
                         " a failed or abandoned run publishes nothing",
     },
-    "guards": ["owner", "revision", "lock", "pool", "room", "snapshot", "plan_fields", "visible_now", "at_most_10",
-               "no_duplicate", "selection_from_pool"],
+    "guards": ["owner", "revision", "lock", "pool", "comparison_inputs", "room", "snapshot", "plan_fields",
+               "visible_now", "at_most_10", "no_duplicate", "selection_from_pool", "claim", "none_pending"],
 }
 
 
@@ -309,6 +318,29 @@ def resident_prefix(ctx, s):
                                   " AND t.state!='dispatched'", p["execution"]))
     ctx.equal("a late reply to the cleaned request is held and nothing is resent",
               [late, s.model.wires.empty()], [[("response_held", None)], True])
+    # A principle evidenced in the group, corrected in the private chat without new evidence: in the group's next
+    # turn only the version the correction wrote ties that turn to the private event.
+    g = s.turn("本群约定：周六早上八点集合。", "3068")
+    saturday = s.fact(g, own("global"), "周六早上八点集合")
+    s.done(g)
+    s.mem("resident", "set", "--self", "--facts", "%s,%d" % (principles, saturday))
+    c = s.turn("集合改到九点了。")
+    fid = o.rows("SELECT id FROM memory_facts WHERE number=?", saturday)[0][0]
+    read = o.op("memory", "read", c["execution"], o.actor, "--fact", fid, "--admin")["items"][0]
+    o.op("memory", "edit", c["execution"], o.actor, "layers-saturday", json.dumps(
+        {"action": "correct", "fact": fid, "revision": read["revision"], "proof": read["proof"], "body": "周六早上九点集合"},
+        ensure_ascii=False), "--admin")
+    s.done(c)
+    g = s.turn("周六几点见？", "3068")
+    ctx.check("the group's next prefix shows the corrected principle", "- 周六早上九点集合（fact:%d）" % saturday in system(g["wire"]))
+    o.op("privacy", "erase", "erase-correction", o.actor, json.dumps([c["event"]]))
+    ctx.equal("erasing the event that wrote the shown version cleans the kept request that showed it",
+              o.rows("SELECT r.request_json FROM model_requests r JOIN activations a ON a.id=r.activation"
+                     " WHERE a.execution=?", g["execution"]), [("{}",)])
+    reply(g["q"], "迟到的回复")
+    o.until(lambda: o.rows("SELECT t.state FROM model_attempts t JOIN model_requests r ON r.id=t.logical"
+                           " JOIN activations a ON a.id=r.activation WHERE a.execution=? AND t.state!='dispatched'",
+                           g["execution"]))
     return {"group": {"fact_ids": rendered["fact_ids"],
                       "text_sha256": hashlib.sha256(rendered["text"].encode()).hexdigest(),
                       "excluded_private": [whispered, secret_self, private_principle, explicit],
@@ -409,6 +441,8 @@ def watermark(ctx, s, states):
     row, cleanup = s.row("private", s.alice), s.core_set(s.space2)
     # Between finish's steps: the run has staged a selection that archives the leaver and a cleanup set.
     stage(s, running["run"], episodes={me: {"selected": [], "reason": "日常闲聊"}}, resident={s.space2: []})
+    ctx.check("the staging keeps whether a reason was given, never its text",
+              "日常闲聊" not in json.dumps(s.o.rows("SELECT * FROM memory_dream_audiences"), ensure_ascii=False))
     between = render(s)
     ctx.equal("a read between finish's steps sees neither the staged row, the staged set nor a new watermark",
               [between["through"], between["recent"], between["window"], s.row("private", s.alice),
@@ -646,6 +680,10 @@ def locked_plans(ctx, s, states):
               [forged(through=owned["through"] + 1000), forged(recent=owned["recent"][1:]),
                forged(generated=owned["generated"] + [fourth], memorable=owned["generated"] + [fourth])],
               [["through_ahead"], ["plan_changed"], ["plan_changed"]])
+    kept = s.row("private", s.alice)
+    ctx.equal("a plan moved to an older snapshot, its window and pool emptied to match, is refused and the row kept",
+              [forged(through=0, recent=[], pool=[], generated=[], memorable=[]), s.row("private", s.alice)],
+              [["snapshot_moved"], kept])
     owned["memorable"] = owned["generated"] + [fourth]
     applied = s.mem("episodes", "apply", json.dumps(plan))
     ctx.equal("an owner-edited plan applies on an unlocked row of the same revision and locks it",
@@ -671,6 +709,94 @@ def locked_plans(ctx, s, states):
     ctx.equal("an applied plan cannot apply twice",
               [r["code"] for r in s.mem("episodes", "apply", json.dumps(plan))["rejected"]], ["revision_changed"])
     s.eighteenth = eighteenth
+
+
+ERIN = "00000000-0000-4000-8000-000000000024"
+
+
+def between(s, owner_id, statement):
+    """A write the single writer orders right after finish stages one audience, before its next step: a fixture
+    trigger fires once on that staging row, then is dropped."""
+    s.stop()
+    s.sql(("CREATE TRIGGER fixture_between AFTER UPDATE OF state ON memory_dream_audiences WHEN OLD.state='pending'"
+           " AND NEW.owner_id='%s' BEGIN %s; END" % (owner_id, statement), ()))
+    s.start()
+
+
+def boundaries(ctx, s):
+    """A run publishes only what it compared, every audience it began with, and one finish's choice."""
+    o = s.o
+    her = label("private", ERIN)
+    o.op("person", "create", ERIN)
+    o.op("person", "set-admin", ERIN, "true")
+    account = o.op("account", "open", "qq", "compact", "202", 1, "--person", ERIN, "--start", 1)
+    t = s.turn("我是 Erin。", account=account)
+    entry = t["entry"]
+    e = [s.fact(t, person(ERIN), "Erin 的第%d件事" % d, "episode", "2026-09-%02d" % d, actor=ERIN) for d in range(1, 17)]
+    s.done(t)
+
+    def shown():
+        r = render(s, entry)
+        return sorted(r["window"] + r["recent"])
+
+    run = begin(s)
+    ctx.equal("a first-met audience with 16 episodes offers its oldest", audience(run, her)["offerable"], [e[0]])
+    s.mem("episodes", "set-title", e[0], "Erin 的开头")
+    done = finish(s, run["run"], episodes={her: {"selected": [], "reason": "日常"}})
+    ctx.equal("a retitle while the run compares refuses that audience's selection and archives nothing",
+              [done["conflicts"], shown()], [[{"owner": her, "code": "pool_changed"}], e])
+    run = begin(s)
+    ctx.equal("the next run offers the leaver again", audience(run, her)["offerable"], [e[0]])
+    between(s, ERIN, "UPDATE memory_facts SET status='retracted' WHERE number=%d" % e[15])
+    done = finish(s, run["run"], episodes={her: {"selected": [], "reason": "日常"}})
+    s.stop()
+    s.sql(("DROP TRIGGER fixture_between", ()))
+    s.start()
+    ctx.equal("a retraction between staging and publish refuses the audience, and its reads keep all the window allows",
+              [done["conflicts"], shown()], [[{"owner": her, "code": "pool_changed"}], e[:15]])
+
+    t = s.turn("又一件事。", account=account)
+    e.append(s.fact(t, person(ERIN), "Erin 的第17件事", "episode", "2026-09-17", actor=ERIN))
+    s.done(t)
+    run = begin(s)
+    keep = {"status": "completed", "episodes": {her: {"selected": [e[0]], "reason": "第一件"}}}
+    months = o.rows("SELECT months FROM memory_episode_indexes WHERE owner_kind='private' AND owner_id=?", ERIN)[0][0]
+    s.stop()
+    # A row the run cannot read: finish fails after it claimed the run, as a finish that stops mid-way does.
+    s.sql(("UPDATE memory_episode_indexes SET months='{\"2026-09\":\"unreadable\"}' WHERE owner_kind='private'"
+           " AND owner_id=?", (ERIN,)))
+    s.start()
+    s.refused("a finish that cannot read a row stops after it claimed the run", "dream", "finish", run["run"],
+              json.dumps(keep, ensure_ascii=False))
+    s.stop()
+    s.sql(("UPDATE memory_episode_indexes SET months=? WHERE owner_kind='private' AND owner_id=?", (months, ERIN)))
+    s.start()
+    archive = {"status": "completed", "episodes": {her: {"selected": [], "reason": "归档"}}}
+    s.refused("a second finish is refused while the first holds the run", "dream", "finish", run["run"],
+              json.dumps(archive, ensure_ascii=False))
+    s.refused("a stage step is refused while a finish holds the run", "dream", "stage", run["run"],
+              json.dumps({"episodes": archive["episodes"]}, ensure_ascii=False))
+    s.mem("dream", "finish", run["run"], json.dumps(keep, ensure_ascii=False), "--take-over")
+    ctx.equal("a resumed finish takes the run over and publishes its own selection",
+              (s.row("private", ERIN) or {}).get("memorable"), [e[0]])
+
+    # Every audience has a row now; finish pages through them in this order, sixteen at a time.
+    order = s.owners()
+    skipped = order[16].split(":", 1)[1]
+    g = s.turn("成员们又聚了一次。", "3068")
+    s.members[skipped].append(s.fact(g, person(skipped), "成员又在群里的一天", "episode", "2026-11-07"))
+    s.done(g)
+    run = begin(s)
+    # A forget between two batches takes an earlier audience's staging row, as the forget trigger does.
+    first, last = order[0].split(":", 1)[1], order[15].split(":", 1)[1]
+    between(s, last, "DELETE FROM memory_dream_audiences WHERE owner_id='%s'" % first)
+    finish(s, run["run"])
+    s.stop()
+    s.sql(("DROP TRIGGER fixture_between", ()))
+    s.start()
+    ctx.equal("an audience removed between two batches makes the next batch skip no audience",
+              [(s.row("private", skipped) or {}).get(k) for k in ("recent", "through")],
+              [s.members[skipped], run["snapshot"]])
 
 
 def forgotten_owner(ctx, s):
@@ -734,19 +860,28 @@ def migration(ctx, s):
               {k: before[k] for k in ("facts", "versions", "evidence", "ids_sha256")})
     ctx.equal("the upgrade starts the derived tables empty", [upgraded[k] for k in DERIVED], [0] * len(DERIVED))
     plans = s.mem("episodes", "generate", "--all")
-    rebuilt = s.mem("episodes", "apply", json.dumps(plans))
-    ctx.equal("every audience's index rebuilds from the facts", [len(rebuilt["applied"]), rebuilt["rejected"]],
-              [len(plans["plans"]), []])
+    # One member's plan is held back: the rows applied sit at the snapshot, the read watermark is still 0.
+    held = sorted(s.members)[-1]
+    rebuilt = s.mem("episodes", "apply", json.dumps({"plans": [p for p in plans["plans"]
+                                                               if p["owner"] != label("private", held)]}))
+    ctx.equal("every applied plan rebuilds its audience's index from the facts",
+              [len(rebuilt["applied"]), rebuilt["rejected"], s.row("private", held)], [len(plans["plans"]) - 1, [], None])
+    run = begin(s)
+    finish(s, run["run"])
+    ctx.equal("the next run finds the audience without a row from the read watermark, not from the rows' own",
+              (s.row("private", held) or {}).get("recent"), s.members[held])
     # The group's episodes all carry private-chat evidence now, and Carol is forgotten.
     ctx.equal("the rebuild makes exactly the rows of the audiences that still show episodes",
-              s.owners(), sorted([label("private", s.alice)] + [label("private", m) for m in s.members]))
+              s.owners(), sorted([label("private", s.alice), label("private", ERIN)]
+                                 + [label("private", m) for m in s.members]))
     retracted = {s.episodes[0], s.episodes[4]}
     mine = [n for _, n in sorted((d, n) for n, d in s.days.items() if n not in retracted)]
     ctx.equal("Alice's rebuilt row lists her last 15 episodes, no impression, and counts the rest by month",
               {k: s.row("private", s.alice)[k] for k in ("recent", "memorable", "months", "locked")},
               {"recent": mine[-15:], "memorable": [], "months": {"2026-11": len(mine) - 15}, "locked": False})
     ctx.equal("each member's rebuilt row lists the member's own episodes",
-              [s.row("private", m)["recent"] for m in sorted(s.members)], [s.members[m] for m in sorted(s.members)])
+              [(s.row("private", m) or {}).get("recent") for m in sorted(s.members)],
+              [s.members[m] for m in sorted(s.members)])
     rows = o.rows("SELECT recent,memorable FROM memory_episode_indexes")
     ctx.check("the rebuild never lists a forgotten episode",
               all(forgotten not in json.loads(r) and forgotten not in [m["fact_id"] for m in json.loads(m)]
