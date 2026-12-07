@@ -127,12 +127,12 @@ def value(argv, option):
     return argv[argv.index(option) + 1]
 
 
-def drive(base, cards=None, containers=None, execute=None, stays=False):
+def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker answering
     nothing, or, with stays, listing each container the run started whatever docker rm --force says, and each
     command (a docker run line) answered by execute. Returns the events in order, each command with the names the
-    lease had vouched for when it started, and drive()'s exit code or what it raised."""
+    lease had vouched for when it started, and drive()'s exit code or what it raised. measure observes the host."""
     events, started, leases = [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -199,7 +199,7 @@ def drive(base, cards=None, containers=None, execute=None, stays=False):
             patch.object(windows, 'docker', docker), patch.object(windows.budget, 'docker', docker), \
             patch.object(windows.budget.time, 'sleep'), patch('builtins.print'):
         try:
-            outcome = windows.drive(settings, roots(base), POLICY, measure=lambda: 0)
+            outcome = windows.drive(settings, roots(base), POLICY, measure=measure)
         except Exception as error:
             outcome = error
     return events, started, outcome
@@ -285,6 +285,26 @@ class Arm64Runner(unittest.TestCase):
         self.assertNotIn(str(Path.home()) + '/', text)
         failed = [p for p in json.loads(text)['problems'] if p.startswith('stage failed')]
         self.assertTrue(failed and 'cargo fetch --locked' in failed[0] and '101' in failed[0], failed)
+
+    def test_a_record_s_problems_name_neither_the_home_directory_nor_the_lease_s_token(self):
+        # The Mac's host could not be measured at first, and why names a path in the run's directory under the home
+        # directory, a fictional one here.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            home = base / 'Users/sample'
+            answers = [OSError(f'2 entries could not be read, first {home}/.yk41a/runs/{TOKEN}/src/held.txt')]
+
+            def measure():
+                if answers:
+                    raise answers.pop()
+                return 0
+            with patch.dict(os.environ, {'HOME': str(home)}):
+                _, _, outcome = drive(base, measure=measure)
+            text = (base / 'transfer/r-k16.json').read_text(encoding='utf-8')
+        self.assertEqual(outcome, 1)
+        self.assertNotIn(str(home), text)
+        self.assertNotIn(TOKEN, text)
+        self.assertIn('{home}/.yk41a/runs/<token>/src/held.txt', text)
 
     def test_a_container_inherits_the_slot_only_when_its_holder_vouched_for_it(self):
         with TemporaryDirectory() as tmp, patch.object(budget, 'docker', lambda *args, **kwargs: '', create=True):

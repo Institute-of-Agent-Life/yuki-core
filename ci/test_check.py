@@ -1,6 +1,7 @@
 """ci/check.py run on the Mac after the slot's other platform took it: the switch emptied this platform's
-cargo downloads, and a card that builds still finds its crates when it first builds offline. And the cases
-that import check.py find every name they read from it."""
+cargo downloads, and a card that builds still finds its crates when it first builds offline. The cases
+that import check.py find every name they read from it. And what a card writes as evidence names neither
+the home directory nor the lease's token."""
 import argparse
 import ast
 import json
@@ -9,10 +10,13 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
+import uuid
 
 import check
+import compat_matrix
 from source import digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'v4'))
@@ -43,9 +47,9 @@ def roots(base):
         'lock': str(base / 'lock'), 'scan': []}}}
 
 
-def checkout(root):
+def checkout(root, cards=CARDS):
     """A checkout as a snapshot names it: its card registry and the record of its files."""
-    files = {'ci/checks.json': json.dumps({'cards': CARDS, 'python': '%d.%d' % sys.version_info[:2],
+    files = {'ci/checks.json': json.dumps({'cards': cards, 'python': '%d.%d' % sys.version_info[:2],
                                            'seed': 1, 'clock': 0}).encode(),
              'Cargo.toml': b'[package]\nname = "yuki-core"\n', 'Cargo.lock': b'version = 4\n'}
     for name, data in files.items():
@@ -126,6 +130,75 @@ class CratesAfterASwitch(unittest.TestCase):
                 self.assertTrue(builds, issued)
                 for command, found in builds:
                     self.assertTrue(found, f'{" ".join(command[:3])} ran offline without its crates: {issued}')
+
+
+class PublicEvidence(unittest.TestCase):
+    """The evidence a card leaves is committed to a public repository. It names the home directory as {home},
+    and the lease's token, which names a linux-aarch64 run's directory, not at all; what the run reads keeps the
+    real paths. The home directory here is a fictional one."""
+
+    def test_a_card_in_the_arm64_container_writes_its_commands_and_inputs_without_home_or_token(self):
+        # As in the Mac's linux-aarch64 container: the checkout and the output are in the run's directory, named by
+        # the lease's token under the platform's root in the home directory, and the consumer matrix's public
+        # inputs are in that root's cache.
+        card = {'CORE-903': {'builds': False, 'consumer_matrix': True, 'capabilities': [],
+                             'artifact': 'case-result.json', 'timeout_seconds': 60}}
+        with TemporaryDirectory() as tmp:
+            home, token = Path(tmp).resolve() / 'Users/sample', uuid.uuid4().hex
+            run = home / '.yk41a/runs' / token
+            checkout(run / 'src', card)
+            cache = home / '.yk41a/cache/compat'
+            inputs = {name: str(cache / ('0' * 64) / name) for name in ('signer.pub', 'macos.zip')}
+            clean = {k: v for k, v in os.environ.items() if k not in ('YUKI_V4_HOST', 'YUKI_V4_OBSERVER')}
+
+            def execute(command, **options):  # the worker leaves no case result: the manifest is written anyway
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+            with patch.dict(os.environ, dict(clean, HOME=str(home), YUKI_V4_LEASE=token,
+                                             YUKI_V4_WORKSPACE=str(Path(tmp).resolve() / 'workspace')), clear=True), \
+                    patch.object(check, 'ROOT', run / 'src'), patch.object(budget, 'execute', execute), \
+                    patch.object(compat_matrix, 'prepare', lambda root: inputs), patch('builtins.print'):
+                self.assertEqual(Path.home(), home)
+                check.run_card(argparse.Namespace(card='CORE-903', out=run / 'out/CORE-903/ci', fault=None))
+            text = (run / 'out/CORE-903/ci/manifest.json').read_text(encoding='utf-8')
+        manifest = json.loads(text)
+        self.assertNotIn(str(home), text)
+        self.assertNotIn(token, text)
+        self.assertEqual(manifest['command'][-1], '{home}/.yk41a/runs/<token>/out/CORE-903/ci')
+        self.assertEqual(manifest['worker_command'][1], '{home}/.yk41a/runs/<token>/src/tests/harness/worker.py')
+        self.assertEqual(manifest['consumer_inputs'], {name: '{home}/.yk41a/cache/compat/' + '0' * 64 + '/' + name
+                                                       for name in inputs})
+
+    def test_a_stage_record_names_the_roots_a_switch_left_without_home(self):
+        # A Mac without Docker: the switch to macOS leaves the linux-aarch64 root, and the record says which.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            home = base / 'Users/sample'
+            layout = {'format': 1, 'hosts': {'mac': {
+                'platforms': {'macos': {'controlled_root': str(base / 'workspace/mac'),
+                                        'env_root': str(home / '.yk41')},
+                              'linux-aarch64': {'controlled_root': str(home / '.yk41a'),
+                                                'docker': {'platform': 'linux/arm64'}}},
+                'repos': {}, 'protected': [], 'toolchains': [], 'archive': str(base / 'archive'),
+                'lock': str(base / 'workspace/mac/lock'), 'scan': []}}}
+            out = base / 'out'
+            out.mkdir()
+
+            def absent(*args, **kwargs):
+                raise FileNotFoundError(2, 'No such file or directory', 'docker')
+            with patch.dict(os.environ, {'HOME': str(home), 'YUKI_V4_WORKSPACE': str(base / 'workspace')}), \
+                    patch.object(budget, 'docker', absent), patch.object(budget, 'observe_host', lambda cfg: 0):
+                cfg = budget.host(layout, 'mac', platform='macos')
+                lease = budget.Lease(cfg['lock'], 'check:CORE-901', POLICY, cfg)
+                lease.acquire(timeout=0)
+                try:
+                    check.k16_stage((lease, cfg, POLICY), lambda: time.sleep(0.05), out, {'card': 'CORE-901'})
+                finally:
+                    lease.release()
+            text = (out / 'k16-stage.json').read_text(encoding='utf-8')
+        switched = json.loads(text)['switch']['linux-aarch64']['skipped']
+        self.assertTrue(switched)
+        self.assertNotIn(str(home), text)
+        self.assertTrue(all(key.startswith('{home}/.yk41a/') for key in switched), switched)
 
 
 class WhatCasesRead(unittest.TestCase):
