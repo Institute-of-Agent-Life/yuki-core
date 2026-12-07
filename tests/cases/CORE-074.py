@@ -429,15 +429,23 @@ def rust_build(ctx, crate, label):
     from contract import rust_env
     (crate / "examples").mkdir(exist_ok=True)
     shutil.copyfile(ctx.root / FIXTURE / "probe.rs", crate / "examples/probe.rs")
-    # The target is shared, and cargo fingerprints a root crate by name and version, not by its folder: the
-    # candidate's build would pass for the featured crate's, whose copied sources are older. Sources newer than
-    # any build before have cargo build this crate from its own.
-    now = time.time()
-    for path in crate.rglob("*"):
-        if path.is_file():
-            os.utime(path, (now, now))
+    # The target is shared, and cargo fingerprints a root crate by its name and version, not by its folder, and
+    # trusts its sources' dates: two crates of one name and version share one build, the candidate's passing for the
+    # featured crate's. Named after the digest of every file it holds, each crate builds from its own sources,
+    # whatever their dates; its library keeps the name probe.rs uses.
+    digest = hashlib.sha256()
+    for path in sorted(path for path in crate.rglob("*") if path.is_file()):
+        digest.update(f"{path.relative_to(crate).as_posix()}\0{sha(path.read_bytes())}\n".encode())
+    package = f'name = "yuki-plugin-sdk-probe-{digest.hexdigest()[:16]}"\n'
+    for name in ("Cargo.toml", "Cargo.lock"):
+        text = (crate / name).read_text(encoding="utf-8")
+        if text.count('name = "yuki-plugin-sdk"\n') != 1:
+            raise ValueError(f"the {label} Rust SDK's {name} does not name its package once")
+        (crate / name).write_text(text.replace('name = "yuki-plugin-sdk"\n', package), encoding="utf-8", newline="\n")
+    named = "\n[lib]\n" in (crate / "Cargo.toml").read_text(encoding="utf-8")
     with (crate / "Cargo.toml").open("a", encoding="utf-8", newline="\n") as manifest:
-        manifest.write('\n[[example]]\nname = "probe"\npath = "examples/probe.rs"\n')
+        manifest.write(("" if named else '\n[lib]\nname = "yuki_plugin_sdk"\n')
+                       + '\n[[example]]\nname = "probe"\npath = "examples/probe.rs"\n')
     command = ["cargo", "build", "--locked", "--offline", "--manifest-path", str(crate / "Cargo.toml"),
                "--example", "probe", "--message-format=json-render-diagnostics"]
     built = subprocess.run(command, env=rust_env(), capture_output=True, timeout=1500)

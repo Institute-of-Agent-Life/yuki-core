@@ -1,4 +1,10 @@
-"""Record a test installation's real child; optionally omit one negotiated test method."""
+"""Record a test installation's real child; optionally omit one negotiated test method.
+
+relay.py [--web-fetch-proxy URL] PROGRAM LOG WORKSPACE FAULT [ARG...]
+
+With --web-fetch-proxy, the child is a released web-fetch, started only once the Host has handed it URL, the
+fixture's loopback proxy, and an empty NO_PROXY. The released Host passes on only the variables that are set, and
+the released plugin given no proxy, or an empty one, has curl connect straight to the page's public address."""
 
 import json
 import os
@@ -10,8 +16,17 @@ import time
 
 
 def main():
-    program, log_name, workspace, fault, *arguments = sys.argv[1:]  # then the installation's own arguments
+    arguments, proxy = sys.argv[1:], None
+    if arguments[:1] == ["--web-fetch-proxy"]:
+        proxy, arguments = arguments[1], arguments[2:]
+    program, log_name, workspace, fault, *arguments = arguments  # then the installation's own arguments
     log = Path(log_name)
+    if proxy is not None:
+        given = {key: os.environ.get(key) for key in ("YUKI_WEB_FETCH_HTTP_PROXY", "YUKI_WEB_FETCH_NO_PROXY")}
+        if given != {"YUKI_WEB_FETCH_HTTP_PROXY": proxy, "YUKI_WEB_FETCH_NO_PROXY": ""}:
+            with log.with_suffix(".stderr.log").open("ab") as errors:
+                errors.write(f"relay.py: web-fetch not started: the Host handed it {given}\n".encode())
+            sys.exit("relay.py: web-fetch not started: it was not handed the fixture's loopback proxy alone")
     environment = dict(os.environ)
     if fault in {"unsupported-version", "missing-required-field"}:
         environment["YUKI_TELEGRAM_TOKEN"] = "101:" + fault

@@ -8,6 +8,7 @@ Host and every child it starts run under sandbox-exec, outbound connections and 
 elsewhere nothing confines them but the loopback upstreams they are given."""
 
 from contextlib import contextmanager
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -162,9 +163,10 @@ def admit(data, pinned, folder):
     return manifest, binary
 
 
-def row(manifest, binary, log, state, namespace, **identity):
-    """The [[plugins]] row plugin.toml gives, its child started through relay.py, and its [[tools]]."""
-    relay = [str(RELAY), str(binary), str(log), str(state), "none"]
+def row(manifest, binary, log, state, namespace, proxy=None, **identity):
+    """The [[plugins]] row plugin.toml gives, its child started through relay.py, and its [[tools]]. Given proxy,
+    relay.py starts the child only once the Host has handed it that proxy and an empty NO_PROXY."""
+    relay = [str(RELAY), *(["--web-fetch-proxy", proxy] if proxy else []), str(binary), str(log), str(state), "none"]
     entry = {"id": manifest["id"], "namespace": namespace, "program": sys.executable,
              "args": relay + manifest.get("args", []), "env": manifest.get("env", []), "grants": manifest["grants"],
              **identity}
@@ -279,7 +281,7 @@ def web_fetch(host, unpacked, output, work):
                                    "--person", person, "--start", 1)["account"]
                 bot = host.cli("operator", "account", "open", "fixture", "fixture.gateway", "101", 1,
                                "--start", 1)["assignment"]
-            host.install(row(manifest, binary, log, work / "state", "official." + manifest["id"]))
+            host.install(row(manifest, binary, log, work / "state", "official." + manifest["id"], proxy=api))
             starts = []
             with host.running():
                 starts.append(wait_until(lambda: host.online(manifest["id"]), 30))
@@ -335,9 +337,15 @@ def telegram(host, unpacked, output, work):
             server.shutdown()
 
 
+# What a lock call that does not wait raises while another holder has the lock: flock's EWOULDBLOCK on POSIX,
+# _locking's EACCES on Windows. Any other error is no reason to wait.
+CONTENDED = {errno.EACCES} if os.name == "nt" else {errno.EAGAIN, errno.EWOULDBLOCK}
+
+
 def unlocked(path):
     """Whether no process holds the lock on path the way the maintenance worker takes it (Rust's File::try_lock:
-    flock on POSIX, LockFileEx on Windows), taken and let go at once."""
+    flock on POSIX, LockFileEx on Windows), taken and let go at once. False only while another holder has it; any
+    other failure is raised with its cause."""
     with path.open("r+b") as handle:
         try:
             if os.name == "nt":
@@ -348,8 +356,10 @@ def unlocked(path):
                 import fcntl
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fcntl.flock(handle, fcntl.LOCK_UN)
-        except OSError:
-            return False
+        except OSError as error:
+            if error.errno in CONTENDED:
+                return False
+            raise
     return True
 
 
