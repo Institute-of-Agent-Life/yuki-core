@@ -3,10 +3,11 @@
 python3 ci/v4/docker/image.py [--record FILE]
 
 The image is yuki-v41/linux-arm64:<the first 12 hex of the recipe's SHA-256>. The build sends the recipe
-alone, with no context. Afterwards the build cache records that appeared during the build and that this
-recipe makes, a layer of the image its FROM pins or its RUN step's result, are pruned by their IDs; those the
-image's own layers share stay while it does, and hold nothing of their own. Any other record that appeared
-meanwhile, another project's build or the "local source" every build makes, stays and is listed as left.
+alone, with no context. Afterwards the build cache records that appeared during the build and that its own
+steps made, its RUN step's result, are pruned by their IDs. Every other record that appeared meanwhile stays
+and is listed as left: the pull of the base image, which another project pulling the same digest may share
+and the image's own layers share while it stays, another project's build, and the "local source" every build
+makes. A build that fails before its own steps prunes nothing.
 The tag is read once, by docker image inspect, which gives the image's ID; from then on the image goes by that
 ID, which no later build or docker tag moves. Once docker image inspect shows it is for the platform without
 volumes, and only then, it runs to answer for its toolchain; if it does, its ID is recorded as accepted where
@@ -44,15 +45,13 @@ def cache():
 
 
 def owned(recipe):
-    """Whether a cache record, by its description, is one the recipe's build makes, as BuildKit describes
-    them: a layer pulled for the image its FROM pins by digest, or the result of its RUN step, the
-    command with each line continuation taken out."""
-    text = recipe.decode("utf-8")
-    pinned = re.search(r"^FROM\s+\S+@(sha256:[0-9a-f]{64})\s*$", text, re.M).group(1)
+    """Whether a cache record, by its description, is the result of one of the recipe's own steps, as BuildKit
+    describes it: its RUN step's command, each line continuation taken out. The recipe copies nothing, since
+    the build has no context. The pull of the image its FROM pins is not its own: another project pulling the
+    same digest makes a record BuildKit describes alike."""
     steps = {"mount / from exec /bin/sh -c " + line[len("RUN "):]
-             for line in re.sub(r"\\\n", "", text).splitlines() if line.startswith("RUN ")}
-    return lambda description: (description.startswith("pulled from ") and description.endswith("@" + pinned)
-                                or description in steps)
+             for line in re.sub(r"\\\n", "", recipe.decode("utf-8")).splitlines() if line.startswith("RUN ")}
+    return lambda description: description in steps
 
 
 def main():
