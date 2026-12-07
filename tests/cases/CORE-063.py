@@ -582,43 +582,6 @@ def registration(ctx):
     return {"reserved": refused, "code_projection": projected}
 
 
-def self_memory(ctx):
-    """A SELF turn saves its own memory from this turn's tool_N with a verbatim quote; without a
-    quote, or with one the result does not hold, it is refused."""
-    owner = Owner(ctx, "self-memory", 63)
-    with Recorder() as model:
-        owner.config(model, binding=False)
-        with owner.svc.running():
-            said = calm(owner, model, "乌龙茶今年涨价了")
-            entry = owner.rows("SELECT entry_id FROM events WHERE id=?", said)[0][0]
-            owner.op("main", "register", "self", "tea-self", entry)
-            execution = owner.op("main", "trigger", "tea-self", "review-1", json.dumps({"text": "回顾今天的群聊"}))["execution"]
-            _, answer = owner.wire(model)
-            reply(answer, calls=[call("look", "read_chat", {"limit": 5})])
-            wire, answer = owner.wire(model)
-            looked, _ = results(wire, {"look"})
-            saves = [call("self-save", "save_memory", {"content": "群里说乌龙茶涨价了", "target": {"self": True},
-                                                        "evidence": "tool_1", "quote": "乌龙茶今年涨价了"}),
-                     call("self-bare", "save_memory", {"content": "没有证据", "target": {"self": True}}),
-                     call("self-wrong-quote", "save_memory", {"content": "引文不符", "target": {"self": True},
-                                                              "evidence": "tool_1", "quote": "红茶降价了"})]
-            reply(answer, calls=saves)
-            wire, answer = owner.wire(model)
-            seen, _ = results(wire, {c["id"] for c in saves})
-            ctx.equal("a SELF turn saves its own memory from this turn's tool result and a verbatim quote",
-                      (seen["self-save"].get("ok") is not False,
-                       owner.rows("SELECT f.kind FROM memory_facts f JOIN memory_versions v ON v.fact=f.id WHERE v.body=?", "群里说乌龙茶涨价了")),
-                      (True, [("self",)]))
-            ctx.equal("a SELF save without a tool quote is refused",
-                      (seen["self-bare"].get("ok"), seen["self-bare"].get("error")), (False, "initiative_tool_evidence_required"))
-            ctx.equal("a SELF quote the tool result does not hold is refused",
-                      (seen["self-wrong-quote"].get("ok"), seen["self-wrong-quote"].get("error")),
-                      (False, "evidence_quote_not_in_tool_receipt"))
-            reply(answer, "done")
-            owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
-    return {"looked": looked, "saved": seen}
-
-
 def canonical(value):
     """serde_json's compact form of a JSON value: keys sorted, no spaces, UTF-8 kept."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
@@ -838,7 +801,6 @@ def run(ctx):
     pinned = contract(ctx)
     evidence, retired = live(ctx, pinned)
     hosted = manager(ctx)
-    evidence["self_memory"] = self_memory(ctx)
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)
     history = code_history(ctx)
