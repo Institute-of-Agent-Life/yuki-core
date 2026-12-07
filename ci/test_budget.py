@@ -259,6 +259,54 @@ class TwoClones(unittest.TestCase):
             self.assertEqual([(base / root / 'slot-id').read_bytes() for root in ('yk41', 'arm64')], [slot, slot],
                              'the first holder binds every env root of the host to its slot')
 
+    def test_a_clone_that_binds_the_env_roots_after_another_read_them_leaves_that_one_no_slot(self):
+        # Clones A and B first take the Mac at once. A has read every env root and found none bound; before A binds
+        # them, B binds them all to its slot. A must not hold a slot beside B's: one host, one slot.
+        with TemporaryDirectory() as tmp, quiet():
+            base = Path(tmp).resolve()
+            a = budget.host(clone(base, 'a'), HOST, platform='macos')
+            b = budget.host(clone(base, 'b'), HOST, platform='linux-aarch64')
+            tops = sorted(str(base / root) for root in ('yk41', 'arm64'))
+            read, raced = budget.slot_identity, []
+
+            def reading(path):
+                found = read(path)
+                if not raced and str(Path(path).parent) == tops[-1]:  # A has read every env root once
+                    raced.append(found)
+                    other = budget.Lease(b['lock'], 'core:suite', POLICY, b)
+                    other.acquire(timeout=0)
+                    other.release()
+                return found
+            first = budget.Lease(a['lock'], 'check:CORE-001', POLICY, a)
+            with patch.object(budget, 'slot_identity', reading), self.assertRaises(budget.ForeignSlot):
+                first.acquire(timeout=0)
+                first.release()
+            self.assertEqual(raced, [None], 'B bound the env roots after A found them unbound')
+            self.assertFalse(first.held)
+            self.assertEqual(sorted((base / 'a/lock').glob('lease.*')), [], 'A never took a generation')
+            slot = (base / 'b/lock/slot-id').read_bytes()
+            self.assertEqual([(base / root / 'slot-id').read_bytes() for root in ('yk41', 'arm64')], [slot, slot])
+            again = budget.Lease(b['lock'], 'core:suite', POLICY, b)
+            again.acquire(timeout=0)
+            again.release()
+
+    def test_an_env_root_reached_through_a_link_refuses_the_lock_though_it_names_the_slot(self):
+        # The env roots were bound to this slot; then one became a link to a folder that names it too. Its real path
+        # is not the registered one, so the lock is refused, as for a root not yet bound.
+        with TemporaryDirectory() as tmp, quiet():
+            base = Path(tmp).resolve()
+            cfg = budget.host(clone(base, 'a'), HOST, platform='macos')
+            earlier = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+            earlier.acquire(timeout=0)
+            earlier.release()
+            (base / 'arm64').rename(base / 'elsewhere')
+            os.symlink(base / 'elsewhere', base / 'arm64', target_is_directory=True)
+            linked = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+            with self.assertRaises(OSError):
+                linked.acquire(timeout=0)
+                linked.release()
+            self.assertFalse(linked.held)
+
     def test_an_env_root_of_another_platform_bound_to_another_slot_refuses_the_lock(self):
         with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
