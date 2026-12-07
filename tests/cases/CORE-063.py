@@ -609,7 +609,9 @@ def reader63(ctx, source, name):
         for namespace, operation, payload in db.execute(
                 "SELECT namespace,operation_id,payload FROM operations WHERE target='send' AND state='intent'").fetchall():
             old = json.loads(payload)
-            v63 = {"text": old["text"], **({"reply_to_event_id": old["reply_to"]} if "reply_to" in old else {})}
+            # v63 wrote every field of its send, null where unused.
+            v63 = {"target": None, "text": old["text"], "emoji": None, "artifact_id": None,
+                   "attachment_kind": None, "name": None, "reply_to_event_id": None}
             db.execute("UPDATE operations SET payload=? WHERE namespace=? AND operation_id=?",
                        (json.dumps(v63, ensure_ascii=False), namespace, operation))
         db.commit()
@@ -639,7 +641,7 @@ def v63_pending_send(ctx):
             event = owner.human("请连发两句", group=GROUP)
             _, answer = owner.wire(model)
             reply(answer, calls=[call("v63-first", "send", {"text": first_text}),
-                                 call("v63-pending", "send", {"text": pending_text, "reply_to": event})])
+                                 call("v63-pending", "send", {"text": pending_text})])
             held = qq.receive()
             ctx.check("the first paid send is in flight when the owner stops",
                       first_text in json.dumps(held["params"], ensure_ascii=False))
