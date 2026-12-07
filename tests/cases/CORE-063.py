@@ -733,11 +733,11 @@ def run(ctx):
     names["approved_v63_install"] = approved_install(ctx)
     history = code_history(ctx)
     source = review(ctx)
-    ctx.write("tool-contract-41.json", {
+    artifact = {
         "version": pinned["version"], "source": pinned["source"], "assumed": pinned["assumed"],
         "sha256": hashlib.sha256(json.dumps(pinned, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
         "tools": [{k: t[k] for k in ("name", "namespace", "effect", "result_cacheable")} for t in pinned["tools"]],
-        "observed": evidence})
+        "observed": evidence}
     ctx.write("tool-name-retirement.json", {"undeclared": retired, "reserved_at_registration": names,
                                              "manager_methods": hosted["received"], "retired_code_history": history})
     ctx.write("copy-direction-cases.json", {"copied": {"request": hosted["received"]["copy"], "result": hosted["results"]["copy"],
@@ -747,3 +747,4 @@ def run(ctx):
                                                          *(key for key, _, _ in COPY_REFUSED))}})
     ctx.write("domain-source-review.json", source)
     final_artifact(ctx, pinned)
+    return artifact
