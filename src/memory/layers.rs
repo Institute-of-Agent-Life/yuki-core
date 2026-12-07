@@ -24,6 +24,9 @@ const BATCH: usize = 16;
 const DEFAULT_ZONE: &str = "Asia/Shanghai";
 const HEADER: &str = "常驻记忆（少量稳定条目；其余记忆用 search_memory 查，可按 fact 编号读取。条目之间冲突时以编号大的为准，并说明存在冲突）";
 const UNTITLED: &str = "（未命名经历）";
+/// Explicit memory: an explicit attribution, or a fact the person's own `/ai memory add` created
+/// (upstream's explicit source). Read from the rows, so facts written before this reader count too.
+const EXPLICIT: &str = "(a.authority='explicit' OR f.created_execution IN(SELECT execution FROM memory_command_events))";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Audience {
@@ -577,29 +580,29 @@ enum Scope {
 }
 
 async fn load(conn: &mut SqliteConnection, zone: &str, scope: Scope) -> Result<HashMap<i64, Fact>> {
-    let (filter, list, bound): (&str, String, i64) = match &scope {
+    let (filter, list, bound): (String, String, i64) = match &scope {
         Scope::Numbers(n) => (
-            "f.number IN(SELECT value FROM json_each(?))",
+            "f.number IN(SELECT value FROM json_each(?))".into(),
             serde_json::to_string(n)?,
             0,
         ),
         Scope::Explicit(root) => (
-            "f.person IN(SELECT id FROM persons WHERE coalesce(current_root,id)=?) AND a.authority='explicit'",
+            format!("f.person IN(SELECT id FROM persons WHERE coalesce(current_root,id)=?) AND {EXPLICIT}"),
             root.clone(),
             0,
         ),
         Scope::Episodes => (
-            "f.status='active' AND d.kind='episode' AND ?=?",
+            "f.status='active' AND d.kind='episode' AND ?=?".into(),
             String::new(),
             0,
         ),
         Scope::EpisodesAbove(n, through) => (
-            "d.kind='episode' AND (f.number IN(SELECT value FROM json_each(?)) OR f.number>?)",
+            "d.kind='episode' AND (f.number IN(SELECT value FROM json_each(?)) OR f.number>?)".into(),
             serde_json::to_string(n)?,
             *through,
         ),
         Scope::Candidates => (
-            "f.status='active' AND f.kind='group' AND coalesce(d.kind,'fact') IN('fact','preference') AND ?=?",
+            "f.status='active' AND f.kind='group' AND coalesce(d.kind,'fact') IN('fact','preference') AND ?=?".into(),
             String::new(),
             0,
         ),
@@ -607,7 +610,7 @@ async fn load(conn: &mut SqliteConnection, zone: &str, scope: Scope) -> Result<H
     let sql = format!(
         "SELECT f.number,f.kind AS scope,f.status,f.title,f.space,f.visibility,coalesce(v.body,'') AS body,coalesce(d.kind,'fact') AS mkind,
           strftime('%Y-%m-%dT%H:%M:%SZ',coalesce(d.valid_from,(SELECT created_at FROM memory_versions WHERE fact=f.id AND revision=1))) AS at,
-          (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,
+          (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,{EXPLICIT} AS explicit,
           NOT EXISTS(SELECT 1 FROM memory_conflict_flags c WHERE c.fact=f.id AND ((c.role='original' AND f.status='active') OR (c.role='alternative' AND f.status='retracted'))) AS clear,
           (f.person IS NULL OR (p.enabled AND r.enabled)) AS enabled,coalesce(p.current_root,p.id) AS subject_root,
           vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root
@@ -649,7 +652,7 @@ async fn load(conn: &mut SqliteConnection, zone: &str, scope: Scope) -> Result<H
             title: row.try_get("title")?,
             day,
             active,
-            explicit: authority.as_deref() == Some("explicit"),
+            explicit: row.try_get("explicit")?,
             listable,
             eligible: listable && clear && enabled,
             resident: active
@@ -718,6 +721,18 @@ fn evidence_fits(aud: &Audience, evidence: &[Origin]) -> bool {
                     .all(|o| o.direct && !o.private && o.space.as_deref() == Some(g))
         }
     }
+}
+
+/// A group's core-set rule, shared by the pending list, the writer and rendering: a resident fact of
+/// this group whose every evidence row is a direct chat event in it.
+fn group_fits(f: &Fact, space: &str, evidence: &HashMap<i64, Vec<Origin>>) -> bool {
+    f.resident
+        && f.scope == "group"
+        && f.space.as_deref() == Some(space)
+        && evidence_fits(
+            &Audience::Space(space.into()),
+            evidence.get(&f.number).map_or(&[][..], |e| e),
+        )
 }
 
 /// One step along each chain: a rewrite that supersedes it (same episode), else the fact it was merged into.
@@ -847,19 +862,9 @@ async fn write_set(
     let invalid: Vec<String> = wanted
         .iter()
         .filter(|n| {
-            !facts.get(n).is_some_and(|f| {
-                f.resident
-                    && match owner {
-                        Some(space) => {
-                            f.scope == "group"
-                                && f.space.as_deref() == Some(space)
-                                && evidence_fits(
-                                    &Audience::Space(space.clone()),
-                                    evidence.get(n).map_or(&[][..], |e| e),
-                                )
-                        }
-                        None => f.scope == "self",
-                    }
+            !facts.get(n).is_some_and(|f| match owner {
+                Some(space) => group_fits(f, space, &evidence),
+                None => f.resident && f.scope == "self",
             })
         })
         .map(|n| n.to_string())
@@ -942,14 +947,10 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
             .filter_map(|n| current.get(n).map(|(c, _)| *c))
             .filter(|c| {
                 let f = &facts[c];
-                f.resident
-                    && fits(f)
-                    && match (title.starts_with("[本群"), aud) {
-                        (true, Audience::Space(g)) => {
-                            f.scope == "group" && f.space.as_deref() == Some(g.as_str())
-                        }
-                        _ => f.scope == "self" && f.self_visible(aud),
-                    }
+                match (title.starts_with("[本群"), aud) {
+                    (true, Audience::Space(g)) => group_fits(f, g, &evidence),
+                    _ => f.resident && fits(f) && f.scope == "self" && f.self_visible(aud),
+                }
             })
             .collect();
         sections.push((title, picked, MAX_SET, String::new()));
@@ -985,14 +986,26 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
 }
 
 /// Groups due for the Dream selection: unlocked, with a candidate above the set's watermark or a
-/// listed entry no longer a candidate. The oldest pending time is a candidate's creation, as UTC.
+/// listed entry no longer a candidate (cleanup). Candidates follow the writer's rule. The oldest
+/// pending time is a candidate's creation, as UTC.
 async fn resident_status(conn: &mut SqliteConnection) -> Result<Value> {
     let candidates = load(conn, DEFAULT_ZONE, Scope::Candidates).await?;
+    let evidence = origins(conn, candidates.keys().copied()).await?;
     let mut by_space: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-    for f in candidates.values().filter(|f| f.resident && !f.explicit) {
-        if let Some(space) = &f.space {
+    for f in candidates.values().filter(|f| !f.explicit) {
+        if let Some(space) = &f.space
+            && group_fits(f, space, &evidence)
+        {
             by_space.entry(space.clone()).or_default().push(f.number);
         }
+    }
+    for space in sqlx::query_scalar::<_, String>(
+        "SELECT owner_space FROM memory_resident_sets WHERE owner_kind='space' AND source='dream'",
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        by_space.entry(space).or_default();
     }
     let (mut due, mut oldest): (Vec<String>, Option<String>) = (vec![], None);
     for (space, list) in &by_space {
@@ -1246,24 +1259,52 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
     })
 }
 
-/// The segments of one Main turn: the system tail (resident segment, then the index) and the
-/// new episodes for the current inputs.
+/// The segments of one Main turn: the system tail (resident segment, then the index) and the new
+/// episodes for the current inputs. P1 and P2.1 render and degrade separately; only the audience
+/// they share fails both. Every fact shown becomes the turn's dependency in the writer transaction
+/// that keeps its request, as a tool read does, so erasing its source cleans that request.
 pub(crate) async fn turn(
     conn: &mut SqliteConnection,
+    exec: &str,
     entry: &str,
     zone: &str,
 ) -> Result<(String, String)> {
     let aud = audience(conn, entry).await?;
-    let resident = render_resident(conn, &aud).await?;
-    let index = render_index(conn, &aud, zone).await?;
-    let tail: Vec<&str> = [
-        resident["text"].as_str().unwrap_or(""),
-        index.index_text.as_str(),
-    ]
-    .into_iter()
-    .filter(|s| !s.is_empty())
-    .collect();
-    Ok((tail.join("\n\n"), index.recent_text))
+    let mut shown: Vec<i64> = vec![];
+    let resident = match render_resident(conn, &aud).await {
+        Ok(r) => {
+            shown.extend(serde_json::from_value::<Vec<i64>>(r["fact_ids"].clone())?);
+            r["text"].as_str().unwrap_or("").to_owned()
+        }
+        Err(e) => {
+            eprintln!("memory_resident_render_failed: {e}");
+            String::new()
+        }
+    };
+    let (index, recent) = match render_index(conn, &aud, zone).await {
+        Ok(r) => {
+            shown.extend(r.memorable.iter().chain(&r.window).chain(&r.recent));
+            (r.index_text, r.recent_text)
+        }
+        Err(e) => {
+            eprintln!("memory_episode_index_render_failed: {e}");
+            Default::default()
+        }
+    };
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM memory_facts WHERE number IN(SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::to_string(&shown)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    for id in ids {
+        super::tools::bind_sources(conn, exec, &id).await?;
+    }
+    let tail: Vec<String> = [resident, index]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    Ok((tail.join("\n\n"), recent))
 }
 
 /// Every active episode and, per audience, the ones it shows (sorted by date, then number) and the

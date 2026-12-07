@@ -227,13 +227,13 @@ pub async fn prepare(
             work["private_inbox"] = json!(inbox);
         }
         material.context.push(work);
-        // Child agents, plugin and extraction turns carry no layers. A render failure costs this
-        // turn its layers, never the turn.
+        // Child agents, plugin and extraction turns carry no layers. A layer that fails to render
+        // costs this turn that layer, an audience that cannot be resolved both, never the turn.
         let (layers, recent) = match origin_kind.as_deref() {
             Some("plugin" | "child" | "memory_extract") => Default::default(),
             _ => {
                 let conversation: String = turn.try_get("conversation")?;
-                crate::memory::layers::turn(conn, &conversation, zone)
+                crate::memory::layers::turn(conn, exec, &conversation, zone)
                     .await
                     .unwrap_or_else(|e| {
                         eprintln!("memory_layers_render_failed: {e}");
