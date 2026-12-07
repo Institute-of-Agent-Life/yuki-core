@@ -10,14 +10,14 @@ import time
 
 
 def main():
-    program, log_name, workspace, fault = sys.argv[1:]
+    program, log_name, workspace, fault, *arguments = sys.argv[1:]  # then the installation's own arguments
     log = Path(log_name)
     environment = dict(os.environ)
     if fault in {"unsupported-version", "missing-required-field"}:
         environment["YUKI_TELEGRAM_TOKEN"] = "101:" + fault
     with log.with_suffix(".stderr.log").open("ab") as errors:
         child = subprocess.Popen(
-            [program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=workspace,
+            [program, *arguments], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=workspace,
             env=environment, stderr=errors,
         )
     lock = threading.Lock()

@@ -1,10 +1,13 @@
 """CORE-074: the released Plugin Base 1.4 as its records give it, never the initialize-only preview index; both
 SDKs generated from one IDL and stale the moment a schema changes without them; the released participation
 plugin's conversations replayed through the released 1.4 SDKs; and one candidate over 1.4 generated for both
-SDKs and handed over incrementally, its new capability refused wherever it is not declared.
+SDKs and handed over incrementally, its new capability refused wherever it is not declared; and on this
+platform's released 1.4 Host process, each released plugin no record ran there, and the Host's own refusal of a
+call its installation does not declare.
 
 The checkout is asserted as it stands. Each counterexample is planted in a copy of the files the contract
-reads, so it runs whatever the checkout holds."""
+reads, so it runs whatever the checkout holds. The released Host and plugin zips are fetched and verified by
+ci/check.py before the case starts (ci/released_host.py); the case hashes each again before it runs it."""
 
 import copy
 import hashlib
@@ -15,8 +18,11 @@ import platform
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections import Counter
 from pathlib import Path
+
+from tests.peers.base import released_cells as cells
 
 FIXTURE = "tests/fixtures/CORE-074"
 COMPAT = "release/compat"
@@ -36,6 +42,15 @@ TOOL = {"handle": "fixture-handle", "operation": "fixture", "parent": None, "ord
 PLATFORMS = ("linux", "macos", "windows")
 HERE = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
 RUN = ("qualified", "replayed", "receipt")  # a cell some record ran on the released 1.4 Host
+# The refusal on the released Host: one gateway.inbound call, sent by a peer with no SDK on a gateway connection
+# that does not declare gateway.inbound, then on one that does, where the candidate's field and method follow it.
+CALL = {"jsonrpc": "2.0", "id": 7, "method": "gateway.inbound",
+        "params": dict(INBOUND, segments=[{"type": "text", "text": "fixture"}])}
+REFUSAL = {"undeclared": (["gateway.send"], [CALL]),
+           "declared": (["gateway.inbound", "gateway.send"],
+                        [CALL, dict(CALL, id=8, params=dict(CALL["params"], sender_profile={"nickname": "n"})),
+                         {"jsonrpc": "2.0", "id": 9, "method": "forget.ack",
+                          "params": {"key": "fixture-key", "watermark": 1, "proof": "fixture-proof"}}])}
 
 
 def sha(data):
@@ -243,15 +258,118 @@ def same_decisions(rust, python):
                                             for r, p in zip(rust, python))
 
 
-def released_host(plugins):
-    """What this check ran on the released 1.4 Host of this platform: the plugins that passed there, and the
-    Host's verdict on one frame with and without its declaration. Nothing yet: running the released
-    executables on this machine waits on the operator's permission, so both stay pending, and the two
-    assertions that need them fail."""
-    reason = "pending: running the released 1.4 Host and plugin executables here waits on the operator's permission"
-    return {"platform": HERE, "plugins": {},
-            "cells": {p["tag"]: reason for p in plugins if p["on_latest"][HERE]["status"] not in RUN},
-            "refusal": {"status": "pending", "reason": reason}}
+def released_host(ctx, lock, plugins):
+    """Run on the released 1.4 Host of this platform what no record ran there: each released plugin pending in the
+    lock, and the refusal. ci/check.py fetched the Host and the plugin zips and verified them before the loopback
+    guard (ci/released_host.py); each is hashed again here and runs only if it is the lock's bytes. Returns what
+    was seen, for prove_released_host() to judge; nothing here asserts."""
+    stable = lock["stable"]
+    pending = [p for p in plugins if p["on_latest"][HERE]["status"] not in RUN]
+    named = os.environ.get("YUKI_RELEASED_HOST")
+    if not named:
+        reason = "pending: ci/check.py fetched no released 1.4 Host for this run (ci/checks.json: released_host)"
+        return {"platform": HERE, "plugins": {p["tag"]: {"status": "pending", "reason": reason} for p in pending},
+                "refusal": {"status": "pending", "reason": reason}}
+    inputs = json.loads(Path(named).read_bytes())
+    binary = Path(inputs["host"]["path"])
+    seen = {"platform": HERE, "network": cells.NETWORK,
+            "host": {"sha256": sha(binary.read_bytes()), "target": inputs["host"]["target"],
+                     "package": inputs["host"]["package"]}, "plugins": {}}
+    if seen["host"]["sha256"] != stable["packages"]["host-" + HERE]["sha256"]:
+        seen["refusal"] = {"status": "not run: the Host is not the locked one"}
+        return seen
+    described = subprocess.run(cells.confined([str(binary), "plugin-surface"]), capture_output=True, timeout=60)
+    seen["host"]["plugin_surface"] = json.loads(described.stdout) if described.returncode == 0 else None
+    folder = ctx.output / "released-host"
+    for number, plugin in enumerate(pending):
+        archive = Path(inputs["plugins"][plugin["tag"]]["path"])
+        found = seen["plugins"][plugin["tag"]] = {"package_sha256": sha(archive.read_bytes()),
+                                                  "host_sha256": seen["host"]["sha256"]}
+        if found["package_sha256"] != plugin["on_latest"][HERE]["package_sha256"]:
+            found["status"] = "not run: the zip is not the released one"
+            continue
+        work = ctx.working / f"c{number}"
+        (work / "package").mkdir(parents=True)
+        unpacked = cells.unpack(archive, work / "package")
+        found["manifest"] = unpacked[0]
+        try:
+            found.update(cells.run_cell(binary, unpacked, folder / plugin["id"], work, os.environ),
+                         transcript=f"released-host/{plugin['id']}/transcript.jsonl")
+        except Exception as error:  # noqa: BLE001 - what stopped the run is the evidence
+            found.update(status="failed", error=f"{type(error).__name__}: {error}")
+    try:
+        seen["refusal"] = {"frames": REFUSAL, "seen": cells.refusal(
+            binary, ctx.root / FIXTURE / "raw_peer.py", {label: frames for label, (_, frames) in REFUSAL.items()},
+            folder / "refusal", ctx.working / "r", os.environ, [(label, grants) for label, (grants, _) in REFUSAL.items()],
+            CALL["params"]["sender"])}
+    except Exception as error:  # noqa: BLE001
+        seen["refusal"] = {"status": "failed", "error": f"{type(error).__name__}: {error}"}
+    return seen
+
+
+def reply(rows, number):
+    """The Host's answer to the plugin's call number in rows, or None."""
+    return next((row["frame"] for row in rows if row["direction"] == "from_host" and "method" not in row["frame"]
+                 and row["frame"].get("id") == number), None)
+
+
+def prove_released_host(ctx, sc, seen, lock, plugins, methods, handshake):
+    """Judge what released_host() ran, marking each cell and the refusal once its assertions pass."""
+    stable = lock["stable"]
+    ctx.equal("the Host this check runs is, byte for byte, the released 1.4 Host its signed manifest names for this "
+              "platform", seen.get("host", {}).get("sha256"), stable["packages"]["host-" + HERE]["sha256"])
+    described = seen["host"].get("plugin_surface") or {}
+    ctx.equal("the released Host describes the locked 1.4: its version, surface, initialize contract and methods",
+              [described.get(k) for k in ("version", "surface_sha256", "handshake_sha256", "methods")],
+              [stable["version"], stable["surface_sha256"], stable["handshake_sha256"],
+               sorted(["initialize", *stable["methods"]])])
+    for plugin in plugins:
+        found = seen["plugins"].get(plugin["tag"])
+        if found is None:
+            continue
+        tag, committed = plugin["tag"], tomllib.loads((ctx.root / COMPAT / "extensions/releases" / plugin["id"]
+                                                       / plugin["version"] / "plugin.toml").read_text(encoding="utf-8"))
+        ctx.check(f"{tag}: the zip run here is the one its release published for this platform, and its plugin.toml "
+                  "the one at the extensions pin", found["package_sha256"] == plugin["on_latest"][HERE]["package_sha256"]
+                  and found.get("manifest") == committed)
+        starts, rows = found.get("starts", []), found.get("rows", [])
+        ctx.check(f"{tag}: the released 1.4 Host starts the released plugin and has it online, and again after a "
+                  "cold restart", len(starts) == 2 and all(starts) and starts[0]["generation"] != starts[1]["generation"])
+        ctx.equal(f"{tag}: at both starts the Host negotiates exactly the 1.4 methods the plugin's grants open",
+                  cells.negotiated(rows), [sorted(["initialize", *plugin["methods"]])] * 2)
+        ctx.equal(f"{tag}: every frame between the released plugin and the released Host conforms to the 1.4 lock",
+                  (bool(rows), sc.frame_problems(rows, methods, handshake)), (True, []))
+        if plugin["id"] == "telegram":
+            taken = [reply(rows, row["frame"]["id"]) or {} for row in rows
+                     if row["direction"] == "from_plugin" and row["frame"].get("method") == "gateway.inbound"]
+            ctx.check(f"{tag}: its one update reaches the Host once, accepted, and the cold restart resumes past it",
+                      [answer.get("result", {}).get("accepted") for answer in taken] == [True]
+                      and found["resumed_at"] == 42 and found["faults"] == [])
+        found["status"] = "PASS"
+    refusal = seen["refusal"]
+    rows = refusal.get("seen", {})
+    undeclared, declared = rows.get("undeclared", []), rows.get("declared", [])
+    call = REFUSAL["undeclared"][1][0]
+    opened = {label: [sorted(["initialize", *(m for m, s in methods.items() if s["grant"] in grants)])]
+              for label, (grants, _) in REFUSAL.items()}
+    ctx.equal("the released Host negotiates gateway.inbound only for the installation that declares it",
+              (cells.negotiated(undeclared), cells.negotiated(declared)), (opened["undeclared"], opened["declared"]))
+    sent = [row["frame"] for row in undeclared + declared
+            if row["direction"] == "from_plugin" and row["frame"].get("id") == call["id"]]
+    refused, taken = reply(undeclared, call["id"]), reply(declared, call["id"])
+    refusal["undeclared"], refusal["declared"] = refused, taken
+    ctx.check("a released 1.4 Host process refuses a plugin's call while its declaration is missing and takes the "
+              "same frame once it is declared",
+              sent == [call, call] and methods[call["method"]]["direction"] == "plugin_to_host"
+              and (refused or {}).get("error", {}).get("code") == -32003
+              and (taken or {}).get("result", {}).get("accepted") is True
+              and sc.frame_problems([row for row in undeclared + declared if row["frame"].get("id") not in (8, 9)],
+                                    methods, handshake) == [])
+    field, method = (reply(declared, frame["id"]) or {} for frame in REFUSAL["declared"][1][1:])
+    refusal["candidate_field"], refusal["candidate_method"] = field, method
+    ctx.equal("on the declared connection the released Host still refuses the candidate's field, and the candidate's "
+              "method by name", (field.get("error", {}).get("code"), method.get("error", {}).get("code")), (-32003, -32601))
+    refusal["status"] = "verified"
 
 
 def capability_steps(initialized):
@@ -791,7 +909,8 @@ def run(ctx):
                                                                           "params": probe[1]["params"]}}],
                                 released["methods"], handshake), [(0, "forget.ack is not in the contract")])
 
-    host_run = released_host(plugins)
+    # -- what only the released 1.4 Host, run on this platform, can show ----------------------------------------
+    host_run = released_host(ctx, lock, plugins)
     schema = read(root / sc.HANDOFF_SCHEMA)
     ctx.write("capability-handoff-schema.json", schema)
     ctx.write("capability-handoff.json", record)
@@ -809,23 +928,25 @@ def run(ctx):
         "idl_mutations": mutations,
         "development_versions": development,
     })
-    ctx.write("released-replay.json", {
-        "wires": {name: {"frames": len(rows), "steps": len(sc.replay_steps(rows))} for name, rows in wires.items()},
-        "steps": len(steps), "requests": len(requests),
-        # What an SDK refused to send or take, apart from what the released Host refused once it had the call.
-        "sdk_refused": {"released 1.4 rust": sum(not d["ok"] for d in released_rust),
-                        "released 1.4 python": sum(not d["ok"] for d in released_python)},
-        "host_refused": host_refusals,
-        "capability": {"steps": probe, "released 1.4 rust": old_rust, "released 1.4 python": old_python,
-                       "candidate rust": candidate_rust[tail:], "candidate python": candidate_python[tail:]},
-        "released_host": host_run,
-    })
-
-    # -- what only the released 1.4 Host, run on this platform, can show ----------------------------------------
-    ctx.equal("every released plugin's bytes for this platform ran on the released 1.4 Host: a receipt bound to "
-              "the locked Host, or a run in this check",
-              sorted(p["tag"] for p in plugins if p["on_latest"][HERE]["status"] not in RUN
-                     and p["tag"] not in host_run["plugins"]), [])
-    ctx.equal("a released 1.4 Host process refuses a plugin's call while its declaration is missing and takes the "
-              "same frame once it is declared", host_run["refusal"]["status"], "verified")
+    try:
+        prove_released_host(ctx, sc, host_run, lock, plugins, released["methods"], handshake)
+        ctx.equal("every released plugin's bytes for this platform ran on the released 1.4 Host: a receipt bound to "
+                  "the locked Host, or a run in this check",
+                  sorted(p["tag"] for p in plugins if p["on_latest"][HERE]["status"] not in RUN
+                         and host_run["plugins"].get(p["tag"], {}).get("status") != "PASS"), [])
+    finally:
+        # Written whatever the verdict: the transcripts sit beside it under released-host/.
+        for found in host_run["plugins"].values():
+            found["frames"] = len(found.pop("rows", []))
+        ctx.write("released-replay.json", {
+            "wires": {name: {"frames": len(rows), "steps": len(sc.replay_steps(rows))} for name, rows in wires.items()},
+            "steps": len(steps), "requests": len(requests),
+            # What an SDK refused to send or take, apart from what the released Host refused once it had the call.
+            "sdk_refused": {"released 1.4 rust": sum(not d["ok"] for d in released_rust),
+                            "released 1.4 python": sum(not d["ok"] for d in released_python)},
+            "host_refused": host_refusals,
+            "capability": {"steps": probe, "released 1.4 rust": old_rust, "released 1.4 python": old_python,
+                           "candidate rust": candidate_rust[tail:], "candidate python": candidate_python[tail:]},
+            "released_host": host_run,
+        })
     return lock
