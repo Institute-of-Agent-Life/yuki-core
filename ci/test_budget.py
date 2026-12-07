@@ -1,7 +1,10 @@
 """The Mac's one K16 slot as its two platforms share it: macOS natively, and linux-aarch64 in Docker, where a
 card inherits the slot from the holder that started its container."""
+import json
 import os
 from pathlib import Path
+import socket
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'v4'))
 import budget  # noqa: E402
 
 POLICY = budget.load_policy()
+LABEL = 'yuki-v41.slot'  # each container a holder starts carries its slot's identity under it
+ARM64 = 'yuki-v41-suite-' + 'a' * 32  # an earlier linux-aarch64 holder's container
 
 
 def free(paths):
@@ -41,6 +46,58 @@ def fill(root):
     return paths
 
 
+class Daemon:
+    """Docker as a slot holder asks it: its containers by name, each with its labels, and every call."""
+
+    def __init__(self, containers, events, answers=True):
+        self.containers, self.events, self.answers = dict(containers), events, answers
+
+    def __call__(self, *args, check=True, timeout=None):
+        self.events.append(('docker', *args[:2]))
+        if not self.answers:
+            raise RuntimeError(f'docker {args[0]} failed: Cannot connect to the Docker daemon')
+        if args[:2] == ('ps', '--all'):
+            key, _, slot = args[args.index('--filter') + 1].removeprefix('label=').partition('=')
+            return ''.join(name + '\n' for name, labels in self.containers.items() if labels.get(key) == slot)
+        if args[:2] == ('rm', '--force'):
+            for name in args[2:]:
+                self.containers.pop(name, None)
+            return ''
+        raise AssertionError(args)
+
+
+def quiet():
+    """Docker answering that no container of any slot is left."""
+    return patch.object(budget, 'docker', Daemon({}, []), create=True)
+
+
+def bound(base):
+    """The Mac's slot, its identity already named by the lock and by both platforms' env roots."""
+    slot = b'5' * 32
+    for path in (base / 'mac/lock', base / 'yk41', base / 'arm64'):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / 'slot-id').write_bytes(slot)
+    return slot.decode()
+
+
+def died(base, platform_root):
+    """An earlier holder of the Mac's slot, of this machine and platform, whose process is gone and that never
+    released the slot: generation 0, with what it left in its roots."""
+    gone = subprocess.Popen([sys.executable, '-c', ''])
+    gone.wait()
+    token = 'd' * 32
+    (base / 'mac/lock/lease.0').write_text(json.dumps({
+        'format': 2, 'generation': 0, 'token': token, 'owner': 'core:suite', 'platform': budget.platform_name(),
+        'machine': socket.gethostname(), 'pid': gone.pid, 'start': None, 'started': budget.now(), 'heartbeat': 0,
+        'roots': {'controlled_root': str(platform_root), 'env_root': str(platform_root)}, 'job': None}),
+        encoding='utf-8')
+    left = [platform_root / 'runs' / token / 'left.txt', platform_root / POLICY['controlled_env']['TMPDIR'] / 'left.tmp']
+    for path in left:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'left')
+    return left
+
+
 def files(directory):
     """Each file in directory, by name, with its bytes."""
     return {path.name: path.read_bytes() for path in sorted(Path(directory).iterdir()) if path.is_file()}
@@ -50,7 +107,7 @@ class InheritedInAContainer(unittest.TestCase):
     def test_a_card_in_a_container_reclaims_without_writing_the_lock(self):
         # The container has the lock mounted read-only. A card there that inherited the slot reclaims its
         # target over the warning line, and leaves the lock as it found it.
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
             cfg = budget.host(roots(base), 'mac', platform='linux-aarch64')
             holder = budget.Lease(cfg['lock'], 'core:suite', POLICY, cfg)
@@ -75,7 +132,7 @@ class FirstRun(unittest.TestCase):
     def test_a_mac_where_arm64_never_ran_is_measured_once_the_slot_is_held(self):
         # A Mac, or a macOS CI job, with these roots and no linux-aarch64 run yet: neither the platform's root
         # nor its transfer directory exists, and the host's first observation measures them all.
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
             cfg = budget.host(roots(base), 'mac', platform='macos')
             holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
@@ -90,7 +147,7 @@ class FirstRun(unittest.TestCase):
 
     def test_a_root_reached_through_a_link_stays_a_failure(self):
         # Nothing is made behind a link: the root stays missing, and the observation fails on it.
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
             (base / 'elsewhere').mkdir()
             os.symlink(base / 'elsewhere', base / 'linked', target_is_directory=True)
@@ -115,7 +172,7 @@ class Switch(unittest.TestCase):
         # Two checkouts expand {workspace} to two locks, yet share the env roots under {home}: a root another
         # lock bound, or none, may hold that slot's build in progress.
         for label in ('this slot', 'no slot', 'another slot'):
-            with self.subTest(label), TemporaryDirectory() as tmp:
+            with self.subTest(label), TemporaryDirectory() as tmp, quiet():
                 base = Path(tmp).resolve()
                 cfg = budget.host(roots(base), 'mac', platform='macos')
                 holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
@@ -137,7 +194,7 @@ class Switch(unittest.TestCase):
                     self.assertTrue(all(label in why for why in switched['skipped'].values()), switched)
 
     def test_a_switch_that_loses_the_slot_partway_down_a_directory_deletes_nothing_more(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
             cfg = budget.host(roots(base), 'mac', platform='macos')
             holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
@@ -156,6 +213,72 @@ class Switch(unittest.TestCase):
             finally:
                 holder.release()
             self.assertEqual(len(list(target.rglob('unit.o'))), 2, sorted(target.rglob('*')))
+
+
+class Handover(unittest.TestCase):
+    """A killed linux-aarch64 driver can leave its container running: docker run --rm removes it only once it
+    exits. Whichever platform takes the slot next stops and removes it before anything there is deleted."""
+
+    def test_the_next_holder_removes_an_earlier_holders_container_before_it_deletes_anything(self):
+        events = []
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            slot = bound(base)
+            died(base, base / 'arm64')
+            left = fill(base / 'arm64')
+            daemon = Daemon({ARM64: {LABEL: slot}, 'yuki-mobile-123-engine': {},  # another project's
+                             'yuki-v41-core-001-' + 'b' * 32: {LABEL: '0' * 32}}, events)  # another slot's
+            remove = budget.inventory_remove
+            cfg = budget.host(roots(base), 'mac', platform='macos')
+            holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+            with patch.object(budget, 'docker', daemon, create=True), \
+                    patch.object(budget, 'inventory_remove', lambda path: (events.append(('delete', str(path))),
+                                                                            remove(path))):
+                holder.acquire(timeout=0)
+                try:
+                    holder.reclaim_inactive()
+                finally:
+                    holder.release()
+        self.assertEqual(sorted(daemon.containers), ['yuki-mobile-123-engine', 'yuki-v41-core-001-' + 'b' * 32])
+        removed = events.index(('docker', 'rm', '--force'))
+        deletes = [at for at, event in enumerate(events) if event[0] == 'delete']
+        self.assertTrue(deletes, events)
+        self.assertLess(removed, deletes[0], events)
+        self.assertEqual([p for p in left if p.exists()], [])
+
+    def test_when_docker_cannot_answer_the_linux_aarch64_root_is_not_emptied(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            bound(base)
+            left = fill(base / 'arm64')
+            cfg = budget.host(roots(base), 'mac', platform='macos')
+            holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+            with patch.object(budget, 'docker', Daemon({}, [], answers=False), create=True):
+                holder.acquire(timeout=0)
+                try:
+                    switched = holder.reclaim_inactive()['linux-aarch64']
+                finally:
+                    holder.release()
+            self.assertEqual([p for p in left if not p.exists()], [])
+            self.assertTrue(switched['skipped'])
+            self.assertTrue(all('Docker' in why for why in switched['skipped'].values()), switched)
+
+    def test_when_docker_cannot_answer_a_linux_aarch64_holder_leaves_its_predecessors_run_pending(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            bound(base)
+            left = died(base, base / 'arm64')
+            cfg = budget.host(roots(base), 'mac', platform='linux-aarch64')
+            holder = budget.Lease(cfg['lock'], 'core:suite', POLICY, cfg)
+            with patch.object(budget, 'docker', Daemon({}, [], answers=False), create=True):
+                holder.acquire(timeout=0)
+                try:
+                    recovery = holder.recovery
+                finally:
+                    holder.release()
+            self.assertEqual([p for p in left if not p.exists()], [])
+            self.assertFalse((base / 'mac/lock/lease.0.recovered').exists())
+            self.assertIn('Docker', (recovery or [{}])[0].get('temporary_refused', ''), recovery)
 
 
 if __name__ == '__main__':

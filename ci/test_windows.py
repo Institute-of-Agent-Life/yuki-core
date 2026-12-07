@@ -19,6 +19,7 @@ from source import digest
 
 POLICY = json.loads((Path(__file__).resolve().parent / 'v4/budget-policy.json').read_text(encoding='utf-8'))
 TOKEN = 't' * 32
+SLOT = 's' * 32
 NAME = re.compile(r'yuki-v41-[a-z0-9-]+-[0-9a-f]{32}')
 
 
@@ -59,72 +60,84 @@ def value(argv, option):
     return argv[argv.index(option) + 1]
 
 
+def drive(base, cards=None, containers=None, execute=None):
+    """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
+    acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker answering
+    nothing, and each command (a docker run line) answered by execute. Returns the events in order, each
+    command with the names the lease had vouched for when it started, and drive()'s exit code or what it
+    raised."""
+    events, started, leases = [], [], []
+    env_root = base / 'arm64'
+    (base / 'transfer').mkdir(exist_ok=True)
+    (base / 'Docker.raw').write_bytes(b'')
+
+    class Lease:
+        def __init__(self, directory, owner, policy, host=None):
+            self.directory, self.host, self.token, self.slot = Path(directory), host, TOKEN, SLOT
+            self.recovery, self.lost, self.vouched, self.containers = None, None, [], None
+
+        def acquire(self, timeout=0):
+            events.append(('acquire', sorted(p.name for p in env_root.rglob('*')) if env_root.exists() else []))
+            self.containers = {'removed': []} if containers is None else containers
+
+        def vouch(self, name):
+            self.vouched.append(name)
+
+        def still_held(self):
+            return True
+
+        def reclaim_inactive(self):
+            return {}
+
+        def reclaim(self, *args, **kwargs):
+            return {}
+
+        def open_stage(self, name):
+            pass
+
+        def close_stage(self, name):
+            pass
+
+        def release(self):
+            events.append(('release',))
+
+    def make(*args, **kwargs):
+        leases.append(Lease(*args, **kwargs))
+        return leases[-1]
+
+    def docker(*args, **kwargs):
+        events.append(('docker', args[0]))
+        return ''
+
+    def run(command, **options):
+        events.append(('execute', list(command)))
+        started.append((list(command), list(leases[0].vouched)))
+        time.sleep(0.2)  # the stage's in-flight observation overlaps the work
+        return execute(command, **options) if execute else subprocess.CompletedProcess(command, 0, b'', b'')
+
+    zipped = snapshot(base / 'transfer' / 'r.zip', cards or {'CORE-001': {}})
+    settings = {'run_id': 'r', 'zip_sha256': digest(zipped.read_bytes()), 'host': 'mac',
+                'platform': 'linux-aarch64', 'snapshot': str(zipped), 'mode': 'card', 'card': 'CORE-001',
+                'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
+                'runner': '', 'roots_path': str(base / 'transfer/r-roots.json'),
+                'policy_path': str(base / 'transfer/r-policy.json'), 'roots_sha256': 'r' * 64,
+                'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab',
+                'workspace': str(base)}
+    with patch.object(windows.budget, 'Lease', make), patch.object(windows.budget, 'execute', run), \
+            patch.object(windows, 'docker', docker), patch('builtins.print'):
+        try:
+            outcome = windows.drive(settings, roots(base), POLICY, measure=lambda: 0)
+        except Exception as error:
+            outcome = error
+    return events, started, outcome
+
+
 class Arm64Runner(unittest.TestCase):
     def test_a_run_takes_the_mac_slot_first_and_runs_sealed_in_a_container(self):
-        events, started = [], []
-
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
-            (base / 'transfer').mkdir()
-            (base / 'Docker.raw').write_bytes(b'')
             env_root = base / 'arm64'
-
-            class Lease:
-                def __init__(self, directory, owner, policy, host=None):
-                    self.directory, self.host, self.token = Path(directory), host, TOKEN
-                    self.recovery, self.lost, self.vouched = None, None, []
-
-                def acquire(self, timeout=0):
-                    events.append(('acquire', sorted(p.name for p in env_root.rglob('*')) if env_root.exists() else []))
-
-                def vouch(self, name):
-                    self.vouched.append(name)
-
-                def still_held(self):
-                    return True
-
-                def reclaim_inactive(self):
-                    return {}
-
-                def reclaim(self, *args, **kwargs):
-                    return {}
-
-                def open_stage(self, name):
-                    pass
-
-                def close_stage(self, name):
-                    pass
-
-                def release(self):
-                    events.append(('release',))
-
-            def docker(*args, **kwargs):
-                events.append(('docker', args[0]))
-                return ''
-
-            def execute(command, **options):
-                events.append(('execute', list(command)))
-                started.append((list(command), list(lease[0].vouched)))
-                time.sleep(0.2)  # the stage's in-flight observation overlaps the work
-                return subprocess.CompletedProcess(command, 0, b'', b'')
-
-            lease = []
-
-            def make(*args, **kwargs):
-                lease.append(Lease(*args, **kwargs))
-                return lease[-1]
-
-            zipped = snapshot(base / 'transfer' / 'r.zip', {'CORE-001': {}})
-            settings = {'run_id': 'r', 'zip_sha256': digest(zipped.read_bytes()), 'host': 'mac',
-                        'platform': 'linux-aarch64', 'snapshot': str(zipped), 'mode': 'card', 'card': 'CORE-001',
-                        'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
-                        'runner': '', 'roots_path': str(base / 'transfer/r-roots.json'),
-                        'policy_path': str(base / 'transfer/r-policy.json'), 'roots_sha256': 'r' * 64,
-                        'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab',
-                        'workspace': str(base)}
-            with patch.object(windows.budget, 'Lease', make), patch.object(windows.budget, 'execute', execute), \
-                    patch.object(windows, 'docker', docker), patch('builtins.print'):
-                windows.drive(settings, roots(base), POLICY, measure=lambda: 0)
+            events, started, _ = drive(base)
 
         self.assertEqual(events[0], ('acquire', []), 'the slot is taken before any docker call or file')
         self.assertEqual(len(started), 1, events)
@@ -139,6 +152,7 @@ class Arm64Runner(unittest.TestCase):
         self.assertRegex(name, NAME)
         self.assertEqual(value(argv, '--hostname'), name)
         self.assertIn(name, vouched, 'the lease vouches for the container before it starts')
+        self.assertEqual(value(argv, '--label'), 'yuki-v41.slot=' + SLOT, 'the next holder finds it by its slot')
         found = mounts(argv)
         self.assertTrue(found)
         for mount in found:
@@ -151,8 +165,18 @@ class Arm64Runner(unittest.TestCase):
             self.assertTrue(Path(path) == env_root or env_root in Path(path).parents, path)
         self.assertEqual(events[-1], ('release',))
 
-    def test_a_container_inherits_the_slot_only_when_its_holder_vouched_for_it(self):
+    def test_a_run_starts_nothing_while_docker_cannot_say_no_container_of_the_slot_is_left(self):
         with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            events, started, outcome = drive(base, containers={'error': 'docker ps failed: Cannot connect'})
+            self.assertFalse((base / 'arm64/runs').exists())
+        self.assertIsInstance(outcome, RuntimeError)
+        self.assertIn('Docker', str(outcome))
+        self.assertEqual(started, [])
+        self.assertEqual(events[-1], ('release',))
+
+    def test_a_container_inherits_the_slot_only_when_its_holder_vouched_for_it(self):
+        with TemporaryDirectory() as tmp, patch.object(budget, 'docker', lambda *args, **kwargs: '', create=True):
             base = Path(tmp).resolve()
             cfg = budget.host(roots(base), 'mac', platform='linux-aarch64')
             holder = budget.Lease(cfg['lock'], 'core:CORE-001', POLICY, cfg)
