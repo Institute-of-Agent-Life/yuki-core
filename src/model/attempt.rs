@@ -365,21 +365,19 @@ async fn dispatch(
         }
         (Some(row), None) => {
             // Judged again from the stored refusal, so retry authority an attempt kept from
-            // before 0065 cannot outlive a quota refusal or a reported usage count.
+            // before 0065 cannot outlive a quota refusal.
             let status = row
                 .try_get::<Option<i64>, _>("status_code")?
                 .unwrap_or_default();
             let response = row
                 .try_get::<Option<String>, _>("response")?
                 .unwrap_or_default();
-            let usage = row.try_get::<Option<String>, _>("usage_json")?;
             if row.try_get::<i64, _>("ordinal")? != 0
                 || row.try_get::<String, _>("state")? != "rejected"
                 || !row.try_get::<bool, _>("retry_proof")?
                 || !meta.try_get::<bool, _>("retry_unbilled")?
                 || meta.try_get::<bool, _>("native_tools")?
                 || refusal(status, &response).0 == "quota_exhausted"
-                || accepted(&response, usage.as_deref().unwrap_or("null"))
             {
                 return Err("query original attempt; retry not authorized".into());
             }
@@ -628,9 +626,10 @@ async fn reject(
     let state: String = old.try_get("state")?;
     let (class, refused) = refusal(status, raw);
     let worked = accepted(raw, usage);
-    // A quota refusal proves no charge, yet retrying it cannot succeed (oracle: QuotaExhausted),
-    // and a refusal that reports any usage was worked on.
-    let retry = unbilled && class != "quota_exhausted" && !worked;
+    // A quota refusal proves no charge, yet retrying it cannot succeed (oracle: QuotaExhausted).
+    // The same-profile retry keeps its rule from before the chain (CORE-055): explicit proof and
+    // no billed count. Any reported count still keeps the request off another profile.
+    let retry = unbilled && class != "quota_exhausted";
     let not_accepted = refused && !worked && !old.try_get::<bool, _>("ever_unknown")?;
     if state == "rejected" {
         if old.try_get::<Option<i64>, _>("status_code")? != Some(status)
