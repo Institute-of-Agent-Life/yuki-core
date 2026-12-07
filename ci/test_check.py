@@ -104,8 +104,11 @@ class CratesAfterASwitch(unittest.TestCase):
                             'rustc -vV': 'rustc 1.96.0\nhost: aarch64-unknown-linux-gnu',
                             'cargo --version': 'cargo 1.96.0 (0000000 2026-01-01)'}[' '.join(command)]
 
-                clean = {k: v for k, v in os.environ.items() if k not in ('YUKI_V4_LEASE', 'YUKI_V4_HOST')}
-                with patch.dict(os.environ, clean, clear=True), patch.object(check, 'ROOT', base / 'repo'), \
+                # The fixture's host on whatever host runs the test (off a Mac the default is hjw); only the
+                # slot this process may have inherited is left behind.
+                clean = {k: v for k, v in os.environ.items() if k != 'YUKI_V4_LEASE'}
+                with patch.dict(os.environ, dict(clean, YUKI_V4_HOST='mac'), clear=True), \
+                        patch.object(check, 'ROOT', base / 'repo'), \
                         patch.object(budget, 'load_roots', lambda *a, **k: layout), \
                         patch.object(budget, 'observe_host', lambda cfg: 0), \
                         patch.object(budget, 'execute', execute), patch.object(check, 'probe', probe), \
