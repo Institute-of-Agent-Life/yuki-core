@@ -176,11 +176,14 @@ def drive(base, cards=None, containers=None, execute=None):
         events.append(('docker', args[0]))
         return ''
 
-    def run(command, **options):
+    def run(command, **options):  # as budget.execute() answers
         events.append(('execute', list(command)))
         started.append((list(command), list(leases[0].vouched)))
         time.sleep(0.2)  # the stage's in-flight observation overlaps the work
-        return execute(command, **options) if execute else subprocess.CompletedProcess(command, 0, b'', b'')
+        done = execute(command, **options) if execute else subprocess.CompletedProcess(command, 0, b'', b'')
+        if options.get('check') and done.returncode:
+            raise subprocess.CalledProcessError(done.returncode, command)
+        return done
 
     zipped = snapshot(base / 'transfer' / 'r.zip', cards or {'CORE-001': {}})
     settings = {'run_id': 'r', 'zip_sha256': digest(zipped.read_bytes()), 'host': 'mac',
@@ -241,6 +244,24 @@ class Arm64Runner(unittest.TestCase):
         self.assertIn('Docker', str(outcome))
         self.assertEqual(started, [])
         self.assertEqual(events[-1], ('release',))
+
+    def test_a_failed_docker_command_leaves_the_record_no_value_of_its_environment(self):
+        # The online crate fetch fails in its container. The K16 record, evidence that may be published,
+        # says so without the lease's token or the home directory its docker run line carried.
+        def execute(command, **options):
+            return subprocess.CompletedProcess(command, 101 if 'fetch' in command else 0, b'', b'')
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base, cards={'CORE-001': {'rust': True}}, execute=execute)
+            text = (base / 'transfer/r-k16.json').read_text(encoding='utf-8')
+        self.assertEqual(outcome, 1)
+        self.assertEqual([argv[argv.index('cargo'):][:3] for argv, _ in started],
+                         [['cargo', 'fetch', '--locked']] * 2, 'the offline fetch, then the online one')
+        self.assertNotIn(TOKEN, text)
+        self.assertNotIn(str(Path.home()) + '/', text)
+        failed = [p for p in json.loads(text)['problems'] if p.startswith('stage failed')]
+        self.assertTrue(failed and 'cargo fetch --locked' in failed[0] and '101' in failed[0], failed)
 
     def test_a_container_inherits_the_slot_only_when_its_holder_vouched_for_it(self):
         with TemporaryDirectory() as tmp, patch.object(budget, 'docker', lambda *args, **kwargs: '', create=True):
