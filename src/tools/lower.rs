@@ -360,10 +360,15 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             url: None,
         }),
         ReadWebpage => {
-            let url = text(args, "url").unwrap_or_default();
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
-                return Err(Refusal::new("invalid_url", "url 须为公开的 http(s) 网址"));
-            }
+            // Only a public page leaves: no credentials, no private or loopback host.
+            let Some((url, _)) =
+                crate::model::search::public_url(&text(args, "url").unwrap_or_default())
+            else {
+                return Err(Refusal::new(
+                    "invalid_url",
+                    "url 须为公开的 http(s) 网址，不含账号密码，不指向内网或本机",
+                ));
+            };
             Request::Search(search::Query {
                 query: text(args, "question")
                     .filter(|q| !q.trim().is_empty())
