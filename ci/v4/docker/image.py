@@ -7,11 +7,13 @@ alone, with no context. Afterwards the build cache records that appeared during 
 recipe makes, a layer of the image its FROM pins or its RUN step's result, are pruned by their IDs; those the
 image's own layers share stay while it does, and hold nothing of their own. Any other record that appeared
 meanwhile, another project's build or the "local source" every build makes, stays and is listed as left.
-Once the image answers for its toolchain and docker image inspect shows it is for the platform without
-volumes, its ID is recorded as accepted where roots.json says (linux-aarch64's docker accepted), the only
-image ci/windows.py --linux-arm64 runs, and an older yuki-v41/linux-arm64 image is removed by its ID. The
-record names the image's ID, size and recipe digest, and Docker's disk before and after: Docker.raw's
-allocated bytes, as du counts them, and docker system df.
+The tag is read once, by docker image inspect, which gives the image's ID; from then on the image goes by that
+ID, which no later build or docker tag moves. Once docker image inspect shows it is for the platform without
+volumes, and only then, it runs to answer for its toolchain; if it does, its ID is recorded as accepted where
+roots.json says (linux-aarch64's docker accepted), the only image ci/windows.py --linux-arm64 runs, and an
+older yuki-v41/linux-arm64 image is removed by its ID. The record names the image's ID, size and recipe
+digest, and Docker's disk before and after: Docker.raw's allocated bytes, as du counts them, and docker
+system df.
 """
 import argparse
 import json
@@ -79,20 +81,20 @@ def main():
                                  "left": {key: text for key, text in sorted(appeared.items()) if key not in made}}
         if built.returncode:
             raise SystemExit(f"the build failed: {json.dumps(record)}")
-    name = "yuki-v41-image-" + uuid.uuid4().hex
-    script = "; ".join(f"echo '== {command}'; {command} 2>&1 | head -1" for command in ANSWERS)
-    said = docker("run", "--rm", "--pull=never", "--read-only", "--log-driver=none", "--network=none",
-                  "--platform", settings["platform"], "--name", name, tag, "sh", "-c", script)
-    answers = dict(zip(ANSWERS, [part.split("\n", 1)[1].strip() for part in said.split("== ")[1:]]))
-    record["answers"] = answers
-    wrong = [command for command, start in ANSWERS.items() if not answers.get(command, "").startswith(start)]
-    if wrong:
-        raise SystemExit(f"{tag} does not answer {', '.join(wrong)}: {json.dumps(answers)}")
     info = json.loads(docker("image", "inspect", tag))[0]
     record["id"] = info["Id"]
     problems = image_problems(info, settings["platform"])
     if problems:
-        raise SystemExit(f"{tag} cannot run a card: {'; '.join(problems)}")
+        raise SystemExit(f"{tag} ({record['id']}) cannot run a card: {'; '.join(problems)}")
+    name = "yuki-v41-image-" + uuid.uuid4().hex
+    script = "; ".join(f"echo '== {command}'; {command} 2>&1 | head -1" for command in ANSWERS)
+    said = docker("run", "--rm", "--pull=never", "--read-only", "--log-driver=none", "--network=none",
+                  "--platform", settings["platform"], "--name", name, record["id"], "sh", "-c", script)
+    answers = dict(zip(ANSWERS, [part.split("\n", 1)[1].strip() for part in said.split("== ")[1:]]))
+    record["answers"] = answers
+    wrong = [command for command, start in ANSWERS.items() if not answers.get(command, "").startswith(start)]
+    if wrong:
+        raise SystemExit(f"{tag} ({record['id']}) does not answer {', '.join(wrong)}: {json.dumps(answers)}")
     budget.write_json(accepted, {"image": tag, "id": record["id"], "recipe_sha256": record["recipe_sha256"]})
     record["size"] = json.loads(docker("image", "ls", "--format", "{{json .}}", tag).splitlines()[0])
     older = [line.split() for line in docker("image", "ls", "--format", "{{.ID}} {{.Repository}}:{{.Tag}}",
