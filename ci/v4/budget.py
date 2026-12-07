@@ -16,6 +16,7 @@ import errno
 import inspect
 import json
 import os
+import platform
 import re
 import select
 import shutil
@@ -98,14 +99,15 @@ def view(text, views):
     return text
 
 
-def host(roots, name=None, workspace=None):
+def host(roots, name=None, workspace=None, platform=None):
     """One host's entry with placeholders expanded and every path as this platform reaches it.
-    name defaults to this machine's host. measured lists each platform's controlled root and
-    transfer directory once, as text: a root only another platform can read is "wsl://DISTRO/path".
-    With the repositories' build output they make the host's K16 total."""
+    name defaults to this machine's host, and platform to this machine's platform there; a runner
+    that holds the slot for a platform it starts in a container names it. measured lists each
+    platform's controlled root and transfer directory once, as text: a root only another platform
+    can read is "wsl://DISTRO/path". With the repositories' build output they make the host's K16 total."""
     name = name or current_host()
     entry = roots["hosts"][name]
-    key = platform_key(entry)
+    key = platform or platform_key(entry)
     views = entry["platforms"][key].get("views", {})
 
     def place(text):
@@ -162,8 +164,11 @@ def platform_name():
 
 
 def platform_key(entry):
-    """This machine's platform within a host entry, or the entry's first one when it is described remotely."""
-    return platform_name() if platform_name() in entry["platforms"] else next(iter(entry["platforms"]))
+    """This machine's platform within a host entry: its architecture's own where the host names one (the
+    Mac's linux-aarch64, which runs in Docker), else its system's, else the entry's first one when it is
+    described remotely."""
+    names = (platform_name() + "-" + platform.machine(), platform_name())
+    return next((key for key in names if key in entry["platforms"]), next(iter(entry["platforms"])))
 
 
 def current_host():
@@ -515,6 +520,7 @@ class Lease:
         self.recovery = None
         self._stages = []
         self._groups = {}  # POSIX stage child's pgid: its leader's process start, until it is reaped
+        self._containers = []  # the hostnames of the containers it starts, which inherit its slot from there
         self.accepted_gaps = (policy.get("reclaim") or {}).get("accepted_gaps")
         self._job = None
         self._keeper = None
@@ -820,7 +826,8 @@ class Lease:
             if not self.held:
                 return False
             write_json(self.directory / f"lease.{self.generation}.beat",
-                       {"heartbeat": time.time(), "open_stages": list(self._stages), "groups": sorted(self._groups)})
+                       {"heartbeat": time.time(), "open_stages": list(self._stages), "groups": sorted(self._groups),
+                        "containers": list(self._containers)})
             return True
 
     def _heartbeat(self):
@@ -848,6 +855,15 @@ class Lease:
     def open_stage(self, name):
         self._stages.append(name)
         self._write_beat()
+
+    def vouch(self, hostname):
+        """Name, before it starts, a container this holder starts with hostname: a child there inherits the
+        slot (Inherited), though it cannot see this holder's processes. The container runs as a stage child's
+        child, so the generation stays live while it does."""
+        with self._writing:
+            self._containers.append(hostname)
+        if not self._write_beat():
+            raise Busy("the build slot ended before its container was named")
 
     def close_stage(self, name):
         if name in self._stages:
@@ -1268,8 +1284,8 @@ class Inherited(Lease):
     def _unguarded(self):
         """Why the generation this child inherited does not guard its roots now, or None: it must be
         the current generation, live and neither released nor recovered, carry this child's token, be
-        held on this machine and platform, record this child's roots, and the env root must name
-        this lock's slot."""
+        held on this machine and platform or have named this machine as a container it started, record
+        this child's roots, and the env root must name this lock's slot."""
         n = self.current()
         if n != self.generation:
             return f"generation {n} is current, not {self.generation}"
@@ -1278,7 +1294,8 @@ class Inherited(Lease):
         _, holder, _ = self._generation(n)
         if not holder or holder.get("token") != self.token:
             return f"generation {n} carries another token"
-        if not self._same_side(holder):
+        vouched = (self._beat(n, holder) or {}).get("containers", [])  # a container the holder started
+        if not self._same_side(holder) and socket.gethostname() not in vouched:
             return f"generation {n} is held on {holder.get('machine')}'s {holder.get('platform')}, not here"
         verdict, why = self.judge(n)
         if verdict != "live":
@@ -1664,12 +1681,13 @@ def opening(record):
     return None
 
 
-def fetch_crates(cwd, env):
+def fetch_crates(cwd, env, wrap=list):
     """Before an offline build, fetch what the cargo cache cannot give offline: a platform switch empties
-    the downloads of a platform while another builds. Only the runners call it."""
-    if execute([*FETCH, "--offline"], cwd=cwd, env=env).returncode:
+    the downloads of a platform while another builds. Only the runners call it; wrap gives the command
+    a container runs it in."""
+    if execute(wrap([*FETCH, "--offline"]), cwd=cwd, env=env).returncode:
         online = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
-        execute(list(FETCH), cwd=cwd, env=online, check=True)
+        execute(wrap(list(FETCH)), cwd=cwd, env=online, check=True)
 
 
 FETCH = ("cargo", "fetch", "--locked")
@@ -2061,13 +2079,20 @@ def empty_in_wsl(cfg, distribution, paths, lock, generation, token, roots):
     return json.loads(done.stdout.decode("utf-8").strip().splitlines()[-1])
 
 
+OBSERVER = "YUKI_V4_OBSERVER"  # in a container, where its holder answers for the host it cannot see
+ASKED, ANSWER = ".ask", ".answer"
+
+
 def observe_host(cfg):
     """One complete observation of the host: each controlled root and transfer directory in
     cfg["measured"], reached once from this side, plus every ignored, untracked and linked-worktree
     path of its repositories. Tracked source and .git are not build output. A root that cannot be
     reached without links, a registered repository git cannot read, a directory git cannot open or
     any unreadable entry fails the observation; nothing is counted as zero, and a repository is
-    left out only by leaving it out of repos."""
+    left out only by leaving it out of repos. In a container its slot holder started, the host is
+    the one outside, which the holder observes on request (OBSERVER)."""
+    if os.environ.get(OBSERVER) and cfg["name"] == current_host():
+        return ask_holder(Path(os.environ[OBSERVER]))
     paths, elsewhere = [], {}
     for top in cfg["measured"]:
         if top.startswith(WSL):
@@ -2095,6 +2120,42 @@ def observe_host(cfg):
     if unreadable:
         raise OSError(f"{len(unreadable)} entries could not be read, first {unreadable[0]}")
     return max(sum(t["logical"] for t in totals), sum(t["allocated"] for t in totals))
+
+
+def ask_holder(directory, timeout=1800):
+    """One observation of the host by the slot holder that started this container: a question left in
+    directory, answered with the bytes or with why it could not measure, which this raises."""
+    asked = directory / (uuid.uuid4().hex + ASKED)
+    answer = asked.with_suffix(ANSWER)
+    exclusive(asked, b"")
+    deadline = time.monotonic() + timeout
+    while not answer.exists():
+        if time.monotonic() > deadline:
+            asked.unlink(missing_ok=True)
+            raise OSError(f"the slot holder did not observe the host within {timeout} seconds")
+        time.sleep(0.1)
+    value = json.loads(answer.read_bytes())
+    asked.unlink()
+    answer.unlink()
+    if "error" in value:
+        raise OSError(value["error"])
+    return int(value["bytes"])
+
+
+def answer_observations(directory, measure, stop):
+    """The holder's side of ask_holder(): until stop is set, answer each question in directory with one
+    observation, written whole."""
+    while not stop.wait(0.1):
+        for asked in sorted(directory.glob("*" + ASKED)):
+            answer = asked.with_suffix(ANSWER)
+            if answer.exists():
+                continue
+            try:
+                value = {"bytes": int(measure())}
+            except Exception as error:  # the asker fails its measurement, never counts it as zero
+                value = {"error": portable(str(error))}
+            if asked.exists():  # an asker that gave up takes no answer
+                write_json(answer, value)
 
 
 def precheck(cfg, planned_bytes, policy, out=None, measure=None):

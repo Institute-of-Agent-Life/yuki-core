@@ -783,7 +783,8 @@ def run_card(args, prepared=None):
             raise RuntimeError(result["failure"] or "worker failed")
         if not result["assertions"]:
             raise RuntimeError("empty case")
-        here = budget.platform_name()
+        from assertions import platform_of
+        here = platform_of(manifest)  # the registry's key: Linux by its architecture
         required, scope = required_assertions(args.card, here)
         missing = unanswered(required, result["assertions"])
         manifest["required_assertions"] = {"registry": "ci/assertions.json", "platform": here, "scope": scope,
@@ -818,12 +819,12 @@ def run_card(args, prepared=None):
 
 
 def required_assertions(card, platform_name):
-    """What ci/assertions.json requires of card's case on platform_name ("linux", "macos" or "windows"),
-    as {name: count}, and where it came from: the assertions that platform's verified runs of card
-    passed, each as often as the fewest of them passed it, or, with no verified run on that platform,
-    what the runs of every platform passed ("platform" or "every platform"). They live apart from the
-    case, so an edit that drops an assertion, or a repeat of one, cannot drop it from what the card
-    must answer for; a case may add assertions freely."""
+    """What ci/assertions.json requires of card's case on platform_name ("linux-x86_64", "linux-aarch64",
+    "macos" or "windows"), as {name: count}, and where it came from: the assertions that platform's
+    verified runs of card passed, each as often as the fewest of them passed it, or, with no verified
+    run on that platform, what the runs of every platform passed ("platform" or "every platform"). They
+    live apart from the case, so an edit that drops an assertion, or a repeat of one, cannot drop it
+    from what the card must answer for; a case may add assertions freely."""
     registry = json.loads((ROOT / "ci/assertions.json").read_text(encoding="utf-8"))
     if registry.get("format_version") != 2:
         raise RuntimeError("ci/assertions.json must be format 2, counted per platform")

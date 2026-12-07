@@ -11,6 +11,16 @@
         "macos": {
           "controlled_root": "{workspace}/.yuki-v41/mac",
           "env_root": "{home}/.yk41"
+        },
+        "linux-aarch64": {
+          "controlled_root": "{home}/.yk41-linux-arm64",
+          "transfer": "{workspace}/.yuki-v41/mac/transfer",
+          "docker": {
+            "recipe": "ci/v4/docker/linux-arm64.Dockerfile",
+            "platform": "linux/arm64",
+            "memory": "5g",
+            "raw": "{home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+          }
         }
       },
       "repos": {

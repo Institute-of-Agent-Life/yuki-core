@@ -1,12 +1,13 @@
-"""Verify the macOS and Linux native suites for the current GitHub PR merge checkout.
+"""Verify the Linux x86_64 and Linux aarch64 native suites for the current GitHub PR merge checkout.
 
-Windows is not gated: the owner dropped it on 2026-12-07, since Yuki ships in Docker on Linux."""
+The owner decided on 2026-12-07 that Yuki ships in Docker on Linux, so a merge passes on Linux x86_64
+(hjw's WSL) and Linux aarch64 (Docker on the Mac). macOS and Windows are not gated."""
 import argparse
 import json
-import re
 from pathlib import Path
 import subprocess
 
+from assertions import platform_of
 from source import digest, source_identity
 
 import sys
@@ -16,9 +17,8 @@ import budget  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'Institute-of-Agent-Life/yuki-core'
-# Each slot's manifests must name its platform. Linux is hjw's x86_64 suite until the Docker arm64 runner has its own.
-PLATFORMS = {'macos': re.compile(r'macOS-'), 'linux': re.compile(r'Linux-(.+-)?x86_64(-|$)')}
-STAGES = {'macos': 'mac:suite', 'linux': 'linux:suite'}  # each runner's stage name
+# Each slot takes only manifests of its own platform, as ci/assertions.py keys them, and its runner's K16 stage.
+STAGES = {'linux-x86_64': 'linux:suite', 'linux-aarch64': 'linux-aarch64:suite'}
 
 
 def require(condition, message):
@@ -27,7 +27,7 @@ def require(condition, message):
 
 
 def verify_k16(directory, platform, rules, suite_raw):
-    """The suite's K16 stage record: hjw's runner keeps it in the suite's folder, the Mac's beside it.
+    """The suite's K16 stage record: ci/windows.py keeps it in the suite's folder, suite.py --k16 beside it.
     It must be this platform's suite stage and name the digests of this run's suite.json and of the
     checkout's own policy and roots, by which it measured; its stage must have passed, within H at
     every observation, and reclaimed first if it began over the warning line."""
@@ -66,7 +66,7 @@ def verify_suite(directory, platform, source, registry, rules):
         raw = (folder / 'manifest.json').read_bytes()
         require(result.get('manifest_sha256') == digest(raw), f'{platform}/{card}: not the manifest this suite ran')
         m = json.loads(raw)
-        require(m['card'] == card and PLATFORMS[platform].match(m['platform'])
+        require(m['card'] == card and platform_of(m) == platform
                 and m['source']['commit'] == source['commit'] and not m['source']['dirty']
                 and m['source']['tree_sha256'] == source['tree_sha256']
                 and m['source']['files'] == source['files']
@@ -103,12 +103,12 @@ def verify_pr(number, parents, tested_merge, merge_into_main):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('pr', type=int)
     parser.add_argument('--checkout', type=Path, default=ROOT)
     parser.add_argument('--out', required=True, type=Path)
-    for platform in PLATFORMS:
-        parser.add_argument('--' + platform, required=True, type=Path)
+    for platform in STAGES:
+        parser.add_argument('--' + platform, required=True, type=Path, metavar='SUITE')
     parser.add_argument('--publish', action='store_true', help='write CI statuses to the PR')
     parser.add_argument('--merge', action='store_true', help='publish and merge a verified main PR')
     args = parser.parse_args()
@@ -127,7 +127,8 @@ def main():
     registry = (checkout / 'ci/checks.json').read_bytes()
     policy, roots = ((checkout / 'ci/v4' / name).read_bytes() for name in ('budget-policy.json', 'roots.json'))
     rules = {'policy': json.loads(policy), 'policy_sha256': digest(policy), 'roots_sha256': digest(roots)}  # under review
-    results = [verify_suite(getattr(args, platform), platform, source, registry, rules) for platform in PLATFORMS]
+    results = [verify_suite(getattr(args, platform.replace('-', '_')), platform, source, registry, rules)
+               for platform in STAGES]
     proof = {'pr': args.pr, 'base': parents[0], 'head': parents[1], 'merge': source['commit'],
              'tree_sha256': source['tree_sha256'], 'platforms': results}
     data = json.dumps(proof, indent=2).encode() + b'\n'

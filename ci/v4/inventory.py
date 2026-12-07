@@ -1610,7 +1610,10 @@ def check_lock(lock, pins, manifest):
 
 def workspace():
     """The folder holding the three repositories: the main checkout's parent, also when this file
-    runs from one of its worktrees."""
+    runs from one of its worktrees, or the one YUKI_V4_WORKSPACE names: a run in a container, from
+    a snapshot, reaches its host's roots at the paths they have there."""
+    if os.environ.get("YUKI_V4_WORKSPACE"):
+        return Path(os.environ["YUKI_V4_WORKSPACE"])
     common = git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(common.strip()).parent.parent if common else ROOT.parent
 
