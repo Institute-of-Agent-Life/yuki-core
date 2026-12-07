@@ -105,6 +105,8 @@ OTHER_SPACE = "00000000-0000-4000-8000-0000000000ff"
 METHODS = ["environment_status", "computer_action", "workspace_copy", "workspace_media_read"]
 PAGE = "https://example.com/original"
 PAGE_TEXT = "乌龙茶每斤 128 元"
+CITED = "https://example.com/cited"
+SECRET = "page-reader-secret"
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4"
                     "000000000049454e44ae426082")
@@ -287,6 +289,9 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
         call("read-page", "read_webpage", {"url": PAGE, "question": "价格"}),
         call("read-empty", "read_webpage", {"url": "https://example.com/empty"}),
         call("read-elsewhere", "read_webpage", {"url": "https://example.com/elsewhere"}),
+        call("read-cited", "read_webpage", {"url": CITED, "question": "价格"}),
+        call("read-credentials", "read_webpage", {"url": "https://reader:" + SECRET + "@example.com/private"}),
+        call("read-loopback", "read_webpage", {"url": "http://127.0.0.1:8080/admin"}),
         call("memory-tool-ref", "save_memory", {"content": "引用工具结果", "target": {"person_id": owner.actor},
                                                 "evidence": "tool_1", "quote": "茶"}),
         call("schedule", "manage_schedule", {"action": "create", "goal": "每天九点提醒大家喝水",
@@ -309,6 +314,8 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
             response.put((opened(PAGE, PAGE_TEXT), 0))
         elif "https://example.com/empty" in raw:
             response.put((opened("https://example.com/empty", ""), 0))
+        elif CITED in raw:
+            response.put((cited(CITED, PAGE_TEXT), 0))
         else:
             # web_search, and a page asked elsewhere: the provider proves only its own hit.
             response.put((search.source("openai_responses"), 0))
@@ -341,6 +348,12 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
               (seen["read-empty"].get("status"), "content" in seen["read-empty"]), ("partial", False))
     ctx.equal("a search hit on another URL is not the page asked for",
               (seen["read-elsewhere"].get("status"), seen["read-elsewhere"].get("sources")), ("no_page_evidence", []))
+    ctx.equal("a page only cited, never opened, is not complete and carries no content",
+              (seen["read-cited"].get("status"), "content" in seen["read-cited"]), ("partial", False))
+    for key, sent in (("read-credentials", SECRET), ("read-loopback", "127.0.0.1:8080")):
+        ctx.equal(key + " is refused as not a public URL", (seen[key].get("ok"), seen[key].get("error")),
+                  (False, "invalid_url"))
+        ctx.check(key + " never reaches the web provider", not any(sent in raw for raw in searched))
     ctx.check("no web source carries an empty snippet",
               all(s.get("snippet") != "" for r in (seen["dated-search"], page) for s in r.get("sources", [])))
     ctx.equal("a person's turn cannot cite a tool result as memory evidence",
@@ -387,6 +400,16 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
         ctx.check("read_result continues from its own next_cursor", last["more-2"].get("ok") is not False)
     reply(answer, "done")
     return {"results": seen, "next": more, "search_requests": len(searched)}
+
+
+def cited(url, text):
+    """A Responses answer that only searched: the page is a hit and a citation, never opened."""
+    return {"status": "completed", "output": [
+        {"id": "search", "type": "web_search_call", "status": "completed",
+         "action": {"type": "search", "sources": [{"url": url, "title": "hit"}]}},
+        {"id": "message", "type": "message", "status": "completed",
+         "content": [{"type": "output_text", "text": text, "annotations": [{"type": "url_citation", "url": url}]}]}],
+        "usage": {"input_tokens": 4, "output_tokens": 2}}
 
 
 def opened(url, text):
