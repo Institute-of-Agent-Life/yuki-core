@@ -1,5 +1,6 @@
 """The Mac's one K16 slot as its two platforms share it: macOS natively, and linux-aarch64 in Docker, where a
 card inherits the slot from the holder that started its container."""
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -57,6 +58,42 @@ class InheritedInAContainer(unittest.TestCase):
                 self.assertEqual(reclaimed['skipped'], {})
             finally:
                 holder.release()
+
+
+class FirstRun(unittest.TestCase):
+    def test_a_mac_where_arm64_never_ran_is_measured_once_the_slot_is_held(self):
+        # A Mac, or a macOS CI job, with these roots and no linux-aarch64 run yet: neither the platform's root
+        # nor its transfer directory exists, and the host's first observation measures them all.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            cfg = budget.host(roots(base), 'mac', platform='macos')
+            holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+            holder.acquire(timeout=0)
+            try:
+                total = budget.observe_host(cfg)
+            finally:
+                holder.release()
+            self.assertIsInstance(total, int)
+            for root in (base / 'arm64', base / 'mac/transfer'):
+                self.assertEqual(sorted(os.listdir(budget.real_dir(root))), [], root)
+
+    def test_a_root_reached_through_a_link_stays_a_failure(self):
+        # Nothing is made behind a link: the root stays missing, and the observation fails on it.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            (base / 'elsewhere').mkdir()
+            os.symlink(base / 'elsewhere', base / 'linked', target_is_directory=True)
+            layout = roots(base)
+            layout['hosts']['mac']['platforms']['linux-aarch64']['controlled_root'] = str(base / 'linked/arm64')
+            cfg = budget.host(layout, 'mac', platform='macos')
+            holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+            holder.acquire(timeout=0)
+            try:
+                with self.assertRaises(OSError):
+                    budget.observe_host(cfg)
+            finally:
+                holder.release()
+            self.assertEqual(os.listdir(base / 'elsewhere'), [])
 
 
 if __name__ == '__main__':
