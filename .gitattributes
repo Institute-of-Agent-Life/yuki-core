@@ -29,3 +29,8 @@ docs/taskbook/v4.1/audit/source/upstream-yuki-delta/tool-kernel.md -text
 docs/taskbook/v4.1/audit/source/upstream-yuki-delta/connector-pyproject.toml -text
 # A frozen complete copy of the 0171 oracle, byte for byte, that CORE-062 plants counterexamples in.
 tests/fixtures/CORE-062/** -text
+# Plugin Base release records and pinned extension files, byte for byte as GitHub serves them: their digests are their identity.
+release/compat/plugin-base-*/** -text
+release/compat/extensions/** -text
+# The extensions preview lock the contract hashes, byte for byte in every checkout.
+docs/taskbook/v4.1/audit/source/yuki-extensions-current/contracts.lock -text

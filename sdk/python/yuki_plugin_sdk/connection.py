@@ -9,6 +9,9 @@ from . import generated as g
 SCHEMA = json.loads(files(__package__).joinpath("handshake.schema.json").read_bytes())
 META = g.CONTRACT
 ERRORS = META["errors"]
+# What every 1.x peer supports. Any other feature this SDK knows came with a minor: offer() offers it and never
+# requires it, since a peer of the release that minor extends would refuse the handshake.
+REQUIRED_FEATURES = ("initialize",)
 
 
 def decode(shape, value):
@@ -96,7 +99,8 @@ class Binding:
             versions=g.VersionRange(
                 min(versions, key=_version), max(versions, key=_version)
             ),
-            required_features=list(META["features"]),
+            required_features=[f for f in META["features"] if f in REQUIRED_FEATURES],
+            optional_features=[f for f in META["features"] if f not in REQUIRED_FEATURES],
             manifest_revision=self.manifest_revision,
             declarations=list(self.declarations),
         )

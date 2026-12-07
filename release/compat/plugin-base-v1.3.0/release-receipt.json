@@ -1,0 +1,101 @@
+{
+  "status": "signed-unpublished-release-candidate",
+  "published": false,
+  "release": "plugin-base-v1.3.0",
+  "source_commit": "c7f7c92b0562000da4e482228e7676993ecf20d3",
+  "source_tree_sha256": "28cd0244ffb29fe873687c6768776d02b9a3791d1d031169da8ff6ecf3233b00",
+  "surface_sha256": "0cde7bbb6bce6cfc2a695beebdc2037e8badcf687dfe9acf2566505d778cd9e4",
+  "handshake_sha256": "8a4a1d2cd3619fcdc75ed0af3c71629320ac7c4924ccbdb01ae5ba772fe8648d",
+  "wire_min_reader": "1.0.0",
+  "database_reader": 63,
+  "sdk_versions": {
+    "rust": "1.3.0",
+    "python": "1.3.0"
+  },
+  "methods": [
+    "initialize",
+    "forget.request",
+    "gateway.dispatch_part",
+    "gateway.inbound",
+    "gateway.media",
+    "gateway.plan_send",
+    "gateway.prepare_part",
+    "gateway.read_mentions",
+    "gateway.read_text",
+    "gateway.recall",
+    "llm.complete",
+    "llm.result",
+    "maintenance.audit",
+    "maintenance.audit.apply",
+    "maintenance.reembed",
+    "media.open",
+    "observer.event",
+    "participation.feedback",
+    "participation.promote",
+    "participation.source",
+    "tool.call",
+    "tool.status"
+  ],
+  "selection": {
+    "llm.complete": {
+      "new_method": true
+    },
+    "llm.result": {
+      "new_method": true
+    },
+    "observer.event": {
+      "new_method": true
+    },
+    "participation.feedback": {
+      "new_method": true
+    },
+    "participation.promote": {
+      "new_method": true
+    },
+    "participation.source": {
+      "new_method": true
+    }
+  },
+  "qualification_cells": 45,
+  "evidence_sha256": "9c5ba8a570ab37f3e8abb3576d717d533e697fedb023d1d0269e33e8b1d7cbe1",
+  "parent": {
+    "release": "plugin-base-v1.2.0",
+    "source_commit": "4ca980df2748591994df14cad40a17c551bfab30",
+    "stable_digest": "3c0e3a9444a3bdeb14c3a2cba8a94870544dcbe40d9f0a1d0cc4a76e1dea35f3",
+    "publication_receipt_sha256": "24a489d2f420d2568b87b865ef04f0a2b43470853fc6a39c9e0c7b4fe402a17b",
+    "release_receipt_sha256": "7e186d9fe7788b0cc1ca135a14d9e78bafcb9d8e9f18f73722da697bc031d740"
+  },
+  "assets": {
+    "yuki-plugin-base-1.3.0.zip": {
+      "sha256": "5bd115e374b41c6091dde698c3002a77d6687337b71f1eb8d6cf8bad0706d2d3",
+      "bytes": 129177648
+    },
+    "yuki-plugin-base-1.3.0-support.zip": {
+      "sha256": "7b6cc3241d27d213330457804dbef295595fadd1f3bb6b33f8361399959d3017",
+      "bytes": 77493
+    },
+    "manifest.json": {
+      "sha256": "f67d368955fb7ed7e5fce44572ac1f396acabb414e3d8d4af96cf2de33342cdf",
+      "bytes": 71511
+    }
+  },
+  "platforms": {
+    "macos": {
+      "path": "assets/macos/yuki-core",
+      "sha256": "616b2114c0c33550a149abafd0765770e5b45fa4d0a34bf7fc41bb18de5097e3"
+    },
+    "linux": {
+      "path": "assets/linux/yuki-core",
+      "sha256": "9b122989fe778b83b1f3dc5437a82085b3d3971f9e0004745205d0d83fba6b45"
+    },
+    "windows": {
+      "path": "assets/windows/yuki-core.exe",
+      "sha256": "36fb01b7986c590fa10aaaebf319cddbd5f68b060edd9daf74eddf33c107dac3"
+    }
+  },
+  "signer": {
+    "fingerprint": "SHA256:FHssb1Olj2VHvEk4eOnNG+uN3ftKfG8dBGEZSIeqyD8",
+    "pubkey_sha256": "8cb4ca9aaa667ecd97a5a455ec6dcc43ecd969897a289a72da1d3dd4e48945cc",
+    "scope": "1.3.0 distribution"
+  }
+}
