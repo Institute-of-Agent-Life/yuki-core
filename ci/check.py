@@ -1157,6 +1157,11 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
     finds the binaries this run built or reused through rust-build.json, named in YUKI_RUST_BUILD."""
     import budget
 
+    if spec.get("builds"):
+        # The switch to this platform, by this card's stage or by an earlier holder of the slot, may have
+        # emptied its cargo downloads: what the offline cache cannot give is fetched before anything
+        # builds offline, inside the stage, so a cold download is measured like a build.
+        budget.fetch_crates(ROOT, rust_environment())
     if spec.get("consumer_matrix"):
         from compat_matrix import prepare as consumer_inputs
 
