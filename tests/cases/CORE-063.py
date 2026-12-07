@@ -582,6 +582,107 @@ def registration(ctx):
     return {"reserved": refused, "code_projection": projected}
 
 
+def reader63(ctx, source, name):
+    """A reader-63 store holding every row of `source` (only Code's child indexes differ from 64),
+    with the two fields v63 wrote in its own shape: each frozen tool manifest as a bare name map
+    whose tools carry code_direct, and each pending send in v63's send schema."""
+    svc = Service(ctx, ctx.working / name)
+    previous_schema(ctx, svc.data, 63)
+    for kept in ("yuki.toml", "SOUL.md"):
+        shutil.copyfile(source / kept, svc.data / kept)
+    with closing(sqlite3.connect(svc.data / "core.sqlite")) as db:
+        db.execute("ATTACH ? AS a", (str(source / "core.sqlite"),))
+        triggers = db.execute("SELECT name,sql FROM main.sqlite_master WHERE type='trigger'").fetchall()
+        for trigger, _ in triggers:
+            db.execute('DROP TRIGGER "' + trigger + '"')
+        tables = [r[0] for r in db.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name<>'_sqlx_migrations'"
+                                           " AND sql NOT LIKE 'CREATE VIRTUAL%'")]
+        for table in tables:
+            db.execute('DELETE FROM main."' + table + '"')
+            db.execute('INSERT INTO main."' + table + '" SELECT * FROM a."' + table + '"')
+        for _, sql in triggers:
+            db.execute(sql)
+        for revision, body in db.execute("SELECT revision,body FROM tool_manifests").fetchall():
+            tools = json.loads(body)["tools"]
+            bare = {n: {"code_direct": False, **t} for n, t in tools.items()}
+            db.execute("UPDATE tool_manifests SET body=? WHERE revision=?", (json.dumps(bare, ensure_ascii=False), revision))
+        for namespace, operation, payload in db.execute(
+                "SELECT namespace,operation_id,payload FROM operations WHERE target='send' AND state='intent'").fetchall():
+            old = json.loads(payload)
+            v63 = {"text": old["text"], **({"reply_to_event_id": old["reply_to"]} if "reply_to" in old else {})}
+            db.execute("UPDATE operations SET payload=? WHERE namespace=? AND operation_id=?",
+                       (json.dumps(v63, ensure_ascii=False), namespace, operation))
+        db.commit()
+        db.execute("DETACH a")
+        violations = db.execute("PRAGMA foreign_key_check").fetchall()
+    ctx.equal("the reader-63 copy has no foreign key violation", violations, [])
+    return svc
+
+
+def v63_pending_send(ctx):
+    """A paid turn whose first send is in flight and whose second is still an intent when the owner
+    is killed; in a reader-63 store the second goes out once, after the upgrade, and never again."""
+    owner = Owner(ctx, "v63-paid", 63)
+    first_text, pending_text = "升级前正在发出的消息", "升级前已付、尚未发出的消息"
+    env = {**os.environ, "CORE063_QQ": "v63-fixture"}
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
+            cfg.write('\n[qq]\nnamespace="compact"\ndesignated_ingress="100"\n[qq.groups]\n"700"="open"\n'
+                      f'[[qq.bots]]\nself_id="100"\nstage={json.dumps(owner.bot["assignment"])}\ntoken_env="CORE063_QQ"\n')
+        # The owner is killed mid-turn, as a crash or a forced stop leaves it: no hold is written.
+        server = subprocess.Popen([*owner.svc.checked_argv(), "run"], stdout=subprocess.PIPE, text=True, env=env)
+        try:
+            owner.svc.address = json.loads(server.stdout.readline())["listen"]
+            qq = Peer(owner.svc.address, "100", "v63-fixture")
+            owner.until(lambda: owner.op("qq", "status", "100")["online"])
+            event = owner.human("请连发两句", group=GROUP)
+            _, answer = owner.wire(model)
+            reply(answer, calls=[call("v63-first", "send", {"text": first_text}),
+                                 call("v63-pending", "send", {"text": pending_text, "reply_to": event})])
+            held = qq.receive()
+            ctx.check("the first paid send is in flight when the owner stops",
+                      first_text in json.dumps(held["params"], ensure_ascii=False))
+            ctx.check("the second paid send waits behind it", quiet(qq))
+        finally:
+            server.kill()
+            server.wait(timeout=10)
+        qq.close()
+        operations = dict(owner.rows("SELECT call_id,operation_id FROM model_tool_intents WHERE call_id LIKE 'v63-%'"))
+        ctx.equal("the second send is a paid intent never dispatched",
+                  owner.rows("SELECT state FROM operations WHERE operation_id=?", operations["v63-pending"]), [("intent",)])
+        upgraded = object.__new__(Owner)
+        upgraded.ctx, upgraded.actor, upgraded.user, upgraded.bot, upgraded.seq = ctx, owner.actor, owner.user, owner.bot, owner.seq
+        upgraded.svc = reader63(ctx, owner.svc.data, "v63-upgraded")
+        ctx.check("the upgrade starts from reader 63", upgraded.svc.command("migrate")["schema_version"] > 63)
+        deliveries = []
+        for start in ("first", "second"):
+            with upgraded.svc.running(environment=env):
+                qq = Peer(upgraded.svc.address, "100", "v63-fixture")
+                upgraded.until(lambda: upgraded.op("qq", "status", "100")["online"])
+                if start == "first":
+                    ctx.check("the pending v63 send reaches QQ after the upgrade", not quiet(qq, 20))
+                    packet = qq.receive()
+                    deliveries.append(packet["params"])
+                    qq.send({"status": "ok", "retcode": 0, "data": {"message_id": 6390}, "echo": packet["echo"]})
+                    _, answer = upgraded.wire(model)
+                    reply(answer, "")
+                    upgraded.finished(event)
+                ctx.check("no send goes out again on the " + start + " start", quiet(qq, 1.0))
+                qq.close()
+    sent = json.dumps(deliveries, ensure_ascii=False)
+    ctx.equal("the pending v63 send is delivered once after the upgrade, and the one in flight is not resent",
+              (len(deliveries), pending_text in sent, first_text in sent), (1, True, False))
+    ctx.equal("the pending v63 send settles under its original operation",
+              upgraded.rows("SELECT state FROM operations WHERE operation_id=?", operations["v63-pending"]), [("confirmed",)])
+    ctx.equal("the send in flight at the upgrade stays unknown, never sent twice",
+              upgraded.rows("SELECT state FROM operations WHERE operation_id=?", operations["v63-first"]), [("unknown",)])
+    ctx.equal("one outbound QQ message carries the pending send",
+              len(upgraded.rows("SELECT 1 FROM social_parts WHERE operation_id=? AND state='confirmed'",
+                                operations["v63-pending"])), 1)
+    return {"operations": operations, "delivered": deliveries}
+
+
 def canonical(value):
     """serde_json's compact form of a JSON value: keys sorted, no spaces, UTF-8 kept."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
@@ -803,6 +904,7 @@ def run(ctx):
     hosted = manager(ctx)
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)
+    names["v63_pending_send"] = v63_pending_send(ctx)
     history = code_history(ctx)
     source = review(ctx)
     artifact = {
