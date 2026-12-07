@@ -420,7 +420,7 @@ def actual_partial(ctx):
             reply(q, "observed")
             o.finished(event)
             ctx.write("partial-native-next.json", normal)
-            return {"next": sha(normal), "operation": fields["id"], "parts": parts}
+            return {"next": sha(normal), "operation": outcome.operation(o, "partial"), "parts": parts}
 
 
 def faults(ctx):

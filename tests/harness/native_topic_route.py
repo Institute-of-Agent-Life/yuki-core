@@ -5,6 +5,7 @@ import json
 import sqlite3
 import sys
 
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -192,7 +193,7 @@ def run(ctx, sdk, profile="ci"):
                         if m.get("tool_call_id") == "send-root"
                     )
                 )
-                ctx.equal("original topic send confirms", sent["state"], "confirmed")
+                ctx.equal("original topic send confirms", outcome.state(sent), "confirmed")
                 planned = [
                     json.loads(p.read_bytes()) for p in folder.glob("route-plan-*.json")
                 ]

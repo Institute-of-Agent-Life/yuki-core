@@ -258,5 +258,5 @@ def run(ctx):
         "private_conversations": private,
         "space_contacts": group,
         "space_conversations": history,
-        "source_commit": original["source_commit"],
+        "contract": 41,
     }

@@ -5,6 +5,7 @@ import json
 import sys
 import sqlite3
 from contextlib import closing
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -105,7 +106,7 @@ def run(ctx, sdk, profile="ci"):
                 body = "old inline text" if mode == "inline" else "雪" * 120000
                 message = {"text": body}
                 if mode == "quoted":
-                    message["reply_to_event_id"] = event
+                    message["reply_to"] = event
                 reply(queue, calls=[call("send", "send", message)])
                 if mode in {"authority", "erased"}:
                     owner.until(lambda: (peer / ("reading-" + mode + ".json")).exists())
@@ -231,7 +232,7 @@ def run(ctx, sdk, profile="ci"):
                         if v.get("tool_call_id") == "send"
                     )
                 )
-                ctx.equal(mode + " original text result", result["state"], expected)
+                ctx.equal(mode + " original text result", outcome.state(result), expected)
                 sent = [
                     json.loads(p.read_bytes())
                     for p in peer.glob("sent-" + mode + "-*.json")
@@ -271,11 +272,17 @@ def run(ctx, sdk, profile="ci"):
                 reply(queue)
                 owner.finished(event)
             with owner.svc.running():
-                reopened = owner.op(
-                    "effect", "read", result["namespace"], result["id"], owner.actor
-                )
+                # The model holds only the payload; the store names the call's effect.
+                namespace, operation = owner.rows(
+                    "SELECT i.execution,i.operation_id FROM model_tool_intents i JOIN executions x"
+                    " ON x.id=i.execution WHERE x.source=? AND i.call_id='send'",
+                    event,
+                )[0]
+                reopened = owner.op("effect", "read", namespace, operation, owner.actor)
                 ctx.equal(
-                    mode + " original outcome survives cold restart", reopened, result
+                    mode + " original outcome survives cold restart",
+                    outcome.payload(reopened),
+                    result,
                 )
                 ctx.equal(
                     mode + " cold restart adds no physical calls",

@@ -14,9 +14,10 @@ from tests.peers.chat.recorder import Recorder
 
 def refused_media_send(ctx, owner, model, queue, execution, arguments, reason):
     before = owner.rows("SELECT count(*) FROM host_calls WHERE execution=? AND method IN ('gateway.plan_send','gateway.dispatch_part')", execution)
-    reply(queue, calls=[call(reason, "send", arguments)])
+    reply(queue, calls=[call(reason, "send", outcome.send_args(arguments))])
     wire, queue = owner.wire(model)
     receipt = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == reason))
+    ctx.write("refused-" + reason + ".json", receipt)
     ctx.equal(f"{reason} returns to the requesting Main", (outcome.state(receipt), receipt["error"]),
               ("failed", reason))
     ctx.equal(f"{reason} does not plan or dispatch any part",

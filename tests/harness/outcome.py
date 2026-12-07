@@ -49,3 +49,56 @@ def send_args(args):
 def operation(owner, call_id):
     """The operation a model call became, by its call ID."""
     return owner.rows("SELECT operation_id FROM model_tool_intents WHERE call_id=?", call_id)[0][0]
+
+
+def space(owner, event):
+    """The space_id contract 41 gives the group an event arrived in."""
+    return owner.rows(
+        "SELECT s.id FROM events e JOIN entries d ON d.id=e.entry_id"
+        " JOIN contact_spaces s ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE e.id=?",
+        event,
+    )[0][0]
+
+
+def effect(owner, execution, call_id):
+    """The operation a model call became inside one execution."""
+    return owner.rows(
+        "SELECT operation_id FROM model_tool_intents WHERE execution=? AND call_id=?",
+        execution,
+        call_id,
+    )[0][0]
+
+
+CODE = set("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def payload(receipt):
+    """The result contract 41 hands the model for a stored core receipt, as tools::contract
+    makes it: business data without nulls, or one failure shape."""
+    result = receipt.get("result")
+    if receipt.get("state") == "confirmed":
+        if isinstance(result, dict):
+            data = {k: v for k, v in result.items() if v is not None}
+            cursor = data.get("next_cursor")
+            if isinstance(cursor, int) and not isinstance(cursor, bool):
+                data["next_cursor"] = str(cursor)
+            return data or {"ok": True}
+        return {"ok": True} if result in (None, "") else {"result": result}
+    if receipt.get("state") not in ("failed", "unknown"):
+        return receipt
+    unknown = receipt["state"] == "unknown"
+    fields = result if isinstance(result, dict) else {}
+    raw = fields.get("error") if isinstance(fields.get("error"), str) else ""
+    coded = bool(raw) and len(raw) <= 64 and set(raw) <= CODE
+    error = raw if coded else "effect_unknown" if unknown else "tool_failed"
+    message = fields.get("message") if isinstance(fields.get("message"), str) else None
+    if message is None:
+        message = raw if raw and not coded else (
+            "结果未知，可能已经生效；不要重复执行，先核对。" if unknown else "工具执行失败")
+    out = {"ok": False, "error": error, "message": message}
+    if unknown:
+        out["status"] = "unknown"
+    for key, value in fields.items():
+        if value is not None and key not in ("error", "message", "executed", "dispatched") and key not in out:
+            out[key] = value
+    return out

@@ -725,7 +725,7 @@ def run(ctx):
             "R14": {
                 "original_due": due,
                 "counter_after_admin_edit": revised["run_count"],
-                "max_runs_after_null": revised["max_runs"],
+                "max_runs_after_null": revised.get("max_runs"),
             },
         },
         "original_clock": gold["clock"],
