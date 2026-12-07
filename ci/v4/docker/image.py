@@ -7,7 +7,8 @@ alone, with no context. Afterwards the build cache records that appeared during 
 steps made, its RUN step's result, are pruned by their IDs. Every other record that appeared meanwhile stays
 and is listed as left: the pull of the base image, which another project pulling the same digest may share
 and the image's own layers share while it stays, another project's build, and the "local source" every build
-makes. A build that fails before its own steps prunes nothing.
+makes. A build that fails prunes nothing: its own step may never have run, and a record described as that step
+can be another checkout's, which changed only the FROM line. The records that appeared are listed as left.
 The tag is read once, by docker image inspect, which gives the image's ID; from then on the image goes by that
 ID, which no later build or docker tag moves. Once docker image inspect shows it is for the platform without
 volumes, and only then, it runs to answer for its toolchain; if it does, its ID is recorded as accepted where
@@ -76,14 +77,15 @@ def main():
                                 "--sbom=false", "--tag", tag, "-"], input=recipe)
         record["built"] = built.returncode == 0
         appeared = {key: text for key, text in cache().items() if key not in held}
+        if built.returncode:
+            record["build_cache"] = {"made": [], "kept": [], "left": dict(sorted(appeared.items()))}
+            raise SystemExit(f"the build failed: {json.dumps(record)}")
         ours = owned(recipe)
         made = sorted(key for key, text in appeared.items() if ours(text))  # what no other build makes
         for entry in made:
             docker("buildx", "prune", "--force", "--filter", "id=" + entry)
         record["build_cache"] = {"made": made, "kept": sorted(set(cache()) & set(made)),
                                  "left": {key: text for key, text in sorted(appeared.items()) if key not in made}}
-        if built.returncode:
-            raise SystemExit(f"the build failed: {json.dumps(record)}")
     info = json.loads(docker("image", "inspect", tag))[0]
     record["id"] = info["Id"]
     problems = image_problems(info, settings["platform"])
