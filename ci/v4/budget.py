@@ -483,6 +483,7 @@ GENERATION = re.compile(r"lease\.(\d+)")
 LEGACY = "lease.json"  # the single lease before generations; read once, as generation 0
 SLOT = "slot-id"  # in a lock directory its slot's identity; in an env root, the slot that may empty it
 SLOT_ID = re.compile(rb"[0-9a-f]{32}")
+SLOT_LABEL = "yuki-v41.slot"  # on each container a holder starts in Docker, the identity of the slot it holds
 HELD = []  # the leases this process holds, newest last; execute() starts children in the newest
 
 
@@ -518,6 +519,8 @@ class Lease:
         self.held = False
         self.lost = None
         self.recovery = None
+        self.slot = None  # the slot's identity, once bind() has read it
+        self.containers = None  # what acquire() found of earlier holders' containers, on a host with Docker
         self._stages = []
         self._groups = {}  # POSIX stage child's pgid: its leader's process start, until it is reaped
         self._containers = []  # the hostnames of the containers it starts, which inherit its slot from there
@@ -565,6 +568,7 @@ class Lease:
             make_real_dir(named.parent)
             publish(named, slot_identity(own), self.token)
         bound, slot = slot_identity(named), slot_identity(own)
+        self.slot = slot.decode() if slot else None
         if bound != slot:
             raise ForeignSlot(
                 f"{named} binds this env root to slot {(bound or b'none').decode()}, but {own} holds "
@@ -690,10 +694,12 @@ class Lease:
         self.held = True
         HELD.append(self)
         self._write_beat()
+        self.containers = self._clear_containers()
         self.recovery = self._recover()
         self._prune()
         self._make_roots()
-        self.record("acquired", recovered=bool(self.recovery))
+        self.record("acquired", recovered=bool(self.recovery),
+                    **({"containers": self.containers} if self.containers else {}))
         self._beat_thread = threading.Thread(target=self._heartbeat, daemon=True)
         self._beat_thread.start()
         return self.recovery
@@ -727,6 +733,8 @@ class Lease:
                            for text in directories}
             elif not self.still_held():
                 skipped = {text: "the build slot was lost" for text in directories}
+            elif why := self._containers_unknown(platform):
+                skipped = {text: why for text in directories}
             elif spec["env_root"].startswith(WSL) or spec["controlled_root"].startswith(WSL):
                 by_distribution, roots = {}, {}
                 for key in ("env_root", "controlled_root"):  # the roots, as the distribution names them
@@ -769,6 +777,38 @@ class Lease:
         if results:
             self.record("reclaimed_inactive", platforms=results)
         return results
+
+    def _clear_containers(self):
+        """Stop and remove every container an earlier holder of this slot started, before this holder
+        deletes anything: one can outlive its holder, since docker run --rm removes it only once it
+        exits, and it writes into its platform's roots. Each carries the slot's identity (SLOT_LABEL),
+        so another project's container, or another slot's, is never touched. Returns {"removed": names}
+        once Docker shows none left, {"error": why} when it cannot say, and then no root of a platform
+        in Docker is emptied (_containers_unknown); None on a host none of whose platforms is in Docker."""
+        if not any(spec.get("docker") for spec in ((self.host or {}).get("platforms") or {}).values()):
+            return None
+        try:
+            if not self.slot:
+                raise OSError("the lock holds no slot identity")
+            found = slot_containers(self.slot)
+            if found:
+                docker("rm", "--force", *found, check=False)  # one already being removed fails; the listing decides
+            for _ in range(20):
+                left = slot_containers(self.slot)
+                if not left:
+                    return {"removed": found}
+                time.sleep(0.5)
+            raise RuntimeError("still there after docker rm --force: " + ", ".join(left))
+        except (OSError, RuntimeError) as error:
+            return {"error": portable(str(error))}
+
+    def _containers_unknown(self, platform):
+        """Why platform's roots may not be emptied now, or None: it runs in Docker, and Docker could not
+        say that no container of this slot is left to write there."""
+        spec = ((self.host or {}).get("platforms") or {}).get(platform) or {}
+        if spec.get("docker") and "error" in (self.containers or {}):
+            return "Docker could not say that no container of this slot still writes there: " + self.containers["error"]
+        return None
 
     def _unbound(self, env_root):
         """Why env_root is not this slot's to empty, or None: its slot-id must name this lock's slot."""
@@ -823,6 +863,8 @@ class Lease:
                                     "and reach its paths")
             elif holder["roots"] != self.roots():
                 entry["refused"] = "it recorded other roots than this holder's"
+            elif why := self._containers_unknown((self.host or {}).get("platform")):
+                entry["temporary_refused"] = why  # stays pending; a later holder tries again
             else:
                 try:
                     runs = Path(holder["roots"]["controlled_root"]) / "runs"
@@ -1729,6 +1771,24 @@ def opening(record):
         if found:
             return found[0]
     return None
+
+
+def docker(*args, check=True, timeout=120):
+    """One docker command on this host; its output as text. Raises RuntimeError when it fails or does not
+    answer within timeout seconds, OSError when there is no docker program."""
+    try:
+        done = subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"docker {args[0]} did not answer within {timeout} seconds") from None
+    if check and done.returncode:
+        raise RuntimeError(f"docker {args[0]} failed: {done.stderr.strip()[:300]}")
+    return done.stdout
+
+
+def slot_containers(slot):
+    """The names of the containers, running or not, that holders of slot started, by the label each carries."""
+    return docker("ps", "--all", "--filter", f"label={SLOT_LABEL}={slot}", "--format", "{{.Names}}").split()
 
 
 def fetch_crates(cwd, env, wrap=list):

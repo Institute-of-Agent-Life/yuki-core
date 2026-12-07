@@ -90,9 +90,6 @@ MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidenc
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
 # "--distribution" is not an option, and wsl.exe runs the whole line in the default distribution.
 UNQUOTED = re.compile(r"[A-Za-z0-9._/:+-]+")
-# A container this runner starts, named and with its hostname by its card and a fresh UUID. One holder of
-# the Mac's slot runs at a time, so one found while the slot is held is an earlier holder's leftover.
-CONTAINER = re.compile(r"yuki-v41-[a-z0-9-]+-[0-9a-f]{32}")
 
 # Runs on the host with its own Python. It takes the slot before anything is unpacked, so the
 # driver itself is imported from the verified snapshot, and it uses exactly the roots and policy the
@@ -134,12 +131,7 @@ def image_tag(recipe):
     return "yuki-v41/linux-arm64:" + digest(recipe)[:12]
 
 
-def docker(*args, check=True):
-    """One docker command on this Mac; its output as text."""
-    done = subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if check and done.returncode:
-        raise RuntimeError(f"docker {args[0]} failed: {done.stderr.strip()[:300]}")
-    return done.stdout
+docker = budget.docker  # one docker command on this Mac; its output as text
 
 
 def docker_disk(settings):
@@ -195,11 +187,11 @@ def drive(S, roots, policy, measure=None):
     result, started, disk = {}, [], {}
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
-        if sealed:  # an earlier holder's container is stopped before anything here starts
-            disk["before"] = docker_disk(sealed)
-            disk["removed"] = [name for name in disk["before"].get("containers", []) if CONTAINER.fullmatch(name)]
-            if disk["removed"]:
-                docker("rm", "--force", *disk["removed"])
+        if sealed:  # acquire() removed every container an earlier holder of the slot started, or could not say
+            disk["before"], disk["cleared"] = docker_disk(sealed), lease.containers
+            if "error" in (lease.containers or {}):
+                raise RuntimeError("Docker cannot say that no container of this slot is left, so none starts: "
+                                   + lease.containers["error"])
         controlled = budget.controlled_env(policy, root, env_root)
         run = root / "runs" / lease.token  # named by its holder: reclaim keeps only the current one
         checkout = run / "src" if sealed else run  # a container's read-only source, beside what it writes
@@ -239,15 +231,16 @@ def drive(S, roots, policy, measure=None):
 
             def container(command):
                 """The docker run line for one command: removed when it ends, named and with the hostname
-                the lease names before it starts, its own filesystem read-only, never pulling or logging
-                to Docker's disk, the source read-only, and only the env root writable. Each bind mount
-                has its path here, so every path the run names is the same on both sides."""
+                the lease names before it starts, labelled with the slot so the slot's next holder finds it
+                should it outlive this one, its own filesystem read-only, never pulling or logging to
+                Docker's disk, the source read-only, and only the env root writable. Each bind mount has
+                its path here, so every path the run names is the same on both sides."""
                 name = "yuki-v41-" + S["card"].lower() + "-" + uuid.uuid4().hex
                 lease.vouch(name)
                 started.append(name)
                 line = ["docker", "run", "--rm", "--init", "--read-only", "--pull=never", "--log-driver=none",
                         "--platform", sealed["platform"], "--memory", sealed["memory"], "--name", name,
-                        "--hostname", name, "--workdir", str(checkout)]
+                        "--hostname", name, "--label", f"{budget.SLOT_LABEL}={lease.slot}", "--workdir", str(checkout)]
                 for path, writable in [(env_root, True), (checkout, False), (cfg["lock"], False),
                                        (S["roots_path"], False), (S["policy_path"], False)]:
                     if "," in str(path):
