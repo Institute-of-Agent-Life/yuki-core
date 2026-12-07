@@ -46,6 +46,19 @@ fn version(v: &Version) -> (u16, u16) {
     (v.major, v.minor)
 }
 
+/// What every 1.x peer supports. Any other feature this SDK knows came with a minor: `offer()`
+/// offers it and never requires it, since a peer of the release that minor extends would refuse
+/// the handshake.
+const REQUIRED_FEATURES: &[&str] = &["initialize"];
+
+fn features(required: bool) -> Vec<String> {
+    FEATURES
+        .iter()
+        .filter(|f| REQUIRED_FEATURES.contains(*f) == required)
+        .map(|f| f.to_string())
+        .collect()
+}
+
 impl Binding {
     pub fn offer(&self) -> Initialize {
         let low = VERSIONS.iter().min().unwrap();
@@ -61,8 +74,8 @@ impl Binding {
                     minor: high.1,
                 },
             },
-            required_features: FEATURES.iter().map(|s| s.to_string()).collect(),
-            optional_features: vec![],
+            required_features: features(true),
+            optional_features: features(false),
             manifest_revision: self.manifest_revision.clone(),
             declarations: self.declarations.clone(),
         }

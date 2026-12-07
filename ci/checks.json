@@ -391,6 +391,15 @@
       "builds": true,
       "rust": true,
       "capabilities": ["pinned-contract-41-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
+    },
+    "CORE-074": {
+      "case": "tests/cases/CORE-074.py",
+      "artifact": "stable-1.4-contract-lock.json",
+      "timeout_seconds": 1800,
+      "builds": true,
+      "prefetch": "sdk/rust/Cargo.lock",
+      "released_host": true,
+      "capabilities": ["released-stable-1.4-lock", "preview-index-refusal", "one-idl-two-sdks", "released-plugin-replay", "incremental-host-sdk-handoff", "undeclared-capability-refusal"]
     }
   }
 }

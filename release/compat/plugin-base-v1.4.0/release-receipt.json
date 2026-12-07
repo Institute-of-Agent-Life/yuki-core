@@ -1,0 +1,115 @@
+{
+  "status": "signed-unpublished-release-candidate",
+  "published": false,
+  "release": "plugin-base-v1.4.0",
+  "source_commit": "3b68f6ee53ff9245bd37082dd0f8fbc07160aaac",
+  "source_tree_sha256": "4f980378b8ece0b791aa3e030c1d01bc16077debeeb4d18bb63b4d358f43f9fd",
+  "database_reader": 63,
+  "wire_min_reader": "1.0.0",
+  "sdk_versions": {
+    "rust": "1.4.0",
+    "python": "1.4.0"
+  },
+  "handshake_sha256": "8a4a1d2cd3619fcdc75ed0af3c71629320ac7c4924ccbdb01ae5ba772fe8648d",
+  "surface_sha256": "5f18a26b48eb3e1cef44ca47839dcd0d061dc5e4506e636a7fc6c79dce9a77f1",
+  "selection": {
+    "participation.feedback": {
+      "fields": [
+        [
+          "params",
+          "properties",
+          "allow_missing_proposal"
+        ],
+        [
+          "params",
+          "properties",
+          "include_delivery_time"
+        ],
+        [
+          "result",
+          "properties",
+          "executions",
+          "items",
+          "properties",
+          "sends",
+          "items",
+          "properties",
+          "first_confirmed_at"
+        ]
+      ]
+    },
+    "participation.self_propose": {
+      "new_method": true
+    },
+    "participation.sources": {
+      "new_method": true
+    }
+  },
+  "methods": [
+    "forget.request",
+    "gateway.dispatch_part",
+    "gateway.inbound",
+    "gateway.media",
+    "gateway.plan_send",
+    "gateway.prepare_part",
+    "gateway.read_mentions",
+    "gateway.read_text",
+    "gateway.recall",
+    "initialize",
+    "llm.complete",
+    "llm.result",
+    "maintenance.audit",
+    "maintenance.audit.apply",
+    "maintenance.reembed",
+    "media.open",
+    "observer.event",
+    "participation.feedback",
+    "participation.promote",
+    "participation.self_propose",
+    "participation.source",
+    "participation.sources",
+    "tool.call",
+    "tool.status"
+  ],
+  "parent": {
+    "release": "plugin-base-v1.3.0",
+    "source_commit": "c7f7c92b0562000da4e482228e7676993ecf20d3",
+    "stable_digest": "f67d368955fb7ed7e5fce44572ac1f396acabb414e3d8d4af96cf2de33342cdf",
+    "publication_receipt_sha256": "ef08641cd88bfcd410725b9937992c256d6dfe6f3ca02245d97e67ea449af794",
+    "release_receipt_sha256": "73bcb6f047615cd2207be7e6401525fa7168e8681d0f0b1f29c8c200e8adb8cd"
+  },
+  "evidence_sha256": "7e5603eb5dcb1caf370221971f3961c9f08f36626a53f727d9fc8dde5cd325a5",
+  "collected_evidence_sha256": "f62ecf1125a6f9e466878e303e034892249703795b924735cb40cb5b8a911c6f",
+  "qualification_cells": 45,
+  "prior_participation_0.1.0_platforms": [
+    "linux",
+    "macos",
+    "windows"
+  ],
+  "platforms": {
+    "macos": {
+      "path": "assets/macos/yuki-core",
+      "sha256": "7336c48821ce1a8f5292d7c916728abd61698d42f37d7400d7eca0a288a3bebe"
+    },
+    "linux": {
+      "path": "assets/linux/yuki-core",
+      "sha256": "c488a5267cd314ef9b007440449349fade8ac926250f3be30a230d765795e54d"
+    },
+    "windows": {
+      "path": "assets/windows/yuki-core.exe",
+      "sha256": "f41858f65afb783f892b67d86da2473590ddc5c7bd88f92c13adfce91bf2b2bd"
+    }
+  },
+  "assets": {
+    "manifest.json": "8c1437658664cc6b236d9040ee338d1c80fbb40a88104128c837440ee5b3f922",
+    "yuki-plugin-base-1.4.0-support.zip": "2697d2d605a0ac1a6817b3ef86bfa429e7c4070e0e95151788c27fb2d8775968",
+    "yuki-plugin-base-1.4.0.zip": "fbc6adad3700dac80e9e7a5898dd85605574b5b8eea8c7631462c9b38602bd83"
+  },
+  "signer": {
+    "fingerprint": "SHA256:wBsBDsBD5B7mbruTcgHOE9j9yiGEVs2DLuLlh/3qm1E",
+    "pubkey_sha256": "42939591ee4ed58535a0e25a9128e3c8e34b0b94a2eff70f20163794d94b58ba",
+    "scope": "1.4.0 distribution",
+    "principal": "yuki-plugin-base",
+    "namespace": "yuki-plugin-base-release"
+  }
+}
