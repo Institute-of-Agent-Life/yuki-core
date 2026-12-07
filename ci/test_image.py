@@ -1,0 +1,123 @@
+"""ci/v4/docker/image.py, which makes the image the Mac's linux-aarch64 platform runs in: it leaves Docker's
+other records alone, and marks the image accepted only once it answers as the runner needs."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('linux_arm64_image', HERE / 'v4/docker/image.py')
+image = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(image)
+
+RECIPE = (HERE / 'v4/docker/linux-arm64.Dockerfile').read_bytes()
+TAG = image.image_tag(RECIPE)
+PINNED = re.search(rb'^FROM \S+@(sha256:[0-9a-f]{64})', RECIPE, re.M).group(1).decode()
+STEP = 'mount / from exec /bin/sh -c ' + re.sub(r'\\\n', '', RECIPE.decode()).split('\nRUN ', 1)[1].split('\n', 1)[0]
+INFO = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Config': {'User': 'ci', 'Volumes': None}}
+
+
+class Daemon:
+    """Docker as image.py asks it, with the builder's cache records by ID and the image the build makes.
+    During the build another project's build adds records too."""
+
+    def __init__(self, made=INFO, answers=None):
+        self.made, self.images, self.calls = made, {}, []
+        self.answers = answers or {command: start + 'x' for command, start in image.ANSWERS.items()}
+        self.records = {'before': 'mount / from exec /bin/sh -c ' + 'make'}  # there before the build: never pruned
+
+    def build(self, command, *rest, **options):
+        if command[:2] != ['docker', 'build']:
+            return subprocess.run(command, *rest, **options)
+        self.calls.append(tuple(command[1:3]))
+        self.records.update({
+            'base': f'pulled from docker.io/library/python:3.12-slim-trixie@{PINNED}', 'step': STEP,
+            'dockerfile': 'local source for dockerfile',  # every build makes one: which build's, nobody can say
+            'theirs': 'mount / from exec /bin/sh -c npm ci',
+            'their-base': 'pulled from docker.io/library/node:22@sha256:' + 'e' * 64})
+        self.images[TAG] = self.made
+        return subprocess.CompletedProcess(command, 0)
+
+    def __call__(self, *args, check=True, timeout=None):
+        self.calls.append(args)
+        if args[:2] == ('buildx', 'du'):
+            return ''.join(json.dumps({'ID': key, 'Description': text}) + '\n' for key, text in self.records.items())
+        if args[:2] == ('buildx', 'prune'):
+            self.records.pop(args[-1].removeprefix('id='), None)
+            return ''
+        if args[0] == 'run':
+            return ''.join(f'== {command}\n{said}\n' for command, said in self.answers.items())
+        if args[:2] == ('image', 'inspect'):
+            info = self.images[args[-1]]
+            return info['Id'] + '\n' if '--format' in args else json.dumps([info])
+        if args[:2] == ('image', 'ls'):
+            if '--quiet' in args:
+                return ''.join(self.images[t]['Id'] + '\n' for t in self.images if t == args[-1])
+            if '{{json .}}' in args:
+                return json.dumps({'ID': self.images[args[-1]]['Id'][7:19], 'Size': '2.4GB'}) + '\n'
+            return ''.join(f"{info['Id'][7:19]} {t}\n" for t, info in self.images.items())
+        raise AssertionError(args)
+
+
+def make(base, daemon):
+    """image.py's main() against daemon, the Mac's roots under base. Returns its exit code or the message
+    it exited with, and the acceptance record it left (None: none)."""
+    accepted = base / 'linux-arm64-image.json'
+    roots = json.loads((HERE / 'v4/roots.json').read_text(encoding='utf-8'))
+    sealed = roots['hosts']['mac']['platforms']['linux-aarch64']['docker']
+    sealed.update(raw=str(base / 'Docker.raw'), accepted=str(accepted))
+    (base / 'roots.json').write_text(json.dumps(roots), encoding='utf-8')
+    with patch.dict(os.environ, {'YUKI_V4_ROOTS_PATH': str(base / 'roots.json')}), \
+            patch.object(image, 'docker', daemon), patch.object(image, 'docker_disk', lambda settings: {}), \
+            patch.object(image.subprocess, 'run', daemon.build), patch('sys.argv', ['image.py']), \
+            contextlib.redirect_stdout(io.StringIO()):
+        try:
+            outcome = image.main()
+        except SystemExit as exit:
+            outcome = exit.code
+    return outcome, json.loads(accepted.read_text(encoding='utf-8')) if accepted.exists() else None
+
+
+class Image(unittest.TestCase):
+    def test_the_build_prunes_only_the_cache_records_this_recipe_makes(self):
+        with TemporaryDirectory() as tmp:
+            daemon = Daemon()
+            outcome, _ = make(Path(tmp), daemon)
+        self.assertEqual(outcome, 0)
+        pruned = sorted(call[-1].removeprefix('id=') for call in daemon.calls if call[:2] == ('buildx', 'prune'))
+        self.assertEqual(pruned, ['base', 'step'])
+        self.assertEqual(sorted(daemon.records), ['before', 'dockerfile', 'their-base', 'theirs'])
+
+    def test_only_an_image_that_answers_for_its_platform_is_accepted(self):
+        cases = {'answering': Daemon(),
+                 'for another platform': Daemon(made=dict(INFO, Architecture='amd64')),
+                 'declaring a volume': Daemon(made=dict(INFO, Config={'User': 'ci', 'Volumes': {'/cache': {}}})),
+                 'without its toolchain': Daemon(answers={command: '' for command in image.ANSWERS})}
+        for label, daemon in cases.items():
+            with TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                (base / 'linux-arm64-image.json').write_text('{"image": "an earlier one"}', encoding='utf-8')
+                outcome, accepted = make(base, daemon)
+            with self.subTest(label, part='acceptance'):
+                if label == 'answering':
+                    self.assertEqual(outcome, 0)
+                    self.assertEqual(accepted, {'image': TAG, 'id': INFO['Id'],
+                                                'recipe_sha256': image.digest(RECIPE)})
+                else:
+                    self.assertNotEqual(outcome, 0)
+                    self.assertIsNone(accepted, 'an image that fails is never accepted, nor an earlier one kept')
+            with self.subTest(label, part='self-test'):
+                runs = [call for call in daemon.calls if call[0] == 'run']
+                self.assertEqual([call[call.index('--platform') + 1] for call in runs if '--platform' in call],
+                                 ['linux/arm64'], runs)
+
+
+if __name__ == '__main__':
+    unittest.main()
