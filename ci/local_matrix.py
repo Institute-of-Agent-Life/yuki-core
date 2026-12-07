@@ -3,6 +3,7 @@
 Windows is not gated: the owner dropped it on 2026-12-07, since Yuki ships in Docker on Linux."""
 import argparse
 import json
+import re
 from pathlib import Path
 import subprocess
 
@@ -15,7 +16,8 @@ import budget  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'Institute-of-Agent-Life/yuki-core'
-PLATFORMS = {'macos': 'macOS-', 'linux': 'Linux-'}
+# Each slot's manifests must name its platform. Linux is hjw's x86_64 suite until the Docker arm64 runner has its own.
+PLATFORMS = {'macos': re.compile(r'macOS-'), 'linux': re.compile(r'Linux-(.+-)?x86_64(-|$)')}
 STAGES = {'macos': 'mac:suite', 'linux': 'linux:suite'}  # each runner's stage name
 
 
@@ -64,7 +66,7 @@ def verify_suite(directory, platform, source, registry, rules):
         raw = (folder / 'manifest.json').read_bytes()
         require(result.get('manifest_sha256') == digest(raw), f'{platform}/{card}: not the manifest this suite ran')
         m = json.loads(raw)
-        require(m['card'] == card and m['platform'].startswith(PLATFORMS[platform])
+        require(m['card'] == card and PLATFORMS[platform].match(m['platform'])
                 and m['source']['commit'] == source['commit'] and not m['source']['dirty']
                 and m['source']['tree_sha256'] == source['tree_sha256']
                 and m['source']['files'] == source['files']
