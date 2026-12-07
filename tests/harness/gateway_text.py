@@ -13,7 +13,7 @@ def recorded_wire(peer):
     return b"".join(path.read_bytes() + b"\n" for path in sorted((peer / "wire").glob("*.json")))
 
 
-def run(ctx, sdk, profile="debug"):
+def run(ctx, sdk, profile="ci"):
     owner = Owner(ctx, "gateway-text", 56, profile)
     peer = ctx.working / "text-peer"
     peer.mkdir()

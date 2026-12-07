@@ -78,7 +78,7 @@ def run(ctx):
             import subprocess
 
             args = [
-                *owner.argv,
+                *owner.checked_argv(),
                 "operator",
                 "model",
                 "reserve",

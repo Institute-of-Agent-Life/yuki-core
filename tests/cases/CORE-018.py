@@ -93,7 +93,7 @@ class Scene:
     def until(self, fn):
         end = time.monotonic() + 18
         while time.monotonic() < end:
-            r = fn()
+            r = self.ctx.poll(fn)
             if r:
                 return r
             time.sleep(0.04)

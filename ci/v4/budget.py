@@ -932,23 +932,29 @@ class Lease:
         if self._job:
             _win()[2].TerminateJobObject(self._job, 1)
 
-    def reclaim(self, probe=None, accepted_gaps=None):
+    def reclaim(self, probe=None, accepted_gaps=None, keep=()):
         """The warning-line reclaim, run by the holder: empty this side's shared build targets,
-        end-to-end output and temporaries, and remove every run directory but this holder's and
-        those of generations that still run. env_root belongs to slot holders: a build that uses it
+        end-to-end output and temporaries, but the top-level entries holding a path in keep, which a
+        stage still reads, and remove every run directory but this holder's and those of generations
+        that still run. env_root belongs to slot holders: a build that uses it
         outside the slot is the operator's error, yet the reclaim still looks before it deletes.
         Before each directory it checks that it still holds the slot and which other generations
         of this side run, since its processes may use the shared ones, then runs the open-file
-        probe (inventory.default_probe) on what it would remove. A directory held open, or one the
-        probe could not fully check, is kept and recorded, unless the operator accepted the
-        probe's gaps in the call or in budget-policy.json (reclaim.accepted_gaps). Both roots must
-        be reached without links. Directories are named by root and relative path."""
+        probe (inventory.default_probe) on the entries it would remove. A directory with one held
+        open, or one the probe could not fully check, is kept and recorded, unless the operator
+        accepted the probe's gaps in the call or in budget-policy.json (reclaim.accepted_gaps).
+        It removes only the entries the probe inspected, each while it is still the file the probe
+        was asked about (remove_seen), never one made or replaced since, and asks whether it still
+        holds the slot right before every single deletion, at every depth: once it does not, it
+        stops and keeps the rest. Both roots must be reached without links. Directories are named by
+        root and relative path."""
         for root in (self.host["controlled_root"], self.host["env_root"]):
             if os.path.lexists(root):
                 real_dir(root)
         probe = probe or inventory.default_probe
         accepted = self.accepted_gaps if accepted_gaps is None else accepted_gaps
-        result = {"removed": 0, "skipped": {}, "running_generations": []}
+        result = {"removed": 0, "skipped": {}, "kept": {}, "running_generations": []}
+        keep = [Path(path).absolute() for path in keep]
         targets = [("env_root", self.names[name], True) for name in REGENERABLE] + [("controlled_root", "runs", False)]
         for root, relative, shared in targets:
             label, directory = f"{root}/{relative}", Path(self.host[root]) / relative
@@ -960,18 +966,34 @@ class Lease:
             if shared and running:
                 result["skipped"][label] = "another generation of this side runs"
                 continue
-            keep = set() if shared else {self.token} | {token for _, token in running}
             if not os.path.lexists(directory):
                 continue
             real_dir(directory)
-            paths = [directory] if shared else [directory / name for name in os.listdir(directory) if name not in keep]
+            if shared:
+                names = {path.relative_to(directory).parts[0] for path in keep
+                         if path != directory and path.is_relative_to(directory)}
+                if any(path == directory or directory.is_relative_to(path) for path in keep):
+                    result["skipped"][label] = "kept whole: a stage still reads it"
+                    continue
+                if names:
+                    result["kept"][label] = sorted(names)
+            else:
+                names = {self.token} | {token for _, token in running}
+            paths = [directory / name for name in sorted(os.listdir(directory)) if name not in names]
             if not paths:
                 continue
+            seen = {}  # what the probe is asked about, each entry as it is now
+            for path in paths:
+                seen.update(entries(path))
             why = self._in_use(probe, paths, accepted)
             if why:
                 result["skipped"][label] = why
                 continue
-            result["removed"] += empty(directory, keep=keep)
+            for path in paths:  # what the probe inspected, nothing made or replaced since, while the slot is held
+                if not self.still_held():
+                    result["skipped"][label] = "the build slot was lost"
+                    break
+                result["removed"] += remove_seen(path, seen, self.still_held)
         self.record("reclaimed", **result)
         return result
 
@@ -1228,6 +1250,67 @@ def held_by(directory, token, policy):
     return holder
 
 
+class Inherited(Lease):
+    """The build slot a parent process holds, as a child that inherited its token sees it. It reclaims
+    as its holder would, but only while that generation guards this child: it asks before every
+    deletion, and again after the open-file probe, reading the lock and never writing it. It opens no
+    stage and never releases the slot."""
+
+    def __init__(self, cfg, policy, token):
+        super().__init__(cfg["lock"], "inherited", policy, cfg)
+        holder = held_by(cfg["lock"], token, policy)
+        self.token, self.held = token, True
+        self.generation = holder["generation"] if "generation" in holder else self.current()
+        why = self._unguarded()
+        if why:
+            raise Busy("the inherited build slot does not guard this child: " + why)
+
+    def _unguarded(self):
+        """Why the generation this child inherited does not guard its roots now, or None: it must be
+        the current generation, live and neither released nor recovered, carry this child's token, be
+        held on this machine and platform, record this child's roots, and the env root must name
+        this lock's slot."""
+        n = self.current()
+        if n != self.generation:
+            return f"generation {n} is current, not {self.generation}"
+        if self._ended(n):
+            return f"generation {n} was released or recovered"
+        _, holder, _ = self._generation(n)
+        if not holder or holder.get("token") != self.token:
+            return f"generation {n} carries another token"
+        if not self._same_side(holder):
+            return f"generation {n} is held on {holder.get('machine')}'s {holder.get('platform')}, not here"
+        verdict, why = self.judge(n)
+        if verdict != "live":
+            return f"generation {n} is {verdict}: {why}"
+        if holder.get("roots") != self.roots():
+            return f"generation {n} recorded other roots than this child's"
+        try:
+            named, own = slot_identity(Path(self.host["env_root"]) / SLOT), slot_identity(self.directory / SLOT)
+        except ForeignSlot as error:
+            return str(error)
+        if named is None or named != own:
+            return "the env root does not name this lock's slot"
+        return None
+
+    def still_held(self):
+        if not self.lost:
+            self.lost = self._unguarded()
+        return not self.lost
+
+    def open_stage(self, name):
+        pass
+
+    def close_stage(self, name):
+        pass
+
+    def _write_beat(self):
+        return True
+
+    def release(self):
+        pass
+
+
 def real_dir(path):
     """path when it is a directory reached without any link: no component of its own path is a
     symbolic link or junction, so it names where its files really are. Raises OSError otherwise."""
@@ -1319,6 +1402,56 @@ def inventory_remove(path):
         path.unlink()
 
 
+def entries(path):
+    """path and every entry under it, without following a link, each as text with its identity now
+    (entry_identity)."""
+    found = {str(path): entry_identity(path)}
+    if not inventory.is_link(path) and os.path.isdir(path):
+        for top, folders, files in os.walk(path, followlinks=False):
+            for name in folders + files:
+                found[os.path.join(top, name)] = entry_identity(os.path.join(top, name))
+    return found
+
+
+def entry_identity(path):
+    """What makes path the entry it is: (device, inode, file type) of the entry itself, never of what a
+    link names; None when nothing is there."""
+    try:
+        facts = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return facts.st_dev, facts.st_ino, stat.S_IFMT(facts.st_mode)
+
+
+def remove_seen(path, seen, held):
+    """Delete path as inventory_remove() does, but only the entries seen holds, each only while it is
+    still the entry seen recorded (entry_identity), and each right after held() says the slot is still
+    held. An entry made or replaced since stays, and so do the directories above it; once held() is
+    false nothing more is deleted, at any depth. Returns whether path went."""
+    path = Path(path)
+    want = seen.get(str(path))
+    if want is None or entry_identity(path) != want:
+        return False
+    if inventory.is_link(path) or not stat.S_ISDIR(want[2]):
+        if not held():
+            return False
+        inventory_remove(path)
+        return True
+    if not held():
+        return False
+    writable(path, stat.S_IRWXU)
+    kept = False
+    for child in list(path.iterdir()):
+        if not remove_seen(child, seen, held):
+            kept = True
+            if not held():
+                return False
+    if kept or not held():
+        return False
+    path.rmdir()
+    return True
+
+
 def unlink_read_only(path):
     """Windows: remove one name of a read-only file and leave the read-only attribute, which the file's
     other names share, as it is (FileDispositionInfoEx, NTFS on Windows 10 1809 and later). Raises
@@ -1358,7 +1491,9 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
     seconds on the stage's own high-resolution monotonic clock: the wall clock of Python 3.12 on
     Windows ticks every 15.6 ms, too coarse to order a sample against short work. Any observation
     over H fails the stage for good, and so does a missing measurement, a failed reclaim, run or
-    cleanup, and a slot lost to a newer generation; each still yields a complete record.
+    cleanup, and a slot lost to a newer generation; each still yields a complete record. One over H
+    before the work, at the opening or after the switch, keeps the work from running, even when the
+    reclaim then brings the host under H.
 
     Before each destructive step, the reclaim and the cleanup, the stage asks the lease whether it
     still holds the slot. Once the slot is lost it records that and runs neither: the directories
@@ -1404,16 +1539,19 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
         if lease:
             attempt("opening the stage", lambda: lease.open_stage(name))
         before = observe("pre_stage")
+        opened = [before]
         if before is not None and switch and held():
             record["switch"] = attempt("switch", switch)
             if record["switch"] != {}:  # {}: the host has no other platform to switch from
                 before = observe("pre_stage_after_switch")
+                opened.append(before)
         if before is not None and before > warn and reclaim and held():
             record["reclaim"] = attempt("reclaim", reclaim)
             record["reclaimed"] = not any(p.startswith("reclaim failed") for p in record["problems"])
             before = observe("pre_stage_after_reclaim")
         record["pre_stage"] = before
-        if before is not None and before > h:
+        # Over H once before the work is over H for the stage: the reclaim may still run, the work never.
+        if any(value is not None and value > h for value in opened + [before]):
             record["problems"].append("over H before the stage; the stage did not run")
         if before is None or not held() or record["problems"]:
             return

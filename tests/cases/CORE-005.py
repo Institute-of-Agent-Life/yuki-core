@@ -11,12 +11,11 @@ from tests.harness.cargo_target import cargo_binary
 
 
 def run(ctx):
-    binary = cargo_binary(ctx.root)
     data = ctx.working / "data"
     observations = []
 
     def command(*args, success=True):
-        result = subprocess.run([str(binary), "--data", str(data), *args],
+        result = subprocess.run([str(cargo_binary(ctx.root)), "--data", str(data), *args],
                                 capture_output=True, text=True, timeout=15)
         observations.append({"args": list(args), "exit_code": result.returncode,
                              "stdout": result.stdout, "stderr": result.stderr})
@@ -33,7 +32,7 @@ def run(ctx):
     command("doctor")
     command("migrate")
     with (ctx.output / "server-stderr.txt").open("w", encoding="utf-8") as errors:
-        process = subprocess.Popen([str(binary), "--data", str(data), "run"],
+        process = subprocess.Popen([str(cargo_binary(ctx.root)), "--data", str(data), "run"],
                                    stdout=subprocess.PIPE, stderr=errors, text=True)
         try:
             boot = json.loads(process.stdout.readline())
@@ -96,7 +95,7 @@ def run(ctx):
     ctx.write("operator-and-health.json", observations)
     if os.name == "posix":
         with (ctx.output / "server-stderr.txt").open("a", encoding="utf-8") as errors:
-            restarted = subprocess.Popen([str(binary), "--data", str(data), "run"],
+            restarted = subprocess.Popen([str(cargo_binary(ctx.root)), "--data", str(data), "run"],
                                          stdout=subprocess.PIPE, stderr=errors, text=True)
             try:
                 ctx.equal("restart preserves schema and ownership", json.loads(restarted.stdout.readline())["status"], "ready")

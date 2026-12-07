@@ -52,7 +52,7 @@ def sha(v):
 
 
 class Owner:
-    def __init__(self, ctx, path, prior_schema=16, profile="debug"):
+    def __init__(self, ctx, path, prior_schema=16, profile="ci"):
         self.ctx = ctx
         self.svc = Service(ctx, ctx.working / path, profile)
         previous_schema(ctx, self.svc.data, prior_schema)
@@ -126,7 +126,7 @@ class Owner:
     def until(self, fn):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            result = fn()
+            result = self.ctx.poll(fn)
             if result:
                 return result
             time.sleep(0.02)

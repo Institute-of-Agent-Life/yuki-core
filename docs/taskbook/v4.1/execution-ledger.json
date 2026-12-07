@@ -40,13 +40,40 @@
       },
       "yuki_bocchi_service": "active",
       "wsl_python": "3.12.3",
-      "tooling_env": "CARGO_HOME is controlled under D: by the K16 env root; RUSTUP_HOME stays a toolchain root under C:\\Users, which CORE-060 does not require moving"
+      "tooling_env": "CARGO_HOME is controlled under D: by the K16 env root; RUSTUP_HOME stays a toolchain root under C:\\Users, which CORE-060 does not require moving",
+      "changes": [
+        "2026-12-07 01:50 UTC, with the owner's authorization: .wslconfig memory 4 GB to 6 GB with 1 GB swap, after a read-only snapshot; backup at D:\\yuki-v41\\wslconfig.backup-2026-12-06; wsl --shutdown; Yuki-Bocchi's services and containers back within 10 s. QQ inside SnowLuma did not log in again by itself; it waits for the owner's login. The operator's first report that QQ had logged in was wrong (it counted log lines from before the restart).",
+        "2026-12-06, with the owner's authorization: VS 2022 Build Tools 17.14 (VC tools x86/x64 and the Windows 11 SDK only) at D:\\yuki-v41\\toolchain\\vs2022-buildtools; bootstrapper signature valid, Microsoft's.",
+        "Three QQ crash dumps from 2026-12-05 (13,437,984,768 bytes; not read) moved from C:'s Temp to D:\\yuki-v41-evidence\\wsl-crashes-2026-12-05, each source removed only after its copy's SHA-256 matched. C: free went from 6.81 to 20.46 GB.",
+        "Pre-existing production fault, not touched: yuki-sandbox.service crash-loops on a missing expires_at column."
+      ]
     },
     "validator_self_test": "pass",
     "paid_api_config": {
       "path": "{workspace}/gpt.md",
       "readable": true,
       "shape": "one credential, no base URL or model named"
+    },
+    "platforms": {
+      "decided_at": "2026-12-07",
+      "owner_words": "其實只要考慮docker就行了 linux過了就行了Linux arm64和x64",
+      "gated": [
+        "linux x86_64 on hjw (WSL yuki-v41-ci)",
+        "macos, until a Docker linux arm64 runner on the Mac exists"
+      ],
+      "windows": "dropped by the owner on 2026-12-07: Yuki ships in Docker on Linux, so Windows is no longer gated; every unmerged card's windows@hjw-D cell is skipped. GitHub Actions' hosted Windows jobs stay as they are and gate nothing.",
+      "linux_arm64": "planned: Docker Desktop on the Mac (linux/aarch64), a separate infra PR after #161"
+    },
+    "storage": {
+      "owner_words": [
+        "win和mac的存儲空間記得控制一下 不然空間不夠",
+        "注意 跑docker是佔據我本地空間的 我需要你嚴格進行空間管理",
+        "你要及時清理和回收空間 朋友"
+      ],
+      "guard": "space-guard runs before every start: Mac system disk at least 15 GB free, Docker.raw at most 5.2 GB real, the session scratch at most 6 GB, hjw C: at least 5 GB and D: at least 20 GB. devrun refuses under 15 GB.",
+      "docker": "Other projects' images, containers and volumes are never touched, and no global prune runs. v4.1 containers run with --rm under the yuki-v41- prefix, with no volumes and every build byte bind-mounted under the K16 env root.",
+      "reclaimed_2026_12_07": "Finished run folders packed losslessly, 1,559,557,934 bytes into 74,091,856, each removed only after its archive read back equal by path, size and SHA-256; dead transfer sets of stopped runs, 150,496,544 bytes on hjw and 91,616,849 on the Mac, each removed after a dry run and a hash match.",
+      "left_to_the_owner": "The 57 GB archive of old build outputs on the Mac's external disk, kept by CORE-060's clean; removing it is irreversible."
     }
   },
   "cards": {
@@ -70,8 +97,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -109,8 +137,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -148,8 +177,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -187,8 +217,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -228,8 +259,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -267,8 +299,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -306,8 +339,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -650,9 +684,9 @@
         "EXT-071"
       ],
       "branch": "codex/v4.1-core-061",
-      "status": "in_progress",
-      "commit": null,
-      "pr": null,
+      "status": "in_review",
+      "commit": "1114e295dfd706500288c31ef2594548e0c799d9",
+      "pr": 161,
       "merged": false,
       "ci": {
         "macos": {
@@ -660,8 +694,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -684,7 +719,15 @@
         "Round 1 (de0a326): green 70/70, K16 pass; Astra REVISE with 10 blockers, all adopted.",
         "Round 2 (e814977): red 17 of 69 failing at 8859ee3, green 119/119, cold 403.3 s at a host peak of 2,547,986,432, warm 12.9 s with no recompile; Astra REVISE with 14 blockers, all adopted, two narrowed (per-platform required assertions with minimum counts; refuse cargo config include and build-dir instead of resolving them). Round 3, the thread's last, is in progress.",
         "Round 4 (fixes for Astra round 3's adopted B1-B12, B14 and S1; B8 and B10 narrowed; B13 declined) reached 0ee922a: K00 red at 4887dbb, 171 of 185 with the 14 designed failures. No green yet: one try was refused over H by design, the operator stopped the next at 2,947,837,952 bytes before its release build crossed H. A cold CORE-061 build adds about 1.48 GB, so its greens start at 1.7 GB or less. Round 4 is past the three-round review cap: B1-B3 were read in full by the operator; the rest rests on the three-platform runs.",
-        "Known limit kept: a reclaim's remove_seen compares raw inodes, so on exFAT an empty file whose raw inode changed is kept rather than deleted."
+        "Known limit kept: a reclaim's remove_seen compares raw inodes, so on exFAT an empty file whose raw inode changed is kept rather than deleted.",
+        "Round-4 fixes green on three platforms at f804848: Mac green-r6-02, hjw Linux hjw-r6-linux (peak 2,141,241,344, the first Linux release build after the WSL VM went to 6 GB) and hjw Windows hjw-r6-windows (205 of 205, peak 2,116,903,491). f804848 fixes a Windows-only test comparison (normcase of both sides), treated as mechanical and not sent to Astra. PR #161 opened at f804848.",
+        "Gate 161a on GitHub's merge commit 7045960 failed on the Mac at CORE-050: a 15-digit revision normalized to <number> while the entry's runs had 16 or more digits, read as <hex>. A defect in this card's normalizer. Fixed in K00 order (213ea3b red, 0cee66e green): one <id> placeholder for long hex and long decimal runs; the registry migrated by rename only, 294 <hex> and 66 <number> names, none merged.",
+        "Astra thread core061-gate, three rounds. Round 1: CORE-009's raced event id, polls inside waits counting as required, short revisions kept raw; all adopted. The gate2 fix agent: a61dff1 tests, 7abf406 (waits record their poll only when it finds its condition; stable CORE-009 and CORE-025 names; any revision becomes <id>), 2123e00 (50 cards re-derived from their recorded source manifests, sha-checked; the six changed cards removed), 62464eb (the six cards' Mac entries from two runs each). Replay: 1,321 runs, none refused.",
+        "Round 2: CORE-026's two withdrawals pooled under one name once revisions became <id>; adopted: 8135c88 red, ad4da27 keys the metadata scenario's withdrawal apart, a86a333 drops CORE-026's entries until new runs derive them. Its suggestion that rebuilds check sources before writing became the operator's checked derive script. Declined: keeping only the status query in a poll; a one-time check inside a wait should be asserted outside it.",
+        "Round 3, the last: the new key holds (1,616 assertions on each Mac run; either withdrawal in place of the other leaves exactly one unanswered). Adopted: CORE-026's test expects macOS and Linux (e7fa5f6); the gate's Linux slot takes only an x86_64 suite (e7fa5f6 red, 91be385), until a Docker arm64 runner has its own slot; the README gate command (504210d); the derive script refuses a repeated manifest, a run of another source commit, and a derive that drops a platform a card had. Declined, as leftovers: moving CORE-061's two CORE-039 Windows counterexamples to fixtures; replaying unanswered() in the gate's suite check.",
+        "The owner dropped Windows on 2026-12-07 (1f822f0 red, d6e56b8): the gate takes --macos and --linux only, and the hosted-Windows receipt path is removed. 1114e29 derives CORE-026 (1,616 required) and the six cards' macOS and Linux entries, each from two Mac runs and one hjw Linux run (Linux peaks 1,475,514,368 to 2,124,046,336); every one of the registry's 556 source manifests answers in full. Windows entries are not derived any more.",
+        "hjw lost 44 minutes when a Linux run waited on the lease of a Windows run stopped with taskkill; by design a dead holder on one platform blocks the other until a run on its own platform recovers it. Since then a stopped run is followed by a run on the same platform, and queues stop at a marker, never mid-run.",
+        "Windows cell: dropped by the owner on 2026-12-07: Yuki ships in Docker on Linux, so Windows is no longer gated."
       ]
     },
     "CORE-062": {
@@ -694,9 +737,87 @@
         "CORE-059"
       ],
       "branch": "codex/v4.1-core-062",
-      "status": "in_review",
-      "commit": "f7a6714",
+      "status": "merged",
+      "commit": "c246d2a7e307c427f4752760789759af2222553c",
       "pr": 159,
+      "merged": true,
+      "ci": {
+        "macos": {
+          "status": "verified",
+          "receipt_sha256": "5903012a7453c52b01b2ea060e8d96629cdb44ac28fb231c9174e707043c0e1e",
+          "run": "suite-159d-mac",
+          "k16_record_sha256": "a7c93bb0821acd989f56cceda66c3ab912d2527f80c3241ea48da9829fbca1bc",
+          "assertions": 182,
+          "source_commit": "e8091e1b5d60e8f6575f85c3e69a9acf90bb8ec1",
+          "suite": "merge-commit suite, 55 cards verified",
+          "suite_peak_observed": 3088932864,
+          "suite_post_cleanup": 2824998912,
+          "gate_receipt_sha256": "c8442ac0d9e3e26173a3fe74b159a59c4b108cd366689a48d46139024707637e"
+        },
+        "linux@hjw-D": {
+          "status": "verified",
+          "receipt_sha256": "3916de88988fd0099a12312f974134952f6413c9c5133cd3837a712c1775e4cf",
+          "run": "suite-159d-lin",
+          "k16_record_sha256": "0ab34e97692c07ecbe2c67f6aacb3d2cacd741af81d8e224eccda3b69b5803d8",
+          "assertions": 182,
+          "source_commit": "e8091e1b5d60e8f6575f85c3e69a9acf90bb8ec1",
+          "suite": "merge-commit suite, 55 cards verified",
+          "suite_peak_observed": 2561548288,
+          "suite_post_cleanup": 2118451200,
+          "gate_receipt_sha256": "c8442ac0d9e3e26173a3fe74b159a59c4b108cd366689a48d46139024707637e"
+        },
+        "windows@hjw-D": {
+          "status": "verified",
+          "receipt_sha256": "7aad39ef23d5ac9b2f265ccbb2b688f17c922447c1968e43b1534ab72181720d",
+          "run": "suite-159d-win2",
+          "k16_record_sha256": "67e013c4b5bc3a2d809827022ad2b5c117dcca5a08d026914cbfdbf3cb394338",
+          "assertions": 182,
+          "source_commit": "e8091e1b5d60e8f6575f85c3e69a9acf90bb8ec1",
+          "suite": "merge-commit suite, 55 cards verified",
+          "suite_peak_observed": 2587718395,
+          "suite_post_cleanup": 2092169368,
+          "gate_receipt_sha256": "c8442ac0d9e3e26173a3fe74b159a59c4b108cd366689a48d46139024707637e"
+        }
+      },
+      "k16": {
+        "mac": {
+          "peak_observed": 3088932864,
+          "post_cleanup": 2824998912
+        },
+        "hjw": {
+          "peak_observed": 2587718395,
+          "post_cleanup": 2118451200
+        }
+      },
+      "witnesses": [],
+      "blockers": [],
+      "notes": [
+        "Dev runs before the PR: macOS 0b562c1 verified 180; hjw Linux 8a77bba verified 180 (peak 3,048,468,480); hjw Windows 8a77bba failed K16 (peak 4,541,967,264) on tools before the platform switch. The merge-commit suites decide.",
+        "Finding, pending a decision before EXT-075 and DESK-003 start: the taskbook says connector wire 4, while A1 reads PROTOCOL_VERSION = 5 and CONNECTOR_PROTOCOL = 5.",
+        "Astra reviewed three rounds; every item was verified and adopted.",
+        "K16 hard-line breach on the Mac (recorded, its result void): #159's suite on 939e661 began at 1,114,927,104 and peaked at 3,529,834,496 for one observation at 12:01:23 UTC, inside CORE-062's run. The case kept every probe copy (about 3.6 MB each) until it ended, and its four nested whole-case runs made about 51 more each: its own temp peak, sampled each second in a dedicated TMPDIR, was 925,917,184 bytes.",
+        "Fixed in K00 order: fd003f9 (red), 7da34dc (whole-case runs remove their copies once counted; green 181/181, temp peak 368,619,520), c448e16 (red), 14469fb (a new probe replaces the case's previous one; green 182/182, temp peak 6,803,456). On 9939f49 the Mac suite kept the host flat through CORE-062 (2.757-2.764 GB) and peaked at 2,994,675,712 from 1,185,325,056; that run is void only because the head moved on.",
+        "Astra, new thread on the K16 fix, round 1: no blocker; no live probe is removed early and no assertion passes vacuously. Its one suggestion, guarding rmtree on Windows against read-only copies and WinError 32, was declined: the case never changes modes and all 109 copied files are 100644, so copies are writable; the hjw Windows gate run checks it for real.",
+        "This PR also carries the Desktop re-pin DESK-001's card requires when Yuki-Desktop main moves (「remote若前進則記新SHA與差異後更新單一lock」): f962c33 (red self-test), 286c969 (the validator accepts the lock's Desktop commit only at the end of an unbroken drift chain from the baseline 8db78d3), 80e3dae (CORE-059's source lock is held to the baseline). The lock now pins ec1502e (#103) with one drift entry; card texts, Desktop evidence and desktop_source_pin stay at 8db78d3. Self-test PASS with 73 negative and 15 positive cases; CORE-059 314/314 and CORE-062 182/182 at 80e3dae.",
+        "Merged as PR #159 at 15:11:55 UTC by the operator's gh pr merge --merge --match-head-commit c246d2a, 34 s after the gate receipt. The PR's events show one merge; its tree is the gated merge commit e8091e1's tree.",
+        "Gate on e8091e1, 55 cards per suite, K16 pass on each: macOS peak 3,088,932,864 (132 MB under H, the core-063 and core-074 worktrees were created during it); Linux 2,561,548,288; Windows 2,587,718,395 (suite-159d-win2, a rerun after the first attempt hit a crates.io timeout before any card ran).",
+        "The Windows timeout's cause: on a platform switch the reclaim empties the other platform's cargo downloads by design, so Windows fetches every crate again after a Linux run; crates.io was unreachable at that moment."
+      ],
+      "merge_commit": "d335475803579362f05d8f7503e1ae3ad833fe5b",
+      "merged_at": "2026-12-06T15:11:55Z",
+      "gated_merge_commit": "e8091e1b5d60e8f6575f85c3e69a9acf90bb8ec1"
+    },
+    "CORE-063": {
+      "repo": "yuki-core",
+      "wave": 4,
+      "deps": [
+        "CORE-061",
+        "CORE-062"
+      ],
+      "branch": "codex/v4.1-core-063",
+      "status": "in_progress",
+      "commit": null,
+      "pr": null,
       "merged": false,
       "ci": {
         "macos": {
@@ -704,8 +825,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -725,54 +847,9 @@
       "witnesses": [],
       "blockers": [],
       "notes": [
-        "Dev runs before the PR: macOS 0b562c1 verified 180; hjw Linux 8a77bba verified 180 (peak 3,048,468,480); hjw Windows 8a77bba failed K16 (peak 4,541,967,264) on tools before the platform switch. The merge-commit suites decide.",
-        "Finding, pending a decision before EXT-075 and DESK-003 start: the taskbook says connector wire 4, while A1 reads PROTOCOL_VERSION = 5 and CONNECTOR_PROTOCOL = 5.",
-        "Astra reviewed three rounds; every item was verified and adopted.",
-        "K16 hard-line breach on the Mac (recorded, its result void): #159's suite on 939e661 began at 1,114,927,104 and peaked at 3,529,834,496 for one observation at 12:01:23 UTC, inside CORE-062's run. The case kept every probe copy (about 3.6 MB each) until it ended, and its four nested whole-case runs made about 51 more each: its own temp peak, sampled each second in a dedicated TMPDIR, was 925,917,184 bytes.",
-        "Fixed in K00 order: fd003f9 (red), 7da34dc (whole-case runs remove their copies once counted; green 181/181, temp peak 368,619,520), c448e16 (red), 14469fb (a new probe replaces the case's previous one; green 182/182, temp peak 6,803,456). On 9939f49 the Mac suite kept the host flat through CORE-062 (2.757-2.764 GB) and peaked at 2,994,675,712 from 1,185,325,056; that run is void only because the head moved on.",
-        "Astra, new thread on the K16 fix, round 1: no blocker; no live probe is removed early and no assertion passes vacuously. Its one suggestion, guarding rmtree on Windows against read-only copies and WinError 32, was declined: the case never changes modes and all 109 copied files are 100644, so copies are writable; the hjw Windows gate run checks it for real.",
-        "This PR also carries the Desktop re-pin DESK-001's card requires when Yuki-Desktop main moves (「remote若前進則記新SHA與差異後更新單一lock」): f962c33 (red self-test), 286c969 (the validator accepts the lock's Desktop commit only at the end of an unbroken drift chain from the baseline 8db78d3), 80e3dae (CORE-059's source lock is held to the baseline). The lock now pins ec1502e (#103) with one drift entry; card texts, Desktop evidence and desktop_source_pin stay at 8db78d3. Self-test PASS with 73 negative and 15 positive cases; CORE-059 314/314 and CORE-062 182/182 at 80e3dae."
+        "Round 1 at defed44 (test 2b83bf8): Mac 202 of 202, K16 peak 2,155,098,112. Astra round 1 blocked merge with items 1-7; the operator checked 1 and 7 in the code and adopted all, with both suggestions.",
+        "Round 2 migrates the historical cases to the new surface one card at a time through devrun; interim head 17ac0fe with CORE-013, 032 and 039 verified there. A fresh agent finishes classification, the registry and the K00 history (rebuilt by cherry-pick, the tree unchanged). Its branch merges main and migrates its registry to <id> after #161 merges."
       ]
-    },
-    "CORE-063": {
-      "repo": "yuki-core",
-      "wave": 4,
-      "deps": [
-        "CORE-061",
-        "CORE-062"
-      ],
-      "branch": "codex/v4.1-core-063",
-      "status": "pending",
-      "commit": null,
-      "pr": null,
-      "merged": false,
-      "ci": {
-        "macos": {
-          "status": "not_run",
-          "receipt_sha256": null
-        },
-        "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
-        },
-        "linux@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
-        }
-      },
-      "k16": {
-        "mac": {
-          "peak_observed": null,
-          "post_cleanup": null
-        },
-        "hjw": {
-          "peak_observed": null,
-          "post_cleanup": null
-        }
-      },
-      "witnesses": [],
-      "blockers": [],
-      "notes": []
     },
     "CORE-064": {
       "repo": "yuki-core",
@@ -792,8 +869,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -831,8 +909,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -871,8 +950,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -911,8 +991,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -950,8 +1031,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -989,8 +1071,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1028,8 +1111,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1067,8 +1151,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1107,8 +1192,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1147,8 +1233,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1177,7 +1264,7 @@
         "CORE-062"
       ],
       "branch": "codex/v4.1-core-074",
-      "status": "pending",
+      "status": "in_progress",
       "commit": null,
       "pr": null,
       "merged": false,
@@ -1187,8 +1274,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1207,7 +1295,11 @@
       },
       "witnesses": [],
       "blockers": [],
-      "notes": []
+      "notes": [
+        "Five rounds; Astra rounds 1-3 (REVISE each), every blocker adopted, round 5 reviewed by the operator. Head 3bb0374: Mac 193 of 193, K16 peak 2,284,990,464, 28 of 28 artifact digests match.",
+        "With the owner's explicit authorization, the released yuki-plugin-base 1.4 Host and plugin packages are downloaded, verified against the signed SHA256SUMS (ssh-keygen -Y verify) and run under devrun, on loopback fakes only; on the Mac under sandbox-exec. Declined, as a leftover: a network namespace or VM for Linux.",
+        "22d4503 drops two required names; the operator checked it is a rename to stricter names (181 to 193 assertions), not a removal. hjw Linux runs at the final head follow #161's merge."
+      ]
     },
     "CORE-075": {
       "repo": "yuki-core",
@@ -1227,8 +1319,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1268,8 +1361,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1308,8 +1402,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1347,8 +1442,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1386,8 +1482,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1425,8 +1522,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1464,8 +1562,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1503,8 +1602,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1542,8 +1642,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1581,8 +1682,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1621,8 +1723,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1661,8 +1764,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1700,8 +1804,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1739,8 +1844,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1779,8 +1885,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1819,8 +1926,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1859,8 +1967,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1899,8 +2008,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1938,8 +2048,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -1977,8 +2088,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2016,8 +2128,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2057,8 +2170,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2097,8 +2211,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2137,8 +2252,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2178,8 +2294,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2232,8 +2349,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2287,8 +2405,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2331,8 +2450,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2371,8 +2491,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2413,8 +2534,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2452,8 +2574,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2493,8 +2616,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2533,8 +2657,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2576,8 +2701,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2616,8 +2742,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2656,8 +2783,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2696,8 +2824,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2736,8 +2865,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2776,8 +2906,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2816,8 +2947,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2856,8 +2988,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2896,8 +3029,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2936,8 +3070,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -2976,8 +3111,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3016,8 +3152,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3056,8 +3193,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3096,8 +3234,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3135,8 +3274,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3175,8 +3315,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3214,8 +3355,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3315,8 +3457,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3335,7 +3478,9 @@
       },
       "witnesses": [],
       "blockers": [],
-      "notes": []
+      "notes": [
+        "Waits for #161's merge: a yuki-extensions worktree adds about 361 MB to the Mac's K16 inventory, which would put #161's Mac gate over its 1.2 GB start line."
+      ]
     },
     "EXT-073": {
       "repo": "yuki-extensions",
@@ -3354,8 +3499,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3394,8 +3540,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3434,8 +3581,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3473,8 +3621,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3512,8 +3661,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3552,8 +3702,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3592,8 +3743,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3633,8 +3785,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3673,8 +3826,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3713,8 +3867,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3742,34 +3897,51 @@
         "CORE-060"
       ],
       "branch": "codex/v4.1-desk-001",
-      "status": "in_progress",
-      "commit": "92aed42a801ead61ca073bf5dbde4bb80a56557f",
-      "pr": null,
-      "merged": false,
+      "status": "merged",
+      "commit": "590ab36986b290297b48b018ba3c99b0e7901ca7",
+      "pr": 104,
+      "merged": true,
       "ci": {
         "macos": {
           "status": "verified",
-          "receipt_sha256": "351a0f0faa8f70a1999fe450cff54fc65e5a4b451004a2f2d8fcd8e388393223",
-          "assertions": 192,
-          "source_commit": "92aed42a801ead61ca073bf5dbde4bb80a56557f"
-        },
-        "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "receipt_sha256": "2958565bdca4c5c856eb02f9b4cebed41b1398f563d38b5d4b2747ced039aa74",
+          "run": "green-b5-01",
+          "assertions": 427,
+          "source_commit": "590ab36986b290297b48b018ba3c99b0e7901ca7"
         },
         "linux@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "verified",
+          "receipt_sha256": "b3dad91bd565bbe037ff40aca3943221f7cab4d75f9d047f8b7e4201536cb170",
+          "run": "hjw-b5-linux2",
+          "assertions": 426,
+          "source_commit": "590ab36986b290297b48b018ba3c99b0e7901ca7",
+          "k16_record_sha256": "0a034cf775fdf6f5ef00524b173cf63a0078fe9f515f0afab85f0ff6c5b64693"
+        },
+        "windows@hjw-D": {
+          "status": "verified",
+          "receipt_sha256": "bca7a729f532feb09f02483ec3739ee7e1725cd0991461ad3687475b5d9448e1",
+          "run": "hjw-b6-windows",
+          "assertions": 386,
+          "source_commit": "590ab36986b290297b48b018ba3c99b0e7901ca7",
+          "k16_record_sha256": "23ec417be1775029791a6dac54d9ebeac5dd717361fb6c7d7309563ce6f33c17"
         }
       },
       "k16": {
         "mac": {
-          "peak_observed": null,
-          "post_cleanup": null
+          "peak_observed": 2397143040,
+          "post_cleanup": 1146454016
         },
         "hjw": {
-          "peak_observed": null,
-          "post_cleanup": null
+          "peak_observed": 1008320512,
+          "post_cleanup": 59158528,
+          "linux": [
+            1008320512,
+            59158528
+          ],
+          "windows": [
+            866711887,
+            59136779
+          ]
         }
       },
       "witnesses": [],
@@ -3780,8 +3952,16 @@
         "K16 BREACH on the Mac, recorded: green-b-01 and green-b-02 peaked at 3,403,075,584 and 3,445,657,600 bytes, over H. Both cold builds started near 2.55 GB, left by core merge suites' cargo target, and nothing reclaims below W while a cold npm build adds about 0.85 GB, more than H minus W. Both runs failed K16. Since then a K16 precheck refuses stage B without room, and the operator reclaims after every core suite.",
         "Astra's first review of stage B: REVISE with 11 blockers, all adopted; the fix round also runs the single-platform hdiutil probe that card line 80 assigns to DESK-001.",
         "Yuki-Desktop main moved to ec1502e (#103, merged 2026-12-06 11:50 UTC by another contributor): the liquid glass moved into the git dependency meniscus-glass#v0.1.1, whose prepare runs at npm ci. The branch merged it (73b5f82) and pinned core tools at yuki-core 7c8ab64 (ffe4052); its gate refuses with stale-pin until it pins the yuki-core commit that carries the re-pinned lock.",
-        "Astra's second review of stage B: REVISE. Round 1's 35 K00 checks had turned green; B1-B12 new. The operator reran six repros (B2, B3, B6, B8, B10, B12) with Astra's outputs and adopted B1-B12; S1 (the stale pin) became the re-pin carried by PR #159; S2 is adopted only if dmgbuild can count sectors offline. A fix agent works on round 3, the thread's last Astra round."
-      ]
+        "Astra's second review of stage B: REVISE. Round 1's 35 K00 checks had turned green; B1-B12 new. The operator reran six repros (B2, B3, B6, B8, B10, B12) with Astra's outputs and adopted B1-B12; S1 (the stale pin) became the re-pin carried by PR #159; S2 is adopted only if dmgbuild can count sectors offline. A fix agent works on round 3, the thread's last Astra round.",
+        "Merged as Yuki-Desktop PR #104 (head 590ab36, merge d9c25d3, head matched). GitHub CI on 590ab36: 16 of 16 pass. The core tools are pinned at yuki-core d335475 (75e38f7), with Desktop main ec1502e in the branch.",
+        "Stage B review: Astra desk001b rounds 2 and 3 (REVISE each), every item adopted; round 4's fixes (B1-B11, S1, S2, each K00 red then green) and 590ab36's two Windows fixture fixes were reviewed by the operator only, the thread being past three rounds.",
+        "Mac green-b5-01 427 of 427. Stage-B rounds, pre-stage to peak: cold 1,146,454,016 to 2,102,071,296; warm 1,795,342,336 to 1,797,234,688; package 1,795,342,336 to 2,397,143,040; hdiutil 1,611,001,856 to 2,247,102,464. Findings under the soft desktop_build guidance, not failures: package grew 1,256,771,584 and hdiutil 1,107,730,432 above their starts, over its 1 GiB.",
+        "An earlier green (green-b4-02) crossed W, under H, because a dev build took the slot between the green's reclaim and its stage B. Fixed in structure: devrun waits while the slot's HOLD file exists, and the green and suite scripts create HOLD before their reclaim.",
+        "hjw: Windows stage B first went red because better-sqlite3 13 publishes no prebuilds and hjw had no MSVC. VS 2022 Build Tools (VC tools and the Windows 11 SDK only) were installed under D:, with the owner's authorization; the next Windows run built in 429.8 s. Linux went red once on a core inventory defect (a folder vanishing mid-status reads as unreadable); the rerun passed, and the core fix is left for a core card.",
+        "Windows is no longer gated from 2026-12-07; this card's Windows receipt stands as recorded."
+      ],
+      "merge_commit": "d9c25d35117ad1b725b812753edd31be634b8b0c",
+      "merged_at": "2026-12-07T03:35:25Z"
     },
     "DESK-002": {
       "repo": "Yuki-Desktop",
@@ -3800,8 +3980,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3839,8 +4020,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3878,8 +4060,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -3918,8 +4101,9 @@
           "receipt_sha256": null
         },
         "windows@hjw-D": {
-          "status": "not_run",
-          "receipt_sha256": null
+          "status": "skipped",
+          "receipt_sha256": null,
+          "run": null
         },
         "linux@hjw-D": {
           "status": "not_run",
@@ -4073,5 +4257,5 @@
       "CORE-047"
     ]
   ],
-  "updated_at": "2026-12-06T12:50:00Z"
+  "updated_at": "2026-12-07T06:43:23+00:00"
 }
