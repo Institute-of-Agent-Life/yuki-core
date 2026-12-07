@@ -5,8 +5,10 @@ import itertools
 import json
 import queue
 import socket
+import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 from tests.harness.compact import Owner, call, reply
@@ -435,6 +437,51 @@ def empties(ctx, wire):
                                      "execution": state, "attempt": attempt})
 
 
+def card_module(ctx, card):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(card, ctx.root / "tests/cases" / (card + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def vector_query(owner, exec_id, op, text):
+    """One vector query; its outcome is read from the attempt it leaves, not from its exit."""
+    return subprocess.run([*owner.svc.checked_argv(), "operator", "memory", "vector-query", exec_id, owner.actor,
+                           op, text], capture_output=True, text=True, timeout=30)
+
+
+REFUSED_EMBEDDINGS = [
+    ("quota", QUOTA, 0, 429),
+    ("worked", {"error": {"type": "server_error"}, "usage": {"prompt_tokens": 5}}, 0, 503),
+    ("cut", {"error": {"type": "server_error"}}, 16, 503),
+]
+
+
+def embedding_refusals(ctx, wire):
+    """An embedding refusal is classed from its structured error and usage; a cut body stays unknown."""
+    vectors = card_module(ctx, "CORE-028")
+    owner = Owner(ctx, "embedding-refusals", 20)
+    with Recorder("/v1/embeddings") as peer:
+        vectors.configure(owner, peer, "refusal-model")
+        with owner.svc.running(), ThreadPoolExecutor(max_workers=1) as pool:
+            event = owner.human("embedding refusal source")
+            exec_id = owner.op("ingress", "claim", event)["execution"]
+            owner.op("model", "root", exec_id, 16, 100000)
+            for label, body, missing, status in REFUSED_EMBEDDINGS:
+                query = pool.submit(vector_query, owner, exec_id, "q-" + label, "refusal " + label)
+                _, q = peer.receive()
+                q.put((body, missing, status))
+                query.result(timeout=30)
+            rows = owner.rows("SELECT t.state,t.refusal,t.not_accepted FROM model_attempts t JOIN embedding_requests e "
+                              "ON e.logical=t.logical WHERE e.purpose='query' ORDER BY t.rowid")
+    ctx.equal("an embedding refusal keeps its structured error and usage, and a cut body stays unknown", rows,
+              [("rejected", "quota_exhausted", 1), ("rejected", "unavailable", 0), ("unknown", None, 0)])
+    wire["embedding"] = [{"label": label, "status": status, "body_sha256": sha(json.dumps(body)), "cut": bool(missing),
+                          "state": row[0], "refusal": row[1], "not_accepted": row[2]}
+                         for (label, body, missing, status), row in zip(REFUSED_EMBEDDINGS, rows)]
+
+
 def source_review(ctx):
     review = json.loads((ctx.root / "tests/fixtures/CORE-065/domain-source-review.json").read_text(encoding="utf-8"))
     lock = json.loads((ctx.root / "baseline/v4/upstream-0171.lock.json").read_text(encoding="utf-8"))
@@ -456,6 +503,7 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    embedding_refusals(ctx, wire)
     empties(ctx, wire)
     walk(ctx, evidence)
     cut(ctx, evidence)
