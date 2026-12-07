@@ -24,6 +24,7 @@ POLICY = json.loads((Path(__file__).resolve().parent / 'v4/budget-policy.json').
 TOKEN = 't' * 32
 SLOT = 's' * 32
 NAME = re.compile(r'yuki-v41-[a-z0-9-]+-[0-9a-f]{32}')
+SUCCESSOR = 'yuki-v41-suite-' + '5' * 32  # a container the slot's next holder started
 
 
 def roots(base):
@@ -127,13 +128,16 @@ def value(argv, option):
     return argv[argv.index(option) + 1]
 
 
-def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0):
+def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
-    acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker answering
-    nothing, or, with stays, listing each container the run started whatever docker rm --force says, and each
-    command (a docker run line) answered by execute. Returns the events in order, each command with the names the
-    lease had vouched for when it started, and drive()'s exit code or what it raised. measure observes the host."""
-    events, started, leases = [], [], []
+    acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
+    of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
+    says, and each command (a docker run line) answered by execute. With lost, a newer generation takes the slot
+    once the first command ran, and starts SUCCESSOR, which Docker lists under the slot's label, as it lists the
+    run's own container until docker rm --force names it. Returns the events in order (each docker call with its
+    arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
+    what it raised. measure observes the host."""
+    events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
     (base / 'Docker.raw').write_bytes(b'')
@@ -151,7 +155,7 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             self.vouched.append(name)
 
         def still_held(self):
-            return True
+            return self.lost is None
 
         def reclaim_inactive(self):
             return {}
@@ -173,15 +177,22 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
         return leases[-1]
 
     def docker(*args, **kwargs):
-        events.append(('docker', args[0]))
-        if stays and args[:2] == ('ps', '--all'):
-            return ''.join(value(argv, '--name') + '\n' for argv, _ in started)
+        events.append(('docker', *args))
+        if args[:2] == ('ps', '--all'):
+            return ''.join(name + '\n' for name in listed)
+        if args[:2] == ('rm', '--force') and not stays:
+            listed[:] = [name for name in listed if name not in args[2:]]
         return ''
 
     def run(command, **options):  # as budget.execute() answers
         events.append(('execute', list(command)))
         started.append((list(command), list(leases[0].vouched)))
         threading.Event().wait(0.2)  # the stage's in-flight observation overlaps the work
+        if stays or lost:
+            listed.append(value(command, '--name'))
+        if lost and not leases[0].lost:
+            leases[0].lost = 'generation 1 took the slot'
+            listed.append(SUCCESSOR)
         done = execute(command, **options) if execute else subprocess.CompletedProcess(command, 0, b'', b'')
         if options.get('check') and done.returncode:
             raise subprocess.CalledProcessError(done.returncode, command)
@@ -267,6 +278,24 @@ class Arm64Runner(unittest.TestCase):
         self.assertEqual(record['status'], 'fail')
         name = value(started[0][0], '--name')
         self.assertTrue(any(name in problem for problem in record['problems']), record['problems'])
+
+    def test_a_run_that_lost_the_slot_removes_only_its_own_container_and_keeps_its_files(self):
+        # A newer generation took the slot while the run's container ran, and started one of its own under the slot's
+        # label. The run removes only the container it started, packs and deletes nothing, and its record says where
+        # its files stay: the slot's other containers, and its directories, are the new holder's.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            events, started, outcome = drive(base, lost=True)
+            packed = (base / 'transfer/r-out.zip').exists()
+            kept = (base / 'arm64/runs' / TOKEN / 'src').is_dir()
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        own = value(started[0][0], '--name')
+        removed = [event[3:] for event in events if event[:3] == ('docker', 'rm', '--force')]
+        self.assertEqual(removed, [(own,)], 'the run removes its own container, never the new holder\'s')
+        self.assertEqual((outcome, packed, kept), (1, False, True), 'nothing is packed, and the run directory stays')
+        self.assertEqual(record['status'], 'fail')
+        kept = os.path.join('arm64', 'runs', '<token>')
+        self.assertTrue(any(kept in problem for problem in record['problems']), record['problems'])
 
     def test_a_failed_docker_command_leaves_the_record_no_value_of_its_environment(self):
         # The online crate fetch fails in its container. The K16 record, evidence that may be published,
