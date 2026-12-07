@@ -6,6 +6,7 @@ import json
 import os
 import queue
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
@@ -339,6 +340,8 @@ def classes(ctx, wire):
                   (receipt.get("refusal"), receipt["retry_proof"]), ("quota_exhausted", False))
         op("model", "dispatch", "quota-retry", "quota-retry:1", ok=False,
            name="a second paid attempt after quota exhaustion is refused")
+        unbilled = svc_rows(svc, "SELECT attempt FROM model_usage_unbilled WHERE attempt='quota-retry:0'")
+        ctx.equal("a quota refusal proven unbilled still records its nonbilling fact", unbilled, [("quota-retry:0",)])
         rate_root = dispatched("rate-retry", safe=True)
         receipt = refuse("rate-retry", 429, {"error": {"type": "rate_limit_exceeded"}},
                          json.dumps({"output": 0, "total": 0}))
@@ -348,12 +351,38 @@ def classes(ctx, wire):
         retried = op("model", "usage", rate_root, name="the rate-limit retry root reports its usage")
         ctx.equal("the one rate-limit retry reuses its logical reservation",
                   (permit["dispatch_now"], retried["reserved_requests"], retried["attempts"]), (True, 1, 2))
+        dispatched("rate-worked", safe=True)
+        receipt = refuse("rate-worked", 429, {"error": {"type": "rate_limit_exceeded"}},
+                         json.dumps({"input": 5, "output": 0, "total": 0}))
+        ctx.equal("a rate limit that reports any positive usage count earns no retry",
+                  (receipt.get("refusal"), receipt["retry_proof"], receipt["not_accepted"]), ("rate_limited", False, False))
+        op("model", "dispatch", "rate-worked", "rate-worked:1", ok=False,
+           name="a second attempt after a refusal that reported usage is refused")
+        dispatched("quota-old", safe=True)
+        refuse("quota-old", 429, QUOTA, json.dumps({"output": 0, "total": 0}))
+        dispatched("rate-old", safe=True)
+        refuse("rate-old", 429, {"error": {"type": "rate_limit_exceeded"}}, json.dumps({"output": 0, "total": 0}))
         quota = op("model", "usage", quota_root, name="the quota root reports its usage")
         ctx.equal("quota exhaustion leaves one attempt on one reservation",
                   (quota["reserved_requests"], quota["attempts"]), (1, 1))
         wire["retry"] = {"quota": {"refusal": "quota_exhausted", "retry_proof": False, "attempts": quota["attempts"]},
                          "rate_limit": {"refusal": "rate_limited", "retry_proof": True,
                                         "attempts": retried["attempts"]}}
+    # The shape these refusals had before 0065: a quota refusal could then carry retry authority.
+    with closing(sqlite3.connect(svc.data / "core.sqlite")) as db:
+        db.execute("UPDATE model_attempts SET retry_proof=1,refusal=NULL,not_accepted=0 "
+                   "WHERE id IN ('quota-old:0','rate-old:0')")
+        db.commit()
+    with svc.running():
+        op("model", "dispatch", "rate-old", "rate-old:1",
+           name="an unbilled rate limit stored before 0065 keeps its one retry after upgrade")
+        op("model", "dispatch", "quota-old", "quota-old:1", ok=False,
+           name="a quota refusal stored before 0065 with retry authority earns no second attempt after upgrade")
+
+
+def svc_rows(svc, sql, *args):
+    with closing(sqlite3.connect((svc.data / "core.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute(sql, args).fetchall()
 
 
 def kinds(ctx):
@@ -559,13 +588,13 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    classes(ctx, wire)
     worked(ctx, wire)
     probe_proxy(ctx)
     embedding_refusals(ctx, wire)
     empties(ctx, wire)
     walk(ctx, evidence)
     cut(ctx, evidence)
-    classes(ctx, wire)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
     source_review(ctx)
