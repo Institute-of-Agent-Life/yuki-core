@@ -1,4 +1,6 @@
-"""Verify three native suites for the current GitHub PR merge checkout."""
+"""Verify the macOS and Linux native suites for the current GitHub PR merge checkout.
+
+Windows is not gated: the owner dropped it on 2026-12-07, since Yuki ships in Docker on Linux."""
 import argparse
 import json
 from pathlib import Path
@@ -13,8 +15,8 @@ import budget  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'Institute-of-Agent-Life/yuki-core'
-PLATFORMS = {'macos': 'macOS-', 'linux': 'Linux-', 'windows': 'Windows-'}
-STAGES = {'macos': 'mac:suite', 'linux': 'linux:suite', 'windows': 'windows:suite'}  # each runner's stage name
+PLATFORMS = {'macos': 'macOS-', 'linux': 'Linux-'}
+STAGES = {'macos': 'mac:suite', 'linux': 'linux:suite'}  # each runner's stage name
 
 
 def require(condition, message):
@@ -98,22 +100,6 @@ def verify_pr(number, parents, tested_merge, merge_into_main):
     require(live_base == parents[0], 'target branch advanced after the tested merge')
 
 
-def verify_hosted_windows(directory, source, url):
-    receipt = json.loads((directory / 'hosted-run.json').read_bytes())
-    require(receipt['merge_commit'] == source['commit'] and receipt['url'] == url
-            and url == f"https://github.com/{REPO}/actions/runs/{receipt['run']}",
-            'Windows Actions receipt belongs to a different run or merge')
-    run = api(f"actions/runs/{receipt['run']}")
-    require(run['head_sha'] == receipt['workflow_commit'] and run['html_url'] == url
-            and run['path'] == '.github/workflows/check.yml'
-            and run['run_attempt'] == receipt['attempt'] and run['conclusion'] == 'success',
-            'Windows Actions run changed or did not succeed')
-    job = api(f"actions/jobs/{receipt['job']}")
-    require(job['run_id'] == receipt['run'] and job['conclusion'] == 'success'
-            and job['labels'] == ['windows-latest'], 'Windows Actions job did not succeed')
-    return receipt
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('pr', type=int)
@@ -121,7 +107,6 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     for platform in PLATFORMS:
         parser.add_argument('--' + platform, required=True, type=Path)
-    parser.add_argument('--windows-actions-url', help='link to the exact successful Windows run')
     parser.add_argument('--publish', action='store_true', help='write CI statuses to the PR')
     parser.add_argument('--merge', action='store_true', help='publish and merge a verified main PR')
     args = parser.parse_args()
@@ -141,9 +126,6 @@ def main():
     policy, roots = ((checkout / 'ci/v4' / name).read_bytes() for name in ('budget-policy.json', 'roots.json'))
     rules = {'policy': json.loads(policy), 'policy_sha256': digest(policy), 'roots_sha256': digest(roots)}  # under review
     results = [verify_suite(getattr(args, platform), platform, source, registry, rules) for platform in PLATFORMS]
-    if args.windows_actions_url:
-        results[-1]['github_actions'] = verify_hosted_windows(
-            args.windows, source, args.windows_actions_url)
     proof = {'pr': args.pr, 'base': parents[0], 'head': parents[1], 'merge': source['commit'],
              'tree_sha256': source['tree_sha256'], 'platforms': results}
     data = json.dumps(proof, indent=2).encode() + b'\n'
@@ -157,13 +139,9 @@ def main():
         current()
         for result in results:
             context = 'local-ci/' + result['platform']
-            options = []
-            if result.get('github_actions'):
-                context = 'github-actions/windows'
-                options = ['-f', 'target_url=' + result['github_actions']['url']]
             description = f"{result['cards']} cards, merge {source['commit'][:12]}, receipt {digest(data)[:12]}"
             status = api('statuses/' + parents[1], '--method', 'POST', '-f', 'state=success',
-                         '-f', 'context=' + context, '-f', 'description=' + description, *options)
+                         '-f', 'context=' + context, '-f', 'description=' + description)
             require(status['state'] == 'success' and status['context'] == context, 'status write failed')
     if args.merge:
         current()
