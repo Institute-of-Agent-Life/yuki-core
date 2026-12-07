@@ -124,9 +124,16 @@ class Silent:
         return True
 
 
-def profile_owner(ctx, name, http, profiles, fallbacks, extra=""):
+def toml(value):
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{key} = {toml(item)}" for key, item in value.items()) + "}"
+    return json.dumps(value)
+
+
+def profile_owner(ctx, name, http, profiles, fallbacks, extra="", routes=None):
     """An owner whose Main reads the model profile file: profiles maps id -> (base_url, model[, fields]),
-    where fields override the profile's defaults; extra is appended to the [main] section."""
+    where fields override the profile's defaults; extra is appended to the [main] section, and routes names
+    the head of a task that is not the first profile."""
     owner = Owner(ctx, name, 20)
     owner.config(http, extra)
     settings = owner.svc.data / "yuki.toml"
@@ -134,14 +141,16 @@ def profile_owner(ctx, name, http, profiles, fallbacks, extra=""):
     lines = ["schema_version = 3"]
     for pid, (url, model, *more) in profiles.items():
         fields = {"protocol": "chat_completions", "timeout_seconds": 10.0, **(more[0] if more else {})}
-        lines += [f"[profiles.{pid}]", 'provider = "fixture"', f'base_url = "{url}"',
+        provider = fields.pop("provider", "fixture")
+        capabilities = fields.pop("capabilities", ["tools"])
+        lines += [f"[profiles.{pid}]", f'provider = "{provider}"', f'base_url = "{url}"',
                   'api_key_env = "FALLBACK_FIXTURE_KEY"', f'model = "{model}"', "max_retries = 0",
                   "default_temperature = 0.4", "default_max_output_tokens = 128", 'thinking_mode = "disabled"',
-                  'capabilities = ["tools"]']
-        lines += [f"{key} = {json.dumps(value)}" for key, value in fields.items()]
+                  f"capabilities = {json.dumps(capabilities)}"]
+        lines += [f"{key} = {toml(value)}" for key, value in fields.items()]
     lines.append("[routes]")
     head = next(iter(profiles))
-    lines += [f'{task} = "{head}"' for task in TASKS]
+    lines += [f'{task} = "{(routes or {}).get(task, head)}"' for task in TASKS]
     if fallbacks:
         lines.append("[fallbacks]")
         lines += [f"{task} = {json.dumps(chain)}" for task, chain in fallbacks.items()]
@@ -305,19 +314,116 @@ def continuation(ctx, evidence):
             ctx.check("that compaction carries the signed part it continues",
                       "[Host 上下文压缩要求]" in raw and "fallback-signature" in raw)
             q.put((gemini_text("continuation checkpoint"), 0))
-            got = arrival(backup, 8)
-            ctx.check("the next Main request stays on the fallback whose state it carries",
-                      got is not None and head.wires.empty())
+            got = arrival(head, 8)
+            ctx.check("once the compaction removed the fallback's provider state, the next Main request walks "
+                      "from the head", got is not None and backup.wires.empty())
+            if got is None:
+                got = backup.receive()
+            ctx.check("that request no longer carries the fallback's signed part", "fallback-signature" not in got[0])
             got[1].put((gemini_text("continuation done"), 0))
             owner.finished(event)
             hops = owner.rows("SELECT r.request_kind,t.hop,t.profile_id FROM model_attempts t JOIN model_requests r "
                               "ON r.id=t.logical JOIN activations a ON a.id=r.activation WHERE a.execution=? "
                               "ORDER BY t.rowid", execution(owner, event))
-            ctx.equal("after the fallback answered, every request went to the fallback alone", hops,
+            ctx.equal("only the requests that carried the fallback's provider state went to it alone", hops,
                       [("main", 0, "head"), ("main", 1, "backup"), ("execution_compact", 1, "backup"),
-                       ("main", 1, "backup")])
+                       ("main", 0, "head")])
         evidence["continuation"] = {"protocol": "gemini", "chain": ["head", "backup"],
                                     "attempts": [{"kind": k, "hop": h, "profile_id": p} for k, h, p in hops]}
+
+
+def owner_limit(ctx, evidence):
+    """A request that carries a fallback's provider state is checked against that fallback's own input limit,
+    not its head's."""
+    with gemini_peer("head-model") as head, gemini_peer("backup-model") as backup:
+        owner = profile_owner(ctx, "fallback-owner-limit", head, {
+            "head": (gemini_root(head), "head-model", {"protocol": "gemini"}),
+            "backup": (gemini_root(backup), "backup-model", {"protocol": "gemini", "max_input_tokens": 60000}),
+        }, {"chat_agent": ["backup"]})
+        with owner.svc.running():
+            event = owner.human("owner limit source")
+            _, q = head.receive()
+            q.put((QUOTA, 0, 429))
+            got = arrival(backup, 8)
+            ctx.check("a request within the fallback's own limit is sent to it", got is not None)
+            signed = {"functionCall": {"name": "get", "args": {"target": "owner limit lookup"}, "id": "limit-call"},
+                      "thoughtSignature": "limit-signature"}
+            got[1].put(({"candidates": [{"finishReason": "STOP", "content": {
+                "role": "model", "parts": [{"text": "x" * 400000}, signed]}}]}, 0))
+            later = sent = arrival(backup, 8)
+            while sent:
+                sent[1].put((QUOTA, 0, 429))
+                sent = arrival(backup, 3)
+            exec_id = execution(owner, event)
+            owner.until(lambda: owner.rows("SELECT state FROM executions WHERE id=?", exec_id) == [("held",)])
+            held = owner.rows("SELECT diagnostic FROM main_turns WHERE execution=?", exec_id)
+            ctx.write("owner-limit.json", {"backup_after": later is not None, "head_after": not head.wires.empty(),
+                                           "diagnostic": held})
+            ctx.equal("a request past its fallback's own limit is held on that fallback, never sent past it",
+                      (later is None, head.wires.empty(), held), (True, True, [("model_request_capacity",)]))
+        evidence["owner_limit"] = {"max_input_tokens": 60000, "sent_past_limit": later is not None,
+                                   "diagnostic": held[0][0] if held else None}
+
+
+def owner_replay(ctx, evidence):
+    """A private compaction plans over the turns its fallback answered, replayed with that fallback's own rules:
+    an OpenAI head drops reasoning on replay, the fallback keeps it."""
+    with Recorder() as head, Recorder() as backup:
+        owner = profile_owner(ctx, "fallback-owner-replay", head, {
+            "head": (base(head), "head-model", {"provider": "openai"}),
+            "backup": (base(backup), "backup-model"),
+        }, {"chat_agent": ["backup"]}, "compact_soft_tokens=1\n")
+        with owner.svc.running():
+            event = owner.human("owner replay source")
+            _, q = head.receive()
+            q.put((QUOTA, 0, 429))
+            _, bq = backup.receive()
+            bq.put(({"choices": [{"message": {"role": "assistant", "content": None,
+                                              "reasoning_content": "fallback reasoning",
+                                              "tool_calls": [call("replay-get", "get", {"target": "replay lookup"})]},
+                                  "finish_reason": "tool_calls"}], "usage": USAGE}, 0))
+            got = arrival(backup, 8)
+            private = got is not None and "[Host 上下文压缩要求]" in got[0]
+            ctx.write("owner-replay.json", {"compaction": private, "head": not head.wires.empty()})
+            ctx.check("a private compaction plans over the fallback's own replay of its reasoning turn",
+                      private and "fallback reasoning" in got[0] and head.wires.empty())
+            while got is not None:
+                got[1].put(({"choices": [{"message": {"role": "assistant", "content": "replay answer"},
+                                          "finish_reason": "stop"}], "usage": USAGE}, 0))
+                got = arrival(backup, 4)
+            owner.finished(event)
+        evidence["owner_replay"] = {"compaction_on_fallback": private}
+
+
+def cross_protocol(ctx, evidence):
+    """A Main request that carries no provider state walks to a fallback of another protocol, which gets a body
+    of its own protocol built from the logical request."""
+    with Recorder() as head, Recorder("/v1/responses") as responses:
+        owner = profile_owner(ctx, "fallback-cross", head, {
+            "head": (base(head), "head-model"),
+            "responses": (responses.url.removesuffix("/responses"), "responses-model", {"protocol": "responses"}),
+        }, {"chat_agent": ["responses"]})
+        with owner.svc.running():
+            event = owner.human("cross protocol source")
+            raw, q = head.receive()
+            q.put((QUOTA, 0, 429))
+            got = arrival(responses, 8)
+            body = json.loads(got[0]) if got else {}
+            ctx.check("a stateless Main request walks to a fallback of another protocol, in that protocol's body",
+                      body.get("model") == "responses-model" and "messages" not in body and bool(body.get("input"))
+                      and bool(body.get("tools")) and body.get("instructions") is not None)
+            if got:
+                got[1].put(({"id": "resp_main", "object": "response", "status": "completed",
+                             "output": [{"type": "message", "role": "assistant",
+                                         "content": [{"type": "output_text", "text": "cross answer"}]}],
+                             "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}}, 0))
+                owner.finished(event)
+            exec_id = execution(owner, event)
+            rows = attempts(owner, exec_id + ":logical:0")
+            ctx.equal("the Responses fallback answers the Main request after the Chat head's refusal",
+                      [(r[1], r[2], r[3]) for r in rows], [(0, "head", "rejected"), (1, "responses", "response")])
+        evidence["cross_protocol"] = {"chain": ["head", "responses"], "head_sha256": sha(raw),
+                                      "fallback_sha256": sha(got[0]) if got else None}
 
 
 EXTRACTION = ('\n[extraction]\nmode="json_schema"\ntrigger_count=1\n[extraction.profile]\nendpoint="{url}"\n'
@@ -402,15 +508,21 @@ def extraction_chain(ctx, evidence):
             ctx.write("extraction-usage-by-task.json", {"status": status, "tasks": tasks})
             ctx.equal("Admin usage by purpose reads each request's own purpose", (status, tasks),
                       (200, ["memory_extraction"]))
-    with Recorder() as head, Recorder("/v1/responses") as responses:
+    with Recorder() as head, Recorder() as plain, Recorder("/v1/responses") as responses:
         owner = extraction_owner(ctx, "fallback-extraction-responses", head, {
             "head": (base(head), "head-model"),
-            "responses": (responses.url.removesuffix("/responses"), "responses-model", {"protocol": "responses"}),
-        }, ["responses"])
+            "plain": (base(plain), "plain-model"),
+            "responses": (responses.url.removesuffix("/responses"), "responses-model",
+                          {"protocol": "responses", "capabilities": ["tools", "structured_output"]}),
+        }, ["plain", "responses"])
         with owner.svc.running():
             events.event(owner, "extract-responses", "Responses fallback fact")
             _, q = head.receive()
             q.put((QUOTA, 0, 429))
+            sent = arrival(plain, 3)
+            ctx.check("a fallback that does not declare the Task's schema mode is skipped unsent", sent is None)
+            if sent:
+                sent[1].put((QUOTA, 0, 429))
             rraw, rq = responses.receive()
             body = json.loads(rraw)
             ctx.check("a Responses fallback of a Chat head gets a Responses body of its own",
@@ -424,9 +536,28 @@ def extraction_chain(ctx, evidence):
             logical = owner.rows("SELECT logical FROM extraction_batches")[0][0]
             ctx.equal("the batch commits from the Responses fallback's answer",
                       [(r[1], r[2], r[3]) for r in attempts(owner, logical)],
-                      [(0, "head", "rejected"), (1, "responses", "response")])
+                      [(0, "head", "rejected"), (2, "responses", "response")])
+    # B6: a head whose own wire options drop tool_choice; its fallback restores it from the Task.
+    with Recorder() as head, Recorder() as backup:
+        owner = extraction_owner(ctx, "fallback-extraction-choice", head, {
+            "head": (base(head), "head-model", {"provider": "deepseek", "structured_output_mode": "function_tool"}),
+            "backup": (base(backup), "backup-model", {"provider": "openai"}),
+        }, ["backup"])
+        with owner.svc.running():
+            events.event(owner, "extract-choice", "Forced tool choice fact")
+            craw, q = head.receive()
+            ctx.check("the head's own wire options drop the forced tool choice", "tool_choice" not in json.loads(craw))
+            q.put((QUOTA, 0, 429))
+            choice_raw, bq = backup.receive()
+            ctx.equal("a fallback restores the Task's forced tool choice from the logical request",
+                      json.loads(choice_raw).get("tool_choice"), {"type": "function", "function": {"name": "emit_result"}})
+            bq.put(({"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "emit", "type": "function", "function": {"name": "emit_result", "arguments": CLAIMS}}]},
+                "finish_reason": "tool_calls"}], "usage": USAGE}, 0))
+            owner.until(lambda: owner.rows("SELECT count(*) FROM extraction_batches WHERE state='committed'") == [(1,)])
     evidence["extraction"] = {"chain": ["head", "remote", "small", "backup"], "sent": [0, 3],
-                              "request_sha256": [sha(raw), sha(braw)], "responses_request_sha256": sha(rraw)}
+                              "request_sha256": [sha(raw), sha(braw)], "responses_request_sha256": sha(rraw),
+                              "forced_choice_request_sha256": sha(choice_raw)}
 
 
 WORKED = [
@@ -857,6 +988,9 @@ def run(ctx):
     walk(ctx, evidence)
     worked(ctx, wire)
     continuation(ctx, evidence)
+    owner_limit(ctx, evidence)
+    owner_replay(ctx, evidence)
+    cross_protocol(ctx, evidence)
     cut(ctx, evidence)
     classes(ctx, wire)
     embedding_refusals(ctx, wire)

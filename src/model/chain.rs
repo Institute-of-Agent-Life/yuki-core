@@ -648,6 +648,40 @@ mod tests {
         assert!(hop(&main, 1).is_ok());
     }
 
+    fn on(protocol: &str, vision: bool) -> Config {
+        let mut value = profile("p", "http://127.0.0.1:9/v1", false, vec![]);
+        value["protocol"] = json!(protocol);
+        value["vision_input"] = json!(vision);
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_fallback_encodes_an_image_in_its_own_protocol() {
+        let body = json!({"model":"p-model","max_tokens":100,"stream":false,"messages":[
+            {"role":"user","content":"look"},
+            {"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]});
+        let out = shape(&on("chat", true), &on("openai_responses", true), &body, None).unwrap();
+        let image = out["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| item["content"].as_array().into_iter().flatten())
+            .find(|part| part["type"] == "input_image")
+            .cloned();
+        assert_eq!(
+            image,
+            Some(json!({"type":"input_image","image_url":"data:image/png;base64,AAAA"}))
+        );
+    }
+
+    #[test]
+    fn audio_needs_an_audio_protocol_rather_than_image_input() {
+        let body = json!({"contents":[{"role":"user","parts":[{"text":"listen"}]},
+            {"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"AAAA"}}]}],
+            "generationConfig":{"maxOutputTokens":100}});
+        assert!(shape(&on("gemini", false), &on("gemini", false), &body, None).is_ok());
+    }
+
     #[test]
     fn only_budget_exhaustion_between_hops_settles_on_the_earlier_refusal() {
         assert!(matches!(
