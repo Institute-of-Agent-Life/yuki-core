@@ -16,6 +16,9 @@ import budget  # noqa: E402
 POLICY = budget.load_policy()
 LABEL = 'yuki-v41.slot'  # each container a holder starts carries its slot's identity under it
 ARM64 = 'yuki-v41-suite-' + 'a' * 32  # an earlier linux-aarch64 holder's container
+# The fixture's host has a name of its own: in the Mac's arm64 container YUKI_V4_HOST names the Mac, and the
+# holder outside, through YUKI_V4_OBSERVER, answers for the Mac's roots, never for a fixture's.
+HOST = 'mac-fixture'
 
 
 def free(paths):
@@ -24,9 +27,9 @@ def free(paths):
 
 
 def roots(base):
-    """The Mac host, its macOS platform and its linux-aarch64 platform in Docker sharing one slot, every path
-    under base."""
-    return {'format': 1, 'hosts': {'mac': {
+    """A host shaped as the Mac, under the fixture's own name: its macOS platform and its linux-aarch64 platform in
+    Docker sharing one slot, every path under base."""
+    return {'format': 1, 'hosts': {HOST: {
         'platforms': {'macos': {'controlled_root': str(base / 'mac'), 'env_root': str(base / 'yk41')},
                       'linux-aarch64': {'controlled_root': str(base / 'arm64'), 'transfer': str(base / 'mac/transfer'),
                                         'docker': {'platform': 'linux/arm64', 'memory': '5g',
@@ -109,7 +112,7 @@ class InheritedInAContainer(unittest.TestCase):
         # target over the warning line, and leaves the lock as it found it.
         with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
-            cfg = budget.host(roots(base), 'mac', platform='linux-aarch64')
+            cfg = budget.host(roots(base), HOST, platform='linux-aarch64')
             holder = budget.Lease(cfg['lock'], 'core:suite', POLICY, cfg)
             holder.acquire(timeout=0)
             try:
@@ -134,7 +137,7 @@ class FirstRun(unittest.TestCase):
         # nor its transfer directory exists, and the host's first observation measures them all.
         with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
-            cfg = budget.host(roots(base), 'mac', platform='macos')
+            cfg = budget.host(roots(base), HOST, platform='macos')
             holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
             holder.acquire(timeout=0)
             try:
@@ -152,8 +155,8 @@ class FirstRun(unittest.TestCase):
             (base / 'elsewhere').mkdir()
             os.symlink(base / 'elsewhere', base / 'linked', target_is_directory=True)
             layout = roots(base)
-            layout['hosts']['mac']['platforms']['linux-aarch64']['controlled_root'] = str(base / 'linked/arm64')
-            cfg = budget.host(layout, 'mac', platform='macos')
+            layout['hosts'][HOST]['platforms']['linux-aarch64']['controlled_root'] = str(base / 'linked/arm64')
+            cfg = budget.host(layout, HOST, platform='macos')
             holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
             holder.acquire(timeout=0)
             try:
@@ -174,7 +177,7 @@ class Switch(unittest.TestCase):
         for label in ('this slot', 'no slot', 'another slot'):
             with self.subTest(label), TemporaryDirectory() as tmp, quiet():
                 base = Path(tmp).resolve()
-                cfg = budget.host(roots(base), 'mac', platform='macos')
+                cfg = budget.host(roots(base), HOST, platform='macos')
                 holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
                 holder.acquire(timeout=0)
                 try:
@@ -196,7 +199,7 @@ class Switch(unittest.TestCase):
     def test_a_switch_that_loses_the_slot_partway_down_a_directory_deletes_nothing_more(self):
         with TemporaryDirectory() as tmp, quiet():
             base = Path(tmp).resolve()
-            cfg = budget.host(roots(base), 'mac', platform='macos')
+            cfg = budget.host(roots(base), HOST, platform='macos')
             holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
             holder.acquire(timeout=0)
             target = base / 'arm64' / POLICY['controlled_env']['CARGO_TARGET_DIR']
@@ -229,7 +232,7 @@ class Handover(unittest.TestCase):
             daemon = Daemon({ARM64: {LABEL: slot}, 'yuki-mobile-123-engine': {},  # another project's
                              'yuki-v41-core-001-' + 'b' * 32: {LABEL: '0' * 32}}, events)  # another slot's
             remove = budget.inventory_remove
-            cfg = budget.host(roots(base), 'mac', platform='macos')
+            cfg = budget.host(roots(base), HOST, platform='macos')
             holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
             with patch.object(budget, 'docker', daemon, create=True), \
                     patch.object(budget, 'inventory_remove', lambda path: (events.append(('delete', str(path))),
@@ -251,7 +254,7 @@ class Handover(unittest.TestCase):
             base = Path(tmp).resolve()
             bound(base)
             left = fill(base / 'arm64')
-            cfg = budget.host(roots(base), 'mac', platform='macos')
+            cfg = budget.host(roots(base), HOST, platform='macos')
             holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
             with patch.object(budget, 'docker', Daemon({}, [], answers=False), create=True):
                 holder.acquire(timeout=0)
@@ -268,7 +271,7 @@ class Handover(unittest.TestCase):
             base = Path(tmp).resolve()
             bound(base)
             left = died(base, base / 'arm64')
-            cfg = budget.host(roots(base), 'mac', platform='linux-aarch64')
+            cfg = budget.host(roots(base), HOST, platform='linux-aarch64')
             holder = budget.Lease(cfg['lock'], 'core:suite', POLICY, cfg)
             with patch.object(budget, 'docker', Daemon({}, [], answers=False), create=True):
                 holder.acquire(timeout=0)
