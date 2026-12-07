@@ -72,7 +72,9 @@ impl Ask {
     /// take what it carries, such as an image only the fallback could see. The head is the
     /// route's own profile, so its declared mode and tools are the ones the request was built for.
     pub(crate) fn rebuild(&self, head: &Config) -> Option<Value> {
-        self.encode(&self.hop(head)).ok()
+        self.carries_media(head)
+            .then(|| self.encode(&self.hop(head)).ok())
+            .flatten()
     }
 
     /// The MIME type of every attachment and media part the request carries.
