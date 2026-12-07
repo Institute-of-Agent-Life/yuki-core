@@ -1896,7 +1896,7 @@
    "command operator privacy erase participation-reply-anchor <uuid> [41] succeeds": 1,
    "command operator privacy erase participation-source <uuid> [34] succeeds": 1,
    "command operator privacy forget participation-mentioned-only <uuid> succeeds": 1,
-   "command operator privacy pending participation succeeds": 92,
+   "command operator privacy pending participation succeeds": 86,
    "command operator shutdown succeeds": 10,
    "competing SELF owners dispatch no model": 1,
    "competing enabled SELF owners create no proposal": 1,
@@ -12668,7 +12668,7 @@
     "command operator privacy erase participation-reply-anchor <uuid> [41] succeeds": 1,
     "command operator privacy erase participation-source <uuid> [34] succeeds": 1,
     "command operator privacy forget participation-mentioned-only <uuid> succeeds": 1,
-    "command operator privacy pending participation succeeds": 96,
+    "command operator privacy pending participation succeeds": 86,
     "command operator shutdown succeeds": 10,
     "competing SELF owners dispatch no model": 1,
     "competing enabled SELF owners create no proposal": 1,
@@ -26230,6 +26230,12 @@
      "case_sha256": "b346afb4035a3e13fc0be3077c86820a9bf705b7cdcfb16ac0981d3101d18cdd"
     },
     {
+     "run": "final-2/CORE-035/manifest.json",
+     "commit": "0a35a78f916512588c45f50cb9292e025b715cba",
+     "manifest_sha256": "d9fb1908e65b9a54cd308ebfc7468a462222afac144cdf835142060175f1bc1a",
+     "case_sha256": "b346afb4035a3e13fc0be3077c86820a9bf705b7cdcfb16ac0981d3101d18cdd"
+    },
+    {
      "run": "final-1/CORE-035/manifest.json",
      "commit": "6e7939987c7a82d5f635deaf227417b153693d16",
      "manifest_sha256": "30de0456a909e84468a7600685ca53c26c83aa1b652871105023b06cf6950a3f",
@@ -26295,6 +26301,12 @@
      "run": "pre-a/CORE-036/manifest.json",
      "commit": "e6335c5f0f37dbabaa97dd36f6c49f2318b5c46f",
      "manifest_sha256": "ba9c31b79d09242a367d8bf1d738ea2a65d40d5c720d4b18f37b2a1a709e5b25",
+     "case_sha256": "864aa726cb7a8f002fbeddf6de64da48a7a06bf644d96476e8b1c3708f850896"
+    },
+    {
+     "run": "final-2/CORE-036/manifest.json",
+     "commit": "0a35a78f916512588c45f50cb9292e025b715cba",
+     "manifest_sha256": "8767d8a0926ea9f905149a01f6f5cd9b47c17e60121ed8e02ae5cdc8ce898b28",
      "case_sha256": "864aa726cb7a8f002fbeddf6de64da48a7a06bf644d96476e8b1c3708f850896"
     }
    ],
