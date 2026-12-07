@@ -68,6 +68,10 @@ class CratesAfterASwitch(unittest.TestCase):
                 other = next(name for name in layout['hosts']['mac']['platforms'] if name != here)
                 for name in (here, other):
                     (base / name / 'root').mkdir(parents=True)
+                # This platform held the slot before, and its first lease bound its env root to the slot.
+                earlier = budget.Lease(base / 'lock', 'check:CORE-001', POLICY, budget.host(layout, 'mac', platform=here))
+                earlier.acquire(timeout=0)
+                earlier.release()
                 home = base / here / 'env' / POLICY['controlled_env']['CARGO_HOME']
                 (home / CRATE).parent.mkdir(parents=True)
                 (home / CRATE).write_bytes(b'crate')

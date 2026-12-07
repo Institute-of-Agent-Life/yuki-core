@@ -4746,6 +4746,11 @@ def inactive_tests(ctx, budget, policy, base):
     for top in roots.values():
         fill(top)
     (host / "lock").mkdir()
+    # The other platform's root names this slot, as the first lease its own holder took bound it: a switch
+    # empties only a root of its own slot.
+    slot = uuid.uuid4().hex.encode()
+    for path in (host / "lock", roots[other]):
+        (path / "slot-id").write_bytes(slot)
 
     def entry(other_root, protected=()):
         return {"format": 1, "hosts": {"fixture": {

@@ -30,6 +30,17 @@ def roots(base):
         'lock': str(base / 'mac/lock'), 'scan': []}}}
 
 
+def fill(root):
+    """What a linux-aarch64 run leaves in its root: its target, its cargo downloads and a run directory."""
+    names = POLICY['controlled_env']
+    paths = [root / names['CARGO_TARGET_DIR'] / folder / 'unit.o' for folder in ('a', 'b', 'c')]
+    paths += [root / names['CARGO_HOME'] / 'registry/cache/crate.crate', root / 'runs' / ('f' * 32) / 'left.txt']
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'left')
+    return paths
+
+
 def files(directory):
     """Each file in directory, by name, with its bytes."""
     return {path.name: path.read_bytes() for path in sorted(Path(directory).iterdir()) if path.is_file()}
@@ -94,6 +105,57 @@ class FirstRun(unittest.TestCase):
             finally:
                 holder.release()
             self.assertEqual(os.listdir(base / 'elsewhere'), [])
+
+
+class Switch(unittest.TestCase):
+    """A holder taking the slot for one platform empties what the other can regenerate: only in a root its own
+    slot bound, and deleting each entry only while it still holds the slot."""
+
+    def test_a_switch_empties_only_a_root_its_own_slot_bound(self):
+        # Two checkouts expand {workspace} to two locks, yet share the env roots under {home}: a root another
+        # lock bound, or none, may hold that slot's build in progress.
+        for label in ('this slot', 'no slot', 'another slot'):
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                cfg = budget.host(roots(base), 'mac', platform='macos')
+                holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+                holder.acquire(timeout=0)
+                try:
+                    left = fill(base / 'arm64')
+                    named = {'this slot': (Path(cfg['lock']) / 'slot-id').read_bytes(), 'another slot': b'0' * 32}
+                    if label in named:  # as that slot's first linux-aarch64 holder bound it
+                        (base / 'arm64/slot-id').write_bytes(named[label])
+                    switched = holder.reclaim_inactive()['linux-aarch64']
+                finally:
+                    holder.release()
+                if label == 'this slot':
+                    self.assertEqual([p for p in left if p.exists()], [])
+                    self.assertEqual(switched['skipped'], {})
+                else:
+                    self.assertEqual([p for p in left if not p.exists()], [])
+                    self.assertTrue(switched['skipped'])
+                    self.assertTrue(all(label in why for why in switched['skipped'].values()), switched)
+
+    def test_a_switch_that_loses_the_slot_partway_down_a_directory_deletes_nothing_more(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            cfg = budget.host(roots(base), 'mac', platform='macos')
+            holder = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+            holder.acquire(timeout=0)
+            target = base / 'arm64' / POLICY['controlled_env']['CARGO_TARGET_DIR']
+            try:
+                fill(base / 'arm64')
+                (base / 'arm64/slot-id').write_bytes((Path(cfg['lock']) / 'slot-id').read_bytes())
+                remove = budget.inventory_remove
+
+                def taken(path):  # the first deletion, and then a newer generation takes the slot
+                    remove(path)
+                    budget.publish(Path(cfg['lock']) / f'lease.{holder.generation + 1}', b'{}', 'taker')
+                with patch.object(budget, 'inventory_remove', taken):
+                    holder.reclaim_inactive()
+            finally:
+                holder.release()
+            self.assertEqual(len(list(target.rglob('unit.o'))), 2, sorted(target.rglob('*')))
 
 
 if __name__ == '__main__':
