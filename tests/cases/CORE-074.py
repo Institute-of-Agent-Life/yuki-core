@@ -338,6 +338,13 @@ def rust_build(ctx, crate, label):
     from contract import rust_env
     (crate / "examples").mkdir(exist_ok=True)
     shutil.copyfile(ctx.root / FIXTURE / "probe.rs", crate / "examples/probe.rs")
+    # The target is shared, and cargo fingerprints a root crate by name and version, not by its folder: the
+    # candidate's build would pass for the featured crate's, whose copied sources are older. Sources newer than
+    # any build before have cargo build this crate from its own.
+    now = time.time()
+    for path in crate.rglob("*"):
+        if path.is_file():
+            os.utime(path, (now, now))
     with (crate / "Cargo.toml").open("a", encoding="utf-8", newline="\n") as manifest:
         manifest.write('\n[[example]]\nname = "probe"\npath = "examples/probe.rs"\n')
     command = ["cargo", "build", "--locked", "--offline", "--manifest-path", str(crate / "Cargo.toml"),
