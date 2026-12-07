@@ -654,6 +654,11 @@ def v63_pending_send(ctx):
         upgraded = object.__new__(Owner)
         upgraded.ctx, upgraded.actor, upgraded.user, upgraded.bot, upgraded.seq = ctx, owner.actor, owner.user, owner.bot, owner.seq
         upgraded.svc = reader63(ctx, owner.svc.data, "v63-upgraded")
+        # A pending send needs its original receiver online; the turn waits until QQ is back.
+        with closing(sqlite3.connect(upgraded.svc.data / "core.sqlite")) as db:
+            db.execute("UPDATE main_turns SET ready_after=? WHERE execution IN(SELECT id FROM executions WHERE source=?)",
+                       (int(time.time() * 1000) + 8000, event))
+            db.commit()
         ctx.check("the upgrade starts from reader 63", upgraded.svc.command("migrate")["schema_version"] > 63)
         deliveries = []
         for start in ("first", "second"):
