@@ -12,6 +12,7 @@ from unittest.mock import patch
 import uuid
 
 import suite
+from test_budget import MAC_HOME
 
 CI = Path(__file__).resolve().parent
 sys.path.insert(0, str(CI / 'v4'))
@@ -56,8 +57,9 @@ class Scheduling(unittest.TestCase):
 class UnderAnOuterHolder(unittest.TestCase):
     def test_the_unit_tests_pass_where_an_outer_holder_measures_the_host(self):
         # In the Mac's linux-aarch64 container the suite runs them first with what its holder outside hands down:
-        # the Mac's host name, the directory where that holder answers for the host, and the slot's lease. Each
-        # test's fixture is measured where it is, never by that holder, which answers here for another host.
+        # the Mac's host name, the directory where that holder answers for the host, the slot's lease, and the Mac's
+        # home, here one as long, whatever this machine's is. Each test's fixture is measured where it is, never by
+        # that holder, which answers here for another host.
         if os.environ.get(budget.OBSERVER):
             self.skipTest('this run is already the suite\'s discovery under an outer holder')
         with TemporaryDirectory() as tmp:
@@ -66,7 +68,8 @@ class UnderAnOuterHolder(unittest.TestCase):
                                       daemon=True)
             holder.start()
             try:
-                env = dict(os.environ, YUKI_V4_HOST='mac', YUKI_V4_OBSERVER=tmp, YUKI_V4_LEASE=uuid.uuid4().hex)
+                env = dict(os.environ, YUKI_V4_HOST='mac', YUKI_V4_OBSERVER=tmp, YUKI_V4_LEASE=uuid.uuid4().hex,
+                           HOME=MAC_HOME)
                 ran = subprocess.run([sys.executable, '-B', '-c', DISCOVER, str(CI)], env=env, capture_output=True,
                                      text=True, timeout=600)
             finally:
