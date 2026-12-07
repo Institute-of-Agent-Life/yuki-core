@@ -1,13 +1,35 @@
 """Original dates survive a populated upgrade and replay through the versioned writer."""
 import hashlib,json,sqlite3
 from contextlib import closing
+from tests.harness.compact import Owner
 from tests.harness.service import Service,previous_schema
 
 
 def run(ctx):
     # Contract 41's save_memory carries no validity dates and update_metadata is retired from the
     # model, so v4's dated model writes have no call left to make; the operator keeps the dates.
-    return {'upgrade':upgrade(ctx),'paid_calls':0}
+    return {'upgrade':upgrade(ctx),'forget':forget(ctx),'paid_calls':0}
+
+
+def forget(ctx):
+    # Dates the operator writes with a non-empty validity period; forgetting their source removes
+    # every snapshot and the current projection.
+    o=Owner(ctx,'temporal-forget',44)
+    with o.svc.running():
+        event=o.human('Please remember my tea dates')
+        execution=o.op('ingress','claim',event)['execution']
+        edit={'action':'add','subject':{'kind':'person','person':o.actor},'fact_key':'tea-dates','body':'tea dates',
+              'evidence':[{'kind':'event','id':event,'quote':'Please remember my tea dates'}],
+              'metadata':{'category':'drink','kind':'episode','importance':3,'valid_from':'2031-01-01','valid_until':'2032-01-01'}}
+        fact=o.op('memory','edit',execution,o.actor,'tea-dates',json.dumps(edit))['fact']
+        dated='SELECT count(*) FROM {} WHERE valid_from IS NOT NULL OR valid_until IS NOT NULL OR temporal_mode IS NOT NULL'
+        ctx.equal('the operator writes a non-empty validity period',
+                  [o.rows(dated.format('fact_metadata_versions'))[0][0]>0,o.rows('SELECT valid_from<valid_until FROM extract_fact_details WHERE fact=?',fact)],
+                  [True,[(1,)]])
+        o.op('privacy','erase','erase-dates',o.actor,json.dumps([event]))
+        ctx.equal('forget removes every temporal snapshot',o.rows(dated.format('fact_metadata_versions')),[(0,)])
+        ctx.equal('forget removes current temporal projection',o.rows(dated.format('extract_fact_details')),[(0,)])
+    return {'fact':fact,'forgotten_event':event}
 
 
 def upgrade(ctx):

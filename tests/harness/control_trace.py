@@ -187,6 +187,48 @@ def trace_forget(ctx, owner, folder, execution, original, continuation, *,
                             "content_version":full["version"],"erased":True}}
 
 
+def value_source_trace(ctx, wire, http, owner, folder, env, token):
+    marker = "original cross-turn tool value canary"
+    # A confirmed operator write need not pass through Main admission, so its
+    # source is in the original value receipt even without a Main input row.
+    with owner.svc.running():
+        source = owner.human("/ai help")
+        producer = owner.op("ingress", "claim", source)["execution"]
+        owner.op("effect", "intent", producer, "store-value", owner.actor, "put", "trace-value",
+                 json.dumps({"value": marker}))
+        owner.op("effect", "local", producer, "store-value", owner.actor)
+    owner.config(http)
+    with owner.svc.running(environment=env):
+        original = owner.human("read the previous local value")
+        _, answer = owner.wire(http)
+        execution, = owner.rows("SELECT id FROM executions WHERE source=?", original)[0]
+        # Contract 41 left the model no get; the turn reads the earlier value as its own
+        # operation through the operator, and the value's source binds that operation.
+        owner.op("effect", "intent", execution, "read-value", owner.actor, "get", "trace-value", "{}")
+        read = owner.op("effect", "local", execution, "read-value", owner.actor)
+        ctx.check("the turn's own operation reads the earlier value", marker in json.dumps(read))
+        answer.put(({
+            "choices": [{"message": {"role": "assistant", "content": "read complete"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10},
+        }, 0))
+        owner.finished(original)
+        path = f"/admin/v1/traces/turn/{execution}?content=true"
+        status, before = wire(owner.svc.address, path, token)
+        ctx.equal("Admin reads the original cross-turn trace", status, 200)
+        ctx.check("the trace includes the actual prior tool value", marker in json.dumps(before))
+
+    (folder / "ready").unlink(missing_ok=True)
+    with owner.svc.running(environment=env):
+        result = trace_forget(ctx, owner, folder, execution, original, source,
+                              marker=marker, forget_key="trace-value-source", check_secrets=False)
+        ctx.equal("Admin timeline also forgets the earlier value", wire(owner.svc.address, path, token)[1]["data"]["items"], [])
+        ctx.equal("erasing an older value preserves original operation settlement",
+                  owner.rows("SELECT state FROM operations WHERE namespace=? AND action='get'", execution),
+                  [("confirmed",)])
+    return result
+
+
 def run(ctx, wire):
     with Recorder() as http:
         owner=Owner(ctx,'control-trace',20);owner.config(http)
@@ -246,7 +288,12 @@ def run(ctx, wire):
             plugin_erasure = trace_forget(ctx, owner, folder, execution, event, continuation)
             owner.op('privacy','forget','trace-forget',owner.actor)
             ctx.equal('original source erasure removes trace body and rows',wire(owner.svc.address,path+'?content=true',content)[1]['data']['items'],[])
-    # Contract 41 retired the model's get: no model tool reads an operator-written value
-    # across turns, so the value-source trace went with it.
+        value_owner = Owner(ctx, "control-trace-value-source", 20)
+        value_cfg = value_owner.svc.data / "yuki.toml"
+        value_cfg.write_text('operator_registry_file="operators.toml"\n' + value_cfg.read_text())
+        (value_owner.svc.data / "operators.toml").write_text(saved)
+        value_peer = trace_peer(ctx, value_owner, "trace-value-peer")
+        value_erasure = value_source_trace(ctx, wire, http, value_owner, value_peer, env, content)
     return {'execution':execution,'source_event':event,'original_trace_ids':original_ids,
-            'opaque_material':'omitted','erasure':'verified','plugin_erasure':plugin_erasure}
+            'opaque_material':'omitted','erasure':'verified','plugin_erasure':plugin_erasure,
+            'value_source_erasure': value_erasure}

@@ -726,6 +726,9 @@ def final_artifact(ctx, pinned):
 
 
 def run(ctx):
+    ctx.equal("a result with no business data, or an old failed receipt, is not read as confirmed",
+              [outcome.state(v) == "confirmed" for v in ({}, {"state": "failed"}, None, {"ok": True}, {"id": 1})],
+              [False, False, False, True, True])
     pinned = contract(ctx)
     evidence, retired = live(ctx, pinned)
     hosted = manager(ctx)
