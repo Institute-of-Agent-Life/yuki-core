@@ -185,10 +185,18 @@ pub async fn tick(
         sqlx::query("UPDATE extraction_events SET batch=?,state='reserved' WHERE event=? AND state='queued'").bind(&batch).bind(e.id).execute(&mut *conn).await?;
     }
     let input = json!({"events":selected.iter().map(source::Event::payload).collect::<Vec<_>>(),"conversation_context":nearby});
-    let mut layout = json!({"model":profile.model,"max_tokens":profile.max_output,"stream":false,"messages":[{"role":"system","content":GOLD["instruction"]},{"role":"user","content":input.to_string()}]});
+    let mut layout = json!({"stream":false,"messages":[{"role":"system","content":GOLD["instruction"]},{"role":"user","content":input.to_string()}]});
     chat::configure(&mut layout, Some(&task), vec![]);
-    let mut wire = profile.protocol.request(layout, profile, Some(&task))?;
+    // Every hop builds its body from this logical request; the head's is built the same way.
+    let ask = crate::model::ask::Ask {
+        layout,
+        task: Some(task.clone()),
+        native: false,
+        media: vec![],
+    };
+    let mut wire = ask.encode(&ask.hop(profile))?;
     temperature(profile, &mut wire);
+    let ask = crate::model::chain::keep(profile, &ask)?;
     let raw = wire.to_string();
     execution::root(
         conn,
@@ -218,6 +226,7 @@ pub async fn tick(
                     .unwrap_or_else(|| "memory_extraction".into()),
             ),
             continuation: None,
+            ask,
         }),
     )
     .await?;

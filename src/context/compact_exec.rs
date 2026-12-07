@@ -6,7 +6,7 @@ use crate::{
         protocol_objects as objects,
     },
     identity::new_id,
-    model::attempt,
+    model::{ask::Ask, attempt},
     runtime::{execution, main::Config},
 };
 use serde_json::{Value, json};
@@ -65,7 +65,7 @@ pub async fn recover(
     exec: &str,
     actor: &str,
 ) -> Result<Option<Value>> {
-    let record=sqlx::query("SELECT j.*,p.state AS payment,p.response FROM exec_compacts j LEFT JOIN model_attempts p ON p.logical=j.logical
+    let record=sqlx::query("SELECT j.*,p.state AS payment,p.response,p.hop FROM exec_compacts j LEFT JOIN model_attempts p ON p.logical=j.logical
        WHERE j.execution=? AND j.state='pending' ORDER BY j.rowid DESC,p.ordinal DESC LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
     let Some(r) = record else { return Ok(None) };
     let id: String = r.try_get("id")?;
@@ -84,7 +84,12 @@ pub async fn recover(
         && matches!(state.as_str(), "response" | "paired")
         && !super::compact_public::history::stale(conn, exec).await?
     {
-        wire::summary(cfg.protocol, r.try_get("response")?).ok()
+        // The summary is read as the hop that answered it.
+        let answering = crate::model::chain::hop(
+            cfg,
+            usize::try_from(r.try_get::<Option<i64>, _>("hop")?.unwrap_or(0))?,
+        )?;
+        wire::summary(answering.protocol, r.try_get("response")?).ok()
     } else {
         None
     };
@@ -107,21 +112,27 @@ pub async fn recover(
     .await?;
     Ok(Some(json!({"compact_committed":true})))
 }
+/// `target` is the hop the request goes to: the one holding its provider state, or the head.
+/// The body is in its protocol and must fit its limits. `main` is the logical Main request, kept
+/// when the request may walk its chain; E then keeps its own.
+#[allow(clippy::too_many_arguments)]
 pub async fn consider(
     conn: &mut SqliteConnection,
     cfg: &Config,
+    target: &Config,
     exec: &str,
     actor: &str,
     body: &Value,
     structured: bool,
     continuation: Option<i64>,
+    main: Option<&Ask>,
 ) -> Result<Option<Value>> {
     let limit = input_budget(
-        cfg.max_input_tokens,
-        cfg.context_window,
-        u64::try_from(cfg.max_output)?,
+        target.max_input_tokens,
+        target.context_window,
+        u64::try_from(target.max_output)?,
     );
-    let tokens = wire::estimate(cfg, body);
+    let tokens = wire::estimate(target, body);
     let hard = limit.is_some_and(|n| tokens > n);
     if !hard && tokens < cfg.compact_soft_tokens.unwrap_or(96_000) {
         return Ok(None);
@@ -136,21 +147,32 @@ pub async fn consider(
     if structured {
         return fallback();
     }
-    let history = objects::history(conn, exec, cfg).await?;
+    let history = objects::history(conn, exec, cfg, target).await?;
     let Some(last) = history.last() else {
         return fallback();
     };
-    let first: String = sqlx::query_scalar(
-        "SELECT request_json FROM model_requests WHERE activation=? ORDER BY ordinal LIMIT 1",
+    // The activation's first request, as the body it began is held in the target's protocol.
+    let (first, hop): (String, Option<i64>) = sqlx::query_as(
+        "SELECT request_json,continuation FROM model_requests WHERE activation=? ORDER BY ordinal LIMIT 1",
     )
     .bind(format!("main:{exec}"))
     .fetch_one(&mut *conn)
     .await?;
+    let first: Value = serde_json::from_str(&first)?;
+    let built = crate::model::chain::hop(cfg, usize::try_from(hop.unwrap_or(0))?)?.protocol;
+    let initial = if built == target.protocol {
+        objects::parts(built, &first)?
+    } else {
+        match crate::model::ask::turns(built, &first) {
+            Some(turns) => crate::model::ask::render(target, &turns)?,
+            None => return fallback(),
+        }
+    };
     let previous=sqlx::query("SELECT id,covered,summary,logical,source_logical FROM exec_compacts WHERE execution=? AND state='published' ORDER BY rowid DESC LIMIT 1")
         .bind(exec).fetch_optional(&mut *conn).await?;
     let previous_marker = previous.as_ref().map(|r| {
         objects::text(
-            cfg.protocol,
+            target.protocol,
             "user",
             &marker(r.get("summary"), r.get("covered"), r.get("logical")),
         )
@@ -165,12 +187,12 @@ pub async fn consider(
     let public:Vec<String>=sqlx::query_scalar("SELECT message FROM exec_public_tails WHERE execution=? AND message IS NOT NULL ORDER BY first_event,last_event").bind(exec).fetch_all(&mut *conn).await?;
     let public: Vec<_> = public
         .iter()
-        .map(|m| objects::text(cfg.protocol, "user", m))
+        .map(|m| objects::text(target.protocol, "user", m))
         .collect();
     let Some(plan) = plan::select(
-        cfg,
+        target,
         body,
-        &serde_json::from_str(&first)?,
+        &initial,
         plan::Sources {
             rounds: &history,
             public: &public,
@@ -204,13 +226,22 @@ pub async fn consider(
     let id = new_id(conn).await?;
     let logical = format!("private-compact:{id}");
     let activation = format!("E:{id}");
-    // E carries the provider state of the request it compacts, so it goes to the same hop.
-    // It is built from that request, so it already has the hop's shape; only the output
-    // bound it reserves is the hop's.
+    // E carries the provider state of the request it compacts, so it goes to the same hop,
+    // and is built from that request in the hop's own protocol. Without such state it keeps its
+    // own logical request, and walks the chain as the Main request would.
     let raw = plan.request.to_string();
-    let output = match continuation.map(usize::try_from).transpose()? {
-        Some(hop) if hop > 0 => crate::model::chain::hop(cfg, hop)?.max_output,
-        _ => cfg.max_output,
+    let output = target.max_output;
+    let ask = match (continuation, main) {
+        (None, Some(main)) => match crate::model::ask::turns(target.protocol, &plan.request) {
+            Some(turns) => {
+                let mut ask = main.clone();
+                ask.layout["messages"] = json!(turns);
+                ask.task = None;
+                crate::model::chain::keep(cfg, &ask)?
+            }
+            None => None,
+        },
+        _ => None,
     };
     // The private compaction belongs to the chain it compacts; publishing it starts the next.
     let chain = attempt::main_chain(conn, exec).await?;
@@ -229,6 +260,7 @@ pub async fn consider(
             chain: Some(chain),
             task: Some(attempt::main_task(cfg)),
             continuation,
+            ask,
         }),
     )
     .await?;
@@ -261,7 +293,7 @@ pub async fn restore_work(
         return Ok(());
     }
     let cfg: Config = serde_json::from_str(row.try_get("profile")?)?;
-    let rounds = objects::history(conn, original, &cfg).await?;
+    let rounds = objects::history(conn, original, &cfg, &cfg).await?;
     let Some(round) = rounds.into_iter().find(|r| r.logical == logical && r.calls) else {
         return Ok(());
     };
@@ -272,10 +304,12 @@ pub async fn restore_work(
         return Ok(());
     };
     let evidence: Value = serde_json::from_str(raw)?;
-    let received:Vec<String>=sqlx::query_scalar("SELECT r.request_json FROM model_requests r JOIN model_attempts p ON p.logical=r.id JOIN activations a ON a.id=r.activation JOIN work_runs w ON w.execution=a.execution WHERE w.work=?1 AND r.activation='main:'||a.execution AND r.rowid>(SELECT rowid FROM model_requests WHERE id=?2) AND p.state IN('response','paired') AND r.request_json IS NOT NULL").bind(work).bind(row.get::<String,_>("logical")).fetch_all(&mut *conn).await?;
-    for bytes in received {
-        for part in objects::parts(cfg.protocol, &serde_json::from_str(&bytes)?)? {
-            let Some(raw) = objects::user_text(cfg.protocol, &part)
+    let received:Vec<(String,Option<i64>)>=sqlx::query_as("SELECT r.request_json,r.continuation FROM model_requests r JOIN model_attempts p ON p.logical=r.id JOIN activations a ON a.id=r.activation JOIN work_runs w ON w.execution=a.execution WHERE w.work=?1 AND r.activation='main:'||a.execution AND r.rowid>(SELECT rowid FROM model_requests WHERE id=?2) AND p.state IN('response','paired') AND r.request_json IS NOT NULL").bind(work).bind(row.get::<String,_>("logical")).fetch_all(&mut *conn).await?;
+    for (bytes, hop) in received {
+        // A request is built in the protocol of the hop it was first sent to.
+        let built = crate::model::chain::hop(&cfg, usize::try_from(hop.unwrap_or(0))?)?.protocol;
+        for part in objects::parts(built, &serde_json::from_str(&bytes)?)? {
+            let Some(raw) = objects::user_text(built, &part)
                 .and_then(|s| s.strip_prefix("\n\n<runtime_context>\n"))
                 .and_then(|s| s.strip_suffix("\n</runtime_context>\n\n"))
             else {

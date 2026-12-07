@@ -235,6 +235,7 @@ pub(super) async fn callback(
                     chain: None,
                     task: None,
                     continuation: None,
+                    ask: None,
                 }),
             )
             .await?;

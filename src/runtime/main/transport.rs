@@ -483,8 +483,6 @@ pub async fn run(
             cfg,
             permit,
             chain::Caller {
-                task: task.as_ref(),
-                same_protocol: true,
                 fixed: false,
                 finish: chain::finished,
                 incomplete: "body_interrupted",
@@ -536,21 +534,21 @@ pub async fn run(
                     attempt: attempt_id,
                     body: response.clone(),
                     usage,
-                    diagnostic: if !cfg.protocol.is_chat() && response.starts_with("event:") {
-                        if cfg.protocol.is_messages() {
+                    diagnostic: if !hop.protocol.is_chat() && response.starts_with("event:") {
+                        if hop.protocol.is_messages() {
                             "incomplete_messages_stream"
-                        } else if cfg.protocol.is_gemini() {
+                        } else if hop.protocol.is_gemini() {
                             "incomplete_generate_content_stream"
                         } else {
                             "incomplete_responses_stream"
                         }
-                    } else if step["compact"] == true && complete_choice && !cfg.native_web_search {
+                    } else if step["compact"] == true && complete_choice && !hop.native_web_search {
                         "compact_local_response_invalid"
                     } else {
                         "invalid_or_incomplete_choice"
                     }
                     .into(),
-                    partial_bytes: (!cfg.protocol.is_chat() && response.starts_with("event:"))
+                    partial_bytes: (!hop.protocol.is_chat() && response.starts_with("event:"))
                         .then_some(bytes),
                     unknown: false,
                     status: status.into(),

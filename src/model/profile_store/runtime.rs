@@ -254,10 +254,13 @@ pub(super) fn compile(
     Ok(routes)
 }
 
-/// A fallback must offer what the head's requests are built to need: the tools or the
-/// structured output its structured mode asks for (oracle profiles.py), and a Chat fallback
-/// needs a Chat head, whose history a plain Chat answer can continue. Each hop builds its
-/// own body for its own protocol, so nothing else about the two profiles must agree.
+/// A fallback must offer what every request of its route is built to need, or it could never
+/// be sent and the route is refused when it is installed: the tools or the structured output
+/// the head's structured mode asks for (oracle profiles.py), and a format for a plain JSON
+/// mode. Each hop builds its own body for its own protocol from the logical request, so a
+/// fallback of another protocol carries the same request; what a single request needs beyond
+/// this (a schema mode its purpose sets, native search, media) skips the hop before it is
+/// reserved.
 fn fits(head: &Config, fallback: &Config) -> Result<()> {
     let profile = |cfg: &Config| -> Result<Value> {
         Ok(cfg
@@ -267,10 +270,11 @@ fn fits(head: &Config, fallback: &Config) -> Result<()> {
             .profile
             .clone())
     };
-    let needed = match profile(head)?["structured_output_mode"]
+    let mode = profile(head)?["structured_output_mode"]
         .as_str()
         .unwrap_or("function_tool")
-    {
+        .to_owned();
+    let needed = match mode.as_str() {
         "function_tool" => Some("tools"),
         "json_schema" => Some("structured_output"),
         _ => None,
@@ -280,7 +284,7 @@ fn fits(head: &Config, fallback: &Config) -> Result<()> {
         !offered
             .as_array()
             .is_some_and(|caps| caps.iter().any(|cap| cap == needed))
-    }) || fallback.protocol.is_chat() && !head.protocol.is_chat()
+    }) || mode == "text_json" && fallback.protocol.is_messages()
     {
         return Err("validation_error".into());
     }
@@ -700,16 +704,25 @@ mod tests {
     }
 
     #[test]
-    fn a_capable_chat_head_may_fall_back_to_a_responses_profile() {
+    fn a_capable_head_may_fall_back_to_a_profile_of_another_protocol() {
         let head = profile("head", "head-model", 1, 0.4);
         let mut responses = profile("responses", "responses-model", 2, 0.9);
         responses.protocol = Protocol::OpenaiResponses;
         responses.max_output = 256;
         fits(&head, &responses).unwrap();
-        // A plain Chat answer leaves nothing a non-Chat head could continue.
+        // Each hop builds its own body from the logical request, so a Chat fallback serves a
+        // Gemini head's stateless requests, and the head rebuilds what a plain answer leaves.
         let mut gemini = head.clone();
         gemini.protocol = Protocol::Gemini;
-        assert!(fits(&gemini, &head).is_err());
+        fits(&gemini, &head).unwrap();
+        // Messages has no plain JSON format: a text_json head cannot fall back to it.
+        let mut plain = head.clone();
+        plain.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
+            json!("text_json");
+        let mut messages = profile("messages", "messages-model", 4, 0.4);
+        messages.protocol = Protocol::AnthropicMessages;
+        assert!(fits(&plain, &messages).is_err());
+        fits(&plain, &responses).unwrap();
         // A head that builds its structured requests with tools needs a fallback with tools.
         let mut bare = profile("bare", "bare-model", 3, 0.4);
         bare.profile_binding.as_mut().unwrap().profile["capabilities"] = json!([]);

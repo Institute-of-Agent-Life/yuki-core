@@ -2,7 +2,7 @@ use super::{INSTRUCTION, checkpoint, hash, history, input_budget, scan, wire};
 use crate::{
     Result,
     identity::new_id,
-    model::{attempt, chat},
+    model::{ask::Ask, attempt, chat},
     runtime::{execution, main::Config},
 };
 use serde_json::{Value, json};
@@ -117,7 +117,7 @@ pub async fn recover(
     exec: &str,
     actor: &str,
 ) -> Result<Option<Value>> {
-    let row=sqlx::query("SELECT j.id,j.logical,j.entry,j.generation,j.prior_checkpoint,p.state,p.response,p.diagnostic FROM compact_jobs j LEFT JOIN model_attempts p ON p.logical=j.logical WHERE j.execution=? AND j.state='pending' ORDER BY j.rowid DESC,p.ordinal DESC LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
+    let row=sqlx::query("SELECT j.id,j.logical,j.entry,j.generation,j.prior_checkpoint,p.state,p.response,p.diagnostic,p.hop FROM compact_jobs j LEFT JOIN model_attempts p ON p.logical=j.logical WHERE j.execution=? AND j.state='pending' ORDER BY j.rowid DESC,p.ordinal DESC LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(None) };
     let id: String = row.try_get("id")?;
     let logical: String = row.try_get("logical")?;
@@ -129,8 +129,13 @@ pub async fn recover(
     };
     let (entry, generation): (String, i64) = (row.try_get("entry")?, row.try_get("generation")?);
     let prior = row.try_get::<Option<String>, _>("prior_checkpoint")?;
+    // The summary is read as the hop that answered it.
+    let answering = crate::model::chain::hop(
+        cfg,
+        usize::try_from(row.try_get::<Option<i64>, _>("hop")?.unwrap_or(0))?,
+    )?;
     let summary = if matches!(state.as_str(), "response" | "paired") {
-        wire::summary(cfg.protocol, row.try_get("response")?).ok()
+        wire::summary(answering.protocol, row.try_get("response")?).ok()
     } else {
         None
     };
@@ -185,9 +190,12 @@ pub async fn recover(
     }
     Ok(Some(json!({"compact_committed":true})))
 }
+/// `shape` is the hop whose protocol the Main body is in, and whose limits it must fit; P's
+/// own request is built for the head from its logical request, and walks the head's chain.
 pub async fn consider(
     conn: &mut SqliteConnection,
     cfg: &Config,
+    shape: &Config,
     exec: &str,
     actor: &str,
     body: &mut Value,
@@ -206,9 +214,9 @@ pub async fn consider(
     }
     let manual = manual.map(|(_, focus)| focus.unwrap_or_default());
     let limit = input_budget(
-        cfg.max_input_tokens,
-        cfg.context_window,
-        u64::try_from(cfg.max_output)?,
+        shape.max_input_tokens,
+        shape.context_window,
+        u64::try_from(shape.max_output)?,
     );
     let view = sqlx::query(
         "SELECT entry,generation,checkpoint,static_program FROM compact_views WHERE execution=?",
@@ -217,7 +225,7 @@ pub async fn consider(
     .fetch_optional(&mut *conn)
     .await?;
     let Some(view) = view else {
-        if limit.is_some_and(|l| wire::estimate(cfg, body) > l) {
+        if limit.is_some_and(|l| wire::estimate(shape, body) > l) {
             return Err("model_request_capacity".into());
         }
         return Ok(None);
@@ -242,7 +250,7 @@ pub async fn consider(
     let previous = current_published(conn, &entry, generation).await?;
     let prior = view.try_get::<Option<String>, _>("checkpoint")?;
     if manual.is_none() && previous.as_ref().map(|h| h.0.as_str()) == prior.as_deref() {
-        let tokens = wire::estimate(cfg, body);
+        let tokens = wire::estimate(shape, body);
         if tokens < cfg.compact_soft_tokens.unwrap_or(96_000) && limit.is_none_or(|l| tokens <= l) {
             return Ok(None);
         }
@@ -270,15 +278,15 @@ pub async fn consider(
         .iter()
         .map(|r| serde_json::from_str(r.get("message")))
         .collect::<std::result::Result<_, _>>()?;
-    let opaque = wire::opaque(cfg.protocol, body);
+    let opaque = wire::opaque(shape.protocol, body);
     if usable && latest != prior.as_deref() && !opaque {
         let mut after = checkpoint_messages.clone();
         after.extend(items.clone());
-        if wire::replace(body, cfg.protocol, &original, &after).is_err() {
-            wire::replace(body, cfg.protocol, &after, &after)?;
+        if wire::replace(body, shape.protocol, &original, &after).is_err() {
+            wire::replace(body, shape.protocol, &after, &after)?;
         }
     }
-    let tokens = wire::estimate(cfg, body);
+    let tokens = wire::estimate(shape, body);
     let hard = limit.is_some_and(|l| tokens > l);
     if manual.is_none() && !hard && tokens < cfg.compact_soft_tokens.unwrap_or(96_000) {
         return Ok(None);
@@ -288,7 +296,7 @@ pub async fn consider(
     let mut leading = vec![json!({"role":"system","content":static_program})];
     leading.extend(checkpoint_messages);
     let cut = if usable && !opaque && !structured {
-        scan(&wire::base(cfg, body), &leading, &items, focus, limit)?
+        scan(&wire::base(shape, body), &leading, &items, focus, limit)?
     } else {
         None
     };
@@ -338,13 +346,16 @@ pub async fn consider(
     let mut compact_messages = leading;
     compact_messages.extend_from_slice(&items[..cut]);
     compact_messages.push(json!({"role":"user","content":if focus.is_empty(){INSTRUCTION.into()}else{format!("{INSTRUCTION}\n整理重点：{focus}")}}));
-    let mut layout = json!({"model":cfg.model,"messages":compact_messages,"max_tokens":cfg.max_output,"stream":false});
+    let mut layout = json!({"messages":compact_messages,"stream":false});
     chat::configure(&mut layout, None, manifest.declarations(code));
-    let mut wire = cfg.protocol.request(layout, cfg, None)?;
-    if cfg.protocol.is_messages() {
-        crate::model::messages::cache_last(&mut wire)?;
-    }
-    let raw = wire.to_string();
+    let ask = Ask {
+        layout,
+        task: None,
+        native: cfg.native_web_search,
+        media: vec![],
+    };
+    let raw = ask.encode(&ask.hop(cfg))?.to_string();
+    let ask = crate::model::chain::keep(cfg, &ask)?;
     // The public compaction belongs to the chain it compacts; publishing it starts the next.
     let chain = attempt::main_chain(conn, exec).await?;
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
@@ -362,6 +373,7 @@ pub async fn consider(
             chain: Some(chain),
             task: Some(attempt::main_task(cfg)),
             continuation: None,
+            ask,
         }),
     )
     .await?;

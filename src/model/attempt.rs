@@ -38,6 +38,11 @@ pub struct Reservation {
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) continuation: Option<i64>,
+    /// The logical request a fallback hop builds its own body from (`chain::next`). Only a
+    /// request that may walk its chain keeps one.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ask: Option<String>,
 }
 
 /// Which request of a Main chain a logical request is; it never enters the request bytes.
@@ -235,7 +240,7 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
     }
     let existing = sqlx::query(
         "SELECT activation, estimated_input, max_output, retry_unbilled, native_tools, request_json,
-         request_kind, request_chain, route_task, continuation FROM model_requests WHERE id=?",
+         request_kind, request_chain, route_task, continuation, ask_json FROM model_requests WHERE id=?",
     )
     .bind(logical)
     .fetch_optional(&mut *conn)
@@ -250,6 +255,7 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
             && old.try_get::<Option<&str>, _>("request_chain")? == chain
             && old.try_get::<Option<&str>, _>("route_task")? == task
             && old.try_get::<Option<i64>, _>("continuation")? == continuation
+            && old.try_get::<Option<&str>, _>("ask_json")? == reservation.ask.as_deref()
             && valid_json(old.try_get("request_json")?)? == body;
         if !same {
             return Err("logical request conflicts with original reservation".into());
@@ -282,13 +288,13 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
         }
         sqlx::query(
             "INSERT INTO model_requests(id,activation,ordinal,root,original_work_id,estimated_input,
-                 max_output,retry_unbilled,native_tools,request_json,request_kind,request_chain,route_task,continuation)
-             VALUES(?,?,(SELECT coalesce(max(ordinal),-1)+1 FROM model_requests WHERE activation=?),?,?,?,?,?,?,?,?,?,?,?)",
+                 max_output,retry_unbilled,native_tools,request_json,request_kind,request_chain,route_task,continuation,ask_json)
+             VALUES(?,?,(SELECT coalesce(max(ordinal),-1)+1 FROM model_requests WHERE activation=?),?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(logical).bind(activation).bind(activation).bind(&root)
         .bind(context.try_get::<Option<String>,_>("work_id")?)
         .bind(input).bind(output).bind(safe).bind(native).bind(&reservation.request)
-        .bind(kind).bind(chain).bind(task).bind(continuation)
+        .bind(kind).bind(chain).bind(task).bind(continuation).bind(&reservation.ask)
         .execute(conn).await?;
     }
     Ok(json!({"logical":logical,"root":root,"estimated_input":input,"reserved_output":output}))
@@ -312,7 +318,7 @@ async fn dispatch(
             json!({"attempt":attempt,"dispatch_now":false,"state":old.try_get::<String,_>("state")?}),
         );
     }
-    let meta=sqlx::query("SELECT a.execution,a.profile_contract,r.root,r.retry_unbilled,r.native_tools,r.request_json,r.continuation
+    let meta=sqlx::query("SELECT a.execution,a.profile_contract,r.root,r.retry_unbilled,r.native_tools,r.request_json,r.continuation,r.ask_json
         FROM model_requests r JOIN activations a ON a.id=r.activation WHERE r.id=?")
         .bind(logical).fetch_one(&mut *conn).await?;
     let execution = meta.try_get("execution")?;
@@ -434,7 +440,7 @@ async fn dispatch(
         .await?;
     Ok(
         json!({"attempt":attempt,"logical":logical,"ordinal":ordinal,"hop":route.hop,"profile_id":route.profile_id,"revision":route.revision,
-            "request_raw":raw,"continuation":continuation,"profile_contract":contract,"dispatch_now":true}),
+            "request_raw":raw,"continuation":continuation,"ask":meta.try_get::<Option<String>,_>("ask_json")?,"profile_contract":contract,"dispatch_now":true}),
     )
 }
 

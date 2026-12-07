@@ -61,8 +61,6 @@ pub(super) async fn run(
         &route.profile,
         permit,
         chain::Caller {
-            task: task.as_ref(),
-            same_protocol: false,
             fixed: jev,
             finish: chain::finished,
             incomplete: "auxiliary_incomplete_response",

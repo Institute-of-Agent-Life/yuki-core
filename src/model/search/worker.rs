@@ -119,6 +119,7 @@ async fn prepare(
                 chain: None,
                 task: None,
                 continuation: None,
+                ask: None,
             }),
         )
         .await?;

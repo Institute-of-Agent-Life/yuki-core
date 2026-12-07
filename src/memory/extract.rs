@@ -169,8 +169,6 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
         &profile,
         permit,
         chain::Caller {
-            task: Some(&task),
-            same_protocol: false,
             fixed: false,
             finish: writer::temperature,
             incomplete: "extraction_incomplete",

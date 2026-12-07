@@ -10,6 +10,9 @@ ALTER TABLE model_requests ADD COLUMN request_chain TEXT;
 ALTER TABLE model_requests ADD COLUMN route_task TEXT;
 -- The hop whose provider state the request carries; NULL walks the chain from its head.
 ALTER TABLE model_requests ADD COLUMN continuation INTEGER CHECK (continuation >= 0);
+-- The logical request each fallback hop builds its own body from; NULL when the request may
+-- not walk its chain. It is the request's content, erased with request_json.
+ALTER TABLE model_requests ADD COLUMN ask_json TEXT;
 ALTER TABLE model_attempts ADD COLUMN hop INTEGER NOT NULL DEFAULT 0 CHECK (hop >= 0);
 ALTER TABLE model_attempts ADD COLUMN profile_id TEXT;
 ALTER TABLE model_attempts ADD COLUMN provider TEXT;

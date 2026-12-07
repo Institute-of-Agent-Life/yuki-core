@@ -3,7 +3,10 @@ use crate::host::participation::retained_review_reply;
 use crate::{
     Result,
     identity::new_id,
-    model::{attempt, chat},
+    model::{
+        ask::{Ask, Media},
+        attempt, chat,
+    },
     privacy::source,
     runtime::execution,
 };
@@ -61,15 +64,12 @@ async fn chat_body(
         messages = super::super::plugin_sessions::model_input(db, plugin, generation, turn, params)
             .await?;
     }
-    let mut layout = json!({"model":profile.model,"max_tokens":profile.max_output,"stream":false,"messages":messages});
+    let mut layout = json!({"stream":false,"messages":messages});
     chat::configure(&mut layout, task.as_ref(), vec![]);
     if task.is_none() {
         layout["tool_choice"] = json!("none");
     }
-    Ok((
-        profile.protocol.request(layout, profile, task.as_ref())?,
-        task,
-    ))
+    Ok((layout, task))
 }
 
 async fn request(
@@ -108,12 +108,18 @@ async fn request(
         route.validate()?;
     }
     let profile = &route.profile;
-    let (mut body, task) = match (route.jev.is_some(), params.get("jev")) {
+    let (jev, layout, task) = match (route.jev.is_some(), params.get("jev")) {
         (true, Some(input)) => (
-            json!({"model":profile.model,"state":input["state"],"questions":input["questions"]}),
+            Some(
+                json!({"model":profile.model,"state":input["state"],"questions":input["questions"]}),
+            ),
+            Value::Null,
             None,
         ),
-        (false, None) => chat_body(db, plugin, generation, params, profile).await?,
+        (false, None) => {
+            let (layout, task) = chat_body(db, plugin, generation, params, profile).await?;
+            (None, layout, task)
+        }
         _ => return Err("auxiliary input does not match the installed wire".into()),
     };
     let contract = route.contract();
@@ -124,18 +130,38 @@ async fn request(
     } else {
         None
     };
+    let mut media = vec![];
     if has_media {
-        append_media(
-            db,
-            plugin,
-            text(&params["origin"], "handle")?,
-            &route,
-            purpose,
-            params.get("media"),
-            &mut body,
-        )
-        .await?;
+        media.push(
+            selected_media(
+                db,
+                plugin,
+                text(&params["origin"], "handle")?,
+                &route,
+                purpose,
+                params.get("media"),
+            )
+            .await?,
+        );
     }
+    // Every hop builds its body from this logical request; the head's is built the same way.
+    let (body, ask) = match jev {
+        Some(body) => (body, None),
+        None => {
+            let ask = Ask {
+                layout,
+                task: task.clone(),
+                // A structured request never carries native tools (responses::request).
+                native: profile.native_web_search && task.is_none(),
+                media,
+            };
+            (ask.encode(&ask.hop(profile))?, Some(ask))
+        }
+    };
+    let ask = ask
+        .map(|ask| crate::model::chain::keep(profile, &ask))
+        .transpose()?
+        .flatten();
     let raw = body.to_string();
     let task = task
         .map(|value| serde_json::to_string(&value))
@@ -224,6 +250,7 @@ async fn request(
             chain: None,
             task: profile.profile_task.clone(),
             continuation: None,
+            ask,
         }),
     )
     .await?;
@@ -286,15 +313,16 @@ async fn transcript_source(
     Ok((event, segment))
 }
 
-async fn append_media(
+/// The selected attachment, checked against the route's own media and protocol; each hop
+/// encodes it in its own protocol (`ask::attach`).
+async fn selected_media(
     db: &mut SqliteConnection,
     plugin: &str,
     handle: &str,
     route: &Route,
     purpose: &str,
     reference: Option<&Value>,
-    body: &mut Value,
-) -> Result<()> {
+) -> Result<Media> {
     let row = if let Some(reference) = reference {
         sqlx::query(
             "SELECT v.mime,s.purpose,b.bytes FROM host_media_uploads u
@@ -332,27 +360,21 @@ async fn append_media(
     }
     let encoded = STANDARD.encode(&bytes);
     if mime.starts_with("image/") && route.media.contains("image") {
-        return crate::media::append_native_image(route.profile.protocol, body, mime, &encoded);
+        return Ok(Media {
+            mime: mime.into(),
+            data: encoded,
+        });
     }
     if !mime.starts_with("audio/") || !route.media.contains("audio") {
         return Err("selected media outside route capability".into());
     }
-    if route.profile.protocol.is_gemini() {
-        body["contents"]
-            .as_array_mut()
-            .ok_or("missing Gemini contents")?
-            .push(json!({"role":"user","parts":[{"inlineData":{"mimeType":mime,"data":encoded}}]}));
-    } else {
-        let format = match mime {
-            "audio/wav" | "audio/x-wav" => "wav",
-            "audio/mpeg" => "mp3",
-            _ => return Err("audio MIME unavailable on Chat route".into()),
-        };
-        body["messages"].as_array_mut().ok_or("missing Chat messages")?.push(
-            json!({"role":"user","content":[{"type":"input_audio","input_audio":{"data":encoded,"format":format}}]}),
-        );
+    if !crate::model::ask::carries_audio(route.profile.protocol, mime) {
+        return Err("audio MIME unavailable on Chat route".into());
     }
-    Ok(())
+    Ok(Media {
+        mime: mime.into(),
+        data: encoded,
+    })
 }
 
 async fn load(

@@ -7,7 +7,7 @@ fn ephemeral() -> Value {
     json!({"type":"ephemeral"})
 }
 
-fn append(body: &mut Value, role: &str, blocks: &[Value]) -> Result<()> {
+pub(crate) fn append(body: &mut Value, role: &str, blocks: &[Value]) -> Result<()> {
     let messages = body["messages"]
         .as_array_mut()
         .ok_or("missing Messages history")?;

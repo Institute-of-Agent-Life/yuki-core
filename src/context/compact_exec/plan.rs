@@ -30,7 +30,7 @@ pub(super) struct Sources<'a> {
 pub(super) fn select(
     cfg: &Config,
     body: &Value,
-    first: &Value,
+    initial: &[Value],
     sources: Sources,
     previous: Option<&Value>,
     instruction: &str,
@@ -39,11 +39,10 @@ pub(super) fn select(
     let history = sources.rounds;
     let p = cfg.protocol;
     let original = objects::parts(p, body)?;
-    let initial = objects::parts(p, first)?;
     let marker = previous.and_then(|m| original.iter().position(|part| part == m));
     let base_count = if let Some(i) = marker {
         i
-    } else if original.starts_with(&initial) {
+    } else if original.starts_with(initial) {
         initial.len()
     } else {
         // An accepted public checkpoint can shorten the initial prefix. Its final

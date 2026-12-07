@@ -292,7 +292,7 @@ pub(super) async fn scrub_participation_mentions(
         "UPDATE host_aux_requests SET task=NULL WHERE logical IN(
           SELECT r.id FROM model_requests r JOIN activations a ON a.id=r.activation
           JOIN participation_mention_redactions f ON f.execution=a.execution WHERE f.watermark=?1)",
-        "UPDATE model_requests SET request_json='{}' WHERE activation IN(
+        "UPDATE model_requests SET request_json='{}',ask_json=NULL WHERE activation IN(
           SELECT a.id FROM activations a JOIN participation_mention_redactions f ON f.execution=a.execution
           WHERE f.watermark=?1)",
     ] {
@@ -339,7 +339,7 @@ pub async fn scrub(conn: &mut SqliteConnection, event: i64) -> Result<()> {
             .bind(raw.as_deref().map(accounting_only)).bind(row.try_get::<String,_>("id")?).execute(&mut *conn).await?;
     }
     sqlx::query(
-        "UPDATE model_requests SET request_json='{}' WHERE activation IN
+        "UPDATE model_requests SET request_json='{}',ask_json=NULL WHERE activation IN
         (SELECT a.id FROM activations a JOIN executions e ON e.id=a.execution WHERE e.source=?1 OR e.id IN(SELECT execution FROM main_dependencies WHERE event=?1))",
     )
     .bind(event)

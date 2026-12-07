@@ -74,6 +74,7 @@ async fn reserve(conn: &mut SqliteConnection, p: &Profile, job: Pending<'_>) -> 
             chain: None,
             task: None,
             continuation: None,
+            ask: None,
         }),
     )
     .await?;
