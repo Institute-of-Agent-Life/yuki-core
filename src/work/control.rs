@@ -354,7 +354,21 @@ pub async fn run(
         Request::Resume { id, text } => {
             resume(conn, s, exec, op, id.as_deref(), text.as_deref()).await
         }
-        Request::Wait(proposal) => super::wait::propose(conn, s, exec, op, proposal).await,
+        Request::Wait(proposal) => {
+            // A root task waiting only for the next message is waiting for its user, as in A1:
+            // its client can answer it, and a reply in its conversation resumes it.
+            if matches!(proposal.terms.as_slice(), [super::wait::Term::Message])
+                && let Some(work) = s.work.as_deref()
+                && sqlx::query_scalar::<_, bool>("SELECT parent IS NULL FROM work_nodes WHERE id=?")
+                    .bind(work)
+                    .fetch_optional(&mut *conn)
+                    .await?
+                    == Some(true)
+            {
+                return propose(conn, s, exec, op, "need_input", "").await;
+            }
+            super::wait::propose(conn, s, exec, op, proposal).await
+        }
         Request::Subtask {
             goal,
             context,

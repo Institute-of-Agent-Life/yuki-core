@@ -1,6 +1,6 @@
 //! Resolve a canonical target before a QQ part acquires dispatch rights.
 use super::{
-    content::Canonical,
+    content::{Canonical, Stored, stored_target},
     send::{self, Route},
 };
 use crate::{Result, history::query, tools::contract::Target};
@@ -124,10 +124,33 @@ pub(super) async fn select(
     let Some(raw) = raw else {
         return Ok((home, None));
     };
-    let Some(target) = Target::parse(&serde_json::from_str(&raw)?)? else {
-        return Ok((home, None));
+    let raw: serde_json::Value = serde_json::from_str(&raw)?;
+    let target = match stored_target(Some(&raw))? {
+        None => return Ok((home, None)),
+        Some(Stored::Target(target)) => Canonical::resolve(db, target).await?,
+        Some(Stored::Canonical(target)) => target,
+        // A v63 legacy target only ever named the current conversation.
+        Some(Stored::Legacy { kind, id }) => {
+            let current = match kind.as_str() {
+                "space" => home.group && id == home.entry,
+                "person" if !home.group => {
+                    Canonical {
+                        kind,
+                        target_id: id,
+                        conversation_id: Some(home.entry.clone()),
+                        binding_id: None,
+                    }
+                    .matches(db, &home.entry)
+                    .await?
+                }
+                _ => false,
+            };
+            if current {
+                return Ok((home, None));
+            }
+            return Err("target differs from original conversation".into());
+        }
     };
-    let target = Canonical::resolve(db, target).await?;
     if target.matches(db, &home.entry).await? {
         return Ok((home, None));
     }

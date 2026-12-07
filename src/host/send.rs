@@ -122,13 +122,24 @@ impl Hub {
             .map(serde_json::from_str::<(String, String, String)>)
             .transpose()?
             .map(|(_, _, native)| native);
-        if let Some(target) =
-            crate::tools::contract::Target::parse(call.target.as_ref().unwrap_or(&Value::Null))?
-        {
-            let target = crate::social::content::Canonical::resolve(&mut tx, target).await?;
-            if !target.matches(&mut tx, row.get("entry_id")).await? {
-                return Err(Refused("target_entry_mismatch").into());
+        use crate::social::content::{Canonical, Stored, stored_target};
+        let valid = match stored_target(call.target.as_ref())? {
+            None => true,
+            Some(Stored::Target(target)) => {
+                Canonical::resolve(&mut tx, target)
+                    .await?
+                    .matches(&mut tx, row.get("entry_id"))
+                    .await?
             }
+            Some(Stored::Canonical(target)) => target.matches(&mut tx, row.get("entry_id")).await?,
+            Some(Stored::Legacy { kind, id }) => match (group.as_deref(), kind.as_str()) {
+                (None, "person") => row.get::<Option<&str>, _>("recipient") == Some(&id),
+                (Some(space), "space") => space == id || native_group.as_deref() == Some(&id),
+                _ => false,
+            },
+        };
+        if !valid {
+            return Err(Refused("target_entry_mismatch").into());
         }
         // File/media references belong to their owning handle subsystem, not the plugin filesystem.
         if call.sticker.is_some() {

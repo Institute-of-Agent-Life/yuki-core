@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{Result, tools::contract::Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -47,12 +47,84 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
 }
-/// A v63 notification attachment part, as v63 stored it before upgrade.
+/// A send as v63 stored it, a model call or a notification part: a pending one is still
+/// delivered after the upgrade, under its original operation.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct V63Attachment {
-    artifact_id: String,
-    attachment_kind: String,
+struct V63Message {
+    target: Option<Value>,
+    #[serde(default)]
+    text: String,
+    emoji: Option<Emoji>,
+    artifact_id: Option<String>,
+    attachment_kind: Option<String>,
+    name: Option<String>,
+    reply_to_event_id: Option<i64>,
+}
+impl V63Message {
+    fn current(self) -> Result<Message> {
+        if self.artifact_id.is_some() != self.attachment_kind.is_some() {
+            return Err("invalid social message".into());
+        }
+        let file = (self.artifact_id.is_some() || self.name.is_some()).then(|| File {
+            artifact_id: self.artifact_id,
+            name: self.name,
+            ..File::default()
+        });
+        Ok(Message {
+            target: self.target,
+            text: self.text,
+            file,
+            as_file: self.attachment_kind.as_deref() == Some("file"),
+            sticker: self.emoji,
+            reply_to: self.reply_to_event_id,
+        })
+    }
+}
+/// A send's target as its operation stored it.
+pub enum Stored {
+    Target(Target),
+    /// v63: a subject, with the conversation or binding the model chose.
+    Canonical(Canonical),
+    /// v63: the current conversation's kind and ID.
+    Legacy {
+        kind: String,
+        id: String,
+    },
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V63Canonical {
+    kind: String,
+    target_id: String,
+    conversation_id: Option<String>,
+    binding_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct V63Legacy {
+    kind: String,
+    id: String,
+}
+pub fn stored_target(raw: Option<&Value>) -> Result<Option<Stored>> {
+    let Some(raw) = raw.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    if let Ok(c) = serde_json::from_value::<V63Canonical>(raw.clone()) {
+        return Ok(Some(Stored::Canonical(Canonical {
+            kind: c.kind,
+            target_id: c.target_id,
+            conversation_id: c.conversation_id,
+            binding_id: c.binding_id,
+        })));
+    }
+    if let Ok(l) = serde_json::from_value::<V63Legacy>(raw.clone()) {
+        return Ok(Some(Stored::Legacy {
+            kind: l.kind,
+            id: l.id,
+        }));
+    }
+    Ok(Target::parse(raw)?.map(Stored::Target))
 }
 impl Message {
     /// A notification part that sends one stored file.
@@ -69,9 +141,8 @@ impl Message {
     pub fn parse(payload: &str) -> Result<Self> {
         let msg = match serde_json::from_str::<Self>(payload) {
             Ok(msg) => msg,
-            // Pending v63 notification parts are delivered under their original operation.
-            Err(error) => match serde_json::from_str::<V63Attachment>(payload) {
-                Ok(old) => Self::attachment(old.artifact_id, old.attachment_kind == "file"),
+            Err(error) => match serde_json::from_str::<V63Message>(payload) {
+                Ok(old) => old.current()?,
                 Err(_) => return Err(error.into()),
             },
         };
@@ -385,7 +456,8 @@ mod tests {
         ));
         assert_eq!(call.sticker.map(|s| s.goal).as_deref(), Some("wave"));
         assert_eq!(call.reply_to, Some(3));
-        let legacy = Message::parse(r#"{"target":{"kind":"person","id":"x"},"text":"hi"}"#).unwrap();
+        let legacy =
+            Message::parse(r#"{"target":{"kind":"person","id":"x"},"text":"hi"}"#).unwrap();
         assert!(matches!(
             stored_target(legacy.target.as_ref()).unwrap(),
             Some(Stored::Legacy { .. })
