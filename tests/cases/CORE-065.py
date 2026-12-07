@@ -12,6 +12,10 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 from tests.harness.compact import Owner, call, reply
 from tests.harness.service import Service, previous_schema
@@ -329,6 +333,31 @@ def extraction_owner(ctx, name, head, profiles, chain, extra=""):
     return owner
 
 
+USAGE_TOKEN = "fixture-usage-065-0000000000000000000000"
+
+
+def usage_reader(owner):
+    """Lets the Admin usage query read this owner; the token is the environment's USAGE_READER."""
+    settings = owner.svc.data / "yuki.toml"
+    settings.write_text('operator_registry_file="operators.toml"\n' + settings.read_text())
+    (owner.svc.data / "operators.toml").write_text(
+        '[[operators]]\nprincipal_id="00000000-0000-4000-8000-000000000651"\ntoken_env="USAGE_READER"\n'
+        'capabilities=["control.config.file.content.read"]\n')
+    return {**os.environ, "USAGE_READER": USAGE_TOKEN}
+
+
+def admin_usage(owner, **query):
+    end = (datetime.now(UTC) + timedelta(minutes=1)).isoformat()
+    path = "/admin/v1/models/stats?" + urlencode({"range": "24h", "timezone": "UTC", "end": end, **query})
+    request = Request("http://" + owner.svc.address + path, headers={"Authorization": "Bearer " + USAGE_TOKEN})
+    try:
+        with urlopen(request, timeout=10) as answer:
+            return answer.status, json.load(answer)
+    except HTTPError as error:
+        with error:
+            return error.code, json.load(error)
+
+
 def extraction_chain(ctx, evidence):
     """An extraction chain records its own head, skips unsent the hops its purpose may not reach or that cannot
     hold the request, reserves each sent hop from its own body, and a Responses fallback gets its own body."""
@@ -341,7 +370,7 @@ def extraction_chain(ctx, evidence):
             "small": (base(small), "small-model", {"max_input_tokens": 8}),
             "backup": (base(backup), "backup-model"),
         }, ["remote", "small", "backup"], "allow_remote=true\n")
-        with owner.svc.running():
+        with owner.svc.running(environment=usage_reader(owner)):
             events.event(owner, "extract-chain", "Extraction chain fact")
             raw, q = head.receive()
             logical = owner.rows("SELECT logical FROM extraction_batches")[0][0]
@@ -368,6 +397,11 @@ def extraction_chain(ctx, evidence):
             ctx.equal("skipped hops spend nothing and each sent hop reserves its own body",
                       (usage["reserved_requests"], usage["reserved_units"]),
                       (2, len(raw.encode()) + 128 + len(braw.encode()) + 128))
+            status, stats = admin_usage(owner, group_by="task")
+            tasks = sorted(g["task"] for g in stats.get("data", {}).get("groups", []))
+            ctx.write("extraction-usage-by-task.json", {"status": status, "tasks": tasks})
+            ctx.equal("Admin usage by purpose reads each request's own purpose", (status, tasks),
+                      (200, ["memory_extraction"]))
     with Recorder() as head, Recorder("/v1/responses") as responses:
         owner = extraction_owner(ctx, "fallback-extraction-responses", head, {
             "head": (base(head), "head-model"),
@@ -560,6 +594,17 @@ def classes(ctx, wire):
         quota = op("model", "usage", quota_root, name="the quota root reports its usage")
         ctx.equal("quota exhaustion leaves one attempt on one reservation",
                   (quota["reserved_requests"], quota["attempts"]), (1, 1))
+        dispatched("quota-late", safe=True)
+        late = json.dumps({"output": 0, "total": 0})
+        op("model", "rejected", "quota-late:0", 429, json.dumps(QUOTA), late,
+           name="a quota refusal is first recorded without proof that it was unbilled")
+        again = op("model", "rejected", "quota-late:0", 429, "--unbilled-before-model", json.dumps(QUOTA), late,
+                   name="the same quota receipt arrives again with that proof")
+        ctx.equal("unbilled evidence that arrives later is recorded on its own, and quota still earns no retry",
+                  (svc_rows(svc, "SELECT attempt FROM model_usage_unbilled WHERE attempt='quota-late:0'"),
+                   again.get("refusal"), again.get("retry_proof")), ([("quota-late:0",)], "quota_exhausted", False))
+        op("model", "dispatch", "quota-late", "quota-late:1", ok=False,
+           name="the late unbilled evidence buys no second attempt after quota exhaustion")
         wire["retry"] = {"quota": {"refusal": "quota_exhausted", "retry_proof": False, "attempts": quota["attempts"]},
                          "rate_limit": {"refusal": "rate_limited", "retry_proof": True,
                                         "attempts": retried["attempts"]}}
@@ -573,6 +618,13 @@ def classes(ctx, wire):
            name="an unbilled rate limit stored before 0065 keeps its one retry after upgrade")
         op("model", "dispatch", "quota-old", "quota-old:1", ok=False,
            name="a quota refusal stored before 0065 with retry authority earns no second attempt after upgrade")
+        replay = op("model", "rejected", "quota-old:0", 429, "--unbilled-before-model", json.dumps(QUOTA),
+                    json.dumps({"output": 0, "total": 0}),
+                    name="a quota receipt stored before 0065 replays as the same receipt, without a conflict")
+        ctx.equal("the replayed quota receipt is judged by the original and still grants no retry",
+                  (replay.get("refusal"), replay.get("retry_proof")), ("quota_exhausted", False))
+        op("model", "dispatch", "quota-old", "quota-old:1", ok=False,
+           name="the replayed quota receipt buys no second attempt")
 
 
 def svc_rows(svc, sql, *args):
@@ -734,6 +786,7 @@ REFUSED_EMBEDDINGS = [
     ("quota", QUOTA, 0, 429),
     ("worked", {"error": {"type": "server_error"}, "usage": {"prompt_tokens": 5}}, 0, 503),
     ("cut", {"error": {"type": "server_error"}}, 16, 503),
+    ("zero", {"error": {"type": "server_error"}, "usage": {"prompt_tokens": 0}}, 0, 503),
 ]
 
 
@@ -754,9 +807,22 @@ def embedding_refusals(ctx, wire):
                 query.result(timeout=30)
             rows = owner.rows("SELECT t.state,t.refusal,t.not_accepted FROM model_attempts t JOIN embedding_requests e "
                               "ON e.logical=t.logical WHERE e.purpose='query' ORDER BY t.rowid")
-    ctx.write("embedding-refusals.json", rows)
+            stored = owner.rows("SELECT t.usage_json FROM model_attempts t JOIN embedding_requests e "
+                                "ON e.logical=t.logical WHERE e.purpose='query' ORDER BY t.rowid")
+            root = owner.rows("SELECT r.root FROM model_requests r JOIN embedding_requests e ON e.logical=r.id "
+                              "WHERE e.purpose='query' LIMIT 1")[0][0]
+            totals = owner.svc.command("operator", "model", "usage", root,
+                                       name="command operator model usage <embedding root> succeeds")
+    ctx.write("embedding-refusals.json", {"rows": rows, "usage": stored})
     ctx.equal("an embedding refusal keeps its structured error and usage, and a cut body stays unknown", rows,
-              [("rejected", "quota_exhausted", 1), ("rejected", "unavailable", 0), ("unknown", None, 0)])
+              [("rejected", "quota_exhausted", 1), ("rejected", "unavailable", 0), ("unknown", None, 0),
+               ("rejected", "unavailable", 1)])
+    ctx.equal("an embedding refusal that reports no usage stores none, and a reported zero stays zero",
+              [s[0] for s in stored], ["null", json.dumps({"input": 5}, separators=(",", ":")), None,
+                                       json.dumps({"input": 0}, separators=(",", ":"))])
+    ctx.equal("only refusals that reported usage count as attempts with usage",
+              (totals["usage_attempts"], totals["fields"]["input"]["reported"],
+               totals["fields"]["input"]["known_subtotal"]), (2, 2, 5))
     wire["embedding"] = [{"label": label, "status": status, "body_sha256": sha(json.dumps(body)), "cut": bool(missing),
                           "state": row[0], "refusal": row[1], "not_accepted": row[2]}
                          for (label, body, missing, status), row in zip(REFUSED_EMBEDDINGS, rows)]
