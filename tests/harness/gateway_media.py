@@ -22,9 +22,10 @@ def refused_media_send(ctx, owner, model, queue, execution, arguments, reason):
               ("failed", reason))
     ctx.equal(f"{reason} does not plan or dispatch any part",
               owner.rows("SELECT count(*) FROM host_calls WHERE execution=? AND method IN ('gateway.plan_send','gateway.dispatch_part')", execution), before)
+    # The stored refusal keeps its code beside the message the model was told.
     ctx.equal(f"{reason} can be read by original operation",
-              owner.op("effect", "read", execution, outcome.operation(owner, reason), owner.actor)["result"],
-              {"error": reason})
+              outcome.payload(owner.op("effect", "read", execution, outcome.operation(owner, reason), owner.actor)),
+              receipt)
     return queue
 
 

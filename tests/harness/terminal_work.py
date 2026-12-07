@@ -111,9 +111,10 @@ def exercise(ctx, sdk, profile="ci"):
             ev = o.human("start own shell")
             _, q = o.wire(model)
             w, q = accepted(q)
+            # The model calls contract 41's command tools; the Manager still receives terminal_*.
             reply(
                 q,
-                calls=[call("start", "terminal_exec", {"command": "bounded fixture"})],
+                calls=[call("start", "run_command", {"command": "bounded fixture"})],
             )
             launch = take()
             h = launch["params"]["handle"]
@@ -158,10 +159,10 @@ def exercise(ctx, sdk, profile="ci"):
                 {"handle": h, "state": "confirmed", "result": None},
             )
             for name, args, mode in [
-                ("terminal_read", {"run_id": receipt["run_id"]}, "read"),
+                ("read_command", {"id": receipt["run_id"]}, "read"),
                 (
-                    "terminal_control",
-                    {"run_id": receipt["run_id"], "action": "input"},
+                    "control_command",
+                    {"id": receipt["run_id"], "action": "input"},
                     "input",
                 ),
             ]:
@@ -185,7 +186,7 @@ def exercise(ctx, sdk, profile="ci"):
                 _, q = o.wire(model)
             reply(
                 q,
-                calls=[call("observe", "terminal_read", {"run_id": receipt["run_id"]})],
+                calls=[call("observe", "read_command", {"id": receipt["run_id"]})],
             )
             observation = take()
             oh = observation["params"]["handle"]
@@ -221,7 +222,7 @@ def exercise(ctx, sdk, profile="ci"):
             other, q = accepted(q)
             ctx.check("distinct Work accepted from new real ingress", other != w)
             reply(
-                q, calls=[call("guess", "terminal_read", {"run_id": receipt["run_id"]})]
+                q, calls=[call("guess", "read_command", {"id": receipt["run_id"]})]
             )
             wire, q = o.wire(model)
             ctx.check(
@@ -239,7 +240,7 @@ def exercise(ctx, sdk, profile="ci"):
             )
             reply(
                 q,
-                calls=[call("second", "terminal_exec", {"command": "second fixture"})],
+                calls=[call("second", "run_command", {"command": "second fixture"})],
             )
             second = take()
             h2 = second["params"]["handle"]
