@@ -88,6 +88,13 @@ def portable(text, workspace=None):
     return text
 
 
+def public(text, token=None):
+    """text as evidence that may be published shows it: written portably, and token, a lease's, which names a
+    run's directory, masked."""
+    text = portable(text)
+    return text.replace(token, "<token>") if token else text
+
+
 def view(text, views):
     """A roots.json path as this platform reaches it: unchanged when it is written for this platform,
     else rewritten through the longest matching prefix of views."""
@@ -797,7 +804,8 @@ class Lease:
                         skipped[text] = str(error)
                     if not self.still_held():
                         skipped[text] = "the build slot was lost partway"
-            results[platform] = {"removed": removed, "skipped": skipped}
+            # Stage records carry it, and they are evidence: its paths are written portably.
+            results[platform] = {"removed": removed, "skipped": {portable(k): portable(v) for k, v in skipped.items()}}
         if results:
             self.record("reclaimed_inactive", platforms=results)
         return results

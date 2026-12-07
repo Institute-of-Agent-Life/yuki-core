@@ -174,7 +174,7 @@ def masked(argv, token):
     path written portably."""
     shown = [arg.partition("=")[0] + "=<masked>" if at and argv[at - 1] == "--env" else arg
              for at, arg in enumerate(argv)]
-    return budget.portable(shlex.join(shown)).replace(token, "<token>")
+    return budget.public(shlex.join(shown), token)
 
 
 def docker_disk(settings):
@@ -376,6 +376,7 @@ def drive(S, roots, policy, measure=None):
                     record["status"] = "fail"
                 else:
                     pack()  # the stage deletes nothing more
+            record["problems"] = [budget.public(problem, lease.token) for problem in record["problems"]]
             summary = out / "suite.json"  # binds the record to this run for the merge gate
             if sealed:  # Docker's own disk, which K16's host total does not hold
                 record["docker"] = dict(disk, image=S["image"], containers=started, after=docker_disk(sealed))

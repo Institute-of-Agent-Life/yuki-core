@@ -724,11 +724,13 @@ def run_card(args, prepared=None):
     sys.path.insert(0, str(ROOT / "ci/v4"))
     import budget
 
-    # The evidence is committed to a public repository: its paths name {workspace} and {home}.
+    # The evidence is committed to a public repository: its paths name {workspace} and {home}, and never the
+    # lease's token, which names a linux-aarch64 run's directory.
+    token = os.environ.get("YUKI_V4_LEASE")
     manifest = {
         "format_version": 1, "card": args.card, "status": "failed", "exit_code": 1,
-        "command": ["python", "ci/check.py", args.card, "--out", budget.portable(str(args.out))],
-        "worker_command": [budget.portable(part) for part in command], "platform": platform.platform(),
+        "command": ["python", "ci/check.py", args.card, "--out", budget.public(str(args.out), token)],
+        "worker_command": [budget.public(part, token) for part in command], "platform": platform.platform(),
         "tools": {"python": platform.python_version(), "sqlite": sqlite3.sqlite_version},
         "dependency_lock": "ci/checks.json", "network": "python-loopback-only",
         "cost": {"physical_provider_calls": 0, "paid_calls": 0, "source": "offline harness"},
@@ -1166,7 +1168,7 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
         from compat_matrix import prepare as consumer_inputs
 
         manifest["network"] = "fixed-public-inputs-then-python-loopback-only"
-        manifest["consumer_inputs"] = consumer_inputs(ROOT)
+        manifest["consumer_inputs"] = {name: budget.portable(path) for name, path in consumer_inputs(ROOT).items()}
     if spec.get("rust") and prepared is not None:
         # The suite creates this in memory from a successful card in THIS job, which it reuses only
         # under this card's own build key and only while its binaries are still the ones it built.
