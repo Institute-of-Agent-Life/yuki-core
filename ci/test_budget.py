@@ -482,19 +482,43 @@ def longest_data_folder():
                 and [getattr(target, 'id', None) for target in node.targets] == ['LONGEST_DATA_FOLDER'])
 
 
+MAC_HOME = '/Users/mac-builder'  # as long as the Mac's own home, 18 bytes
+
+
+def longest_socket(cfg):
+    """CORE-060's longest owner socket on cfg's platform: a card that builds works in yc-XXXXXXXX in the platform's
+    controlled TMPDIR, where an owner binds <data folder>/operator.sock."""
+    return (Path(cfg['env_root']) / POLICY['controlled_env']['TMPDIR'] / 'yc-xxxxxxxx' / longest_data_folder()
+            / 'operator.sock')
+
+
+def sun_path(platform):
+    """The bytes sun_path holds, with the NUL: 104 on macOS, 108 on Linux."""
+    return 104 if platform == 'macos' else 108
+
+
 class Sockets(unittest.TestCase):
     def test_the_longest_owner_socket_a_card_makes_fits_sun_path_on_each_platform_of_the_mac(self):
-        # CORE-060's check, for each platform of the Mac as roots.json registers it, under this machine's home
-        # (the Mac's, also in its container): a card that builds works in yc-XXXXXXXX in its platform's
-        # controlled TMPDIR, where an owner binds <data folder>/operator.sock. sun_path holds 104 bytes on macOS
-        # and 108 on Linux, with the NUL.
+        # The Mac's roots as roots.json registers them, under a home as long as the Mac's, whichever host runs the
+        # test: hjw, under a long Linux home, too.
         registered = budget.load_roots(budget.HERE / 'roots.json')
-        for platform, room in (('macos', 104), ('linux-aarch64', 108)):
-            cfg = budget.host(registered, 'mac', workspace=Path('/workspace'), platform=platform)
-            path = (Path(cfg['env_root']) / POLICY['controlled_env']['TMPDIR'] / 'yc-xxxxxxxx' / longest_data_folder()
-                    / 'operator.sock')
+        with patch.object(Path, 'home', return_value=Path(MAC_HOME)):
+            for platform in ('macos', 'linux-aarch64'):
+                path = longest_socket(budget.host(registered, 'mac', workspace=Path('/workspace'), platform=platform))
+                with self.subTest(platform):
+                    self.assertLess(len(os.fsencode(str(path))), sun_path(platform), path)
+
+    def test_the_longest_owner_socket_a_card_makes_fits_sun_path_on_each_platform_of_the_host_running_it(self):
+        # The roots of the host the test runs on, under its own home: the Mac's, also in its container, which has the
+        # Mac's home; or hjw's, which name none. A card on Windows binds no such socket.
+        registered = budget.load_roots(budget.HERE / 'roots.json')
+        name = budget.current_host()
+        for platform in registered['hosts'][name]['platforms']:
+            if platform == 'windows':
+                continue
+            path = longest_socket(budget.host(registered, name, workspace=Path('/workspace'), platform=platform))
             with self.subTest(platform):
-                self.assertLess(len(os.fsencode(str(path))), room, path)
+                self.assertLess(len(os.fsencode(str(path))), sun_path(platform), path)
 
 
 if __name__ == '__main__':
