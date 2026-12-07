@@ -76,12 +76,25 @@ fn pick(args: &Value, keys: &[(&str, &str)]) -> Map<String, Value> {
         .collect()
 }
 fn evidence(args: &Value) -> Result<Evidence, Refusal> {
-    if args["evidence"].is_string() {
-        // Core memory has no source kind for "this turn's tool_N" yet.
-        return Err(unsupported("以本轮工具结果作记忆证据"));
-    }
+    // A string names this turn's N-th tool result (upstream tool_N).
+    let tool = match &args["evidence"] {
+        Value::String(reference) => Some(
+            reference
+                .strip_prefix("tool_")
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        "unsupported_evidence_reference",
+                        "evidence 为真实事件 ID，或本轮工具结果 tool_N",
+                    )
+                })?,
+        ),
+        _ => None,
+    };
     Ok(Evidence {
         event: args["evidence"].as_i64(),
+        tool,
         quote: text(args, "quote"),
     })
 }
@@ -119,14 +132,8 @@ fn search_day(value: &Value, end: bool) -> Result<Option<String>, Refusal> {
 pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
     use Builtin::*;
     Ok(match tool {
-        Send => {
-            if let Some(file) = args.get("file")
-                && file.get("device").is_some_and(|v| !v.is_null())
-            {
-                return Err(unsupported("从本人电脑发送文件"));
-            }
-            Request::Send
-        }
+        // A file by path or from a computer is the delivery's to settle, not lowering's.
+        Send => Request::Send,
         RecallMessage => Request::Recall,
         SetShortNote => Request::ShortNote(transient::Note {
             slot: args["slot"]
@@ -369,33 +376,46 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 url: Some(url),
             })
         }
-        ViewFile => Request::View(match copy::source(args)? {
+        ViewFile => match copy::source(args)? {
+            // A file on the owner's computer is read by the Manager that reaches it.
             Source::Path {
-                device: Some(_), ..
-            } => return Err(unsupported("本人电脑上的文件查看")),
-            Source::Path { path, .. } => View::Path(path),
-            Source::Artifact(id) => View::Artifact(id),
-            Source::Attachment { event, index } => View::Attachment { event, slot: index },
-        }),
+                path,
+                device: Some(device),
+            } => Request::Sandbox(Method::MediaRead, json!({"path":path,"device_id":device})),
+            Source::Path { path, .. } => Request::View(View::Path(path)),
+            Source::Artifact(id) => Request::View(View::Artifact(id)),
+            Source::Attachment { event, index } => {
+                Request::View(View::Attachment { event, slot: index })
+            }
+        },
         CopyFile => {
+            // Every direction is one Manager copy, keyed by its source (upstream copy_file); the
+            // Manager reads an artifact or a chat attachment through media.open.
             let copy = copy::request(args)?;
-            if copy.to_device.is_some() {
-                return Err(unsupported("复制到本人电脑"));
-            }
-            match copy.source {
-                Source::Path {
-                    device: Some(_), ..
-                } => return Err(unsupported("从本人电脑复制文件")),
-                Source::Path { path, .. } => Request::Sandbox(
-                    Method::Copy,
-                    json!({"path":path,"destination":copy.destination,"source_key":format!("path:{path}")}),
-                ),
-                // The Manager cannot open a core artifact or the core's media cache yet.
-                Source::Artifact(_) => return Err(unsupported("把已发送文件复制进 Yuki 环境")),
-                Source::Attachment { .. } => {
-                    return Err(unsupported("把聊天附件复制进 Yuki 环境"));
+            let mut wire = match copy.source {
+                Source::Path { path, device } => {
+                    let key = match &device {
+                        Some(device) => format!("device:{device}:{path}"),
+                        None => format!("path:{path}"),
+                    };
+                    let mut wire = json!({"path":path,"source_key":key});
+                    if let Some(device) = device {
+                        wire["device_id"] = json!(device);
+                    }
+                    wire
                 }
+                Source::Artifact(id) => {
+                    json!({"media":{"artifact_id":id},"purpose":"copy","source_key":format!("artifact:{id}")})
+                }
+                Source::Attachment { event, index } => {
+                    json!({"media":{"event":event,"slot":index},"purpose":"copy","source_key":format!("attachment:{event}:{index}")})
+                }
+            };
+            wire["destination"] = json!(copy.destination);
+            if let Some(to) = copy.to_device {
+                wire["to_device"] = json!(to);
             }
+            Request::Sandbox(Method::Copy, wire)
         }
         ReadResult => Request::ReadResult(results::Read {
             handle: text(args, "handle").ok_or_else(|| invalid("参数 handle：必填"))?,
@@ -406,14 +426,13 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             offset: cursor(&args["cursor"])?.unwrap_or(0),
         }),
         RunCommand | ReadCommand | ControlCommand | GetEnvironment | Computer | Browser => {
-            if args.get("device").is_some_and(|v| !v.is_null()) {
-                return Err(unsupported("在本人电脑上执行"));
-            }
-            // The method's wire arguments: run_id and an integer cursor (upstream command_arguments).
+            // The method's wire arguments: run_id, device_id and an integer cursor (upstream
+            // command_arguments); the Manager reaches the owner's computer itself.
             let mut wire = Map::new();
             for (key, value) in args.as_object().into_iter().flatten() {
                 match key.as_str() {
                     "id" => wire.insert("run_id".into(), value.clone()),
+                    "device" => wire.insert("device_id".into(), value.clone()),
                     "cursor" => wire.insert("cursor".into(), json!(cursor(value)?)),
                     _ => wire.insert(key.clone(), value.clone()),
                 };
@@ -621,21 +640,46 @@ mod tests {
             lower(Builtin::ManageTask, &json!({"action":"start","goal":"g"})),
             Ok(Request::Work(work::Request::Start { .. }))
         ));
-        for refused in [
+        assert_eq!(
             lower(
                 Builtin::StartSubtask,
                 &json!({"goal":"g","executor":{"agent":"a"}}),
+            )
+            .err()
+            .map(|r| r.error)
+            .as_deref(),
+            Some("not_supported")
+        );
+        for (tool, args, rpc, wire) in [
+            (
+                Builtin::RunCommand,
+                json!({"command":"ls","device":"d"}),
+                "terminal_exec",
+                json!({"command":"ls","device_id":"d"}),
             ),
-            lower(Builtin::RunCommand, &json!({"command":"ls","device":"d"})),
-            lower(
+            (
                 Builtin::CopyFile,
-                &json!({"path":"a","destination":"b","to_device":"d"}),
+                json!({"path":"a","destination":"b","to_device":"d"}),
+                "workspace_copy",
+                json!({"path":"a","destination":"b","to_device":"d","source_key":"path:a"}),
+            ),
+            (
+                Builtin::CopyFile,
+                json!({"event_id":3,"attachment":0,"destination":"b"}),
+                "workspace_copy",
+                json!({"media":{"event":3,"slot":0},"purpose":"copy","destination":"b","source_key":"attachment:3:0"}),
+            ),
+            (
+                Builtin::ViewFile,
+                json!({"path":"C:/a.txt","device":"d"}),
+                "workspace_media_read",
+                json!({"path":"C:/a.txt","device_id":"d"}),
             ),
         ] {
-            assert_eq!(
-                refused.err().map(|r| r.error).as_deref(),
-                Some("not_supported")
-            );
+            let Ok(Request::Sandbox(method, args)) = lower(tool, &args) else {
+                panic!("{} lowers to a Manager method", tool.name());
+            };
+            assert_eq!((method.rpc(), args), (rpc, wire));
         }
     }
 

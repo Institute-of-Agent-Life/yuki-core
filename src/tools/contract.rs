@@ -87,11 +87,13 @@ pub enum Method {
     Environment,
     Computer,
     Browser,
-    /// copy_file between two paths in Yuki's own environment (upstream workspace_copy).
+    /// copy_file in every direction (upstream workspace_copy).
     Copy,
+    /// view_file of a file on the owner's computer (upstream workspace_media_read).
+    MediaRead,
 }
 impl Method {
-    const ALL: [Method; 7] = [
+    const ALL: [Method; 8] = [
         Method::Exec,
         Method::Read,
         Method::Control,
@@ -99,6 +101,7 @@ impl Method {
         Method::Computer,
         Method::Browser,
         Method::Copy,
+        Method::MediaRead,
     ];
     pub fn rpc(self) -> &'static str {
         match self {
@@ -109,6 +112,7 @@ impl Method {
             Method::Computer => "computer_action",
             Method::Browser => "browser_action",
             Method::Copy => "workspace_copy",
+            Method::MediaRead => "workspace_media_read",
         }
     }
     pub fn from_rpc(name: &str) -> Option<Self> {
@@ -312,7 +316,8 @@ const COMMAND_INTERNAL: [&str; 11] = [
 fn present(tool: &str, data: &mut Value) {
     let builtin = Builtin::from_name(tool);
     // A Manager answers in the plugin envelope; a built-in it backs reads as the data inside.
-    if builtin.is_some_and(|b| b.method().is_some() || b == Builtin::CopyFile)
+    if builtin
+        .is_some_and(|b| b.method().is_some() || matches!(b, Builtin::CopyFile | Builtin::ViewFile))
         && data["ok"] == true
         && data["data"].is_object()
         && data.as_object().is_some_and(|m| m.len() == 2)

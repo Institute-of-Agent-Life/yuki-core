@@ -259,10 +259,32 @@ impl Dispatch {
                     }
                 }
             }
-            Request::Sandbox(method, wire) => {
+            Request::Sandbox(method, mut wire) => {
+                use crate::tools::contract::Method;
+                // A Manager's terminal scope is the server's own; a command on the owner's
+                // computer needs a device connector, which no installation provides here.
+                if matches!(method, Method::Exec | Method::Read | Method::Control)
+                    && wire.get("device_id").is_some()
+                {
+                    return effect.unavailable(tool).await;
+                }
                 // A sandbox tool runs as its Manager method from an installed plugin, or at the
                 // configured effect peer that stands in for one.
                 if effect.installed(method.rpc()).await? || cfg.binding_endpoint.is_some() {
+                    // A copied artifact is the version this execution may read, or nothing.
+                    if let Some(artifact) = wire["media"]["artifact_id"].as_str().map(str::to_owned)
+                    {
+                        let version: Option<String> = sqlx::query_scalar("SELECT v.digest FROM media_versions v JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=? AND v.digest IS NOT NULL")
+                            .bind(&artifact).bind(exec).fetch_optional(store.readers()).await?;
+                        let Some(version) = version else {
+                            let refusal = crate::tools::contract::Refusal::new(
+                                "artifact_unavailable",
+                                "这个文件不在本轮可读的范围内，未复制",
+                            );
+                            return crate::tools::refuse(store, exec, actor, id, &refusal).await;
+                        };
+                        wire["media"]["version"] = json!(version);
+                    }
                     return effect.provide(method.rpc(), wire).await;
                 }
                 return effect.unavailable(tool).await;
@@ -290,8 +312,8 @@ struct Effect {
 impl Effect {
     async fn unavailable(self, tool: Builtin) -> Result<()> {
         let refusal = crate::tools::contract::Refusal::new(
-            "environment_unavailable",
-            format!("{} 所需的执行环境当前不可用，未执行", tool.name()),
+            "not_supported",
+            format!("{} 在本部署没有提供者，未执行", tool.name()),
         );
         crate::tools::refuse(&self.store, &self.exec, &self.actor, &self.id, &refusal).await
     }

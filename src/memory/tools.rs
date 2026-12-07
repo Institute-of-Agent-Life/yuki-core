@@ -26,11 +26,13 @@ pub async fn perform(store: &Store, exec: &str, actor: &str, op: &str) -> Result
 #[derive(Clone, Debug, Default)]
 pub struct Evidence {
     pub event: Option<i64>,
+    /// This turn's N-th tool result (upstream tool_N), counted from 1.
+    pub tool: Option<u32>,
     pub quote: Option<String>,
 }
 impl Evidence {
     fn given(&self) -> bool {
-        self.event.is_some() || self.quote.is_some()
+        self.event.is_some() || self.tool.is_some() || self.quote.is_some()
     }
 }
 /// Whom a saved memory is about.
@@ -79,6 +81,21 @@ pub(super) async fn original_event(
     exec: &str,
     evidence: &Evidence,
 ) -> Result<Source> {
+    let trigger: Option<i64> = sqlx::query_scalar("SELECT source FROM executions WHERE id=?")
+        .bind(exec)
+        .fetch_one(&mut *conn)
+        .await?;
+    if let Some(n) = evidence.tool {
+        // A turn a message started cites that message; a SELF turn cites what its own tools
+        // returned (upstream unsupported_evidence_reference).
+        if trigger.is_some() {
+            return Err("unsupported_evidence_reference".into());
+        }
+        return tool_result(conn, exec, n, evidence.quote.as_deref()).await;
+    }
+    if trigger.is_none() {
+        return Err("initiative_tool_evidence_required".into());
+    }
     let event: i64 = if let Some(id) = evidence.event {
         sqlx::query_scalar("SELECT id FROM events WHERE id=? AND id IN(SELECT source FROM executions WHERE id=? UNION SELECT event FROM main_inputs WHERE execution=?)").bind(id).bind(exec).bind(exec).fetch_one(&mut *conn).await?
     } else {
@@ -106,6 +123,51 @@ pub(super) async fn original_event(
             .join("")
     };
     Ok(Source::Event { id: event, quote })
+}
+/// This execution's N-th tool result, which must hold `quote` word for word.
+async fn tool_result(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    n: u32,
+    quote: Option<&str>,
+) -> Result<Source> {
+    let quote = quote
+        .filter(|q| !q.trim().is_empty())
+        .ok_or("initiative_tool_evidence_required")?;
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT i.operation_id,o.state,o.result FROM model_tool_intents i JOIN model_requests r ON r.id=i.logical
+         JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id
+         WHERE i.execution=? ORDER BY r.ordinal,i.ordinal LIMIT 1 OFFSET ?",
+    )
+    .bind(exec)
+    .bind(i64::from(n) - 1)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((operation, Some(result))) = row
+        .filter(|(_, state, _)| state == "confirmed")
+        .map(|(operation, _, result)| (operation, result))
+    else {
+        return Err("unsupported_evidence_reference".into());
+    };
+    fn texts<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+        match value {
+            Value::String(s) => out.push(s),
+            Value::Array(items) => items.iter().for_each(|v| texts(v, out)),
+            Value::Object(map) => map.values().for_each(|v| texts(v, out)),
+            _ => {}
+        }
+    }
+    let value: Value = serde_json::from_str(&result)?;
+    let mut found = Vec::new();
+    texts(&value, &mut found);
+    if !found.iter().any(|s| s.contains(quote)) {
+        return Err("evidence_quote_not_in_tool_receipt".into());
+    }
+    Ok(Source::Tool {
+        execution: exec.into(),
+        operation,
+        quote: quote.into(),
+    })
 }
 /// Whether a model-given space ID names the group this call runs in.
 async fn current_group(conn: &mut SqliteConnection, r: &Reader, space: &str) -> Result<bool> {
