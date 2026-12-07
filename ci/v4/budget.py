@@ -706,9 +706,13 @@ class Lease:
         generation of theirs runs: acquire() waits while one has not ended, and a Windows holder's
         children end with its job. Nothing is emptied on a platform any of whose targets meets a
         protected root or distribution, a toolchain, the archive or this platform's own roots, or
-        once the slot is lost; a root reached through a link is skipped. A root inside a WSL
-        distribution is emptied by a run there, which goes on only while the lock shows this
-        generation and token as the current holder, and only under that platform's roots.
+        once the slot is lost; a root reached through a link is skipped. A root this side reaches is
+        emptied only when its env root names this lock's slot, as bind() requires of the holder's own:
+        two checkouts expand {workspace} to two locks but share the env roots under {home}. Each entry
+        goes only as it was seen, and only while the slot is still held (remove_seen). A root inside a
+        WSL distribution is emptied by a run there, which goes on only while the lock shows this
+        generation and token as the current holder, and only under that platform's roots; this side
+        cannot read its slot-id, and its lock, unlike the Mac's, names no {workspace}.
         Returns, for each other platform, what was removed and what was skipped."""
         results = {}
         for platform, spec in ((self.host or {}).get("inactive") or {}).items():
@@ -746,6 +750,8 @@ class Lease:
                         if "skipped" in outcome:
                             skipped[f"{WSL}{distribution}{path}"] = outcome["skipped"]
                         removed += outcome.get("removed", 0)
+            elif why := self._unbound(spec["env_root"]):
+                skipped = {text: why for text in directories}
             else:
                 for text in directories:
                     if not self.still_held():
@@ -754,13 +760,41 @@ class Lease:
                     try:
                         if os.path.lexists(text) and (os.path.islink(text) or not os.path.isdir(text)):
                             raise OSError("not a real directory")
-                        removed += empty(text)
+                        removed += self._empty_seen(text)
                     except OSError as error:
                         skipped[text] = str(error)
+                    if not self.still_held():
+                        skipped[text] = "the build slot was lost partway"
             results[platform] = {"removed": removed, "skipped": skipped}
         if results:
             self.record("reclaimed_inactive", platforms=results)
         return results
+
+    def _unbound(self, env_root):
+        """Why env_root is not this slot's to empty, or None: its slot-id must name this lock's slot."""
+        try:
+            named, own = slot_identity(Path(env_root) / SLOT), slot_identity(self.directory / SLOT)
+        except ForeignSlot as error:
+            return str(error)
+        if named is None:
+            return f"{env_root} names no slot: no holder of this one ever bound it"
+        if named != own:
+            return f"{env_root} names another slot, {named.decode()}, not this lock's {(own or b'none').decode()}"
+        return None
+
+    def _empty_seen(self, directory):
+        """Empty directory as empty() does, but each entry only as entries() saw it, and each deletion only
+        while this holder still holds the slot (remove_seen). Returns how many of its entries went."""
+        if not os.path.lexists(directory):
+            return 0
+        real_dir(directory)
+        removed = 0
+        for name in sorted(os.listdir(directory)):
+            if not self.still_held():
+                break
+            path = Path(directory) / name
+            removed += remove_seen(path, entries(path), self.still_held)
+        return removed
 
     def _recover(self):
         """Close what each earlier generation of this side left once its holder and process group are
@@ -1320,13 +1354,7 @@ class Inherited(Lease):
             return f"generation {n} is {verdict}: {why}"
         if holder.get("roots") != self.roots():
             return f"generation {n} recorded other roots than this child's"
-        try:
-            named, own = slot_identity(Path(self.host["env_root"]) / SLOT), slot_identity(self.directory / SLOT)
-        except ForeignSlot as error:
-            return str(error)
-        if named is None or named != own:
-            return "the env root does not name this lock's slot"
-        return None
+        return self._unbound(self.host["env_root"])
 
     def still_held(self):
         if not self.lost:
