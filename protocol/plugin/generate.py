@@ -124,10 +124,11 @@ def generate(root=ROOT, host_schema=None):
         rust.append(f"pub const {name.upper()}: i64 = {code};")
     py.append("CONTRACT = " + repr(meta))
     version = meta["versions"][-1]
+    # As the SDKs offer by default: initialize required, any feature a minor added only offered.
     offer = {
         "versions": {"min": version, "max": version},
-        "required_features": meta["features"],
-        "optional_features": [],
+        "required_features": [f for f in meta["features"] if f == "initialize"],
+        "optional_features": [f for f in meta["features"] if f != "initialize"],
         "manifest_revision": "fixture-r1",
         "declarations": [],
     }
