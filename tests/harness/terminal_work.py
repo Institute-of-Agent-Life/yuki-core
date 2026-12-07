@@ -51,12 +51,13 @@ def exercise(ctx, sdk, profile="ci"):
             + '\ngrants=["tool.call","terminal.work","forget.owner"]\n'
         )
         if name == "manager":
-            for tool, required in [
-                ("terminal_exec", ["command"]),
-                ("terminal_read", ["run_id"]),
-                ("terminal_control", ["run_id", "action"]),
+            # A Manager's terminal_read takes the cursor a result returned, as an integer.
+            for tool, required, optional in [
+                ("terminal_exec", ["command"], ""),
+                ("terminal_read", ["run_id"], ',cursor={type="integer"}'),
+                ("terminal_control", ["run_id", "action"], ""),
             ]:
-                props = ",".join(k + '={type="string"}' for k in required)
+                props = ",".join(k + '={type="string"}' for k in required) + optional
                 cfg += (
                     f'[[plugins.tools]]\nname="{tool}"\ndescription="Original {tool}"\ncacheable=false\nparallel_read=false\ncode_direct=false\nschema={{type="object",required='
                     + json.dumps(required)
