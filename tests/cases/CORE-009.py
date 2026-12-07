@@ -196,16 +196,23 @@ def run(ctx):
             {"bot": b, "online": True},
         )
         op("qq", "typing", str(observed["id"]), "group", "true")
-        op("qq", "typing", str(dm_a["id"]), "turn-1", "true")
+
+        def typing(turn, state):
+            # dm_a's database id depends on which socket's private message committed first, so its
+            # assertion names the message, not the id.
+            op("qq", "typing", str(dm_a["id"]), turn, state,
+               name=f"command operator qq typing A's private message {turn} {state} succeeds")
+
+        typing("turn-1", "true")
         start = pa.receive()
         ctx.equal(
             "private typing uses original user",
             start["params"],
             {"user_id": int(h), "event_type": 1},
         )
-        op("qq", "typing", str(dm_a["id"]), "turn-2", "true")
-        op("qq", "typing", str(dm_a["id"]), "turn-1", "false")
-        op("qq", "typing", str(dm_a["id"]), "turn-2", "false")
+        typing("turn-2", "true")
+        typing("turn-1", "false")
+        typing("turn-2", "false")
         stop = pa.receive()
         ctx.equal(
             "last lease emits stop without waiting for start echo",
