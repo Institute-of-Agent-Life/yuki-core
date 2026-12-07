@@ -12,11 +12,12 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
-from tests.harness.compact import Owner, reply
+from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
 DERIVED = ["memory_dream_audiences", "memory_dream_runs", "memory_dream_sets", "memory_episode_indexes",
            "memory_resident_sets"]
+READS = ["memory_read_redactions", "memory_reads"]
 REVIEW = "tests/fixtures/CORE-068/domain-source-review.json"
 
 
@@ -30,6 +31,8 @@ def run(ctx):
     o = Owner(ctx, "layers", 63)
     ctx.equal("reader 64 adds the derived resident and episode index tables, the Dream runs and their staging",
               tables(o, DERIVED), DERIVED)
+    ctx.equal("reader 64 adds the record of the facts each execution showed and of the executions redacted for it",
+              tables(o, READS), READS)
     ctx.equal("reader 64 adds the episode title column without a default",
               [r[1:5] for r in o.rows("SELECT * FROM pragma_table_info('memory_facts') WHERE name='title'")],
               [("title", "TEXT", 0, None)])
@@ -47,6 +50,7 @@ def run(ctx):
         boundaries(ctx, s)
         derived_at_finish(ctx, s, states)
         resident_runs(ctx, s, states)
+        shown_reads(ctx, s)
         forgotten_owner(ctx, s)
         counts = migration(ctx, s)
         s.stop()
@@ -968,6 +972,74 @@ def resident_runs(ctx, s, states):
     states.append({"event": "dream_finish resident", "refused": "owner_changed", "set": [kept, first]})
 
 
+BOB = "00000000-0000-4000-8000-000000000025"
+
+
+def requests(o, execution):
+    return o.rows("SELECT r.request_json FROM model_requests r JOIN activations a ON a.id=r.activation"
+                  " WHERE a.execution=? ORDER BY r.rowid", execution)
+
+
+def shown_reads(ctx, s):
+    """B1: what a turn's layers or a memory tool showed is recorded by fact and version, so erasing the fact by any
+    path cleans each request that showed it and holds a late reply, whatever events the reader depended on."""
+    o = s.o
+    # An admin records an episode about Bob from her own group message; Bob has never spoken.
+    o.op("person", "create", BOB)
+    g = s.turn("记一下：Bob 上周搬家了。", "3068")
+    moved = s.fact(g, {"kind": "person_group", "person": BOB, "space": s.space, "visibility": None, "entry": None},
+                   "Bob 上周搬家", "episode", "2026-11-21")
+    s.done(g)
+    s.mem("episodes", "set-title", moved, "Bob 搬家")
+    shown = s.turn("群里最近有什么新鲜事？", "3068")
+    ctx.check("the group's turn shows the episode about Bob, by its title",
+              "Bob 搬家（fact:%d）" % moved in runtime(shown["wire"]))
+    o.op("privacy", "forget", "forget-bob", BOB)
+    ctx.equal("forgetting the person an episode is about erases it and cleans the request that showed it",
+              [o.rows("SELECT status,title FROM memory_facts WHERE number=?", moved), requests(o, shown["execution"])],
+              [[("erased", None)], [("{}",)]])
+    reply(shown["q"], "迟到的回复")
+    late = o.until(lambda: o.rows("SELECT t.state,t.response FROM model_attempts t JOIN model_requests r ON"
+                                  " r.id=t.logical JOIN activations a ON a.id=r.activation WHERE a.execution=?"
+                                  " AND t.state!='dispatched'", shown["execution"]))
+    ctx.equal("a late reply to that request is held and nothing is resent",
+              [late, s.model.wires.empty()], [[("response_held", None)], True])
+
+    def later_event_of(writer):
+        """An event the writer's execution depends on only after the reads, then erased: a fixture row stands
+        for a read that execution made afterwards."""
+        t = s.turn("顺便说一句。")
+        s.done(t)
+        fixture(s, ("INSERT INTO main_dependencies(execution,event) VALUES(?,?)", (writer["execution"], t["event"])))
+        o.op("privacy", "erase", "erase-%d" % t["event"], o.actor, json.dumps([t["event"]]))
+
+    w = s.turn("记一下：周末去看海。")
+    sea = s.fact(w, person(o.actor), "周末去看海", "episode", "2026-11-22")
+    s.done(w)
+    r = s.turn("周末有什么安排？")
+    ctx.check("the private turn shows the new episode", "（fact:%d）" % sea in runtime(r["wire"]))
+    s.done(r)
+    later_event_of(w)
+    ctx.equal("erasing a later event of the version's writer erases the episode and cleans the request that showed it",
+              [o.rows("SELECT status FROM memory_facts WHERE number=?", sea), requests(o, r["execution"])],
+              [[("erased",)], [("{}",)]])
+    # A memory tool's read goes through the same record: a plain fact neither layer shows.
+    w = s.turn("记一下：车牌尾号是 68。")
+    plate = s.fact(w, person(o.actor), "车牌尾号 68")
+    s.done(w)
+    t = s.turn("我的车牌是多少？")
+    ctx.check("neither layer shows the plain fact", "（fact:%d）" % plate not in json.dumps(t["wire"], ensure_ascii=False))
+    reply(t["q"], calls=[call("read-plate", "read_memory", {"view": "fact", "fact_id": plate})])
+    wire, q = o.wire(s.model)
+    ctx.check("the memory tool's read reaches the next request", "车牌尾号 68" in json.dumps(wire, ensure_ascii=False))
+    reply(q, "NO_REPLY")
+    o.finished(t["event"])
+    later_event_of(w)
+    ctx.equal("a memory tool's read is cleaned the same way when the fact it read is erased",
+              [o.rows("SELECT status FROM memory_facts WHERE number=?", plate), requests(o, t["execution"])],
+              [[("erased",)], [("{}",), ("{}",)]])
+
+
 def forgotten_owner(ctx, s):
     """One owner check for set, generate and apply: a forgotten person owns no row again, and a group owner is
     a group some entry names."""
@@ -1019,10 +1091,13 @@ def migration(ctx, s):
         db.executescript("DROP TRIGGER erase_memory_title; DROP TRIGGER forget_episode_index;"
                          " DROP TABLE memory_resident_sets; DROP TABLE memory_episode_indexes;"
                          " DROP TABLE memory_dream_audiences; DROP TABLE memory_dream_sets;"
-                         " DROP TABLE memory_dream_runs; ALTER TABLE memory_facts DROP COLUMN title;"
+                         " DROP TABLE memory_dream_runs; DROP TABLE memory_read_redactions;"
+                         " DROP TABLE memory_reads; ALTER TABLE memory_facts DROP COLUMN title;"
                          " DELETE FROM _sqlx_migrations WHERE version=64;")
     ctx.equal("the upgrade runs again over the downgraded store", o.svc.command("migrate")["schema_version"], 64)
     s.start()
+    ctx.equal("the upgrade starts the read record empty", [o.rows("SELECT count(*) FROM " + table)[0][0]
+                                                         for table in READS], [0, 0])
     upgraded = counted()
     ctx.equal("the upgrade keeps every fact, version, evidence row and original ID",
               {k: upgraded[k] for k in ("facts", "versions", "evidence", "ids_sha256")},
@@ -1071,7 +1146,10 @@ def migration(ctx, s):
             "rebuilt_audiences": len(rebuilt["applied"]), "forgotten_fact": forgotten,
             "lost_on_downgrade": ["memory_resident_sets (owner choices)", "memory_episode_indexes (owner locks)",
                                   "memory_dream_runs", "memory_dream_audiences", "memory_dream_sets",
-                                  "memory_facts.title"],
+                                  "memory_facts.title",
+                                  "memory_reads (the facts each kept request showed: a later erasure of a fact"
+                                  " cleans only requests kept after the upgrade)",
+                                  "memory_read_redactions (which executions such an erasure cleaned)"],
             "refused_reader": {"unknown_version": 65, "wrote": False}}
 
 
