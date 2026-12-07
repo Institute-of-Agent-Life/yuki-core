@@ -9,16 +9,23 @@ The checkout is asserted as it stands. Each counterexample is planted in a copy 
 reads, so it runs whatever the checkout holds. The released Host and plugin zips are fetched and verified by
 ci/check.py before the case starts (ci/released_host.py); the case hashes each again before it runs it."""
 
+import contextlib
 import copy
 import hashlib
+import importlib
 import importlib.util
+import io
 import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
+import time
 import tomllib
+import urllib.request
+import zipfile
 from collections import Counter
 from pathlib import Path
 
@@ -51,6 +58,10 @@ REFUSAL = {"undeclared": (["gateway.send"], [CALL]),
                         [CALL, dict(CALL, id=8, params=dict(CALL["params"], sender_profile={"nickname": "n"})),
                          {"jsonrpc": "2.0", "id": 9, "method": "forget.ack",
                           "params": {"key": "fixture-key", "watermark": 1, "proof": "fixture-proof"}}])}
+# The refusal's verdict when every frame it judges was sent as scripted and answered as the released Host answers.
+VERDICT = {"undeclared": -32003, "declared": True, "field": -32003, "method": -32601}
+# One side of the feature handshake: no declarations or grants, so only the features its SDK offers differ.
+BINDING = {"namespace": "fixture.feature", "grants": [], "manifest_revision": "fixture-revision", "declarations": []}
 
 
 def sha(data):
@@ -174,6 +185,105 @@ def checkout_bytes(root, paths, autocrlf):
                                  cwd=root, check=True, capture_output=True, timeout=30).stdout for path in paths}
 
 
+def under(path, folders):
+    return any(path == folder or path.startswith(folder + "/") for folder in folders)
+
+
+def snapshot_differences(root, recorded):
+    """The contract inputs the sending checkout's snapshot recorded, and where root parts from them: a path on one
+    side only, or a file whose digest is not the recorded one. The Markdown and what a run leaves beside the inputs
+    (target, __pycache__, AppleDouble files) are left out, as copy_inputs() leaves them out."""
+    def kept(path):
+        relative = path.relative_to(root)
+        return not ({"target", "__pycache__"} & set(relative.parts) or path.name.startswith("._")
+                    or path.name.endswith(".md"))
+    present = {path.relative_to(root).as_posix() for relative in INPUTS
+               for path in ([root / relative] if (root / relative).is_file() else (root / relative).rglob("*"))
+               if path.is_file() and kept(path)}
+    expected = {path for path in recorded if under(path, INPUTS) and not path.endswith(".md")}
+    return expected, sorted((present ^ expected) | {path for path in present & expected
+                                                    if sha((root / path).read_bytes()) != recorded[path]})
+
+
+def registry_crates(lock):
+    """The registry packages a Cargo.lock pins, by source, name, version and checksum."""
+    return {(package["source"], package["name"], package["version"], package.get("checksum"))
+            for package in tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+            if package.get("source", "").startswith(("registry+", "sparse+"))}
+
+
+def answered(rows, frame, direction="from_plugin"):
+    """The reply to frame, sent exactly so in direction: the first frame the other side sends after it with its id
+    and no method. None when rows hold no such frame sent that way, or no reply to it."""
+    other = "from_host" if direction == "from_plugin" else "from_plugin"
+    for number, row in enumerate(rows):
+        if row["direction"] == direction and row["frame"] == frame:
+            return next((later["frame"] for later in rows[number + 1:] if later["direction"] == other
+                         and "method" not in later["frame"] and later["frame"].get("id") == frame.get("id")), None)
+    return None
+
+
+def refusal_verdict(seen):
+    """What the refusal's assertions judge in the frames of its two connections, each reply paired with the exact
+    frame it answers: the undeclared call's error code, the declared call's acceptance, and the error codes of the
+    candidate's field and of its method on the declared connection."""
+    undeclared, declared = seen.get("undeclared", []), seen.get("declared", [])
+    call, field, method = REFUSAL["declared"][1]
+
+    def code(reply):
+        return ((reply or {}).get("error") or {}).get("code")
+    return {"undeclared": code(answered(undeclared, call)),
+            "declared": ((answered(declared, call) or {}).get("result") or {}).get("accepted"),
+            "field": code(answered(declared, field)), "method": code(answered(declared, method))}
+
+
+def raised(action):
+    """The exception action raises, an interruption included, or None."""
+    try:
+        action()
+    except BaseException as error:  # noqa: BLE001 - what stops it is the outcome judged
+        return error
+    return None
+
+
+@contextlib.contextmanager
+def patched(module, **values):
+    """module's attributes set to values for the block, then put back."""
+    saved = {name: getattr(module, name) for name in values}
+    for name, value in values.items():
+        setattr(module, name, value)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            setattr(module, name, value)
+
+
+class Served:
+    """A fake of what released_host.urlopen() gives for one release asset: blocks, each after delay seconds, then
+    failure raised if one is given; geturl() names where its redirects landed."""
+
+    def __init__(self, blocks, landed, failure=None, delay=0.0):
+        self.blocks, self.landed, self.failure, self.delay = list(blocks), landed, failure, delay
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def geturl(self):
+        return self.landed
+
+    def read1(self, size):
+        time.sleep(self.delay)
+        if self.blocks:
+            return self.blocks.pop(0)
+        if self.failure:
+            raise self.failure
+        return b""
+
+
 def forge_extension(root, path, data):
     index = read(root / COMPAT / "releases.json")
     (root / COMPAT / "extensions" / path).write_bytes(data)
@@ -206,8 +316,9 @@ def witness(folder, record, kind, changes=None):
     """A witness document for record's candidate under folder, as the card owning the capability would write it,
     with changes over the conforming one: its promotion entry. A fixture of the checker's rules, never evidence."""
     value = {"kind": kind, "status": "PASS", "candidate_surface_sha256": record["candidate"]["surface_sha256"],
+             "handshake_sha256": record["candidate"]["handshake_sha256"],
              "host": {"sha256": "5" * 64, "surface_sha256": record["candidate"]["surface_sha256"]},
-             "sdks": {side: record["sdks"][side]["host_projection_sha256"] for side in ("rust", "python")},
+             "sdks": copy.deepcopy(record["sdks"]),
              "consumer": {"id": "fixture-consumer", "package_sha256": "6" * 64}, **(changes or {})}
     data = dump(value)
     folder.mkdir(exist_ok=True)
@@ -220,9 +331,9 @@ def portable(text):
     return text.replace(str(Path.home()), "{home}")
 
 
-def rust_probe(ctx, crate, steps, label):
-    """Build probe.rs as an example of the Rust SDK at crate, offline in the controlled target, and put steps
-    to it: each decision it prints, in order."""
+def rust_build(ctx, crate, label):
+    """Build probe.rs as an example of the Rust SDK at crate, offline in the controlled target, and keep the
+    executable apart: every crate's probe lands at one path of the shared target. Returns it and the build."""
     sys.path.insert(0, str(ctx.root / "ci"))
     from contract import rust_env
     (crate / "examples").mkdir(exist_ok=True)
@@ -237,10 +348,22 @@ def rust_probe(ctx, crate, steps, label):
     executables = [message["executable"] for message in map(json.loads, built.stdout.decode().splitlines())
                    if message.get("reason") == "compiler-artifact" and message["target"]["name"] == "probe"
                    and message.get("executable")]
-    ran = subprocess.run([executables[-1]], input=json.dumps(steps).encode(), capture_output=True, timeout=300)
+    kept = ctx.working / ("probe-" + label.replace(" ", "-") + Path(executables[-1]).suffix)
+    shutil.copy2(executables[-1], kept)
+    return kept, {"command": [portable(part) for part in command], "exit_code": built.returncode}
+
+
+def rust_run(ctx, executable, steps, label):
+    """Put steps to a probe rust_build() kept: each decision it prints, in order."""
+    ran = subprocess.run([str(executable)], input=json.dumps(steps).encode(), capture_output=True, timeout=300)
     ctx.equal(f"the {label} Rust probe answers every step", ran.returncode, 0)
-    return [json.loads(line) for line in ran.stdout.splitlines()], {"command": [portable(part) for part in command],
-                                                                     "exit_code": built.returncode}
+    return [json.loads(line) for line in ran.stdout.splitlines()]
+
+
+def rust_probe(ctx, crate, steps, label):
+    """rust_build() then rust_run(): the decisions, the build, and the kept executable."""
+    executable, build = rust_build(ctx, crate, label)
+    return rust_run(ctx, executable, steps, label), build, executable
 
 
 def python_probe(ctx, sdk, steps, label):
@@ -282,15 +405,20 @@ def released_host(ctx, lock, plugins):
     seen["host"]["plugin_surface"] = json.loads(described.stdout) if described.returncode == 0 else None
     folder = ctx.output / "released-host"
     for number, plugin in enumerate(pending):
-        archive = Path(inputs["plugins"][plugin["tag"]]["path"])
-        found = seen["plugins"][plugin["tag"]] = {"package_sha256": sha(archive.read_bytes()),
-                                                  "host_sha256": seen["host"]["sha256"]}
+        data = Path(inputs["plugins"][plugin["tag"]]["path"]).read_bytes()
+        found = seen["plugins"][plugin["tag"]] = {"package_sha256": sha(data), "host_sha256": seen["host"]["sha256"]}
         if found["package_sha256"] != plugin["on_latest"][HERE]["package_sha256"]:
             found["status"] = "not run: the zip is not the released one"
             continue
         work = ctx.working / f"c{number}"
         (work / "package").mkdir(parents=True)
-        unpacked = cells.unpack(archive, work / "package")
+        pinned = (ctx.root / COMPAT / "extensions/releases" / plugin["id"] / plugin["version"]
+                  / "plugin.toml").read_bytes()
+        try:  # the bytes just hashed, and nothing else, are admitted and unpacked
+            unpacked = cells.admit(data, pinned, work / "package")
+        except ValueError as error:
+            found["status"] = f"not run: {error}"
+            continue
         found["manifest"] = unpacked[0]
         try:
             found.update(cells.run_cell(binary, unpacked, folder / plugin["id"], work, os.environ),
@@ -305,12 +433,6 @@ def released_host(ctx, lock, plugins):
     except Exception as error:  # noqa: BLE001
         seen["refusal"] = {"status": "failed", "error": f"{type(error).__name__}: {error}"}
     return seen
-
-
-def reply(rows, number):
-    """The Host's answer to the plugin's call number in rows, or None."""
-    return next((row["frame"] for row in rows if row["direction"] == "from_host" and "method" not in row["frame"]
-                 and row["frame"].get("id") == number), None)
 
 
 def prove_released_host(ctx, sc, seen, lock, plugins, methods, handshake):
@@ -340,11 +462,41 @@ def prove_released_host(ctx, sc, seen, lock, plugins, methods, handshake):
         ctx.equal(f"{tag}: every frame between the released plugin and the released Host conforms to the 1.4 lock",
                   (bool(rows), sc.frame_problems(rows, methods, handshake)), (True, []))
         if plugin["id"] == "telegram":
-            taken = [reply(rows, row["frame"]["id"]) or {} for row in rows
+            taken = [((answered(rows, row["frame"]) or {}).get("result") or {}).get("accepted") for row in rows
                      if row["direction"] == "from_plugin" and row["frame"].get("method") == "gateway.inbound"]
             ctx.check(f"{tag}: its one update reaches the Host once, accepted, and the cold restart resumes past it",
-                      [answer.get("result", {}).get("accepted") for answer in taken] == [True]
-                      and found["resumed_at"] == 42 and found["faults"] == [])
+                      taken == [True] and found["resumed_at"] == 42 and found["faults"] == [])
+        if plugin["id"] == "web-fetch":
+            calls = [row["frame"] for row in rows
+                     if row["direction"] == "from_host" and row["frame"].get("method") == "tool.call"]
+            answer = (answered(rows, calls[0], "from_host") or {}) if len(calls) == 1 else {}
+            data = (answer.get("result") or {}).get("data") or {}
+            found["business"] = {"calls": calls, "reply": answer, "proxied": found.get("proxied"),
+                                 "model_requests": found.get("models")}
+            ctx.check(f"{tag}: the released Host sends it one tool.call for web_fetch of the fixed document, it "
+                      "answers with the document's bytes read through the loopback proxy, and the Host hands them on "
+                      "to the model",
+                      len(calls) == 1 and calls[0]["params"].get("name") == "web_fetch"
+                      and calls[0]["params"].get("arguments") == {"url": cells.DOCUMENT}
+                      and (answer.get("result") or {}).get("ok") is True
+                      and [data.get(k) for k in ("state", "status", "source")] == ["read", 200, cells.DOCUMENT]
+                      and data.get("original_hex") == cells.PAGE.hex() and found.get("proxied") == cells.PROXIED
+                      and (found.get("models") or 0) >= 2)
+        if plugin["id"] == "memory-maintenance":
+            audits = [row["frame"] for row in rows
+                      if row["direction"] == "from_plugin" and row["frame"].get("method") == "maintenance.audit"]
+            answer = (answered(rows, audits[0]) or {}) if len(audits) == 1 else {}
+            audit, report = answer.get("result") or {}, found.get("report") or {}
+            found["business"] = {"scope": found.get("scope"), "job": cells.JOB, "calls": audits, "reply": answer,
+                                 "report": report}
+            ctx.check(f"{tag}: one scan job under a scope that allows maintenance.audit only has it call "
+                      "maintenance.audit with the job's scope and purpose, the released Host answer with the audit, "
+                      "and the job report completed with that audit",
+                      (found.get("scope") or {}).get("methods") == ["maintenance.audit"] and len(audits) == 1
+                      and {k: audits[0]["params"].get(k) for k in ("scope", "purpose")}
+                      == {k: cells.JOB[k] for k in ("scope", "purpose")}
+                      and "result" in answer and audit.get("paid_calls") == 0 and isinstance(audit.get("items"), list)
+                      and report.get("state") == "completed" and (report.get("result") or {}).get("audit") == audit)
         found["status"] = "PASS"
     refusal = seen["refusal"]
     rows = refusal.get("seen", {})
@@ -354,22 +506,245 @@ def prove_released_host(ctx, sc, seen, lock, plugins, methods, handshake):
               for label, (grants, _) in REFUSAL.items()}
     ctx.equal("the released Host negotiates gateway.inbound only for the installation that declares it",
               (cells.negotiated(undeclared), cells.negotiated(declared)), (opened["undeclared"], opened["declared"]))
-    sent = [row["frame"] for row in undeclared + declared
-            if row["direction"] == "from_plugin" and row["frame"].get("id") == call["id"]]
-    refused, taken = reply(undeclared, call["id"]), reply(declared, call["id"])
-    refusal["undeclared"], refusal["declared"] = refused, taken
+    verdict = refusal["verdict"] = refusal_verdict(rows)
+    # Frames 8 and 9 carry the candidate's field and method, which the 1.4 contract refuses by design.
+    judged = [row for row in undeclared + declared if row["frame"].get("id") not in (8, 9)]
     ctx.check("a released 1.4 Host process refuses a plugin's call while its declaration is missing and takes the "
               "same frame once it is declared",
-              sent == [call, call] and methods[call["method"]]["direction"] == "plugin_to_host"
-              and (refused or {}).get("error", {}).get("code") == -32003
-              and (taken or {}).get("result", {}).get("accepted") is True
-              and sc.frame_problems([row for row in undeclared + declared if row["frame"].get("id") not in (8, 9)],
-                                    methods, handshake) == [])
-    field, method = (reply(declared, frame["id"]) or {} for frame in REFUSAL["declared"][1][1:])
-    refusal["candidate_field"], refusal["candidate_method"] = field, method
+              (verdict["undeclared"], verdict["declared"]) == (VERDICT["undeclared"], VERDICT["declared"])
+              and methods[call["method"]]["direction"] == "plugin_to_host"
+              and sc.frame_problems(judged, methods, handshake) == [])
     ctx.equal("on the declared connection the released Host still refuses the candidate's field, and the candidate's "
-              "method by name", (field.get("error", {}).get("code"), method.get("error", {}).get("code")), (-32003, -32601))
+              "method by name", (verdict["field"], verdict["method"]), (VERDICT["field"], VERDICT["method"]))
+    unsent = {}
+    for label, number in (("undeclared", 7), ("declared", 7), ("declared", 8), ("declared", 9)):
+        cut = dict(rows, **{label: [row for row in rows.get(label, []) if not (row["direction"] == "from_plugin"
+                                                                               and row["frame"].get("id") == number)]})
+        unsent[f"{label} {number} never sent"] = refusal_verdict(cut) != VERDICT
+    other = dict(rows, declared=[dict(row, frame=dict(row["frame"], params=CALL["params"]))
+                                 if row["direction"] == "from_plugin" and row["frame"].get("id") == 8 else row
+                                 for row in declared])
+    unsent["declared 8 sent without the field"] = refusal_verdict(other) != VERDICT
+    ctx.equal("the refusal's verdict pairs each reply with the exact frame it answers: a transcript missing a frame it "
+              "judges, or holding it with other params, turns it red", unsent, {label: True for label in unsent})
     refusal["status"] = "verified"
+
+
+def prove_fetching(ctx, root):
+    """ci/released_host.py's own rules, against fakes of the network, the guest and the disk: which hops a release
+    download may take, its one deadline, what a download stopped short leaves, where the fetched bytes live and how
+    they go, and what Linux checks before the first download."""
+    rh = importlib.import_module("released_host")
+    sc = rh.sc
+    core = rh.url(sc.CORE, sc.tag(sc.LATEST), "SHA256SUMS")
+    hops = [core, rh.url(sc.EXTENSIONS, "plugin/web-fetch/v0.1.0", "SHA256SUMS"),
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=x",
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/2?X-Amz-Signature=x"]
+    off = ["http://github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/SHA256SUMS",
+           "https://github.com/Institute-of-Agent-Life/yuki-core/archive/refs/heads/main.zip",
+           "https://github.com/Institute-of-Agent-Life/yuki-core/releases/download/../../../other/x",
+           "https://github.com/someone/yuki-core/releases/download/plugin-base-v1.4.0/SHA256SUMS",
+           "https://github.com:8443/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/SHA256SUMS",
+           "https://user@github.com/Institute-of-Agent-Life/yuki-core/releases/download/plugin-base-v1.4.0/SHA256SUMS",
+           "http://release-assets.githubusercontent.com/github-production-release-asset/1/2",
+           "https://release-assets.githubusercontent.com.example.net/1/2",
+           "https://raw.githubusercontent.com/Institute-of-Agent-Life/yuki-core/main/README.md",
+           "https://example.com/github-production-release-asset/1/2"]
+    request = urllib.request.Request(core)
+    followed = [rh.Hops().redirect_request(request, None, 302, "Found", {}, hop).full_url for hop in hops]
+    stopped = [isinstance(raised(lambda hop=hop: rh.Hops().redirect_request(request, None, 302, "Found", {}, hop)),
+                          sc.Refused) for hop in off]
+    ctx.equal("a release download goes only over HTTPS to GitHub's release downloads of yuki-core and yuki-extensions "
+              "and the release-asset hosts they redirect to, each hop checked before it is followed",
+              ([rh.allowed(hop) for hop in hops], followed, [rh.allowed(hop) for hop in off], stopped),
+              ([True] * len(hops), hops, [False] * len(off), [True] * len(off)))
+
+    folder = ctx.working / "fetching"
+    folder.mkdir()
+    body = b"released bytes\n" * 4
+    asset, landed, calls = rh.url(sc.CORE, sc.tag(sc.LATEST), "fixture.zip"), hops[2], []
+
+    def serving(response):
+        def urlopen(address, timeout):
+            calls.append((address, timeout))
+            return response
+        return urlopen
+
+    def fetch(name, response, deadline=None):
+        path = folder / name
+        with patched(rh, urlopen=serving(response)):
+            error = raised(lambda: rh.download(asset, path, len(body), sha(body), deadline or time.monotonic() + 60))
+        return error, path.exists()
+
+    outcomes = {"interrupted": fetch("interrupted", Served([body[:8]], landed, KeyboardInterrupt())),
+                "broken off": fetch("broken", Served([body[:8]], landed, ConnectionResetError("reset"))),
+                "oversized": fetch("oversized", Served([body, b"x"], landed)),
+                "short": fetch("short", Served([body[:8]], landed)),
+                "landing off GitHub's release hosts": fetch("landed", Served([body], "https://example.com/x")),
+                "past its deadline": fetch("slow", Served([body[i:i + 4] for i in range(0, len(body), 4)], landed,
+                                                          delay=0.1), time.monotonic() + 0.25)}
+    ctx.equal("a release download interrupted, broken off, oversized, short, landing off GitHub's release hosts or "
+              "past its deadline is stopped and leaves no partial file behind",
+              {label: (type(error).__name__, getattr(error, "rule", None), left)
+               for label, (error, left) in outcomes.items()},
+              {"interrupted": ("KeyboardInterrupt", None, False), "broken off": ("ConnectionResetError", None, False),
+               "oversized": ("Refused", "download", False), "short": ("Refused", "download", False),
+               "landing off GitHub's release hosts": ("Refused", "download", False),
+               "past its deadline": ("Refused", "deadline", False)})
+    calls.clear()
+    late = fetch("late", Served([body], landed), time.monotonic() - 1)
+    whole = fetch("whole", Served([body], landed), time.monotonic() + 5)
+    ctx.check("a release download is refused before its request once the acquire's deadline has passed, and each "
+              "request's timeout fits in the time left",
+              getattr(late[0], "rule", None) == "deadline" and whole == (None, True) and len(calls) == 1
+              and 0 < calls[0][1] <= 5 and (folder / "whole").read_bytes() == body)
+    (folder / "taken").write_bytes(b"another's bytes")
+    taken = fetch("taken", Served([body], landed))
+    ctx.check("a release download into a file that is already there is refused and leaves that file as it was",
+              isinstance(taken[0], FileExistsError) and (folder / "taken").read_bytes() == b"another's bytes")
+
+    reports, held = [], {}
+
+    def stub(root, folder, deadline, here=rh.HERE, loader=None):
+        (folder / "partial.zip").write_bytes(b"part")
+        return {"platform": here}
+
+    def interrupted(root, folder, deadline, here=rh.HERE, loader=None):
+        (folder / "partial.zip").write_bytes(b"part")
+        held["interrupted"] = folder
+        raise KeyboardInterrupt
+
+    def run_in(label, failure=None):
+        with rh.fetched(root, time.monotonic() + 60, reports.append) as (named, inputs):
+            held[label] = named.parent
+            held[label + " inputs"] = read(named) == inputs
+            if failure:
+                raise failure
+
+    with patched(rh, acquire=stub):
+        passed = raised(lambda: run_in("passed"))
+        failed = raised(lambda: run_in("failed", LookupError("the case failed")))
+    with patched(rh, acquire=interrupted):
+        broke = raised(lambda: run_in("never"))
+    tmpdir = Path(os.environ["TMPDIR"]).resolve()
+    ctx.check("the released bytes are fetched into a new folder made in the controlled TMPDIR by name, and it goes "
+              "when the run ends, whether the run passed or failed or the fetch was interrupted",
+              passed is None and isinstance(failed, LookupError) and isinstance(broke, KeyboardInterrupt)
+              and held["passed"].parent.resolve() == tmpdir and held["passed inputs"] and reports == []
+              and not any(held[label].exists() for label in ("passed", "failed", "interrupted")))
+
+    def refusing(path, *args, **kwargs):
+        raise PermissionError(13, "fixture: not removable", str(path))
+
+    with patched(rh, acquire=stub, rmtree=refusing):
+        kept_clean = raised(lambda: run_in("kept clean"))
+        kept_failed = raised(lambda: run_in("kept failed", LookupError("the case failed")))
+    left = [held["kept clean"], held["kept failed"]]
+    for path in left:
+        shutil.rmtree(path)
+    ctx.check("a fetched folder that cannot be removed is reported by name, and fails a run that had not failed "
+              "already", getattr(kept_clean, "rule", None) == "cleanup" and isinstance(kept_failed, LookupError)
+              and len(reports) == 2 and all(path.name in report for path, report in zip(left, reports)))
+    saved = os.environ.pop("TMPDIR")
+    try:
+        unset = raised(rh.staging)
+    finally:
+        os.environ["TMPDIR"] = saved
+    ctx.equal("with no controlled TMPDIR the released bytes are not fetched at all",
+              getattr(unset, "rule", None), "tmpdir")
+
+    out, printed = ctx.working / "standalone", io.StringIO()
+    with patched(rh, acquire=interrupted), contextlib.redirect_stderr(printed):
+        first = raised(lambda: rh.main(["acquire", "--out", str(out)]))
+    gone = not out.exists()
+    with patched(rh, acquire=interrupted, rmtree=refusing), contextlib.redirect_stderr(printed):
+        second = raised(lambda: rh.main(["acquire", "--out", str(out)]))
+    stayed = out.exists()
+    shutil.rmtree(out)
+    ctx.check("standalone acquire --out removes what an interrupted fetch left, and reports a folder it cannot remove",
+              isinstance(first, KeyboardInterrupt) and gone and isinstance(second, KeyboardInterrupt) and stayed
+              and out.name in printed.getvalue())
+
+    emulated = {"host": "linux-x86_64", "emulator": "qemu-aarch64"}
+    guest = ctx.working / "guest"
+    (guest / "bin").mkdir(parents=True)
+    (guest / "empty").mkdir()
+    curl = guest / "bin" / ("curl.exe" if os.name == "nt" else "curl")
+    curl.write_bytes(b"")
+    curl.chmod(0o755)
+
+    def loader(version):
+        script = guest / f"ld-{version}.py"
+        script.write_text(f"print('ld.so (GNU libc) stable release version {version}.')\n", encoding="utf-8")
+        return [sys.executable, str(script)]
+
+    def checked(path, command):
+        saved = os.environ["PATH"]
+        os.environ["PATH"] = str(path)
+        try:
+            return rh.preflight(root, "linux", emulated, command)
+        except sc.Refused as error:
+            return str(error)
+        finally:
+            os.environ["PATH"] = saved
+
+    absent = [str(guest / "ld-linux-aarch64.so.1")]
+    found = {"no guest loader": checked(guest / "bin", absent),
+             "a guest with glibc 2.35": checked(guest / "bin", loader("2.35")),
+             "no curl": checked(guest / "empty", loader("2.39")),
+             "a guest with glibc 2.39 and curl": checked(guest / "bin", loader("2.39"))}
+    ctx.check("before any download on Linux the arm64 guest the released Host runs in is checked, and each missing "
+              "piece refused by name: the guest loader, glibc 2.39, curl",
+              found["no guest loader"].startswith("runtime:") and absent[0] in found["no guest loader"]
+              and found["a guest with glibc 2.35"].startswith("runtime:") and "2.39" in found["a guest with glibc 2.35"]
+              and "2.35" in found["a guest with glibc 2.35"]
+              and found["no curl"].startswith("runtime:") and "curl" in found["no curl"]
+              and found["a guest with glibc 2.39 and curl"] == "2.39")
+    calls.clear()
+    with patched(rh, runner=lambda here: emulated, urlopen=serving(Served([body], landed))):
+        ordered = raised(lambda: rh.acquire(root, ctx.working / "fetching", time.monotonic() + 60, "linux", absent))
+    ctx.check("acquire() runs that check before it reads a record or downloads a byte",
+              getattr(ordered, "rule", None) == "runtime" and calls == [])
+
+
+def prove_admission(ctx, root):
+    """cells.admit() on zips made here: a released plugin is unpacked only from a zip whose plugin.toml is the
+    pinned one and whose program is a regular file at its top level."""
+    pinned = (root / COMPAT / "extensions/releases/web-fetch/0.1.0/plugin.toml").read_bytes()
+    program = tomllib.loads(pinned.decode("utf-8"))["program"] + cells.EXECUTABLE
+
+    def made(members):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as bundle:
+            for name, mode, content in members:
+                info = zipfile.ZipInfo(name)
+                info.external_attr = mode << 16
+                bundle.writestr(info, content)
+        return data.getvalue()
+
+    regular = (program, stat.S_IFREG | 0o755, b"#!/bin/sh\nexit 3\n")
+    manifest = ("plugin.toml", stat.S_IFREG | 0o644, pinned)
+    widened = pinned.replace(b'grants = ["tool.call"]', b'grants = ["tool.call", "code.execute"]')
+    zips = {"conforming": [manifest, regular],
+            "with another plugin.toml": [("plugin.toml", stat.S_IFREG | 0o644, widened), regular],
+            "with no plugin.toml": [regular],
+            "without its program": [manifest],
+            "whose program is a directory": [manifest, (program, stat.S_IFDIR | 0o755, b"")],
+            "whose program is a link": [manifest, (program, stat.S_IFLNK | 0o777, b"/bin/sh")],
+            "with a member outside its top level": [manifest, regular, ("../escape", stat.S_IFREG | 0o644, b"x")]}
+    outcomes = {}
+    for number, (label, members) in enumerate(zips.items()):
+        folder = ctx.working / f"admit-{number}"
+        folder.mkdir()
+        try:
+            admitted, binary = cells.admit(made(members), pinned, folder)
+            outcomes[label] = (admitted == tomllib.loads(pinned.decode("utf-8")) and binary.is_file()
+                               and binary.read_bytes() == regular[2])
+        except ValueError:
+            outcomes[label] = sorted(path.name for path in folder.iterdir())
+    ctx.equal("a released plugin's zip is admitted only when its plugin.toml is the pinned one, byte for byte, and its "
+              "program a regular file at its top level; any other is refused before a byte of it is unpacked",
+              outcomes, {"conforming": True, **{label: [] for label in zips if label != "conforming"}})
 
 
 def capability_steps(initialized):
@@ -550,6 +925,17 @@ def run(ctx):
     forge_extension(planted, path, dump(source_lock))
     ctx.equal("the extensions' 1.4 source lock forged to name another main package, its blob rewritten, is refused",
               rules(sc.check(planted)), {"source-lock"})
+    planted = planter.copy()
+    listed = (planted / COMPAT / "releases.json").read_bytes()
+    dropped = {}
+    for path in sorted(index["extensions"]["files"]):
+        edit_json(planted / COMPAT / "releases.json", lambda value, path=path: value["extensions"]["files"].pop(path))
+        dropped[path] = rules(sc.check(planted))
+        (planted / COMPAT / "releases.json").write_bytes(listed)
+    ctx.equal("any extensions file the records rest on, a run's receipt among them, left out of the release index is "
+              "refused, though the check could still read it",
+              (len(dropped), "artifacts/EXT-026/01/self-tick-diff.json" in dropped, set(map(frozenset, dropped.values()))),
+              (12, True, {frozenset({"extensions-index"})}))
     signed = {link["version"]: link for link in lock["chain"]}
     ctx.equal("each release's SHA256SUMS is signed by the key pinned for that release, and the lock names it",
               {v: (link["signer_sha256"], link["sha256sums"]) for v, link in signed.items()},
@@ -562,12 +948,18 @@ def run(ctx):
     ctx.equal("the 1.4 main package digest the lock holds is the one its release signed",
               stable["packages"]["yuki-plugin-base-1.4.0.zip"]["sha256"], signed["1.4.0"]["signed"]["yuki-plugin-base-1.4.0.zip"])
     # Every input but the Markdown beside the IDL, which the contract never reads.
-    tracked = [p for p in subprocess.run(["git", "ls-files", "-z", "--", *INPUTS], cwd=root, check=True,
-                                         capture_output=True, timeout=60).stdout.decode().split("\0")[:-1]
-               if not p.endswith(".md")]
-    windows, committed = checkout_bytes(root, tracked, "true"), checkout_bytes(root, tracked, "false")
-    ctx.equal("a Windows checkout (core.autocrlf=true) writes every file the contract reads with its committed bytes",
-              (len(tracked) > 50, sorted(p for p in tracked if windows[p] != committed[p])), (True, []))
+    if (root / ".yuki-source.json").is_file():
+        # The hjw runner's copy: no .git, and each file checked against the sending checkout's digests on arrival.
+        tracked, differing = snapshot_differences(root, read(root / ".yuki-source.json")["files"])
+    else:
+        tracked = [p for p in subprocess.run(["git", "ls-files", "-z", "--", *INPUTS], cwd=root, check=True,
+                                             capture_output=True, timeout=60).stdout.decode().split("\0")[:-1]
+                   if not p.endswith(".md")]
+        windows, committed = checkout_bytes(root, tracked, "true"), checkout_bytes(root, tracked, "false")
+        differing = sorted(p for p in tracked if windows[p] != committed[p])
+    ctx.equal("every file the contract reads holds its committed bytes: unchanged by a Windows checkout "
+              "(core.autocrlf=true) where Git is, and the sending checkout's snapshot bytes where it is not",
+              (len(tracked) > 50, differing), (True, []))
 
     # -- both SDKs from one IDL -------------------------------------------------------------------------------
     rows = sc.generated_diff(root)
@@ -739,6 +1131,19 @@ def run(ctx):
     ctx.equal("the same wire with every direction reversed is refused, each call for the way it goes",
               {n for n, why in sc.frame_problems(flipped, released["methods"], handshake) if "direction" in why},
               {n for n, row in enumerate(flipped) if "method" in row["frame"]})
+    sound = [{"direction": "from_plugin", "frame": CALL},
+             {"direction": "from_host", "frame": {"jsonrpc": "2.0", "id": 7, "result": {"accepted": True, "event": 1}}}]
+    broken = {"a call with no jsonrpc": (0, lambda frame: frame.pop("jsonrpc")),
+              "a reply of another JSON-RPC version": (1, lambda frame: frame.update(jsonrpc="1.0")),
+              "a reply with neither result nor error": (1, lambda frame: frame.pop("result")),
+              "a reply with both": (1, lambda frame: frame.update(error={"code": -32003, "message": "denied"}))}
+    flagged = {}
+    for label, (number, change) in broken.items():
+        planted_rows = copy.deepcopy(sound)
+        change(planted_rows[number]["frame"])
+        flagged[label] = number in {n for n, _ in sc.frame_problems(planted_rows, released["methods"], handshake)}
+    ctx.equal("a frame outside the JSON-RPC 2.0 envelope is refused, though its method and params conform",
+              (sc.frame_problems(sound, released["methods"], handshake), flagged), ([], {label: True for label in broken}))
     business = {name: {n for n, row in enumerate(rows) if row["frame"].get("method") not in (None, "initialize")}
                 for name, rows in wires.items()}
     refused_calls = {name: {n for n, why in sc.frame_problems(rows, {}, handshake) if why.endswith("is not in the contract")}
@@ -753,7 +1158,13 @@ def run(ctx):
     probe = capability_steps(first)
     tail = len(steps)
     # One build per SDK: the recorded steps, then the candidate capability's steps after them.
-    released_rust, rust_build = rust_probe(ctx, reproduction["crate"], steps + probe, "released 1.4")
+    released_rust, released_build, released_probe = rust_probe(ctx, reproduction["crate"], steps + probe, "released 1.4")
+    sys.path.insert(0, str(root / "ci/v4"))
+    runner = importlib.import_module("windows")
+    probed = registry_crates(root / "sdk/rust/Cargo.lock") | registry_crates(reproduction["crate"] / "Cargo.lock")
+    ctx.equal("the hjw runner fetches the locked crates before this card runs, and they hold every registry crate its "
+              "probes build offline", (runner.prefetches(read(root / "ci/checks.json")["cards"]["CORE-074"]),
+                                       sorted(probed - registry_crates(root / "Cargo.lock"))), (True, []))
     released_python = python_probe(ctx, reproduction["wheel"], steps + probe, "released 1.4")
     old_rust, old_python = released_rust[tail:], released_python[tail:]
     released_rust, released_python = released_rust[:tail], released_python[:tail]
@@ -825,6 +1236,17 @@ def run(ctx):
         change(forged)
         ctx.check(f"a handoff whose increment {label} is refused: its increment is re-derived",
                   "increment" in rules(sc.handoff_problems(forged, root)))
+    for label, change in (
+            ("names a zeroed generated.rs digest for its Rust SDK",
+             lambda r: r["sdks"]["rust"]["generated"].update({"sdk/rust/src/generated.rs": "0" * 64})),
+            ("drops a generated file from its Python SDK",
+             lambda r: r["sdks"]["python"]["generated"].pop("sdk/python/yuki_plugin_sdk/generated.py")),
+            ("adds a file the generator never wrote to its Rust SDK",
+             lambda r: r["sdks"]["rust"]["generated"].update({"sdk/rust/src/extra.rs": "1" * 64}))):
+        forged = copy.deepcopy(record)
+        change(forged)
+        ctx.check(f"a handoff that {label} is refused: both SDKs are generated again for its candidate",
+                  "sdk" in rules(sc.handoff_problems(forged, root)))
     folder = ctx.working / "promotion"
     absent = qualified(record, *[{"status": "verified", "path": "absent-proof", "sha256": "0" * 64}] * 2)
     ctx.check("a handoff qualified on witnesses that do not exist is refused",
@@ -835,8 +1257,14 @@ def run(ctx):
     for label, producer, consumer in (
             ("that did not pass", {"status": "FAIL"}, {}),
             ("naming another candidate", {"candidate_surface_sha256": "1" * 64}, {}),
-            ("naming another Python SDK", {}, {"sdks": {"rust": record["sdks"]["rust"]["host_projection_sha256"],
-                                                        "python": "2" * 64}}),
+            ("naming another Python SDK", {}, {"sdks": dict(record["sdks"], python=dict(
+                record["sdks"]["python"], host_projection_sha256="2" * 64))}),
+            ("naming a Rust SDK with another generated.rs", {"sdks": dict(record["sdks"], rust=dict(
+                record["sdks"]["rust"], generated=dict(record["sdks"]["rust"]["generated"],
+                                                       **{"sdk/rust/src/generated.rs": "0" * 64})))}, {}),
+            ("naming only the SDKs' host projections", {}, {"sdks": {side: record["sdks"][side]["host_projection_sha256"]
+                                                                     for side in ("rust", "python")}}),
+            ("naming another initialize schema", {"handshake_sha256": "7" * 64}, {}),
             ("naming another Host than the other witness", {}, {"host": {"sha256": "3" * 64,
                                                                          "surface_sha256": record["candidate"]["surface_sha256"]}}),
             ("naming another consumer than the other witness", {}, {"consumer": {"id": "fixture-other", "package_sha256": "4" * 64}}),
@@ -845,6 +1273,11 @@ def run(ctx):
                            witness(folder, record, "consumer-witness", consumer))
         ctx.check(f"a handoff qualified on a witness {label} is refused",
                   "witness" in rules(sc.handoff_problems(forged, root, folder)))
+    zeroed = copy.deepcopy(record)
+    zeroed["sdks"]["rust"]["generated"]["sdk/rust/src/generated.rs"] = "0" * 64
+    forged = qualified(zeroed, witness(folder, zeroed, "producer-measurement"), witness(folder, zeroed, "consumer-witness"))
+    ctx.check("a handoff qualified on witnesses that name its own zeroed generated.rs digest is refused: the record's "
+              "SDKs are generated again first", "sdk" in rules(sc.handoff_problems(forged, root, folder)))
     changed = qualified(record, witness(folder, record, "producer-measurement"), witness(folder, record, "consumer-witness"))
     (folder / changed["promotion"]["consumer_witness"]["path"]).write_bytes(b"{}\n")
     ctx.check("a handoff qualified on a witness whose bytes differ from the digest it records is refused",
@@ -873,7 +1306,7 @@ def run(ctx):
                featured_record["candidate"]["next_version"]), (["fixture.feature"], "additive-minor", "1.5.0"))
 
     # -- the candidate's new capability is refused wherever it is not declared --------------------------------------
-    candidate_rust, candidate_build = rust_probe(ctx, work / "candidate/sdk/rust", steps + probe, "candidate")
+    candidate_rust, candidate_build, _ = rust_probe(ctx, work / "candidate/sdk/rust", steps + probe, "candidate")
     candidate_python = python_probe(ctx, work / "candidate/sdk/python", steps + probe, "candidate")
     for label, decisions in (("Rust", candidate_rust), ("Python", candidate_python)):
         ctx.check(f"the candidate {label} SDK still takes every recorded step of the released plugin",
@@ -898,6 +1331,34 @@ def run(ctx):
                                                           "params": probe[5]["params"]}
               and candidate_rust[tail + 5].get("frame") == candidate_python[tail + 5]["frame"])
     ctx.check("the candidate Rust and Python SDKs decide every step alike", same_decisions(candidate_rust, candidate_python))
+
+    # -- an additive minor's new feature is offered, never required ---------------------------------------------
+    featured_probe, _ = rust_build(ctx, featured / "sdk/rust", "featured")
+    offering = [{"op": "offer", "binding": BINDING}]
+    offers = {"rust": rust_run(ctx, featured_probe, offering, "featured")[0],
+              "python": python_probe(ctx, featured / "sdk/python", offering, "featured")[0]}
+    ctx.check("an SDK generated with an additive minor's new feature requires only initialize and offers the new "
+              "feature, Rust and Python alike",
+              all(d.get("ok") and [d["offer"]["required_features"], d["offer"]["optional_features"]]
+                  == [["initialize"], ["fixture.feature"]] for d in offers.values())
+              and offers["rust"]["offer"] == offers["python"]["offer"])
+    frame = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": (offers["python"].get("offer") or {})}
+    taking = [{"op": "accept", "binding": BINDING, "frame": frame}, {"op": "offer", "binding": BINDING}]
+    replies = {"rust": rust_run(ctx, released_probe, taking, "released 1.4"),
+               "python": python_probe(ctx, reproduction["wheel"], taking, "released 1.4")}
+    ctx.equal("the released 1.4 SDKs, Rust and Python, take that offer and negotiate the 1.4 features without the new one",
+              {side: ((d[0].get("reply") or {}).get("result") or {}).get("features") for side, d in replies.items()},
+              {"rust": ["initialize"], "python": ["initialize"]})
+    answering = [{"op": "answer", "binding": BINDING, "id": 1, "reply": replies["python"][0].get("reply")},
+                 {"op": "accept", "binding": BINDING, "frame": frame},
+                 {"op": "accept", "binding": BINDING, "frame": dict(frame, params=replies["python"][1].get("offer"))}]
+    answers = {"rust": rust_run(ctx, featured_probe, answering, "featured"),
+               "python": python_probe(ctx, featured / "sdk/python", answering, "featured")}
+    ctx.equal("the featured SDKs take the released 1.4 answer with the 1.4 features, select the new feature between "
+              "two featured peers, and answer a released 1.4 offer with the 1.4 features",
+              {side: [d.get("features", ((d.get("reply") or {}).get("result") or {}).get("features")) for d in decisions]
+               for side, decisions in answers.items()},
+              {side: [["initialize"], ["fixture.feature", "initialize"], ["initialize"]] for side in ("rust", "python")})
     ctx.equal("the 1.4 contract takes a plain inbound event", sc.schema_errors(INBOUND, released["methods"]["gateway.inbound"]["params"]), [])
     ctx.equal("the 1.4 contract refuses an inbound event carrying the candidate's field, naming it, rather than dropping it",
               sc.schema_errors(dict(INBOUND, sender_profile={"nickname": "n"}), released["methods"]["gateway.inbound"]["params"]),
@@ -910,6 +1371,8 @@ def run(ctx):
                                 released["methods"], handshake), [(0, "forget.ack is not in the contract")])
 
     # -- what only the released 1.4 Host, run on this platform, can show ----------------------------------------
+    prove_fetching(ctx, root)
+    prove_admission(ctx, root)
     host_run = released_host(ctx, lock, plugins)
     schema = read(root / sc.HANDOFF_SCHEMA)
     ctx.write("capability-handoff-schema.json", schema)
@@ -924,7 +1387,7 @@ def run(ctx):
                       for path, data in sorted(candidate_files.items())],
             "projection_increment": sc.projection_diff(reproduction["generated"]["sdk/rust/src/host-preview.json"],
                                                       rust_projection),
-            "builds": {"released 1.4": rust_build, "candidate": candidate_build}},
+            "builds": {"released 1.4": released_build, "candidate": candidate_build}},
         "idl_mutations": mutations,
         "development_versions": development,
     })
@@ -947,6 +1410,8 @@ def run(ctx):
             "host_refused": host_refusals,
             "capability": {"steps": probe, "released 1.4 rust": old_rust, "released 1.4 python": old_python,
                            "candidate rust": candidate_rust[tail:], "candidate python": candidate_python[tail:]},
+            "feature": {"binding": BINDING, "featured offers": offers, "released 1.4 replies": replies,
+                        "featured answers": answers},
             "released_host": host_run,
         })
     return lock

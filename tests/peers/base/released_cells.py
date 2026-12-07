@@ -35,6 +35,13 @@ SANDBOX = """(version 1)
 CONFINED = platform.system() == "Darwin"
 NETWORK = ("sandbox-exec: the Host and its children connect and bind on loopback only" if CONFINED
            else "not confined by the OS: every upstream the Host and plugins are given is on loopback")
+# web-fetch's one business call. The main model asks for this document at joint.py's fixed public address, since
+# web-fetch reads no private one; only the loopback proxy answers for it, through CONNECT.
+DOCUMENT = "http://93.184.216.34:8100/document"
+PAGE = ("CORE-074 fixed document\n" + "released web-fetch on the released 1.4 Host\n" * 4).encode()
+PROXIED = [["CONNECT", "93.184.216.34:8100"], ["GET", "/document", "93.184.216.34:8100"]]
+# memory-maintenance's one business call: a scan job under scope "own", which allows maintenance.audit only.
+JOB = {"action": "scan", "scope": "own", "purpose": "quality"}
 # The plugin.toml keys a [[plugins]] row carries; any other would be dropped unseen.
 MANIFEST = {"id", "version", "program", "args", "erasure_args", "platform", "grants", "env", "tools"}
 EXECUTABLE = ".exe" if os.name == "nt" else ""
