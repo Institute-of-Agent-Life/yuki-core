@@ -38,7 +38,7 @@ def run(ctx):
         ctx.equal('replaying metadata reads only its original receipt',edit(ex,'metadata',update),revised)
         fresh=read(ex,fid)
         ctx.equal('correction retains unspecified classification',[fresh['body'],fresh['metadata']['category'],fresh['metadata']['kind'],fresh['metadata']['importance']],['later corrected tea','preference','preference',4])
-        edit(ex,'withdraw',change('retract',fresh))
+        edit(ex,'withdraw-after-metadata',change('retract',fresh))
         retracted=read(ex,fid);edit(ex,'restore',change('restore',retracted,evidence=[source]))
         snapshot=read(ex,fid)
         before=o.rows('SELECT revision,memory_key,category,kind,importance FROM fact_metadata_versions WHERE fact=? ORDER BY revision',fid)

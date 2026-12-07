@@ -54,7 +54,7 @@ def run(ctx):
     def until(fn):
         end = time.monotonic() + 8
         while time.monotonic() < end:
-            if result := fn():
+            if result := ctx.poll(fn):
                 return result
             time.sleep(0.03)
         raise AssertionError("durable outbox state timed out")

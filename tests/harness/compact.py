@@ -126,7 +126,7 @@ class Owner:
     def until(self, fn):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            result = fn()
+            result = self.ctx.poll(fn)
             if result:
                 return result
             time.sleep(0.02)

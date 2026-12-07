@@ -284,11 +284,12 @@ def run(ctx):
                 Path(preview).read_bytes(),
                 b"ORIGINAL version",
             )
-            for name in [
-                "../outside/private",
-                "escape/private",
-                "hard",
-                str(outside / "private"),
+            for operation, name in [
+                ("invalid-18", "../outside/private"),
+                ("invalid-14", "escape/private"),
+                ("invalid-4", "hard"),
+                # The absolute path's length varies with the temporary root, so its operation is named outright.
+                ("invalid-absolute", str(outside / "private")),
             ]:
                 o.svc.command(
                     "operator",
@@ -296,7 +297,7 @@ def run(ctx):
                     "snapshot",
                     exec,
                     o.actor,
-                    "invalid-" + str(len(name)),
+                    operation,
                     name,
                     "from-input",
                     "file",

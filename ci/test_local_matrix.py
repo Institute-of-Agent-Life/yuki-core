@@ -53,29 +53,28 @@ def measured_last(record):
 
 
 class LocalMatrix(unittest.TestCase):
-    def test_hosted_windows_receipt_requires_the_successful_run_for_this_merge(self):
-        url = f"https://github.com/{local_matrix.REPO}/actions/runs/42"
-        receipt = dict(merge_commit='merge', run=42, job=43, attempt=2,
-                       workflow_commit='workflow', url=url)
-        run = dict(head_sha='workflow', html_url=url, path='.github/workflows/check.yml',
-                   run_attempt=2, conclusion='success')
-        job = dict(run_id=42, conclusion='success', labels=['windows-latest'])
-        with TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            (directory / 'hosted-run.json').write_text(json.dumps(receipt), encoding='utf-8')
-            with patch.object(local_matrix, 'api', side_effect=[run, job]):
-                self.assertEqual(local_matrix.verify_hosted_windows(
-                    directory, {'commit': 'merge'}, url), receipt)
-            for source, records in [
-                ('other-merge', [run, job]),
-                ('merge', [{**run, 'run_attempt': 3}, job]),
-                ('merge', [run, {**job, 'conclusion': 'failure'}]),
-                ('merge', [run, {**job, 'labels': ['ubuntu-latest']}]),
-            ]:
-                with self.subTest(source=source, records=records), patch.object(
-                    local_matrix, 'api', side_effect=records
-                ), self.assertRaises(ValueError):
-                    local_matrix.verify_hosted_windows(directory, {'commit': source}, url)
+    def test_the_gate_takes_a_macos_and_a_linux_suite_and_no_windows_suite(self):
+        # The owner dropped Windows on 2026-12-07: Yuki ships in Docker, so Linux is what a merge must pass.
+        class Parsed(Exception):
+            pass
+
+        def run(*platforms):
+            # An empty checkout: on hjw the suite runs from a snapshot, whose .yuki-source.json the gate refuses.
+            argv = ['local_matrix.py', '1', '--out', 'receipt.json', '--checkout', checkout]
+            argv += [arg for platform in platforms for arg in ('--' + platform, platform)]
+            with patch.object(local_matrix.sys, 'argv', argv), \
+                    patch.object(local_matrix, 'source_identity', side_effect=Parsed), \
+                    patch('sys.stderr'):  # argparse's usage line on a refusal
+                try:
+                    local_matrix.main()
+                except Parsed:
+                    return 'parsed'
+                except SystemExit as stop:
+                    return f'refused {stop.code}'
+        with TemporaryDirectory() as checkout:
+            self.assertEqual(run('macos', 'linux'), 'parsed')
+            self.assertEqual(run('macos', 'linux', 'windows'), 'refused 2')
+            self.assertEqual(run('linux'), 'refused 2')
 
     def test_stacked_pr_is_bound_to_the_current_base_and_merge(self):
         repo = {'full_name': local_matrix.REPO}
@@ -111,7 +110,7 @@ class LocalMatrix(unittest.TestCase):
             folder.mkdir(parents=True)
             artifact = folder / 'proof.json'
             artifact.write_bytes(b'{}')
-            manifest = dict(card='CORE-001', platform='Linux-aarch64', source=source,
+            manifest = dict(card='CORE-001', platform='Linux-6.18-microsoft-standard-WSL2-x86_64-with-glibc2.39', source=source,
                 lock_sha256=digest(registry), exit_code=0, status='verified', failure=None,
                 assertions=[{'passed': True}], artifacts={'proof.json': digest(b'{}')})
             (folder / 'manifest.json').write_text(json.dumps(manifest))
@@ -120,6 +119,21 @@ class LocalMatrix(unittest.TestCase):
                     'exit_code': 0, 'manifest_sha256': digest((folder / 'manifest.json').read_bytes())}})))
             suite = (root / 'suite.json').read_bytes()
             stage = root / 'k16-stage.json'  # where hjw's runner puts it
+            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
+            # Until the Docker arm64 runner has its own slot, the Linux slot is hjw's x86_64 suite alone.
+            for other in ('Linux-6.8-aarch64-with-glibc2.39', 'Linux-6.1-armv7l-with-glibc2.36'):
+                (folder / 'manifest.json').write_text(json.dumps(dict(manifest, platform=other)))
+                suite_record = json.loads((root / 'suite.json').read_text())
+                suite_record['cards']['CORE-001']['manifest_sha256'] = digest((folder / 'manifest.json').read_bytes())
+                (root / 'suite.json').write_text(json.dumps(suite_record))
+                stage.write_text(json.dumps(k16_record('linux:suite', (root / 'suite.json').read_bytes())))
+                with self.subTest(platform=other), self.assertRaisesRegex(ValueError, 'wrong source or platform'):
+                    verify_suite(root, 'linux', source, registry, RULES)
+            (folder / 'manifest.json').write_text(json.dumps(manifest))
+            suite_record['cards']['CORE-001']['manifest_sha256'] = digest((folder / 'manifest.json').read_bytes())
+            (root / 'suite.json').write_text(json.dumps(suite_record))
+            suite = (root / 'suite.json').read_bytes()
             stage.write_text(json.dumps(k16_record('linux:suite', suite)))
             self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
             for platform, expected in [('macos', source), ('linux', dict(source, commit='other'))]:

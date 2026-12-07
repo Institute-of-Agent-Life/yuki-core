@@ -37,11 +37,12 @@ class Service:
                                f"this owner was given, {os.path.basename(str(self._binary))}; it was not run")
         return list(self.argv)
 
-    def command(self, *args, accepted=True):
+    def command(self, *args, accepted=True, name=None):
+        # name: the assertion's name, for args that carry a value varying from run to run.
         result = subprocess.run([*self.checked_argv(), *args], capture_output=True, text=True, timeout=20)
         if accepted and result.returncode:
             self.ctx.write("failed-command.json", {"args":args,"stderr":result.stderr,"exit_code":result.returncode})
-        self.ctx.equal("command " + " ".join(args) + (" succeeds" if accepted else " rejects"),
+        self.ctx.equal(name or "command " + " ".join(args) + (" succeeds" if accepted else " rejects"),
                        (result.returncode == 0, result.stderr if accepted else ""), (accepted, ""))
         return json.loads(result.stdout) if accepted else result.stderr.strip()
 
