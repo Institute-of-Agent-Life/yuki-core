@@ -42,7 +42,7 @@ class Busy(Exception):
 
 
 class ForeignSlot(Exception):
-    """The host's env root names another slot than this lock's: this lock does not guard it."""
+    """An env root of the host names another slot than this lock's: this lock does not guard it."""
 
 
 class Refused(Exception):
@@ -554,27 +554,46 @@ class Lease:
         return publish(target, content, self.token)
 
     def bind(self):
-        """Refuse this lock unless it is the slot that guards the host's env root. A checkout outside
-        the workspace expands {workspace} elsewhere and finds a lock of its own there, while the env
-        root under {home} is the one every checkout shares; so the env root names the one slot that
-        may empty it, and an env root that names none is bound here to this lock's slot. A refused
-        lock is never made. A slot may guard several env roots, one for each platform."""
+        """Refuse this lock unless it is the slot that guards every env root of the host this side reaches,
+        each platform's. A checkout outside the workspace, or a second clone, expands {workspace} elsewhere
+        and finds a lock of its own there, while the env roots under {home} are the ones every checkout
+        shares; so each env root names the one slot that may empty it, and one that names another slot
+        refuses this lock whichever platform it holds for: one host, one slot. The env roots that name none
+        are bound here to this lock's slot together, each made without links first, in one order whichever
+        platform holds, so of two locks binding at once the one that loses the first root binds nothing. A
+        refused lock is never made, and binds nothing. A root only a WSL distribution reaches is left to a
+        holder there."""
         if self.host is None:
             return
-        named, own = Path(self.host["env_root"]) / SLOT, self.directory / SLOT
-        if slot_identity(named) is None:
+        own = self.directory / SLOT
+        reached = {str(self.host["env_root"])} | {spec["env_root"] for spec in (self.host.get("inactive") or {}).values()
+                                                   if not spec["env_root"].startswith(WSL)}
+        named = [Path(top) / SLOT for top in sorted(reached)]
+        slot = slot_identity(own)
+
+        def foreign(path, bound):
+            return ForeignSlot(
+                f"{path} binds its env root to slot {(bound or b'none').decode()}, but {own} holds "
+                f"{slot.decode() if slot else 'no slot identity'}: this lock does not guard the host's env roots. "
+                "A checkout outside the workspace, or another clone, finds a lock of its own there; run from the "
+                f"one whose lock binds them. Only if {self.directory} is that slot: stop every holder of both, "
+                f"then remove {path}.")
+        for path in named:
+            bound = slot_identity(path)
+            if bound is not None and bound != slot:
+                raise foreign(path, bound)
+        unbound = [path for path in named if slot_identity(path) is None]
+        for path in unbound:
+            make_real_dir(path.parent)
+        if unbound:
             make_real_dir(self.directory)
             publish(own, uuid.uuid4().hex.encode(), self.token)
-            make_real_dir(named.parent)
-            publish(named, slot_identity(own), self.token)
-        bound, slot = slot_identity(named), slot_identity(own)
+            slot = slot_identity(own)
+        for path in unbound:
+            publish(path, slot, self.token)
+            if slot_identity(path) != slot:  # another lock bound it meanwhile
+                raise foreign(path, slot_identity(path))
         self.slot = slot.decode() if slot else None
-        if bound != slot:
-            raise ForeignSlot(
-                f"{named} binds this env root to slot {(bound or b'none').decode()}, but {own} holds "
-                f"{slot.decode() if slot else 'no slot identity'}: this lock does not guard the env root. "
-                "A checkout outside the workspace finds a lock of its own there; run from one inside it. "
-                f"Only if {self.directory} is the env root's slot: stop every holder of both, then remove {named}.")
 
     def _generations(self):
         names = os.listdir(self.directory)
@@ -718,8 +737,8 @@ class Lease:
         children end with its job. Nothing is emptied on a platform any of whose targets meets a
         protected root or distribution, a toolchain, the archive or this platform's own roots, or
         once the slot is lost; a root reached through a link is skipped. A root this side reaches is
-        emptied only when its env root names this lock's slot, as bind() requires of the holder's own:
-        two checkouts expand {workspace} to two locks but share the env roots under {home}. Each entry
+        emptied only when its env root still names this lock's slot, as bind() required of it: two
+        checkouts expand {workspace} to two locks but share the env roots under {home}. Each entry
         goes only as it was seen, and only while the slot is still held (remove_seen). A root inside a
         WSL distribution is emptied by a run there, which goes on only while the lock shows this
         generation and token as the current holder, and only under that platform's roots; this side
