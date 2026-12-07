@@ -50,6 +50,18 @@ impl RequestKind {
     }
 }
 
+/// A budget that cannot pay for one more physical request.
+#[derive(Debug)]
+pub(crate) struct BudgetExhausted(pub(crate) &'static str);
+
+impl std::fmt::Display for BudgetExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for BudgetExhausted {}
+
 /// The fallback profile a further attempt of a logical request is sent with.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -244,7 +256,7 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
         )
         .bind(units).bind(&root).bind(units).execute(&mut *conn).await?;
         if taken.rows_affected() != 1 {
-            return Err("root budget exhausted".into());
+            return Err(Box::new(BudgetExhausted("root budget exhausted")));
         }
         sqlx::query(
             "INSERT INTO model_requests(id,activation,ordinal,root,original_work_id,estimated_input,
@@ -350,7 +362,7 @@ async fn dispatch(
             )
             .bind(units).bind(meta.try_get::<&str,_>("root")?).bind(units).execute(&mut *conn).await?;
             if taken.rows_affected() != 1 {
-                return Err("root budget exhausted".into());
+                return Err(Box::new(BudgetExhausted("root budget exhausted")));
             }
             let route = Route {
                 hop: hop.index,
@@ -978,6 +990,24 @@ mod tests {
                 false,
             ),
             (503, r#"{"usage":{"prompt_tokens":0}}"#, "unavailable", true),
+            (
+                503,
+                r#"{"usage":{"server_tool_use":{"web_search_requests":1}}}"#,
+                "unavailable",
+                false,
+            ),
+            (
+                503,
+                r#"{"usage":{"prompt_tokens_details":{"cached_tokens":4}}}"#,
+                "unavailable",
+                false,
+            ),
+            (
+                503,
+                r#"{"usage":{},"usageMetadata":{"promptTokenCount":3}}"#,
+                "unavailable",
+                false,
+            ),
             (504, "{}", "gateway_timeout", false),
             (401, "{}", "authentication", true),
             (403, "{}", "authentication", true),

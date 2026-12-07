@@ -3,6 +3,8 @@
 //! Fallback profiles are compiled into the head's binding, so the contract an execution
 //! freezes covers its chain, and an empty chain serializes, and hashes, as before.
 
+#[cfg(test)]
+use super::attempt::BudgetExhausted;
 use super::attempt::{self, Action, Hop};
 use crate::{Result, runtime::main::Config, store::Store};
 use serde_json::Value;
@@ -179,6 +181,14 @@ pub(crate) struct Answer {
     pub bytes: Vec<u8>,
 }
 
+/// What a walk does with the permit, or the failure, a further hop's dispatch returned.
+fn advance(granted: Result<Value>) -> Result<Option<Value>> {
+    match granted {
+        Ok(granted) if granted["dispatch_now"] == true => Ok(Some(granted)),
+        _ => Ok(None),
+    }
+}
+
 pub(crate) enum Walk {
     Answer(Box<Answer>),
     /// Every attempt is recorded, and none left an answer to judge.
@@ -284,9 +294,73 @@ where
             return Ok(Walk::Settled);
         };
         // A hop the root cannot pay for ends the chain on the refusal already recorded.
-        permit = match dispatch(next).await {
-            Ok(granted) if granted["dispatch_now"] == true => granted,
-            _ => return Ok(Walk::Settled),
+        let Some(granted) = advance(dispatch(next).await)? else {
+            return Ok(Walk::Settled);
         };
+        permit = granted;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::maintenance::ReflectionDeferred;
+    use serde_json::json;
+
+    fn profile(id: &str, endpoint: &str, allow_remote: bool, fallbacks: Vec<Value>) -> Value {
+        json!({"endpoint":endpoint,"model":format!("{id}-model"),"name":"Yuki","merge_ms":0,"root_slots":4,
+            "max_input_units":10000,"max_output":100,"allow_remote":allow_remote,"key_env":null,"binding_endpoint":null,
+            "profile_binding":{"id":id,"credential_hash":id,"fallbacks":fallbacks,
+                "profile":{"id":id,"provider":"fixture","default_max_output_tokens":100,"timeout_seconds":10.0}}})
+    }
+
+    #[test]
+    fn a_fallback_the_purpose_may_not_reach_is_no_hop() {
+        let remote = profile(
+            "remote",
+            "https://models.invalid/v1/chat/completions",
+            true,
+            vec![],
+        );
+        let local = profile(
+            "local",
+            "http://127.0.0.1:9/v1/chat/completions",
+            false,
+            vec![],
+        );
+        let head: Config = serde_json::from_value(profile(
+            "head",
+            "http://127.0.0.1:8/v1/chat/completions",
+            false,
+            vec![remote, local],
+        ))
+        .unwrap();
+        assert!(hop(&head, 1).is_err());
+        assert_eq!(
+            hop(&head, 2).unwrap().endpoint,
+            "http://127.0.0.1:9/v1/chat/completions"
+        );
+        let mut main = head.clone();
+        main.allow_remote = true;
+        assert!(hop(&main, 1).is_ok());
+    }
+
+    #[test]
+    fn only_budget_exhaustion_between_hops_settles_on_the_earlier_refusal() {
+        assert!(matches!(
+            advance(Err(Box::new(BudgetExhausted("root budget exhausted")))),
+            Ok(None)
+        ));
+        assert!(matches!(
+            advance(Ok(json!({"dispatch_now":false}))),
+            Ok(None)
+        ));
+        assert!(matches!(
+            advance(Ok(json!({"dispatch_now":true}))),
+            Ok(Some(_))
+        ));
+        let deferred = advance(Err(Box::new(ReflectionDeferred)));
+        assert!(deferred.is_err_and(|e| e.is::<ReflectionDeferred>()));
+        assert!(advance(Err("database is locked".into())).is_err());
     }
 }

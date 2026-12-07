@@ -349,3 +349,18 @@ pub fn usage(raw: &str) -> Value {
         Value::Object(known)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::complete;
+    use serde_json::json;
+
+    #[test]
+    fn an_empty_candidate_list_is_no_answer() {
+        assert!(!complete(&json!({"candidates":[]})));
+        assert!(complete(&json!({"candidates":[{"finishReason":"STOP"}]})));
+        assert!(complete(
+            &json!({"candidates":[{"finishReason":"STOP","content":{"role":"model"}}]})
+        ));
+    }
+}

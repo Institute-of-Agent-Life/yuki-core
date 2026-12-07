@@ -713,11 +713,25 @@ mod tests {
     }
 
     #[test]
-    fn a_fallback_must_shape_requests_as_its_head_does() {
+    fn a_capable_chat_head_may_fall_back_to_a_responses_profile() {
         let head = profile("head", "head-model", 1, 0.4);
-        assert!(same_wire(&head, &profile("warm", "warm-model", 2, 0.9)).is_err());
-        let mut longer = profile("long", "long-model", 2, 0.4);
-        longer.max_output = 256;
-        assert!(same_wire(&head, &longer).is_err());
+        let mut responses = profile("responses", "responses-model", 2, 0.9);
+        responses.protocol = Protocol::OpenaiResponses;
+        responses.max_output = 256;
+        same_wire(&head, &responses).unwrap();
+    }
+
+    #[test]
+    fn a_contract_frozen_before_chains_reads_and_hashes_the_same() {
+        // Main's binding as be53e33 froze it, before a chain had a field to serialize.
+        let frozen =
+            include_str!("../../../tests/fixtures/CORE-065/binding-be53e33.json").trim_end();
+        let cfg: Config = serde_json::from_str(frozen).unwrap();
+        assert!(cfg.profile_binding.as_ref().unwrap().fallbacks.is_empty());
+        assert_eq!(serde_json::to_string(&cfg).unwrap(), frozen);
+        assert_eq!(
+            cfg.contract(),
+            "chat-v1:e6886aec2046cfe490ed4106c3c05b15c78f653cc9d974c211ac45c22c3f4a29"
+        );
     }
 }
