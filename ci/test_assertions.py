@@ -37,6 +37,20 @@ class Normalized(unittest.TestCase):
         self.assertTrue(names)
         self.assertEqual([name for name in names if assertions.normalized(name) != name], [])
 
+    def test_each_of_core_026s_withdrawals_counts_under_its_own_name(self):
+        # Two scenarios withdraw a fact by requests that differ only in their revision, which now normalizes, so
+        # under one name a run that withdrew the first fact twice and never the second would answer for both.
+        from check import unanswered
+        registry = json.loads((ROOT / 'ci/assertions.json').read_text(encoding='utf-8'))
+        entries = registry['platforms']['CORE-026']
+        self.assertEqual(sorted(entries), ['linux', 'macos', 'windows'])
+        for platform, counts in entries.items():
+            first, second = (next((name for name in counts if f' memory edit <uuid> <uuid> {key} {{' in name), key)
+                             for key in ('withdraw', 'withdraw-after-metadata'))
+            self.assertEqual([counts.get(first), counts.get(second)], [1, 1], platform)
+            run = [{'name': name, 'passed': True} for name, count in counts.items() for _ in range(count) if name != second]
+            self.assertTrue(unanswered(counts, run + [{'name': first, 'passed': True}]), platform)
+
     def test_the_registry_holds_no_retired_placeholder(self):
         # <hex> and <number> are now <id>. A name still holding either passes the test above, yet no run matches it.
         text = (ROOT / 'ci/assertions.json').read_text(encoding='utf-8')
