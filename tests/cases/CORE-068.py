@@ -862,6 +862,7 @@ def derived_at_finish(ctx, s, states):
     one (B3): hidden only reversibly at begin, or first seen after it."""
     # Two episodes, the second retracted when the run begins and restored after its selection was recorded.
     _, space, (one, two) = new_group(s, "3073", 1, 2)
+    first_space = space
     fixture(s, status(two, "retracted"))
     run = begin(s)
     between(s, space, "UPDATE memory_facts SET status='active' WHERE number=%d" % two)
@@ -892,6 +893,7 @@ def derived_at_finish(ctx, s, states):
     run = begin(s)
     finish(s, run["run"])
     ctx.equal("the next run builds that audience's row", (s.row("space", space) or {}).get("recent"), [restored])
+    s.later = [label("space", first_space), label("private", ELI), label("space", space)]
     states.append({"event": "dream_finish after a restore", "recent": [one, two], "held_through": paused["snapshot"]})
 
 
@@ -1114,10 +1116,10 @@ def migration(ctx, s):
     finish(s, run["run"])
     ctx.equal("the next run finds the audience without a row from the read watermark, not from the rows' own",
               (s.row("private", held) or {}).get("recent"), s.members[held])
-    # The group's episodes all carry private-chat evidence now, and Carol is forgotten.
+    # The group's episodes all carry private-chat evidence now, and Carol and Bob are forgotten.
     ctx.equal("the rebuild makes exactly the rows of the audiences that still show episodes",
               s.owners(), sorted([label("private", s.alice), label("private", ERIN)]
-                                 + [label("private", m) for m in s.members]))
+                                 + [label("private", m) for m in s.members] + s.later))
     retracted = {s.episodes[0], s.episodes[4]}
     mine = [n for _, n in sorted((d, n) for n, d in s.days.items() if n not in retracted)]
     ctx.equal("Alice's rebuilt row lists her last 15 episodes, no impression, and counts the rest by month",
