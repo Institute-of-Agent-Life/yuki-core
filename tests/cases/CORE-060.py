@@ -5203,8 +5203,8 @@ def merge_gate_tests(ctx, budget, policy, base):
     matrix = load(ctx.root, "ci/local_matrix.py", "local_matrix_module")
     registry = json.dumps({"cards": {"CORE-001": {"artifact": "a.json"}}}).encode()
     work, measure = lasting(counter([10, 10, 10, 0]))
-    passing = dict(budget.stage("mac:suite", work, measure, policy, cleanup=lambda: None, interval=0), exit_code=0)
-    over = dict(budget.stage("mac:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy,
+    passing = dict(budget.stage("linux:suite", work, measure, policy, cleanup=lambda: None, interval=0), exit_code=0)
+    over = dict(budget.stage("linux:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy,
                              cleanup=lambda: None, interval=0), exit_code=0)
 
     rules = {"policy": policy, "policy_sha256": "p" * 64, "roots_sha256": "r" * 64}
@@ -5220,7 +5220,7 @@ def merge_gate_tests(ctx, budget, policy, base):
             where = suite.parent / (suite.name + "-k16-stage.json") if beside else suite / "k16-stage.json"
             where.write_text(json.dumps(record), encoding="utf-8")
         try:
-            matrix.verify_suite(suite, "macos", {}, registry, rules)
+            matrix.verify_suite(suite, "linux-x86_64", {}, registry, rules)
         except (ValueError, KeyError, OSError) as error:
             return str(error)
         return None
