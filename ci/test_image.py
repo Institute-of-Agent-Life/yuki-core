@@ -26,11 +26,13 @@ INFO = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Con
 
 class Daemon:
     """Docker as image.py asks it, with the builder's cache records by ID and the image the build makes.
-    During the build another project's build adds records too. tested lists the ID of each image a container
-    ran; with moves, the tag names that image once the first container ran."""
+    During the build another project's build adds records too, and with peer another checkout's build adds one
+    BuildKit describes as this recipe's RUN step: it changed only the FROM line. tested lists the ID of each image a
+    container ran; with moves, the tag names that image once the first container ran."""
 
-    def __init__(self, made=INFO, answers=None, moves=None, fails=False):
+    def __init__(self, made=INFO, answers=None, moves=None, fails=False, peer=False):
         self.made, self.images, self.calls, self.tested, self.moves, self.fails = made, {}, [], [], moves, fails
+        self.peer = peer
         self.answers = answers or {command: start + 'x' for command, start in image.ANSWERS.items()}
         self.records = {'before': 'mount / from exec /bin/sh -c ' + 'make'}  # there before the build: never pruned
 
@@ -45,6 +47,8 @@ class Daemon:
             'their-base': 'pulled from docker.io/library/node:22@sha256:' + 'e' * 64,
             # another project pulling the same public base: the same description under its own ID
             'their-same-base': f'pulled from docker.io/library/python:3.12-slim-trixie@{PINNED}'})
+        if self.peer:
+            self.records['peer'] = STEP
         if self.fails:  # before its own step ran
             return subprocess.CompletedProcess(command, 1)
         self.records['step'] = STEP
@@ -109,6 +113,16 @@ class Image(unittest.TestCase):
                 self.assertEqual(pruned, [] if fails else ['step'])
                 self.assertEqual(sorted(daemon.records),
                                  ['base', 'before', 'dockerfile', 'their-base', 'their-same-base', 'theirs'])
+
+    def test_a_failed_build_prunes_nothing_though_another_build_made_a_record_like_its_own_step(self):
+        # This build failed before its own step ran, so a record described as that step is another build's.
+        with TemporaryDirectory() as tmp:
+            daemon = Daemon(fails=True, peer=True)
+            outcome, accepted = make(Path(tmp), daemon)
+        self.assertNotEqual(outcome, 0)
+        self.assertIsNone(accepted)
+        self.assertEqual([call for call in daemon.calls if call[:2] == ('buildx', 'prune')], [])
+        self.assertIn('peer', daemon.records)
 
     def test_only_an_image_that_answers_for_its_platform_is_accepted(self):
         cases = {'answering': Daemon(),
