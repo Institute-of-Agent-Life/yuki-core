@@ -305,12 +305,12 @@ pub async fn prepare(
         }
         // The conversation a fallback answered moves back to the head; if the head cannot
         // carry it, it stays where it is.
-        match ask.encode(&ask.hop(cfg)) {
-            Ok(rebuilt) => {
+        match ask.rebuild(cfg) {
+            Some(rebuilt) => {
                 body = rebuilt;
                 shape = (0, cfg.clone());
             }
-            Err(_) => break (Some(hop), None),
+            None => break (Some(hop), None),
         }
     };
     let target = &shape.1;

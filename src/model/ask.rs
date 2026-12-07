@@ -54,13 +54,25 @@ impl Ask {
             None => true,
         };
         let tools = self.layout["tools"].as_array().is_none_or(Vec::is_empty) || declared("tools");
+        mode && tools && (!self.native || cfg.native_web_search) && self.carries_media(cfg)
+    }
+
+    /// Whether a hop takes every image and audio part this request carries.
+    fn carries_media(&self, cfg: &Config) -> bool {
         let mimes = self.mimes();
         let images = !mimes.iter().any(|mime| mime.starts_with("image/")) || cfg.vision_input;
-        let audio = mimes
-            .iter()
-            .filter(|mime| !mime.starts_with("image/"))
-            .all(|mime| carries_audio(cfg.protocol, mime));
-        mode && tools && (!self.native || cfg.native_web_search) && images && audio
+        images
+            && mimes
+                .iter()
+                .filter(|mime| !mime.starts_with("image/"))
+                .all(|mime| carries_audio(cfg.protocol, mime))
+    }
+
+    /// The head's own body for a conversation a fallback answered, or None when the head cannot
+    /// take what it carries, such as an image only the fallback could see. The head is the
+    /// route's own profile, so its declared mode and tools are the ones the request was built for.
+    pub(crate) fn rebuild(&self, head: &Config) -> Option<Value> {
+        self.encode(&self.hop(head)).ok()
     }
 
     /// The MIME type of every attachment and media part the request carries.
@@ -491,6 +503,18 @@ mod tests {
         );
         assert!(spoken.admits(&gemini));
         assert!(!spoken.admits(&on("openai_responses", true, &[])));
+    }
+
+    #[test]
+    fn a_conversation_moves_back_to_a_head_only_when_the_head_takes_its_images() {
+        let seen = ask(
+            json!([{"role":"user","content":"look"},
+                {"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]),
+            vec![],
+        );
+        assert!(seen.rebuild(&on("chat", false, &[])).is_none());
+        let body = seen.rebuild(&on("openai_responses", true, &[])).unwrap();
+        assert_eq!(body["model"], "p-model");
     }
 
     #[test]
