@@ -2,9 +2,10 @@
 
 Each run is one Host data directory on the stable base: one [[plugins]] row made from the plugin's own
 plugin.toml, its child started through relay.py so every frame is recorded, the Host started until the plugin is
-online, then stopped and started cold once more. What a plugin reaches upstream (Telegram's API) is a fake on
-loopback. On macOS the Host and every child it starts run under sandbox-exec, outbound connections and binds
-limited to loopback; elsewhere nothing confines them but the loopback upstreams they are given."""
+online and has made its one business call, then stopped and started cold once more. What a plugin or the Host
+reaches upstream (Telegram's API, the main model, web-fetch's HTTP proxy) is a fake on loopback. On macOS the
+Host and every child it starts run under sandbox-exec, outbound connections and binds limited to loopback;
+elsewhere nothing confines them but the loopback upstreams they are given."""
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -206,18 +207,96 @@ class Telegram(BaseHTTPRequestHandler):
         self.send_error(404)
 
 
-def plain(host, unpacked, output, work):
-    """A plugin with no upstream: online, then online again after a cold restart."""
+class Upstream(BaseHTTPRequestHandler):
+    """The main model and web-fetch's HTTP proxy, faked on loopback as joint.py fakes them: the model asks once for
+    web_fetch of DOCUMENT, then answers; the proxy opens a CONNECT tunnel to DOCUMENT's address only and serves
+    PAGE there."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def respond(self, body, mime="application/json"):
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_CONNECT(self):
+        self.server.proxied.append(["CONNECT", self.path])
+        if self.path != PROXIED[0][1]:
+            return self.send_error(403)
+        self.send_response(200)
+        self.end_headers()
+        self.close_connection = False
+
+    def do_GET(self):
+        self.server.proxied.append(["GET", self.path, self.headers.get("Host")])
+        if [self.path, self.headers.get("Host")] != PROXIED[1][1:]:
+            return self.send_error(404)
+        self.respond(PAGE, "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path != "/model":
+            return self.send_error(404)
+        self.server.models.append(body)
+        message = {"role": "assistant", "content": "done"}
+        if len(self.server.models) == 1:
+            message = {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "fetch-1", "type": "function",
+                "function": {"name": "web_fetch", "arguments": json.dumps({"url": DOCUMENT})}}]}
+        finish = "tool_calls" if "tool_calls" in message else "stop"
+        self.respond({"id": "fixture", "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                      "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}})
+
+
+def web_fetch(host, unpacked, output, work):
+    """The released web-fetch plugin's one tool call: an inbound message the operator records starts the main
+    model, which asks for web_fetch of DOCUMENT; the Host sends the plugin tool.call, the plugin reads the page
+    through the loopback proxy, and the Host hands its answer back to the model. Then a cold restart has it
+    online again."""
     manifest, binary = unpacked
     log = output / "transcript.jsonl"
     (work / "state").mkdir()
-    host.init()
-    host.install(row(manifest, binary, log, work / "state", "official." + manifest["id"]))
-    starts = []
-    for _ in range(2):
-        with host.running():
-            starts.append(wait_until(lambda: host.online(manifest["id"]), 30))
-    return {"starts": starts, "transcript": log}
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
+        server.models, server.proxied = [], []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        api = f"http://127.0.0.1:{server.server_port}"
+        host.env.update(YUKI_WEB_FETCH_HTTP_PROXY=api, YUKI_WEB_FETCH_NO_PROXY="")
+        try:
+            host.init()
+            host.base += ("\n[main]\n" + "".join(f"{key} = {toml(value)}\n" for key, value in {
+                "endpoint": api + "/model", "model": "fixture", "name": "Yuki", "max_output": 12000, "root_slots": 8,
+                "root_tool_calls": 8, "merge_ms": 1, "max_input_units": 1200000}.items()))
+            with host.running():
+                person = str(uuid.uuid4())
+                host.cli("operator", "person", "create", person)
+                account = host.cli("operator", "account", "open", "fixture", "fixture.gateway", "8", 1,
+                                   "--person", person, "--start", 1)["account"]
+                bot = host.cli("operator", "account", "open", "fixture", "fixture.gateway", "101", 1,
+                               "--start", 1)["assignment"]
+            host.install(row(manifest, binary, log, work / "state", "official." + manifest["id"]))
+            starts = []
+            with host.running():
+                starts.append(wait_until(lambda: host.online(manifest["id"]), 30))
+                now = int(time.time() * 1000)
+                inbound = {"source": "fixture-fetch-1", "account": account, "bot_stage": bot, "observed": now,
+                           "occurred": now, "kind": "message", "reply_bot": "101",
+                           "segments": [{"type": "text", "text": "read the fixed document"}]}
+                recorded = host.cli("operator", "ingress", "record", json.dumps(inbound), "--accept")
+                wait_until(lambda: len(server.models) >= 2, 40)
+            with host.running():
+                starts.append(wait_until(lambda: host.online(manifest["id"]), 30))
+            (output / "upstream.json").write_text(json.dumps(
+                {"model_requests": len(server.models), "proxied": server.proxied}, indent=1), encoding="utf-8")
+            return {"starts": starts, "transcript": log, "inbound": recorded, "models": len(server.models),
+                    "proxied": server.proxied}
+        finally:
+            server.shutdown()
 
 
 def telegram(host, unpacked, output, work):
@@ -316,7 +395,7 @@ def memory_maintenance(host, unpacked, output, work):
     return {"starts": starts, "transcript": log, "scope": scope, "report": report}
 
 
-SCENARIOS = {"telegram": telegram, "web-fetch": plain, "memory-maintenance": memory_maintenance}
+SCENARIOS = {"telegram": telegram, "web-fetch": web_fetch, "memory-maintenance": memory_maintenance}
 
 
 def run_cell(binary, unpacked, output, work, env):
