@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import stat
 import sys
+import tempfile
 import time
 import tomllib
 import uuid
@@ -1242,7 +1243,22 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
     environment = clean_environment()
     if spec.get("rust"):
         environment["YUKI_RUST_BUILD"] = str(out / "rust-build.json")
+    released = Path(tempfile.mkdtemp(prefix="released-host-")) if spec.get("released_host") else None
     try:
+        if released:
+            # The released 1.4 Host and the released plugin zips no record ran here, fetched from their fixed
+            # release URLs into the controlled TMPDIR and verified against the signed SHA256SUMS and GitHub's
+            # digests before the case's loopback guard, and removed with the run.
+            from released_host import acquire
+
+            manifest["network"] = "fixed-public-inputs-then-python-loopback-only"
+            inputs = acquire(ROOT, released)
+            (released / "inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
+            manifest["released_inputs"] = {
+                "host": {key: inputs["host"][key] for key in ("sha256", "target", "emulation", "package")},
+                "plugins": {tag: {"asset": entry["asset"], "sha256": entry["sha256"]}
+                            for tag, entry in inputs["plugins"].items()}}
+            environment["YUKI_RELEASED_HOST"] = str(released / "inputs.json")
         process = budget.execute(command, cwd=ROOT, env=environment,
                                  capture_output=True, timeout=spec["timeout_seconds"])
         manifest["exit_code"] = process.returncode
@@ -1252,6 +1268,9 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
         (out / "stdout.txt").write_bytes(error.stdout or b"")
         (out / "stderr.txt").write_bytes(error.stderr or b"")
         raise RuntimeError("case timeout") from error
+    finally:
+        if released:
+            shutil.rmtree(released, ignore_errors=True)
 
 
 if __name__ == "__main__":

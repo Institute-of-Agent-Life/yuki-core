@@ -44,7 +44,8 @@ EXTENSIONS = "Institute-of-Agent-Life/yuki-extensions"
 # The extensions main the v4.1 taskbook pins (上游差異與重構裁決表 §1); its locks are read there, never at a moving head.
 EXTENSIONS_PIN = "9388cc1599ff4d96cdb09950fc861b73fe4a8e2c"
 TASKBOOK_PINS = "docs/taskbook/v4.1/DELIVERY-MANIFEST.json"
-# The operator's rule: no release asset over 50 MB is downloaded. The Host archives are about 128 MB.
+# The operator's rule for fetch: no release asset over 50 MB is downloaded into release/compat. The 128 MB 1.4 main
+# package, which holds the Hosts, is fetched only by ci/released_host.py, into a check run's TMPDIR, never kept.
 LARGEST_DOWNLOAD = 50 << 20
 STABLE = ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0")
 LATEST = STABLE[-1]
