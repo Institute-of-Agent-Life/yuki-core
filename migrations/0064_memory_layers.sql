@@ -27,20 +27,24 @@ CREATE TABLE memory_episode_indexes(
  revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
  as_of TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
  PRIMARY KEY(owner_kind,owner_id));
+-- mark is the read watermark at begin, where audiences without a row start; floor is the lowest watermark any
+-- audience reads from, where rewrites are followed back. claim names the one finish that holds a running run.
 CREATE TABLE memory_dream_runs(
  id TEXT PRIMARY KEY NOT NULL, snapshot INTEGER NOT NULL CHECK(snapshot>=0), floor INTEGER NOT NULL CHECK(floor>=0),
+ mark INTEGER NOT NULL CHECK(mark>=floor), claim TEXT,
  status TEXT NOT NULL CHECK(status IN('running','completed','partial_failed','failed')),
  started_at TEXT NOT NULL, completed_at TEXT,
  CHECK((status='running')=(completed_at IS NULL)));
 CREATE UNIQUE INDEX memory_dream_running ON memory_dream_runs(status) WHERE status='running';
 -- A running run's work, which no reader reads: begin records each audience's base (revision, lock, its own
--- watermark, the leavers it offers and the pool), each stage step stores the caller's selection and the
--- audience's result beside it, and finish publishes what still matches in one transaction and drops the rest.
+-- watermark, the leavers it offers, the pool and a digest of what the comparator reads of it), each stage step
+-- stores the caller's selection (never its reason's text) and the audience's result beside it, and finish
+-- publishes what still matches in one transaction and drops the rest.
 CREATE TABLE memory_dream_audiences(
  run TEXT NOT NULL REFERENCES memory_dream_runs(id),
  owner_kind TEXT NOT NULL CHECK(owner_kind IN('private','space')), owner_id TEXT NOT NULL,
  base_revision INTEGER NOT NULL, base_locked INTEGER NOT NULL CHECK(base_locked IN(0,1)), base_through INTEGER NOT NULL,
- offerable TEXT NOT NULL, pool TEXT NOT NULL, selection TEXT,
+ offerable TEXT NOT NULL, pool TEXT NOT NULL, inputs TEXT NOT NULL, selection TEXT,
  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN('pending','staged','unchanged','empty','deferred','rejected','conflict')),
  code TEXT, recent TEXT, memorable TEXT, months TEXT,
  PRIMARY KEY(run,owner_kind,owner_id));
