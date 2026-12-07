@@ -101,7 +101,9 @@ def contract(ctx):
 OTHER_SPACE = "00000000-0000-4000-8000-0000000000ff"
 # The Manager methods the test plugin installs, each backing a built-in.
 # Command tools need an active Work and the terminal.work grant; CORE-032's terminal Work runs them.
-METHODS = ["environment_status", "computer_action", "workspace_copy"]
+METHODS = ["environment_status", "computer_action", "workspace_copy", "workspace_media_read"]
+PAGE = "https://example.com/original"
+PAGE_TEXT = "乌龙茶每斤 128 元"
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4"
                     "000000000049454e44ae426082")
@@ -249,6 +251,18 @@ def live(ctx, pinned):
             evidence["refused_shapes"] = {key: seen[key] for key, _, _, _ in shapes}
             evidence["time_and_cursor"] = {"naive-since": seen["naive-since"], "opaque-cursor": seen["opaque-cursor"]}
 
+            unprovided = [call("unprovided-run", "run_command", {"command": "ls", "device": "dev-1"}),
+                          call("unprovided-copy", "copy_file", {"path": "a.txt", "destination": "D:/a.txt", "to_device": "dev-2"}),
+                          call("unprovided-view", "view_file", {"path": "C:/a.txt", "device": "dev-1"}),
+                          call("unprovided-send", "send", {"text": "附件", "file": {"path": "C:/a.txt", "device": "dev-1"}})]
+            reply(answer, calls=unprovided)
+            wire, answer = owner.wire(model)
+            alone, _ = results(wire, {c["id"] for c in unprovided})
+            for c in unprovided:
+                ctx.equal(c["id"] + " is not supported where no provider is installed",
+                          (alone[c["id"]].get("ok"), alone[c["id"]].get("error")), (False, "not_supported"))
+            ctx.check("no unprovided call reached QQ", quiet(qq))
+            evidence["unprovided"] = alone
             evidence["chain"] = chain(ctx, owner, model, bridge, search, answer, first, space, qq)
             owner.finished(event)
             qq.close()
@@ -267,7 +281,11 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
         call("memory-list", "search_memory", {}),
         call("dated-search", "web_search", {"query": "tea", "since": "2026-11-01T18:00:00Z",
                                             "until": "2026-11-03T00:00:00+08:00"}),
-        call("read-page", "read_webpage", {"url": "https://example.com/original", "question": "价格"}),
+        call("read-page", "read_webpage", {"url": PAGE, "question": "价格"}),
+        call("read-empty", "read_webpage", {"url": "https://example.com/empty"}),
+        call("read-elsewhere", "read_webpage", {"url": "https://example.com/elsewhere"}),
+        call("memory-tool-ref", "save_memory", {"content": "引用工具结果", "target": {"person_id": owner.actor},
+                                                "evidence": "tool_1", "quote": "茶"}),
         call("schedule", "manage_schedule", {"action": "create", "goal": "每天九点提醒大家喝水",
                                              "trigger": {"type": "daily", "hour": 9, "minute": 0}}),
         call("schedules", "get_schedules", {}),
@@ -277,19 +295,25 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     reply(answer, calls=calls)
     searched = []
     # web_search and read_webpage each reach the provider once; a call that never arrives is a red below.
-    for wait in (12, 4):
+    for wait in (12, 4, 4, 4):
         try:
             raw, response = bridge.receive(timeout=wait)
         except queue.Empty:
             break
         searched.append(raw)
-        response.put((search.source("openai_responses"), 0))
+        if PAGE in raw:
+            response.put((opened(PAGE, PAGE_TEXT), 0))
+        elif "https://example.com/empty" in raw:
+            response.put((opened("https://example.com/empty", ""), 0))
+        else:
+            # web_search, and a page asked elsewhere: the provider proves only its own hit.
+            response.put((search.source("openai_responses"), 0))
     wire, answer = owner.wire(model)
     seen, _ = results(wire, {c["id"] for c in calls})
     ctx.write("chain-results.json", {"results": seen, "search_requests": searched})
-    page = seen["page-1"]
+    first_page = seen["page-1"]
     ctx.check("a read_chat page returns its next_cursor as the string the next call takes",
-              isinstance(page.get("next_cursor"), str) and page["next_cursor"] != "")
+              isinstance(first_page.get("next_cursor"), str) and first_page["next_cursor"] != "")
     around = seen["around"]
     facts = owner.rows("SELECT f.kind,f.person,f.space,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id ORDER BY f.number")
     ctx.check("save_memory about the speaker succeeds", seen["memory-speaker"].get("ok") is not False)
@@ -305,8 +329,18 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
               ["2026-11-01" in dated, "2026-11-02" in dated, "2026-11-03" in dated], [False, True, False])
     ctx.check("read_webpage reaches the configured web provider with its URL",
               any("https://example.com/original" in raw for raw in searched))
-    ctx.check("read_webpage returns the provider's sources", seen["read-page"].get("ok") is not False
-              and bool(seen["read-page"].get("sources")))
+    page = seen["read-page"]
+    ctx.equal("read_webpage extracts the page it was asked for",
+              (page.get("status"), page.get("url"), page.get("content"), [s.get("url") for s in page.get("sources", [])]),
+              ("complete", PAGE, PAGE_TEXT, [PAGE]))
+    ctx.equal("a page opened without any text read is not complete",
+              (seen["read-empty"].get("status"), "content" in seen["read-empty"]), ("partial", False))
+    ctx.equal("a search hit on another URL is not the page asked for",
+              (seen["read-elsewhere"].get("status"), seen["read-elsewhere"].get("sources")), ("no_page_evidence", []))
+    ctx.check("no web source carries an empty snippet",
+              all(s.get("snippet") != "" for r in (seen["dated-search"], page) for s in r.get("sources", [])))
+    ctx.equal("a person's turn cannot cite a tool result as memory evidence",
+              (seen["memory-tool-ref"].get("ok"), seen["memory-tool-ref"].get("error")), (False, "unsupported_evidence_reference"))
     created = seen["schedule"]
     ctx.equal("manage_schedule create confirms a persisted id",
               (created.get("confirmation"), isinstance(created.get("id"), int)), ("persisted", True))
@@ -323,7 +357,7 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     read_more = long.get("read_more") or {}
     ctx.check("read_more holds only read_result parameters",
               set(read_more) <= {"handle", "path", "cursor"} and "handle" in read_more)
-    second = [call("page-2", "read_chat", {"limit": 1, "cursor": page.get("next_cursor")}),
+    second = [call("page-2", "read_chat", {"limit": 1, "cursor": first_page.get("next_cursor")}),
               call("more", "read_result", read_more)]
     # Over the result budget, the around page is itself behind read_more: read its count there.
     if around.get("truncated") is True:
@@ -338,7 +372,7 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     # Over the result budget a page shows only a preview; the cursor it hands on still moves.
     ctx.check("the next read_chat page continues from the cursor", more["page-2"].get("ok") is not False
               and (more["page-2"].get("next_cursor"), more["page-2"].get("preview"), more["page-2"].get("events"))
-              != (page.get("next_cursor"), page.get("preview"), page.get("events")))
+              != (first_page.get("next_cursor"), first_page.get("preview"), first_page.get("events")))
     ctx.check("read_result reads what read_more named", more["more"].get("ok") is not False)
     following = more["more"].get("next_cursor")
     if following is not None:
@@ -349,6 +383,15 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
         ctx.check("read_result continues from its own next_cursor", last["more-2"].get("ok") is not False)
     reply(answer, "done")
     return {"results": seen, "next": more, "search_requests": len(searched)}
+
+
+def opened(url, text):
+    """A Responses answer that opened one page and, when given, read text from it."""
+    output = [{"id": "open", "type": "web_search_call", "status": "completed", "action": {"type": "open_page", "url": url}}]
+    if text:
+        output.append({"id": "message", "type": "message", "status": "completed",
+                       "content": [{"type": "output_text", "text": text, "annotations": []}]})
+    return {"status": "completed", "output": output, "usage": {"input_tokens": 4, "output_tokens": 2}}
 
 
 def plugin_tool(name):
@@ -392,6 +435,14 @@ def manager(ctx):
     (env / "notes").mkdir(parents=True)
     source = "原始茶单\n".encode() * 64 + PNG
     (env / "notes/a.txt").write_bytes(source)
+    devices = ctx.working / "manager-devices"
+    (devices / "dev-1").mkdir(parents=True)
+    (devices / "dev-2").mkdir()
+    remote = "电脑上的茶单\n".encode() * 32
+    (devices / "dev-1/a.txt").write_bytes(remote)
+
+    def on_device(device, path):
+        return devices / device / path.split(":", 1)[-1].lstrip("/")
     with Recorder() as model:
         owner.config(model, binding=False)
         with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
@@ -408,10 +459,8 @@ def manager(ctx):
                 call("environment", "get_environment", {}),
                 call("screen", "computer", {"action": "screenshot"}),
                 call("copy", "copy_file", {"path": "notes/a.txt", "destination": "/workspace/b.txt"}),
-                call("device-run", "run_command", {"command": "ls", "device": "dev-1"}),
                 call("device-copy", "copy_file", {"path": "C:/a.txt", "device": "dev-1", "destination": "b.txt"}),
                 call("to-device", "copy_file", {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": "dev-2"}),
-                call("artifact-copy", "copy_file", {"artifact_id": "art-1", "destination": "b.txt"}),
                 call("device-view", "view_file", {"path": "C:/a.txt", "device": "dev-1"}),
             ]
             calls += [call(key, "copy_file", args) for key, args, _ in COPY_REFUSED]
@@ -422,14 +471,18 @@ def manager(ctx):
                 ("environment", "environment_status", {"sandbox": "ready", "devices": []}),
                 ("screen", "computer_action", {"windows": [], "width": 1, "height": 1}),
                 ("copy", "workspace_copy", None),
+                ("device-copy", "workspace_copy", None),
+                ("to-device", "workspace_copy", None),
+                ("device-view", "workspace_media_read", {"path": "C:/a.txt", "device_id": "dev-1", "mime": "text/plain",
+                                                         "text": remote.decode()}),
             ]:
                 frame = peer.take()
                 received[key] = frame["params"]
                 ctx.equal(key + " reaches the Manager as its RPC method " + method, frame["params"]["name"], method)
                 if data is None:
                     args = frame["params"]["arguments"]
-                    origin = env / args["path"].lstrip("/")
-                    target = env / args["destination"].lstrip("/")
+                    origin = on_device(args["device_id"], args["path"]) if "device_id" in args else env / args["path"].lstrip("/")
+                    target = on_device(args["to_device"], args["destination"]) if "to_device" in args else env / args["destination"].lstrip("/")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(origin.read_bytes())
                     copied = target.read_bytes()
@@ -462,9 +515,19 @@ def manager(ctx):
                                 " AND i.operation_id=o.operation_id WHERE i.call_id IN ('environment','screen','copy') ORDER BY o.target")
             ctx.equal("the Host call records the RPC under the model's operation",
                       hosted, [("computer", "tool.call"), ("copy_file", "tool.call"), ("get_environment", "tool.call")])
-            for key in ("device-run", "device-copy", "to-device", "artifact-copy", "device-view"):
-                ctx.equal(key + " is refused before dispatch as not supported",
-                          (seen[key].get("ok"), seen[key].get("error")), (False, "not_supported"))
+            ctx.equal("each direction reaches the Manager with its device, path and destination",
+                      {k: received[k]["arguments"] for k in ("device-copy", "to-device", "device-view")},
+                      {"device-copy": {"path": "C:/a.txt", "device_id": "dev-1", "destination": "b.txt",
+                                       "source_key": "device:dev-1:C:/a.txt"},
+                       "to-device": {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": "dev-2",
+                                     "source_key": "path:notes/a.txt"},
+                       "device-view": {"path": "C:/a.txt", "device_id": "dev-1"}})
+            ctx.equal("copy_file from the owner's computer copies the bytes", (env / "b.txt").read_bytes(), remote)
+            ctx.equal("copy_file to the owner's computer copies the bytes", on_device("dev-2", "D:/a.txt").read_bytes(), source)
+            ctx.equal("each direction returns the Manager's business data",
+                      [seen[k].get("ok") is not False and "sha256" in seen[k] for k in ("device-copy", "to-device")]
+                      + [seen["device-view"] == {"path": "C:/a.txt", "device_id": "dev-1", "mime": "text/plain", "text": remote.decode()}],
+                      [True] * 3)
 
             execution = owner.rows("SELECT execution FROM model_tool_intents WHERE call_id='copy'")[0][0]
 
@@ -478,7 +541,7 @@ def manager(ctx):
                       (seen["bad-cursor"].get("ok"), seen["bad-cursor"].get("error")), (False, "invalid_cursor"))
             ctx.equal("a refused cursor never reaches the provider", hosted_calls("bad-cursor"), [(0,)])
             ctx.equal("no refused file or device call reached the Manager",
-                      len(list(peer.folder.glob("call-*.json"))), 3)
+                      len(list(peer.folder.glob("call-*.json"))), 6)
             reply(answer, "done")
             owner.finished(event)
     return {"received": received, "results": seen, "copied_sha256": hashlib.sha256(copied).hexdigest()}
@@ -513,6 +576,43 @@ def registration(ctx):
     projected = svc.command("migrate", accepted=False)
     ctx.check("a Main profile asking for Code projection is refused", "code_projection" in projected)
     return {"reserved": refused, "code_projection": projected}
+
+
+def self_memory(ctx):
+    """A SELF turn saves its own memory from this turn's tool_N with a verbatim quote; without a
+    quote, or with one the result does not hold, it is refused."""
+    owner = Owner(ctx, "self-memory", 63)
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        with owner.svc.running():
+            said = calm(owner, model, "乌龙茶今年涨价了")
+            entry = owner.rows("SELECT entry_id FROM events WHERE id=?", said)[0][0]
+            owner.op("main", "register", "self", "tea-self", entry)
+            execution = owner.op("main", "trigger", "tea-self", "review-1", json.dumps({"text": "回顾今天的群聊"}))["execution"]
+            _, answer = owner.wire(model)
+            reply(answer, calls=[call("look", "read_chat", {"limit": 5})])
+            wire, answer = owner.wire(model)
+            looked, _ = results(wire, {"look"})
+            saves = [call("self-save", "save_memory", {"content": "群里说乌龙茶涨价了", "target": {"self": True},
+                                                        "evidence": "tool_1", "quote": "乌龙茶今年涨价了"}),
+                     call("self-bare", "save_memory", {"content": "没有证据", "target": {"self": True}}),
+                     call("self-wrong-quote", "save_memory", {"content": "引文不符", "target": {"self": True},
+                                                              "evidence": "tool_1", "quote": "红茶降价了"})]
+            reply(answer, calls=saves)
+            wire, answer = owner.wire(model)
+            seen, _ = results(wire, {c["id"] for c in saves})
+            ctx.equal("a SELF turn saves its own memory from this turn's tool result and a verbatim quote",
+                      (seen["self-save"].get("ok") is not False,
+                       owner.rows("SELECT f.kind FROM memory_facts f JOIN memory_versions v ON v.fact=f.id WHERE v.body=?", "群里说乌龙茶涨价了")),
+                      (True, [("self",)]))
+            ctx.equal("a SELF save without a tool quote is refused",
+                      (seen["self-bare"].get("ok"), seen["self-bare"].get("error")), (False, "initiative_tool_evidence_required"))
+            ctx.equal("a SELF quote the tool result does not hold is refused",
+                      (seen["self-wrong-quote"].get("ok"), seen["self-wrong-quote"].get("error")),
+                      (False, "evidence_quote_not_in_tool_receipt"))
+            reply(answer, "done")
+            owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
+    return {"looked": looked, "saved": seen}
 
 
 def canonical(value):
@@ -734,6 +834,7 @@ def run(ctx):
     pinned = contract(ctx)
     evidence, retired = live(ctx, pinned)
     hosted = manager(ctx)
+    evidence["self_memory"] = self_memory(ctx)
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)
     history = code_history(ctx)
@@ -747,9 +848,9 @@ def run(ctx):
                                              "manager_methods": hosted["received"], "retired_code_history": history})
     ctx.write("copy-direction-cases.json", {"copied": {"request": hosted["received"]["copy"], "result": hosted["results"]["copy"],
                                                        "destination_sha256": hosted["copied_sha256"]},
-                                            "refused": {k: hosted["results"][k] for k in
-                                                        ("device-copy", "to-device", "artifact-copy",
-                                                         *(key for key, _, _ in COPY_REFUSED))}})
+                                            "directions": {k: {"request": hosted["received"][k], "result": hosted["results"][k]}
+                                                           for k in ("device-copy", "to-device", "device-view")},
+                                            "refused": {k: hosted["results"][k] for k, _, _ in COPY_REFUSED}})
     ctx.write("domain-source-review.json", source)
     final_artifact(ctx, pinned)
     return artifact
