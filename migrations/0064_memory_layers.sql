@@ -28,25 +28,23 @@ CREATE TABLE memory_episode_indexes(
  as_of TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
  PRIMARY KEY(owner_kind,owner_id));
 -- mark is the read watermark at begin, where audiences without a row start; floor is the lowest watermark any
--- audience reads from, where rewrites are followed back. claim names the one finish that holds a running run.
+-- audience reads from, where rewrites are followed back.
 CREATE TABLE memory_dream_runs(
  id TEXT PRIMARY KEY NOT NULL, snapshot INTEGER NOT NULL CHECK(snapshot>=0), floor INTEGER NOT NULL CHECK(floor>=0),
- mark INTEGER NOT NULL CHECK(mark>=floor), claim TEXT,
+ mark INTEGER NOT NULL CHECK(mark>=floor),
  status TEXT NOT NULL CHECK(status IN('running','completed','partial_failed','failed')),
  started_at TEXT NOT NULL, completed_at TEXT,
  CHECK((status='running')=(completed_at IS NULL)));
 CREATE UNIQUE INDEX memory_dream_running ON memory_dream_runs(status) WHERE status='running';
--- A running run's work, which no reader reads: begin records each audience's base (revision, lock, its own
--- watermark, the leavers it offers, the pool and a digest of what the comparator reads of it), each stage step
--- stores the caller's selection (never its reason's text) and the audience's result beside it, and finish
--- publishes what still matches in one transaction and drops the rest.
+-- A running run's bases and the caller's choices, which no reader reads and which hold nothing derived: begin
+-- records each audience's revision, lock, the watermark its reads use and a digest of what the comparator reads
+-- (the leavers offered, the pool and the room); a stage or finish stores the caller's selection beside it, never
+-- its reason's text. Finish derives every row from the facts as they are then, in one transaction.
 CREATE TABLE memory_dream_audiences(
  run TEXT NOT NULL REFERENCES memory_dream_runs(id),
  owner_kind TEXT NOT NULL CHECK(owner_kind IN('private','space')), owner_id TEXT NOT NULL,
  base_revision INTEGER NOT NULL, base_locked INTEGER NOT NULL CHECK(base_locked IN(0,1)), base_through INTEGER NOT NULL,
- offerable TEXT NOT NULL, pool TEXT NOT NULL, inputs TEXT NOT NULL, selection TEXT,
- state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN('pending','staged','unchanged','empty','deferred','rejected','conflict')),
- code TEXT, recent TEXT, memorable TEXT, months TEXT,
+ inputs TEXT NOT NULL, selection TEXT,
  PRIMARY KEY(run,owner_kind,owner_id));
 -- A person row is never deleted here; forgetting the person takes its private row and a running run's
 -- work for it instead.
@@ -54,8 +52,14 @@ CREATE TRIGGER forget_episode_index AFTER INSERT ON forgotten_people BEGIN
  DELETE FROM memory_episode_indexes WHERE owner_kind='private' AND owner_id=NEW.person;
  DELETE FROM memory_dream_audiences WHERE owner_kind='private' AND owner_id=NEW.person;
 END;
+-- Each group due at begin: its set's revision, the kept facts and the unseen candidates then; and the caller's
+-- choice, the offered prefix and the set.
 CREATE TABLE memory_dream_sets(
  run TEXT NOT NULL REFERENCES memory_dream_runs(id), space TEXT NOT NULL CHECK(length(space)>0),
- offered TEXT NOT NULL CHECK(json_valid(offered) AND json_type(offered)='array'),
- fact_numbers TEXT NOT NULL CHECK(json_valid(fact_numbers) AND json_type(fact_numbers)='array'),
+ base_revision INTEGER NOT NULL,
+ kept TEXT NOT NULL CHECK(json_valid(kept) AND json_type(kept)='array'),
+ unseen TEXT NOT NULL CHECK(json_valid(unseen) AND json_type(unseen)='array'),
+ offered TEXT CHECK(json_valid(offered) AND json_type(offered)='array'),
+ fact_numbers TEXT CHECK(json_valid(fact_numbers) AND json_type(fact_numbers)='array'),
+ CHECK((offered IS NULL)=(fact_numbers IS NULL)),
  PRIMARY KEY(run,space));

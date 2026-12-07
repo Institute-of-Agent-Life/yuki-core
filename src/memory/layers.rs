@@ -20,13 +20,11 @@ const MAX_EXPLICIT: usize = 30;
 const RECENT: usize = 15;
 const MEMORABLE: usize = 10;
 const TAIL_LINES: usize = 20;
-/// Audiences one write transaction rebuilds; a run or a plan over many audiences takes several.
+/// Plans one write transaction applies; a plan over many audiences takes several.
 const BATCH: usize = 16;
 const DEFAULT_ZONE: &str = "Asia/Shanghai";
 const HEADER: &str = "常驻记忆（少量稳定条目；其余记忆用 search_memory 查，可按 fact 编号读取。条目之间冲突时以编号大的为准，并说明存在冲突）";
 const UNTITLED: &str = "（未命名经历）";
-const CLAIMED: &str =
-    "run_claimed: a finish holds this run; finish --take-over resumes one that stopped mid-way";
 /// Explicit memory: an explicit attribution, or a fact the person's own `/ai memory add` created
 /// (upstream's explicit source). Read from the rows, so facts written before this reader count too.
 const EXPLICIT: &str = "(a.authority='explicit' OR f.created_execution IN(SELECT execution FROM memory_command_events))";
@@ -140,20 +138,15 @@ pub enum Episodes {
 #[derive(clap::Subcommand, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Dream {
-    /// Start a run at the current fact snapshot; records each audience's base and returns its pool and room.
+    /// Start a run at the current fact snapshot; records each audience's and each due group's base and returns
+    /// the pools, rooms and candidates.
     Begin,
-    /// Stage part of a running run, published by nothing until finish:
+    /// Record choices for a running run in one transaction, published by nothing until finish:
     /// {"episodes": {label: {"offered"?, "selected", "reason"}}, "resident": {space: {"offered", "selected"}}}.
     Stage { run: String, outcome: String },
-    /// Finish a run: {"status", "episodes", "resident"}; claims it, stages the rest, then publishes what still
-    /// matches. One finish holds a run at a time; --take-over resumes one that stopped mid-way.
-    Finish {
-        run: String,
-        outcome: String,
-        #[arg(long)]
-        #[serde(default)]
-        take_over: bool,
-    },
+    /// Finish a run in one transaction: {"status", "episodes", "resident"}; records the choices it names, then
+    /// publishes the rows derived from the facts as they are then.
+    Finish { run: String, outcome: String },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -164,7 +157,7 @@ pub struct Selection {
     selected: Vec<i64>,
     reason: String,
 }
-/// What staging keeps of a selection: the offered prefix, the choice and whether a reason was given. Never
+/// What a run records of a selection: the offered prefix, the choice and whether a reason was given. Never
 /// the reason's text, which no erasure reaches there.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -245,28 +238,15 @@ pub enum Change {
     DreamBegin {
         zone: String,
     },
-    DreamClaim {
-        run: String,
-        take_over: bool,
-    },
-    /// A step of a running run: `claim` names the finish it belongs to, or none for a stage step.
-    DreamSets {
-        run: String,
-        claim: Option<String>,
-        sets: BTreeMap<String, Picked>,
-    },
+    /// One call's choices for a running run: recorded whole or refused whole.
     DreamStage {
         run: String,
-        claim: Option<String>,
-        after: (String, String),
         outcome: Box<Outcome>,
-        all: bool,
-        zone: String,
     },
-    DreamPublish {
+    /// Record the call's choices, derive and publish every row, and end the run, in one transaction.
+    DreamFinish {
         run: String,
-        claim: String,
-        status: String,
+        outcome: Box<Outcome>,
         zone: String,
     },
 }
@@ -315,7 +295,8 @@ pub async fn resident(store: &Store, command: Resident) -> Result<Value> {
         }
         Resident::Status => {
             let mut tx = store.readers().begin().await?;
-            resident_status(&mut tx).await
+            let due = due(&mut tx).await?;
+            resident_status(&mut tx, &due).await
         }
     }
 }
@@ -412,98 +393,23 @@ pub async fn dream(store: &Store, command: Dream) -> Result<Value> {
             if outcome.status.is_some() {
                 return Err("a stage step has no status; finish names it".into());
             }
-            let mut staged = stage(store, &run, None, outcome, false, &zone).await?;
-            staged["run"] = json!(run);
-            Ok(staged)
+            let outcome = Box::new(outcome);
+            store
+                .write(change(Change::DreamStage { run, outcome }))
+                .await
         }
-        Dream::Finish {
-            run,
-            outcome,
-            take_over,
-        } => {
+        Dream::Finish { run, outcome } => {
             let outcome: Outcome = serde_json::from_str(&outcome)?;
             let status = outcome.status.clone().unwrap_or_default();
             if !matches!(status.as_str(), "completed" | "partial_failed" | "failed") {
                 return Err("a run finishes completed, partial_failed or failed".into());
             }
-            // The run is this finish's before anything is restaged; every later step names the claim.
-            let claimed = store
-                .write(change(Change::DreamClaim {
-                    run: run.clone(),
-                    take_over,
-                }))
-                .await?;
-            let claim = claimed["claim"].as_str().ok_or("claim missing")?.to_owned();
-            // A failed run publishes nothing it staged.
-            let staged = if status == "failed" {
-                json!({"locked":[],"batches":0})
-            } else {
-                stage(store, &run, Some(claim.as_str()), outcome, true, &zone).await?
-            };
-            let mut done = store
-                .write(change(Change::DreamPublish {
-                    run,
-                    claim,
-                    status,
-                    zone,
-                }))
-                .await?;
-            done["locked"] = staged["locked"].clone();
-            done["batches"] = staged["batches"].clone();
-            done["took_over"] = claimed["took_over"].clone();
-            Ok(done)
+            let outcome = Box::new(outcome);
+            store
+                .write(change(Change::DreamFinish { run, outcome, zone }))
+                .await
         }
     }
-}
-
-/// Stage a run's sets, then its audiences in batches of short transactions, each after the last audience the
-/// one before it read: a stage step only the audiences it names; finish every one, each with the selection it
-/// names or one staged before.
-async fn stage(
-    store: &Store,
-    run: &str,
-    claim: Option<&str>,
-    outcome: Outcome,
-    all: bool,
-    zone: &str,
-) -> Result<Value> {
-    let sets = store
-        .write(change(Change::DreamSets {
-            run: run.into(),
-            claim: claim.map(Into::into),
-            sets: outcome.resident.clone(),
-        }))
-        .await?;
-    let outcome = Box::new(outcome);
-    let mut total = json!({"staged":0,"deferred":[],"rejected":[],"conflicts":[],"locked":[]});
-    let (mut after, mut batches) = ((String::new(), String::new()), 0);
-    loop {
-        let done = store
-            .write(change(Change::DreamStage {
-                run: run.into(),
-                claim: claim.map(Into::into),
-                after: after.clone(),
-                outcome: outcome.clone(),
-                all,
-                zone: zone.into(),
-            }))
-            .await?;
-        batches += 1;
-        total["staged"] =
-            json!(total["staged"].as_i64().unwrap_or(0) + done["staged"].as_i64().unwrap_or(0));
-        for key in ["deferred", "rejected", "conflicts", "locked"] {
-            let mut items = total[key].as_array().cloned().unwrap_or_default();
-            items.extend(done[key].as_array().cloned().unwrap_or_default());
-            total[key] = json!(items);
-        }
-        match serde_json::from_value::<Option<(String, String)>>(done["next"].clone())? {
-            Some(next) => after = next,
-            None => break,
-        }
-    }
-    total["batches"] = json!(batches);
-    total["resident"] = sets;
-    Ok(total)
 }
 
 fn change(change: Change) -> crate::store::Mutation {
@@ -520,7 +426,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             let Some(space) = owner else {
                 return Err("SELF principles are written by the owner only".into());
             };
-            let done = sqlx::query("UPDATE memory_resident_sets SET source='dream',updated_at=? WHERE owner_kind='space' AND owner_space=? AND source='owner'")
+            // Handing the set back is an owner change: a run that began before it no longer applies.
+            let done = sqlx::query("UPDATE memory_resident_sets SET source='dream',revision=revision+1,updated_at=? WHERE owner_kind='space' AND owner_space=? AND source='owner'")
                 .bind(now()).bind(space).execute(&mut *conn).await?;
             Ok(json!({"owner":owner_label(owner),"unlocked":done.rows_affected()==1}))
         }
@@ -550,49 +457,13 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             Ok(json!({"fact_id":fact,"title":title}))
         }
         Change::DreamBegin { zone } => dream_begin(conn, zone).await,
-        Change::DreamClaim { run, take_over } => {
-            let held = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT claim FROM memory_dream_runs WHERE id=? AND status='running'",
-            )
-            .bind(run)
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or("no running Dream run of that ID")?;
-            if held.is_some() && !take_over {
-                return Err(CLAIMED.into());
-            }
-            let claim = crate::identity::new_id(conn).await?;
-            sqlx::query("UPDATE memory_dream_runs SET claim=? WHERE id=?")
-                .bind(&claim)
-                .bind(run)
-                .execute(&mut *conn)
-                .await?;
-            Ok(json!({"run":run,"claim":claim,"took_over":held.is_some()}))
+        Change::DreamStage { run, outcome } => {
+            running(conn, run).await?;
+            let mut done = record(conn, run, outcome).await?;
+            done["run"] = json!(run);
+            Ok(done)
         }
-        Change::DreamSets { run, claim, sets } => {
-            running(conn, run, claim.as_deref()).await?;
-            for (space, picked) in sets {
-                sqlx::query("INSERT INTO memory_dream_sets(run,space,offered,fact_numbers) VALUES(?,?,?,?) ON CONFLICT(run,space) DO UPDATE SET offered=excluded.offered,fact_numbers=excluded.fact_numbers")
-                    .bind(run).bind(space).bind(serde_json::to_string(&picked.offered)?).bind(serde_json::to_string(&picked.selected)?).execute(&mut *conn).await?;
-            }
-            Ok(
-                json!({"staged":sets.keys().map(|s| owner_label(&Some(s.clone()))).collect::<Vec<_>>()}),
-            )
-        }
-        Change::DreamStage {
-            run,
-            claim,
-            after,
-            outcome,
-            all,
-            zone,
-        } => dream_stage(conn, run, claim.as_deref(), after, outcome, *all, zone).await,
-        Change::DreamPublish {
-            run,
-            claim,
-            status,
-            zone,
-        } => dream_publish(conn, run, claim, status, zone).await,
+        Change::DreamFinish { run, outcome, zone } => dream_finish(conn, run, outcome, zone).await,
     }
 }
 
@@ -987,10 +858,13 @@ async fn write_set(
     let at = now();
     match row {
         Some(r) => {
-            if source == "dream" && r.try_get::<String, _>("source")? == "owner" {
+            let held: String = r.try_get("source")?;
+            if source == "dream" && held == "owner" {
                 return Err("resident_set_locked_by_owner".into());
             }
-            let changed = serde_json::from_str::<Vec<i64>>(r.try_get("fact_numbers")?)? != wanted;
+            // The list or its holder: an owner taking the set over is a change even with the same list.
+            let changed = held != source
+                || serde_json::from_str::<Vec<i64>>(r.try_get("fact_numbers")?)? != wanted;
             sqlx::query("UPDATE memory_resident_sets SET fact_numbers=?,source=?,revision=revision+?,considered_through=coalesce(?,considered_through),selected_at=?,updated_at=? WHERE owner_kind=? AND coalesce(owner_space,'')=?")
                 .bind(&list).bind(source).bind(i64::from(changed)).bind(through).bind(&at).bind(&at).bind(kind).bind(&space).execute(&mut *conn).await?;
         }
@@ -1107,10 +981,12 @@ async fn candidates(conn: &mut SqliteConnection) -> Result<BTreeMap<String, Vec<
     Ok(by_space)
 }
 
-/// A group's set against its candidates (A1 ResidentQueue.review): the considered watermark, the listed
-/// facts still candidates, and the candidates above the watermark not listed, in number order.
+/// A group's set against its candidates (A1 ResidentQueue.review): the set's revision, the considered
+/// watermark, the listed facts still candidates, and the candidates above the watermark not listed, in number
+/// order.
 struct Review {
     held: bool,
+    revision: i64,
     through: i64,
     listed: Vec<i64>,
     kept: Vec<i64>,
@@ -1132,6 +1008,7 @@ async fn review(conn: &mut SqliteConnection, space: &str, candidates: &[i64]) ->
         .collect();
     Ok(Review {
         held: set["source"] == "owner",
+        revision: set["revision"].as_i64().unwrap_or(0),
         through,
         listed,
         kept,
@@ -1139,46 +1016,58 @@ async fn review(conn: &mut SqliteConnection, space: &str, candidates: &[i64]) ->
     })
 }
 
-/// A Dream choice for one group, held to what the run could offer: a prefix of the unseen candidates its
-/// snapshot covers, and a set from the kept facts and that prefix. The considered watermark moves through
-/// the last offered candidate only, so one the comparison never saw stays pending (A1 L446-464).
+/// A due group as begin recorded it: the set's revision, its kept facts and its unseen candidates, all at or
+/// below the snapshot.
+struct SetBase {
+    revision: i64,
+    kept: Vec<i64>,
+    unseen: Vec<i64>,
+}
+
+/// A Dream choice for one group (A1 ResidentSelection.select L446-464), held to begin's base: an owner change
+/// since begin refuses it. Nothing offered keeps the kept facts the core still finds candidates. Otherwise the
+/// offered prefix of begin's unseen candidates and a set from begin's kept facts and that prefix; the considered
+/// watermark moves through the last offered candidate only, so one the comparison never saw stays pending.
 async fn dream_set(
     conn: &mut SqliteConnection,
     space: &str,
+    base: &SetBase,
     picked: &Picked,
-    snapshot: i64,
     candidates: &[i64],
 ) -> Result<Value> {
     let r = review(conn, space, candidates).await?;
-    let unseen: Vec<i64> = r.unseen.into_iter().filter(|n| *n <= snapshot).collect();
-    if !unseen.starts_with(&picked.offered) {
-        return Err(format!("offered_not_a_prefix: {:?} of {unseen:?}", picked.offered).into());
+    if r.held {
+        return Err("resident_set_locked_by_owner".into());
     }
-    if let Some(n) = picked
-        .selected
-        .iter()
-        .find(|n| !r.kept.contains(n) && !picked.offered.contains(n))
-    {
-        return Err(format!("not_offered: {n}").into());
+    if r.revision != base.revision {
+        return Err("owner_changed".into());
     }
-    let through = picked
-        .offered
-        .last()
-        .map_or(r.through, |n| r.through.max(*n));
-    write_set(
-        conn,
-        &Some(space.into()),
-        &picked.selected,
-        "dream",
-        Some(through),
-    )
-    .await
+    let (selected, through) = match picked.offered.last() {
+        None => (r.kept, r.through),
+        Some(last) => {
+            if !base.unseen.starts_with(&picked.offered) {
+                return Err(format!(
+                    "offered_not_a_prefix: {:?} of {:?}",
+                    picked.offered, base.unseen
+                )
+                .into());
+            }
+            if let Some(n) = picked
+                .selected
+                .iter()
+                .find(|n| !base.kept.contains(n) && !picked.offered.contains(n))
+            {
+                return Err(format!("not_offered: {n}").into());
+            }
+            (picked.selected.clone(), r.through.max(*last))
+        }
+    };
+    write_set(conn, &Some(space.into()), &selected, "dream", Some(through)).await
 }
 
-/// Groups due for the Dream selection, each with its kept facts and unseen candidates: unlocked, with an
-/// unseen candidate or a listed entry no longer a candidate (cleanup). The oldest pending time is an unseen
-/// candidate's creation, as UTC.
-async fn resident_status(conn: &mut SqliteConnection) -> Result<Value> {
+/// Groups due for the Dream selection, each with its review: unlocked, with an unseen candidate or a listed
+/// entry no longer a candidate (cleanup).
+async fn due(conn: &mut SqliteConnection) -> Result<Vec<(String, Review)>> {
     let mut by_space = candidates(conn).await?;
     for space in sqlx::query_scalar::<_, String>(
         "SELECT owner_space FROM memory_resident_sets WHERE owner_kind='space' AND source='dream'",
@@ -1188,16 +1077,25 @@ async fn resident_status(conn: &mut SqliteConnection) -> Result<Value> {
     {
         by_space.entry(space).or_default();
     }
-    let (mut due, mut pending, mut oldest): (Vec<String>, Vec<Value>, Option<String>) =
-        (vec![], vec![], None);
+    let mut due = vec![];
     for (space, list) in &by_space {
         let r = review(conn, space, list).await?;
-        if r.held || (r.unseen.is_empty() && r.kept.len() == r.listed.len()) {
-            continue;
+        if !r.held && (!r.unseen.is_empty() || r.kept.len() != r.listed.len()) {
+            due.push((space.clone(), r));
         }
+    }
+    Ok(due)
+}
+
+/// The due groups with their kept facts and unseen candidates, and every set. The oldest pending time is an
+/// unseen candidate's creation, as UTC.
+async fn resident_status(conn: &mut SqliteConnection, due: &[(String, Review)]) -> Result<Value> {
+    let (mut owners, mut pending, mut oldest): (Vec<String>, Vec<Value>, Option<String>) =
+        (vec![], vec![], None);
+    for (space, r) in due {
         let owner = format!("space:{space}");
         pending.push(json!({"owner":owner,"kept":r.kept,"unseen":r.unseen}));
-        due.push(owner);
+        owners.push(owner);
         let first: Option<String> = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%SZ',min(v.created_at)) FROM memory_versions v JOIN memory_facts f ON f.id=v.fact WHERE v.revision=1 AND f.number IN(SELECT value FROM json_each(?))")
             .bind(serde_json::to_string(&r.unseen)?).fetch_one(&mut *conn).await?;
         oldest = match (oldest, first) {
@@ -1214,7 +1112,7 @@ async fn resident_status(conn: &mut SqliteConnection) -> Result<Value> {
         let owner: Option<String> = row.try_get("owner_space")?;
         sets.push(json!({"owner":owner_label(&owner),"core_set":load_set(conn, &owner).await?}));
     }
-    Ok(json!({"due_owners":due,"pending":pending,"oldest_pending_at":oldest,"sets":sets}))
+    Ok(json!({"due_owners":owners,"pending":pending,"oldest_pending_at":oldest,"sets":sets}))
 }
 
 // ------------------------------------------------------------------ episode index (P2.1)
@@ -1654,9 +1552,10 @@ impl Roots {
     }
 }
 
-/// Every audience a run keeps: current rows, and audiences with a new episode. An episode is new when its
-/// root (followed back through rewrites) is above the row's through, or without a row above the read
-/// watermark at begin (`mark`); nothing above the snapshot is new in this run.
+/// Every audience a run keeps: current rows, and audiences with a new episode, shown or hidden only reversibly,
+/// which a row keeps in place (memory-v2 "Dream 收尾"). An episode is new when its root (followed back through
+/// rewrites) is above the row's through, or without a row above the read watermark at begin (`mark`); nothing
+/// above the snapshot is new in this run.
 async fn prepare(
     conn: &mut SqliteConnection,
     zone: &str,
@@ -1683,7 +1582,7 @@ async fn prepare(
     let is_new = |n: i64, through: i64| n <= snapshot && roots.of(n) > through;
     let mut owners: Vec<Audience> = rows.keys().cloned().collect();
     owners.extend(
-        vis.by
+        vis.kept
             .iter()
             .filter(|(a, ids)| !rows.contains_key(*a) && ids.iter().any(|n| is_new(*n, mark)))
             .map(|(a, _)| a.clone()),
@@ -1752,23 +1651,14 @@ struct Run {
     mark: i64,
 }
 
-/// The running run as `claim` holds it: a finish's steps name its claim, a stage step none. So a stage step
-/// is refused while a finish holds the run, and a finish whose claim was taken over goes no further.
-async fn running(conn: &mut SqliteConnection, run: &str, claim: Option<&str>) -> Result<Run> {
-    let (snapshot, floor, mark, held): (i64, i64, i64, Option<String>) = sqlx::query_as(
-        "SELECT snapshot,floor,mark,claim FROM memory_dream_runs WHERE id=? AND status='running'",
+async fn running(conn: &mut SqliteConnection, run: &str) -> Result<Run> {
+    let (snapshot, floor, mark): (i64, i64, i64) = sqlx::query_as(
+        "SELECT snapshot,floor,mark FROM memory_dream_runs WHERE id=? AND status='running'",
     )
     .bind(run)
     .fetch_optional(&mut *conn)
     .await?
     .ok_or("no running Dream run of that ID")?;
-    if held.as_deref() != claim {
-        return Err(match claim {
-            None => CLAIMED,
-            Some(_) => "claim_lost: another finish took this run over",
-        }
-        .into());
-    }
     Ok(Run {
         snapshot,
         floor,
@@ -1776,8 +1666,10 @@ async fn running(conn: &mut SqliteConnection, run: &str, claim: Option<&str>) ->
     })
 }
 
+/// Begin records only bases: each audience's revision, lock, the watermark its reads use and a digest of what
+/// the comparator reads, and each due group's revision, kept facts and unseen candidates. Nothing derived.
 async fn dream_begin(conn: &mut SqliteConnection, zone: &str) -> Result<Value> {
-    // A caller that stopped mid-run can finish it (finish restages every audience) or fail it.
+    // A caller that stopped mid-run finishes it or fails it.
     if let Some(run) =
         sqlx::query_scalar::<_, String>("SELECT id FROM memory_dream_runs WHERE status='running'")
             .fetch_optional(&mut *conn)
@@ -1805,18 +1697,61 @@ async fn dream_begin(conn: &mut SqliteConnection, zone: &str) -> Result<Value> {
     let (plans, vis) = prepare(conn, zone, &run_at).await?;
     let mut episodes = vec![];
     for p in &plans {
-        let (offerable, pool) = (p.offerable(), p.pool(&vis));
-        // The base finish holds the audience to; a row's own watermark, or the one its reads use.
-        sqlx::query("INSERT INTO memory_dream_audiences(run,owner_kind,owner_id,base_revision,base_locked,base_through,offerable,pool,inputs) VALUES(?,?,?,?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO memory_dream_audiences(run,owner_kind,owner_id,base_revision,base_locked,base_through,inputs) VALUES(?,?,?,?,?,?,?)")
             .bind(&run).bind(p.aud.kind()).bind(p.aud.id()).bind(p.revision()).bind(p.locked())
-            .bind(p.row.as_ref().map_or(mark, |r| r.through)).bind(serde_json::to_string(&offerable)?).bind(serde_json::to_string(&pool)?)
-            .bind(inputs(&vis, &pool)).execute(&mut *conn).await?;
+            .bind(p.row.as_ref().map_or(mark, |r| r.through)).bind(inputs(&vis, p)).execute(&mut *conn).await?;
+        let (offerable, pool) = (p.offerable(), p.pool(&vis));
         let needs = !offerable.is_empty() && !p.locked();
         episodes.push(json!({"owner":p.aud.label(),"locked":p.locked(),"offerable":offerable,"pool":if needs {pool} else {vec![]},"room":p.room(),"needs_selection":needs}));
     }
+    let due = due(conn).await?;
+    for (space, r) in &due {
+        sqlx::query(
+            "INSERT INTO memory_dream_sets(run,space,base_revision,kept,unseen) VALUES(?,?,?,?,?)",
+        )
+        .bind(&run)
+        .bind(space)
+        .bind(r.revision)
+        .bind(serde_json::to_string(&r.kept)?)
+        .bind(serde_json::to_string(&r.unseen)?)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(
-        json!({"run":run,"snapshot":snapshot,"episodes":episodes,"resident":resident_status(conn).await?}),
+        json!({"run":run,"snapshot":snapshot,"episodes":episodes,"resident":resident_status(conn, &due).await?}),
     )
+}
+
+/// The caller's choices beside begin's bases, never a reason's text. A choice for an audience or a group the
+/// run did not register refuses the whole call, so no part of it is recorded.
+async fn record(conn: &mut SqliteConnection, run: &str, outcome: &Outcome) -> Result<Value> {
+    for (label, selection) in &outcome.episodes {
+        let (kind, id) = label.split_once(':').unwrap_or(("", label));
+        let chosen = Chosen::from(selection.clone());
+        let done = sqlx::query("UPDATE memory_dream_audiences SET selection=? WHERE run=? AND owner_kind=? AND owner_id=?")
+            .bind(serde_json::to_string(&chosen)?).bind(run).bind(kind).bind(id).execute(&mut *conn).await?;
+        if done.rows_affected() != 1 {
+            return Err(format!("not_in_run: {label}").into());
+        }
+    }
+    for (space, picked) in &outcome.resident {
+        let done = sqlx::query(
+            "UPDATE memory_dream_sets SET offered=?,fact_numbers=? WHERE run=? AND space=?",
+        )
+        .bind(serde_json::to_string(&picked.offered)?)
+        .bind(serde_json::to_string(&picked.selected)?)
+        .bind(run)
+        .bind(space)
+        .execute(&mut *conn)
+        .await?;
+        if done.rows_affected() != 1 {
+            return Err(format!("not_in_run: space:{space}").into());
+        }
+    }
+    Ok(json!({
+        "episodes": outcome.episodes.keys().collect::<Vec<_>>(),
+        "resident": outcome.resident.keys().map(|s| owner_label(&Some(s.clone()))).collect::<Vec<_>>(),
+    }))
 }
 
 /// What begin recorded for one audience.
@@ -1824,8 +1759,7 @@ struct Base {
     aud: Audience,
     revision: i64,
     locked: bool,
-    offerable: Vec<i64>,
-    pool: Vec<i64>,
+    through: i64,
     inputs: String,
 }
 impl Base {
@@ -1834,13 +1768,12 @@ impl Base {
             aud: Audience::parse(r.try_get("owner_kind")?, r.try_get("owner_id")?)?,
             revision: r.try_get("base_revision")?,
             locked: r.try_get("base_locked")?,
-            offerable: serde_json::from_str(r.try_get("offerable")?)?,
-            pool: serde_json::from_str(r.try_get("pool")?)?,
+            through: r.try_get("base_through")?,
             inputs: r.try_get("inputs")?,
         })
     }
 }
-enum Staged {
+enum Derived {
     Write(Content),
     Unchanged,
     Empty,
@@ -1849,103 +1782,12 @@ enum Staged {
     Conflict(&'static str),
 }
 
-/// One batch of a run's audiences into its staging, those after `after` in key order: each is compared with
-/// begin's base and, while it still matches, gets the row it would publish. No reader reads the staging.
-async fn dream_stage(
-    conn: &mut SqliteConnection,
-    run: &str,
-    claim: Option<&str>,
-    after: &(String, String),
-    outcome: &Outcome,
-    all: bool,
-    zone: &str,
-) -> Result<Value> {
-    let r = running(conn, run, claim).await?;
-    let rows = sqlx::query("SELECT * FROM memory_dream_audiences WHERE run=? AND (owner_kind,owner_id)>(?,?) ORDER BY owner_kind,owner_id LIMIT ?")
-        .bind(run).bind(&after.0).bind(&after.1).bind(BATCH as i64).fetch_all(&mut *conn).await?;
-    // The next page starts after this one's last key, not at an offset: a row a forget removes from an
-    // earlier page moves no later audience out of reach.
-    let next = match rows.last() {
-        Some(last) => {
-            let key: (String, String) = (last.try_get("owner_kind")?, last.try_get("owner_id")?);
-            let more: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_dream_audiences WHERE run=? AND (owner_kind,owner_id)>(?,?))")
-                .bind(run).bind(&key.0).bind(&key.1).fetch_one(&mut *conn).await?;
-            more.then_some(key)
-        }
-        None => None,
-    };
-    let mut bases = vec![];
-    for row in &rows {
-        let base = Base::read(row)?;
-        let named = outcome.episodes.get(&base.aud.label()).cloned();
-        if !all && named.is_none() {
-            continue;
-        }
-        let stored: Option<String> = row.try_get("selection")?;
-        let is_named = named.is_some();
-        let chosen: Option<Chosen> = match named {
-            Some(s) => Some(s.into()),
-            None => stored.map(|s| serde_json::from_str(&s)).transpose()?,
-        };
-        bases.push((base, chosen, is_named));
-    }
-    let mut done =
-        json!({"next":next,"staged":0,"deferred":[],"rejected":[],"conflicts":[],"locked":[]});
-    if bases.is_empty() {
-        return Ok(done);
-    }
-    let (plans, vis) = prepare(conn, zone, &r).await?;
-    let by: HashMap<&Audience, &Plan> = plans.iter().map(|p| (&p.aud, p)).collect();
-    let at = now();
-    let (mut staged, mut deferred, mut rejected, mut conflicts, mut locked) =
-        (0, vec![], vec![], vec![], vec![]);
-    for (base, chosen, named) in &bases {
-        let label = base.aud.label();
-        if *named && base.locked {
-            locked.push(json!(label));
-        }
-        let result = stage_one(
-            by.get(&base.aud).copied(),
-            &vis,
-            base,
-            chosen.as_ref(),
-            r.snapshot,
-            &at,
-        );
-        let (state, code, c) = match result {
-            Staged::Write(c) => ("staged", None, Some(c)),
-            Staged::Unchanged => ("unchanged", None, None),
-            Staged::Empty => ("empty", None, None),
-            Staged::Deferred => ("deferred", None, None),
-            Staged::Rejected(code) => ("rejected", Some(code), None),
-            Staged::Conflict(code) => ("conflict", Some(code), None),
-        };
-        match state {
-            "staged" | "unchanged" => staged += 1,
-            "deferred" => deferred.push(json!(label)),
-            "rejected" => rejected.push(json!({"owner":label,"code":code})),
-            "conflict" => conflicts.push(json!({"owner":label,"code":code})),
-            _ => {}
-        }
-        sqlx::query("UPDATE memory_dream_audiences SET selection=?,state=?,code=?,recent=?,memorable=?,months=? WHERE run=? AND owner_kind=? AND owner_id=?")
-            .bind(chosen.as_ref().map(serde_json::to_string).transpose()?).bind(state).bind(code)
-            .bind(c.as_ref().map(|c| serde_json::to_string(&c.recent)).transpose()?)
-            .bind(c.as_ref().map(|c| serde_json::to_string(&c.memorable)).transpose()?)
-            .bind(c.as_ref().map(|c| serde_json::to_string(&c.months)).transpose()?)
-            .bind(run).bind(base.aud.kind()).bind(base.aud.id()).execute(&mut *conn).await?;
-    }
-    done["staged"] = json!(staged);
-    done["deferred"] = json!(deferred);
-    done["rejected"] = json!(rejected);
-    done["conflicts"] = json!(conflicts);
-    done["locked"] = json!(locked);
-    Ok(done)
-}
-
-/// A digest of the pool as the comparator reads it (A1 episode_selection._candidate: title, content and
-/// date, whitespace folded), so a retitle or a correction after begin shows. Staging keeps no text.
-fn inputs(vis: &Visible, pool: &[i64]) -> String {
-    let read: Vec<Value> = pool
+/// A digest of what the comparator reads (A1 episode_selection._candidate: title, content and date, whitespace
+/// folded, for each of the pool), with the leavers offered and the room, so a retitle, a correction or a change
+/// in who leaves after begin shows. The run keeps no text.
+fn inputs(vis: &Visible, plan: &Plan) -> String {
+    let read: Vec<Value> = plan
+        .pool(vis)
         .iter()
         .map(|n| match vis.facts.get(n) {
             Some(f) => json!([
@@ -1957,45 +1799,43 @@ fn inputs(vis: &Visible, pool: &[i64]) -> String {
             None => json!([n]),
         })
         .collect();
-    format!("{:x}", Sha256::digest(Value::from(read).to_string()))
+    let read = json!({"offerable":plan.offerable(),"pool":read,"room":plan.room()});
+    format!("{:x}", Sha256::digest(read.to_string()))
 }
 
-/// The audience's plan while it is still what begin recorded, else why not: a changed owner, lock, revision,
-/// pool or anything the comparator reads of the pool means the caller compared something else.
+/// The audience's plan while it is still what begin recorded, else why not: a changed owner, lock, revision or
+/// anything the comparator reads means the caller compared something else.
 fn unmoved<'a>(
     plan: Option<&'a Plan>,
     vis: &Visible,
     base: &Base,
 ) -> std::result::Result<&'a Plan, &'static str> {
     let plan = plan.ok_or("owner_gone")?;
-    let pool = plan.pool(vis);
     if plan.locked() != base.locked {
         Err("lock_changed")
     } else if plan.revision() != base.revision {
         Err("revision_changed")
-    } else if plan.offerable() != base.offerable
-        || pool != base.pool
-        || inputs(vis, &pool) != base.inputs
-    {
+    } else if inputs(vis, plan) != base.inputs {
         Err("pool_changed")
     } else {
         Ok(plan)
     }
 }
 
-/// One audience against its base: the row a run would publish, or why it publishes none. The row is kept
-/// whole when the audience moved since begin.
-fn stage_one(
+/// One registered audience at finish: the row derived from the facts as they are now and the recorded
+/// selection, at the snapshot, or why it publishes none. The row is left whole when the audience moved since
+/// begin.
+fn derive(
     plan: Option<&Plan>,
     vis: &Visible,
     base: &Base,
     selection: Option<&Chosen>,
     snapshot: i64,
     at: &str,
-) -> Staged {
+) -> Derived {
     let plan = match unmoved(plan, vis, base) {
         Ok(plan) => plan,
-        Err(code) => return Staged::Conflict(code),
+        Err(code) => return Derived::Conflict(code),
     };
     let offerable = plan.offerable();
     let (mut memorable, mut recent) = (plan.memorable.clone(), plan.recent.clone());
@@ -2004,7 +1844,7 @@ fn stage_one(
         recent = plan.window();
     } else if !offerable.is_empty() {
         let Some(selection) = selection else {
-            return Staged::Deferred;
+            return Derived::Deferred;
         };
         let offered = selection
             .offered
@@ -2028,7 +1868,7 @@ fn stage_one(
             None
         };
         if let Some(code) = code {
-            return Staged::Rejected(code);
+            return Derived::Rejected(code);
         }
         memorable = plan.held();
         for n in &selection.selected {
@@ -2047,10 +1887,10 @@ fn stage_one(
         Some(row)
             if row.recent == c.recent && row.memorable == c.memorable && row.months == c.months =>
         {
-            Staged::Unchanged
+            Derived::Unchanged
         }
-        None if c.recent.is_empty() && c.memorable.is_empty() => Staged::Empty,
-        _ => Staged::Write(c),
+        None if c.recent.is_empty() && c.memorable.is_empty() => Derived::Empty,
+        _ => Derived::Write(c),
     }
 }
 
@@ -2070,116 +1910,31 @@ async fn valid_owner(conn: &mut SqliteConnection, aud: &Audience) -> Result<bool
         .await?)
 }
 
-/// Finish in one short transaction, under the finish's claim: refused while an audience is unstaged; then the
-/// run's sets, then each staged audience whose owner, lock, revision and comparison inputs still equal
-/// begin's, at the snapshot. Readers see all of it or, before this and after a failure, none of it. An
-/// audience the run leaves alone keeps its own watermark.
-async fn dream_publish(
+/// An empty row at the watermark an audience's reads used, so they do not follow the run's snapshot past
+/// episodes nothing compared.
+async fn hold_watermark(conn: &mut SqliteConnection, aud: &Audience, through: i64) -> Result<()> {
+    let at = now();
+    sqlx::query("INSERT INTO memory_episode_indexes(owner_kind,owner_id,through,revision,created_at,updated_at) VALUES(?,?,?,1,?,?)")
+        .bind(aud.kind()).bind(aud.id()).bind(through).bind(&at).bind(&at).execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// Finish in one transaction: record the call's choices, then publish what the run's bases and the facts as
+/// they are now allow, then end the run. Readers see all of it or, before this and after a refusal or a failed
+/// run, none of it. Nothing derived is taken from an earlier step.
+async fn dream_finish(
     conn: &mut SqliteConnection,
     run: &str,
-    claim: &str,
-    status: &str,
+    outcome: &Outcome,
     zone: &str,
 ) -> Result<Value> {
-    let r = running(conn, run, Some(claim)).await?;
-    let mut done = json!({"run":run,"status":status,"written":0,"unchanged":0,"deferred":[],"rejected":[],"conflicts":[],"resident":{"written":[],"rejected":[]}});
+    let r = running(conn, run).await?;
+    let status = outcome.status.as_deref().unwrap_or_default();
+    let mut done = json!({"run":run,"status":status,"written":0,"unchanged":0,"deferred":[],"rejected":[],"conflicts":[],"locked":[],"resident":{"written":[],"rejected":[]}});
     if status != "failed" {
-        // An audience no batch reached would be published past episodes nobody compared.
-        let pending: Vec<String> = sqlx::query_scalar("SELECT owner_kind||':'||owner_id FROM memory_dream_audiences WHERE run=? AND state='pending' ORDER BY owner_kind,owner_id")
-            .bind(run).fetch_all(&mut *conn).await?;
-        if !pending.is_empty() {
-            return Err(format!("audiences_pending: {}", pending.join(",")).into());
-        }
-        let (mut written, mut rejected) = (vec![], vec![]);
-        let groups = candidates(conn).await?;
-        for row in sqlx::query(
-            "SELECT space,offered,fact_numbers FROM memory_dream_sets WHERE run=? ORDER BY space",
-        )
-        .bind(run)
-        .fetch_all(&mut *conn)
-        .await?
-        {
-            let space: String = row.try_get("space")?;
-            let picked = Picked {
-                offered: serde_json::from_str(row.try_get("offered")?)?,
-                selected: serde_json::from_str(row.try_get("fact_numbers")?)?,
-            };
-            let owner = Some(space.clone());
-            let list = groups.get(&space).map_or(&[][..], |l| l);
-            match dream_set(conn, &space, &picked, r.snapshot, list).await {
-                Ok(_) => written.push(json!(owner_label(&owner))),
-                Err(e) => rejected.push(json!({"owner":owner_label(&owner),"code":e.to_string()})),
-            }
-        }
-        done["resident"] = json!({"written":written,"rejected":rejected});
-        // What each audience is now, against what begin recorded and the caller compared.
-        let (plans, vis) = prepare(conn, zone, &r).await?;
-        let by: HashMap<&Audience, &Plan> = plans.iter().map(|p| (&p.aud, p)).collect();
-        let (mut written, mut unchanged) = (0, 0);
-        let (mut deferred, mut rejected, mut conflicts) = (vec![], vec![], vec![]);
-        for row in sqlx::query(
-            "SELECT * FROM memory_dream_audiences WHERE run=? ORDER BY owner_kind,owner_id",
-        )
-        .bind(run)
-        .fetch_all(&mut *conn)
-        .await?
-        {
-            let base = Base::read(&row)?;
-            let aud = &base.aud;
-            let label = aud.label();
-            let live = load_row(conn, aud).await?;
-            let valid = valid_owner(conn, aud).await?;
-            let mut state: String = row.try_get("state")?;
-            let mut code: Option<String> = row.try_get("code")?;
-            if matches!(state.as_str(), "staged" | "unchanged") {
-                let changed = if valid {
-                    unmoved(by.get(aud).copied(), &vis, &base).err()
-                } else {
-                    Some("owner_gone")
-                };
-                if let Some(c) = changed {
-                    (state, code) = ("conflict".into(), Some(c.into()));
-                }
-            }
-            match state.as_str() {
-                "staged" => {
-                    let c = Content {
-                        recent: serde_json::from_str(row.try_get("recent")?)?,
-                        memorable: serde_json::from_str(row.try_get("memorable")?)?,
-                        months: serde_json::from_str(row.try_get("months")?)?,
-                        through: r.snapshot,
-                        locked: base.locked,
-                    };
-                    write_row(conn, aud, &c).await?;
-                    written += 1;
-                }
-                "unchanged" => {
-                    sqlx::query("UPDATE memory_episode_indexes SET through=? WHERE owner_kind=? AND owner_id=? AND through<?")
-                        .bind(r.snapshot).bind(aud.kind()).bind(aud.id()).bind(r.snapshot).execute(&mut *conn).await?;
-                    unchanged += 1;
-                }
-                "deferred" => deferred.push(json!(label)),
-                "rejected" => rejected.push(json!({"owner":label,"code":code})),
-                "conflict" => conflicts.push(json!({"owner":label,"code":code})),
-                _ => {}
-            }
-            // Without a row, its reads would follow the run's snapshot past episodes nothing compared:
-            // an empty row holds the watermark its reads used at begin.
-            if matches!(state.as_str(), "deferred" | "rejected" | "conflict")
-                && live.is_none()
-                && valid
-            {
-                let at = now();
-                sqlx::query("INSERT INTO memory_episode_indexes(owner_kind,owner_id,through,revision,created_at,updated_at) VALUES(?,?,?,1,?,?)")
-                    .bind(aud.kind()).bind(aud.id()).bind(row.try_get::<i64, _>("base_through")?).bind(&at).bind(&at)
-                    .execute(&mut *conn).await?;
-            }
-        }
-        done["written"] = json!(written);
-        done["unchanged"] = json!(unchanged);
-        done["deferred"] = json!(deferred);
-        done["rejected"] = json!(rejected);
-        done["conflicts"] = json!(conflicts);
+        record(conn, run, outcome).await?;
+        done["resident"] = publish_sets(conn, run).await?;
+        publish_rows(conn, run, &r, zone, &mut done).await?;
     }
     sqlx::query("DELETE FROM memory_dream_sets WHERE run=?")
         .bind(run)
@@ -2189,15 +1944,128 @@ async fn dream_publish(
         .bind(run)
         .execute(&mut *conn)
         .await?;
-    sqlx::query(
-        "UPDATE memory_dream_runs SET status=?,completed_at=? WHERE id=? AND status='running'",
-    )
-    .bind(status)
-    .bind(now())
-    .bind(run)
-    .execute(&mut *conn)
-    .await?;
+    sqlx::query("UPDATE memory_dream_runs SET status=?,completed_at=? WHERE id=?")
+        .bind(status)
+        .bind(now())
+        .bind(run)
+        .execute(&mut *conn)
+        .await?;
     Ok(done)
+}
+
+/// Each registered group the caller chose for, against begin's base and the candidates now.
+async fn publish_sets(conn: &mut SqliteConnection, run: &str) -> Result<Value> {
+    let (mut written, mut rejected) = (vec![], vec![]);
+    let groups = candidates(conn).await?;
+    for row in sqlx::query("SELECT space,base_revision,kept,unseen,offered,fact_numbers FROM memory_dream_sets WHERE run=? AND offered IS NOT NULL ORDER BY space")
+        .bind(run).fetch_all(&mut *conn).await?
+    {
+        let space: String = row.try_get("space")?;
+        let base = SetBase {
+            revision: row.try_get("base_revision")?,
+            kept: serde_json::from_str(row.try_get("kept")?)?,
+            unseen: serde_json::from_str(row.try_get("unseen")?)?,
+        };
+        let picked = Picked {
+            offered: serde_json::from_str(row.try_get("offered")?)?,
+            selected: serde_json::from_str(row.try_get("fact_numbers")?)?,
+        };
+        let owner = owner_label(&Some(space.clone()));
+        let list = groups.get(&space).map_or(&[][..], |l| l);
+        match dream_set(conn, &space, &base, &picked, list).await {
+            Ok(_) => written.push(json!(owner)),
+            Err(e) => rejected.push(json!({"owner":owner,"code":e.to_string()})),
+        }
+    }
+    Ok(json!({"written":written,"rejected":rejected}))
+}
+
+/// Every registered audience's row, derived now from the facts and its recorded selection at the snapshot. One
+/// deferred, refused or left whole keeps the watermark its reads used at begin, and one first seen after begin
+/// keeps the read watermark at begin.
+async fn publish_rows(
+    conn: &mut SqliteConnection,
+    run: &str,
+    r: &Run,
+    zone: &str,
+    done: &mut Value,
+) -> Result<()> {
+    let (plans, vis) = prepare(conn, zone, r).await?;
+    let by: HashMap<&Audience, &Plan> = plans.iter().map(|p| (&p.aud, p)).collect();
+    let at = now();
+    let (mut written, mut unchanged, mut registered) = (0, 0, HashSet::new());
+    let (mut deferred, mut rejected, mut conflicts, mut locked) = (vec![], vec![], vec![], vec![]);
+    for row in
+        sqlx::query("SELECT * FROM memory_dream_audiences WHERE run=? ORDER BY owner_kind,owner_id")
+            .bind(run)
+            .fetch_all(&mut *conn)
+            .await?
+    {
+        let base = Base::read(&row)?;
+        let selection: Option<Chosen> = row
+            .try_get::<Option<String>, _>("selection")?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?;
+        let (aud, label) = (&base.aud, base.aud.label());
+        if selection.is_some() && base.locked {
+            locked.push(json!(label));
+        }
+        let valid = valid_owner(conn, aud).await?;
+        let derived = if valid {
+            derive(
+                by.get(aud).copied(),
+                &vis,
+                &base,
+                selection.as_ref(),
+                r.snapshot,
+                &at,
+            )
+        } else {
+            Derived::Conflict("owner_gone")
+        };
+        let held = match derived {
+            Derived::Write(c) => {
+                write_row(conn, aud, &c).await?;
+                written += 1;
+                false
+            }
+            Derived::Unchanged => {
+                sqlx::query("UPDATE memory_episode_indexes SET through=? WHERE owner_kind=? AND owner_id=? AND through<?")
+                    .bind(r.snapshot).bind(aud.kind()).bind(aud.id()).bind(r.snapshot).execute(&mut *conn).await?;
+                unchanged += 1;
+                false
+            }
+            Derived::Empty => false,
+            Derived::Deferred => {
+                deferred.push(json!(label));
+                true
+            }
+            Derived::Rejected(code) => {
+                rejected.push(json!({"owner":label,"code":code}));
+                true
+            }
+            Derived::Conflict(code) => {
+                conflicts.push(json!({"owner":label,"code":code}));
+                true
+            }
+        };
+        if held && valid && load_row(conn, aud).await?.is_none() {
+            hold_watermark(conn, aud, base.through).await?;
+        }
+        registered.insert(base.aud);
+    }
+    for p in &plans {
+        if p.row.is_none() && !registered.contains(&p.aud) && valid_owner(conn, &p.aud).await? {
+            hold_watermark(conn, &p.aud, r.mark).await?;
+        }
+    }
+    done["written"] = json!(written);
+    done["unchanged"] = json!(unchanged);
+    done["deferred"] = json!(deferred);
+    done["rejected"] = json!(rejected);
+    done["conflicts"] = json!(conflicts);
+    done["locked"] = json!(locked);
+    Ok(())
 }
 
 async fn set_memorable(
