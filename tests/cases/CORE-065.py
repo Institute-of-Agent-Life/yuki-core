@@ -468,13 +468,16 @@ def extraction_chain(ctx, evidence):
     """An extraction chain records its own head, skips unsent the hops its purpose may not reach or that cannot
     hold the request, reserves each sent hop from its own body, and a Responses fallback gets its own body."""
     events = card_module(ctx, "CORE-050")
+    # Every fallback declares the json_schema mode the extraction's Task needs, so each is skipped for the
+    # reason its check names.
+    schema = ["tools", "structured_output"]
     with Recorder() as head, Recorder() as small, Recorder() as backup, Silent() as remote:
         # Main may reach HTTPS endpoints; extraction keeps its own loopback-only permission.
         owner = extraction_owner(ctx, "fallback-extraction", head, {
             "head": (base(head), "head-model"),
-            "remote": (f"https://127.0.0.1:{remote.port}/v1", "remote-model"),
-            "small": (base(small), "small-model", {"max_input_tokens": 8}),
-            "backup": (base(backup), "backup-model"),
+            "remote": (f"https://127.0.0.1:{remote.port}/v1", "remote-model", {"capabilities": schema}),
+            "small": (base(small), "small-model", {"max_input_tokens": 8, "capabilities": schema}),
+            "backup": (base(backup), "backup-model", {"capabilities": schema}),
         }, ["remote", "small", "backup"], "allow_remote=true\n")
         with owner.svc.running(environment=usage_reader(owner)):
             events.event(owner, "extract-chain", "Extraction chain fact")
