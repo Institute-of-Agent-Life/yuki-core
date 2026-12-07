@@ -8,9 +8,9 @@ changing a case cannot change what its card must answer for: a change to the req
 own reviewed diff of this file.
 
 An assertion's name counts by its normalized form (normalized()): the parts of it that vary with the
-run, UUIDs, timestamps, temporary paths, loopback ports, long hex identifiers and long numbers, become
-placeholders, both here and when ci/check.py checks a run. So a check whose name carries a run's UUID
-is required as often as its runs passed it, under one name.
+run, UUIDs, timestamps, temporary paths, loopback ports, revisions, long hex identifiers and long
+numbers, become placeholders, both here and when ci/check.py checks a run. So a check whose name
+carries a run's UUID is required as often as its runs passed it, under one name.
 
 derive reads every manifest.json under the run directories given, check.py's or a suite's, and
 writes for each registered card, on each platform it has a counted run on, the normalized assertions
@@ -50,6 +50,8 @@ VARYING = (
     # A path below a temporary directory, up to its first name there: /tmp/x, /var/folders/../T/x, C:\..\Temp\x.
     (re.compile(r"(?:[A-Za-z]:)?([\\/])(?:[^\s\"'<>|\\/]+\1)*?(?:(?i:tmp|temp)|T)\1[^\s\"'<>|\\/]+"), "<tmp>"),
     (re.compile(r"(127\.0\.0\.1|localhost|\[::1\]):\d+"), r"\1:<port>"),
+    # A revision field's whole integer, whatever its length: a hashed revision runs from 1 to 2**52.
+    (re.compile(r"(\"\w*revision\": )\d+(?![\w.])"), r"\1<id>"),
     # One placeholder for a long hex identifier and a long number: a random number's digit count varies with the
     # run, and from 16 digits on it reads as hex, so two placeholders would name one assertion two ways.
     (re.compile(r"(?<![0-9A-Za-z])(?:[0-9a-fA-F]{16,}|\d{10,})(?![0-9A-Za-z])"), "<id>"),

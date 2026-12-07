@@ -22,11 +22,28 @@ class Context:
         self.clock_origin = lock["clock"]
         self.fault = fault
         self.assertions = []
+        self._poll = threading.local()  # this thread's open poll: what it recorded so far
 
     def check(self, name, condition):
-        self.assertions.append({"name": name, "passed": bool(condition)})
+        poll = getattr(self._poll, "recorded", None)
+        (poll if poll is not None and condition else self.assertions).append({"name": name, "passed": bool(condition)})
         if not condition:
             raise CaseFailure(name)
+
+    def poll(self, condition):
+        """condition(), once, for a case waiting until it holds. A wait polls as often as the run needs, so
+        what a poll passes records only when that poll finds the condition holding; a failed check records
+        at once. Another thread's checks are not the poll's."""
+        outer = getattr(self._poll, "recorded", None)
+        self._poll.recorded = recorded = []
+        held = None
+        try:
+            held = condition()
+        finally:
+            self._poll.recorded = outer
+            if held:
+                (self.assertions if outer is None else outer).extend(recorded)
+        return held
 
     def equal(self, name, actual, expected):
         self.check(name, actual == expected)
