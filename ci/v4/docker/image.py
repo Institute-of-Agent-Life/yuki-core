@@ -64,6 +64,10 @@ def main():
     tag = image_tag(recipe)
     record = {"image": tag, "recipe": settings["recipe"], "recipe_sha256": digest(recipe), "before": docker_disk(settings)}
     accepted = budget.expand(settings["accepted"])
+    try:  # a fresh workspace has no folder for it yet; one reached through a link is refused before anything
+        budget.make_real_dir(accepted.parent)
+    except OSError as error:
+        raise SystemExit(f"the acceptance record cannot be kept: {error}") from None
     accepted.unlink(missing_ok=True)  # an image is accepted again, or not at all
     held = cache()
     if docker("image", "ls", "--quiet", tag).strip():
