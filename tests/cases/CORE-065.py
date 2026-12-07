@@ -208,6 +208,37 @@ def walk(ctx, evidence):
         }
 
 
+WORKED = [
+    ("nested", {"error": {"type": "server_error"}, "usage": {"server_tool_use": {"web_search_requests": 1}}}),
+    ("metadata", {"error": {"type": "server_error"}, "usage": {}, "usageMetadata": {"promptTokenCount": 3}}),
+]
+
+
+def worked(ctx, wire):
+    """A refusal that reports any positive usage count, nested or in either usage field, was worked on."""
+    for label, body in WORKED:
+        with Recorder() as head, Recorder() as backup:
+            owner = profile_owner(ctx, "fallback-worked-" + label, head, {
+                "head": (base(head), "head-model"),
+                "backup": (base(backup), "backup-model"),
+            }, {"chat_agent": ["backup"]})
+            with owner.svc.running():
+                event = owner.human("worked " + label)
+                _, q = head.receive()
+                q.put((body, 0, 503))
+                got = arrival(backup, 3)
+                if got:
+                    got[1].put(({"error": {"type": "server_error"}}, 0, 503))
+                ctx.write(f"worked-{label}.json", {"backup_requests": int(got is not None)})
+                ctx.check(f"a 503 reporting {label} usage was worked on and never reaches the fallback", got is None)
+                owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE source=? AND state='held'", event))
+                rows = attempts(owner, execution(owner, event) + ":logical:0")
+                ctx.equal(f"the worked-on {label} refusal stays one rejected attempt on the head",
+                          [(r[1], r[3], r[5], r[6]) for r in rows], [(0, "rejected", "unavailable", 0)])
+        wire.setdefault("worked", []).append({"label": label, "status": 503, "body_sha256": sha(json.dumps(body)),
+                                              "backup_requests": 0, "attempts": len(rows)})
+
+
 def cut(ctx, evidence):
     """Fail condition 2: once the request went out, a cut connection is unknown and never switches."""
     with Cutter() as cutter, Recorder() as backup:
@@ -528,6 +559,7 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    worked(ctx, wire)
     probe_proxy(ctx)
     embedding_refusals(ctx, wire)
     empties(ctx, wire)
