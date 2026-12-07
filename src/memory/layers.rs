@@ -1339,8 +1339,9 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
 
 /// The segments of one Main turn: the system tail (resident segment, then the index) and the new
 /// episodes for the current inputs. P1 and P2.1 render and degrade separately; only the audience
-/// they share fails both. Every fact shown becomes the turn's dependency in the writer transaction
-/// that keeps its request, as a tool read does, so erasing its source cleans that request.
+/// they share fails both. Every fact shown is bound to the turn as a tool read binds it, its sources
+/// and the version shown, in the writer transaction that keeps its request, so erasing the fact by
+/// any path cleans that request.
 pub(crate) async fn turn(
     conn: &mut SqliteConnection,
     exec: &str,

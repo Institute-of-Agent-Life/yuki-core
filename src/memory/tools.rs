@@ -363,14 +363,18 @@ async fn act(
     receipt["fact_id"] = json!(number);
     Ok(receipt)
 }
-/// Bind a fact's sources to the execution that read it: the erase trigger's set (0015), its evidence events
-/// and, for each execution behind its evidence or behind any of its versions, that execution's source and
-/// dependencies. Erasing any of them erases the fact, so it also cleans what this execution kept.
+/// Bind a fact to the execution that read it. Its sources become the execution's dependencies: the erase
+/// trigger's set (0015), its evidence events and, for each execution behind its evidence or behind any of its
+/// versions, that execution's source and dependencies as they are now. The fact and the version read are
+/// recorded too (`memory_reads`), so an erasure that reaches the fact another way, by forgetting its person or
+/// through an event its writer depends on later, also cleans what this execution kept.
 pub(super) async fn bind_sources(
     conn: &mut SqliteConnection,
     exec: &str,
     fact: &str,
 ) -> Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO memory_reads(fact,revision,execution) SELECT id,revision,?1 FROM memory_facts WHERE id=?2")
+        .bind(exec).bind(fact).execute(&mut *conn).await?;
     sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT event FROM memory_evidence WHERE fact=?2
       UNION SELECT x.source FROM executions x WHERE x.id IN(SELECT origin_execution FROM memory_evidence WHERE fact=?2 UNION SELECT execution FROM memory_versions WHERE fact=?2)
       UNION SELECT d.event FROM main_dependencies d WHERE d.execution IN(SELECT origin_execution FROM memory_evidence WHERE fact=?2 UNION SELECT execution FROM memory_versions WHERE fact=?2))

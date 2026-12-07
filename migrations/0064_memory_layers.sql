@@ -63,3 +63,12 @@ CREATE TABLE memory_dream_sets(
  fact_numbers TEXT CHECK(json_valid(fact_numbers) AND json_type(fact_numbers)='array'),
  CHECK((offered IS NULL)=(fact_numbers IS NULL)),
  PRIMARY KEY(run,space));
+-- What each execution showed of a fact, by fact and version: a turn's resident segment and index, and the
+-- memory tools' reads. A fact erased by any path (its source erased, its person forgotten, an event its writer
+-- depends on later erased) cleans each execution that showed it, which memory_read_redactions keeps so a late
+-- reply to it is held; the reads of an erased fact are dropped once that is done.
+CREATE TABLE memory_reads(
+ fact TEXT NOT NULL REFERENCES memory_facts(id), revision INTEGER NOT NULL,
+ execution TEXT NOT NULL REFERENCES executions(id),
+ PRIMARY KEY(fact,revision,execution));
+CREATE TABLE memory_read_redactions(execution TEXT PRIMARY KEY NOT NULL REFERENCES executions(id));
