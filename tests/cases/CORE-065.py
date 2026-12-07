@@ -88,18 +88,21 @@ class Cutter:
                 self.requests.append(body)
 
 
-def profile_owner(ctx, name, http, profiles, fallbacks):
-    """An owner whose Main reads the model profile file: profiles maps id -> (base_url, model)."""
+def profile_owner(ctx, name, http, profiles, fallbacks, extra=""):
+    """An owner whose Main reads the model profile file: profiles maps id -> (base_url, model[, fields]),
+    where fields override the profile's defaults; extra is appended to the [main] section."""
     owner = Owner(ctx, name, 20)
-    owner.config(http)
+    owner.config(http, extra)
     settings = owner.svc.data / "yuki.toml"
     settings.write_text('model_profiles_file="model_profiles.toml"\n' + settings.read_text())
     lines = ["schema_version = 3"]
-    for pid, (url, model) in profiles.items():
-        lines += [f"[profiles.{pid}]", 'provider = "fixture"', 'protocol = "chat_completions"',
-                  f'base_url = "{url}"', 'api_key_env = "FALLBACK_FIXTURE_KEY"', f'model = "{model}"',
-                  "timeout_seconds = 10.0", "max_retries = 0", "default_temperature = 0.4",
-                  "default_max_output_tokens = 128", 'thinking_mode = "disabled"', 'capabilities = ["tools"]']
+    for pid, (url, model, *more) in profiles.items():
+        fields = {"protocol": "chat_completions", "timeout_seconds": 10.0, **(more[0] if more else {})}
+        lines += [f"[profiles.{pid}]", 'provider = "fixture"', f'base_url = "{url}"',
+                  'api_key_env = "FALLBACK_FIXTURE_KEY"', f'model = "{model}"', "max_retries = 0",
+                  "default_temperature = 0.4", "default_max_output_tokens = 128", 'thinking_mode = "disabled"',
+                  'capabilities = ["tools"]']
+        lines += [f"{key} = {json.dumps(value)}" for key, value in fields.items()]
     lines.append("[routes]")
     head = next(iter(profiles))
     lines += [f'{task} = "{head}"' for task in TASKS]
@@ -372,8 +375,21 @@ EMPTY = [
           "usageMetadata": {"promptTokenCount": 3}}, "completed"),
         ("Gemini STOP with no content", {"candidates": [{"finishReason": "STOP"}]}, "completed"),
         ("Gemini MAX_TOKENS with no parts",
-         {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"role": "model"}}]}, "held")]),
+         {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"role": "model"}}]}, "held"),
+        # Last: before the fix this answer ended the owner's transport, and nothing after it would run.
+        ("Gemini empty candidates without a block reason", {"candidates": []}, "held")]),
 ]
+
+
+def settled(owner, event, timeout=12):
+    """The state an execution reached, completed or held, or None when it reached neither in time."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rows = owner.rows("SELECT state FROM executions WHERE source=? AND state IN ('completed','held')", event)
+        if rows:
+            return rows[0][0]
+        time.sleep(0.05)
+    return None
 
 
 def empties(ctx, wire):
@@ -410,10 +426,8 @@ def empties(ctx, wire):
                     event = owner.human(name)
                     _, q = owner.wire(http)
                     q.put((body, 0))
-                    owner.until(lambda: owner.rows("SELECT 1 FROM executions WHERE source=? AND state IN "
-                                                   "('completed','held')", event))
+                    state = settled(owner, event)
                     exec_id = execution(owner, event)
-                    state = owner.rows("SELECT state FROM executions WHERE id=?", exec_id)[0][0]
                     attempt = attempts(owner, exec_id + ":logical:0")[0][3]
                     ctx.equal(name + (" is a legal empty answer" if expected == "completed" else " stays incomplete"),
                               (state, attempt), (expected, "response" if expected == "completed" else "response_held"))
@@ -442,10 +456,10 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    empties(ctx, wire)
     walk(ctx, evidence)
     cut(ctx, evidence)
     classes(ctx, wire)
-    empties(ctx, wire)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
     source_review(ctx)
