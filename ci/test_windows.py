@@ -127,12 +127,12 @@ def value(argv, option):
     return argv[argv.index(option) + 1]
 
 
-def drive(base, cards=None, containers=None, execute=None):
+def drive(base, cards=None, containers=None, execute=None, stays=False):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker answering
-    nothing, and each command (a docker run line) answered by execute. Returns the events in order, each
-    command with the names the lease had vouched for when it started, and drive()'s exit code or what it
-    raised."""
+    nothing, or, with stays, listing each container the run started whatever docker rm --force says, and each
+    command (a docker run line) answered by execute. Returns the events in order, each command with the names the
+    lease had vouched for when it started, and drive()'s exit code or what it raised."""
     events, started, leases = [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -174,12 +174,14 @@ def drive(base, cards=None, containers=None, execute=None):
 
     def docker(*args, **kwargs):
         events.append(('docker', args[0]))
+        if stays and args[:2] == ('ps', '--all'):
+            return ''.join(value(argv, '--name') + '\n' for argv, _ in started)
         return ''
 
     def run(command, **options):  # as budget.execute() answers
         events.append(('execute', list(command)))
         started.append((list(command), list(leases[0].vouched)))
-        time.sleep(0.2)  # the stage's in-flight observation overlaps the work
+        threading.Event().wait(0.2)  # the stage's in-flight observation overlaps the work
         done = execute(command, **options) if execute else subprocess.CompletedProcess(command, 0, b'', b'')
         if options.get('check') and done.returncode:
             raise subprocess.CalledProcessError(done.returncode, command)
@@ -194,7 +196,8 @@ def drive(base, cards=None, containers=None, execute=None):
                 'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab',
                 'workspace': str(base)}
     with patch.object(windows.budget, 'Lease', make), patch.object(windows.budget, 'execute', run), \
-            patch.object(windows, 'docker', docker), patch('builtins.print'):
+            patch.object(windows, 'docker', docker), patch.object(windows.budget, 'docker', docker), \
+            patch.object(windows.budget.time, 'sleep'), patch('builtins.print'):
         try:
             outcome = windows.drive(settings, roots(base), POLICY, measure=lambda: 0)
         except Exception as error:
@@ -244,6 +247,26 @@ class Arm64Runner(unittest.TestCase):
         self.assertIn('Docker', str(outcome))
         self.assertEqual(started, [])
         self.assertEqual(events[-1], ('release',))
+
+    def test_a_run_whose_container_docker_still_lists_packs_deletes_and_empties_nothing(self):
+        # Its container outlived its docker run, and docker rm --force did not remove it: it may still write in
+        # the run's directory and the platform's temporaries. The record says so; nothing there is packed,
+        # deleted or emptied.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            writing = base / 'arm64' / POLICY['controlled_env']['TMPDIR'] / 'writing.tmp'
+            writing.parent.mkdir(parents=True)
+            writing.write_bytes(b'w')
+            _, started, outcome = drive(base, stays=True)
+            self.assertEqual(outcome, 1)
+            self.assertEqual(len(started), 1)
+            self.assertFalse((base / 'transfer/r-out.zip').exists(), 'nothing is packed')
+            self.assertTrue((base / 'arm64/runs' / TOKEN / 'src').is_dir(), 'the run directory stays')
+            self.assertTrue(writing.exists(), 'the temporaries stay')
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(record['status'], 'fail')
+        name = value(started[0][0], '--name')
+        self.assertTrue(any(name in problem for problem in record['problems']), record['problems'])
 
     def test_a_failed_docker_command_leaves_the_record_no_value_of_its_environment(self):
         # The online crate fetch fails in its container. The K16 record, evidence that may be published,

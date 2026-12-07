@@ -52,10 +52,11 @@ def fill(root):
 
 
 class Daemon:
-    """Docker as a slot holder asks it: its containers by name, each with its labels, and every call."""
+    """Docker as a slot holder asks it: its containers by name, each with its labels, and every call. Those named in
+    stuck stay, whatever docker rm --force says."""
 
-    def __init__(self, containers, events, answers=True):
-        self.containers, self.events, self.answers = dict(containers), events, answers
+    def __init__(self, containers, events, answers=True, stuck=()):
+        self.containers, self.events, self.answers, self.stuck = dict(containers), events, answers, set(stuck)
 
     def __call__(self, *args, check=True, timeout=None):
         self.events.append(('docker', *args[:2]))
@@ -65,7 +66,7 @@ class Daemon:
             key, _, slot = args[args.index('--filter') + 1].removeprefix('label=').partition('=')
             return ''.join(name + '\n' for name, labels in self.containers.items() if labels.get(key) == slot)
         if args[:2] == ('rm', '--force'):
-            for name in args[2:]:
+            for name in set(args[2:]) - self.stuck:
                 self.containers.pop(name, None)
             return ''
         raise AssertionError(args)
@@ -250,6 +251,34 @@ class Handover(unittest.TestCase):
         self.assertTrue(deletes, events)
         self.assertLess(removed, deletes[0], events)
         self.assertEqual([p for p in left if p.exists()], [])
+
+    def test_while_docker_still_lists_an_earlier_container_the_next_holder_builds_nothing_and_deletes_nothing(self):
+        # docker rm --force did not remove it, and it may still write in the slot's roots. The next holder, of either
+        # platform, builds nothing, deletes nothing and leaves the slot, naming it; a later holder tries again.
+        events, built = [], []
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            slot = bound(base)
+            left = died(base, base / 'arm64') + fill(base / 'arm64')
+            daemon = Daemon({ARM64: {LABEL: slot}}, events, stuck={ARM64})
+            cfg = budget.host(roots(base), HOST, platform='macos')
+            with patch.object(budget, 'docker', daemon, create=True), patch.object(budget.time, 'sleep'):
+                refused = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+                with self.assertRaises(budget.Busy) as caught:
+                    refused.acquire(timeout=0)
+                    built.append('macos')
+                self.assertEqual(built, [])
+                self.assertIn(ARM64, str(caught.exception))
+                self.assertEqual([p for p in left if not p.exists()], [])
+                self.assertFalse((base / 'mac/lock/lease.0.recovered').exists())
+                self.assertFalse(refused.held)
+
+                daemon.stuck.clear()  # it exits at last
+                later = budget.Lease(cfg['lock'], 'check:CORE-001', POLICY, cfg)
+                later.acquire(timeout=0)
+                later.release()
+            self.assertEqual(later.containers, {'removed': [ARM64]})
+            self.assertEqual(daemon.containers, {})
 
     def test_when_docker_cannot_answer_the_linux_aarch64_root_is_not_emptied(self):
         with TemporaryDirectory() as tmp:
