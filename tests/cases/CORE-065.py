@@ -152,14 +152,17 @@ def inspect(owner, logical, label):
 
 
 def walk(ctx, evidence):
-    """Fail condition 1: a refusal before acceptance moves on, in the configured order, on one root."""
+    """Fail condition 1: a refusal before acceptance moves on, in the configured order, on one root. A request
+    that carries no provider state walks the chain again from the head, and each hop reserves its own body."""
     dead = closed_port()
+    backup_model = "backup-model-with-a-longer-name"
+    chain = ["mid", "backup"]
     with Recorder() as head, Recorder() as backup:
         owner = profile_owner(ctx, "fallback-walk", head, {
             "head": (base(head), "head-model"),
             "mid": (f"http://127.0.0.1:{dead}/v1", "mid-model"),
-            "backup": (base(backup), "backup-model"),
-        }, {"chat_agent": ["mid", "backup"]})
+            "backup": (base(backup), backup_model),
+        }, {"chat_agent": chain, "memory_dream": chain})
         with owner.svc.running():
             event = owner.human("fallback walk source")
             raw, q = head.receive()
@@ -167,20 +170,33 @@ def walk(ctx, evidence):
             got = arrival(backup)
             ctx.check("a definite refusal moves the logical request to the next profile in order", got is not None)
             braw, bq = got
+            bq.put(({"choices": [{"message": {"role": "assistant", "content": None,
+                                              "tool_calls": [call("walk-send", "send", {"text": "walk delivery"})]},
+                                  "finish_reason": "tool_calls"}], "usage": USAGE}, 0))
+            again = arrival(head, 8)
+            ctx.write("fallback-walk-next.json", {"head": again is not None, "backup": not backup.wires.empty()})
+            ctx.check("a request that carries no provider state walks its chain again from the head", again is not None)
+            raw1, q = again
+            q.put((QUOTA, 0, 429))
+            got = arrival(backup)
+            ctx.check("the next request moves along the chain as the first did", got is not None)
+            braw1, bq = got
             bq.put(({"choices": [{"message": {"role": "assistant", "content": "backup answer"},
                                   "finish_reason": "stop"}], "usage": USAGE}, 0))
             owner.finished(event)
             exec_id = execution(owner, event)
             logical = exec_id + ":logical:0"
             rows = attempts(owner, logical)
+            walked = [(0, "head", "rejected", "quota_exhausted", 1), (1, "mid", "rejected", "connect_failed", 1)]
             ctx.equal("fallback hops run in the configured order, each after a definite refusal",
-                      [(r[1], r[2], r[3], r[5], r[6]) for r in rows],
-                      [(0, "head", "rejected", "quota_exhausted", 1), (1, "mid", "rejected", "connect_failed", 1),
-                       (2, "backup", "response", None, 0)])
+                      [(r[1], r[2], r[3], r[5], r[6]) for r in rows], walked + [(2, "backup", "paired", None, 0)])
+            ctx.equal("the next request walks the same order from the head",
+                      [(r[1], r[2], r[3], r[5], r[6]) for r in attempts(owner, exec_id + ":logical:1")],
+                      walked + [(2, "backup", "response", None, 0)])
             ctx.equal("a refused connection carries no status and reached no peer", (rows[1][4], head.wires.empty()),
                       (None, True))
             ctx.equal("the fallback hop sends the head's logical bytes under its own model",
-                      {**json.loads(raw), "model": "backup-model"}, json.loads(braw))
+                      {**json.loads(raw), "model": backup_model}, json.loads(braw))
             snapshot = inspect(owner, logical, "<fallback logical>")
             ctx.equal("the Main logical request records its kind and chain",
                       (snapshot["request_kind"], snapshot["request_chain"]), ("main", "main:" + exec_id))
@@ -194,18 +210,28 @@ def walk(ctx, evidence):
             usage = owner.svc.command("operator", "model", "usage", snapshot["root"],
                                       name="command operator model usage <fallback root> succeeds")
             ctx.equal("every physical dispatch of the chain spends the same root budget",
-                      (usage["reserved_requests"], usage["attempts"]), (3, 3))
+                      (usage["reserved_requests"], usage["attempts"]), (6, 6))
+            # Each hop reserves its own body's bytes and output bound. The closed port's body is the head's
+            # with its model swapped, and the backup's model name is the longer one.
+            units = sum(2 * len(h.encode()) - len("head-model") + len("mid-model") + len(b.encode()) + 3 * 128
+                        for h, b in ((raw, braw), (raw1, braw1)))
+            ctx.write("fallback-walk-units.json", {"reserved_units": usage["reserved_units"], "bodies": units})
+            ctx.equal("each hop reserves the units of the body it sends", usage["reserved_units"], units)
             frozen = contract(owner, exec_id)
             ctx.equal("the frozen Main contract carries the ordered chain",
-                      [f["profile_binding"]["id"] for f in frozen["profile_binding"]["fallbacks"]], ["mid", "backup"])
-            ctx.equal("the fallback fact reports that a fallback answered last",
+                      [f["profile_binding"]["id"] for f in frozen["profile_binding"]["fallbacks"]], chain)
+            ctx.equal("the fallback fact reports each purpose's own latest answer",
                       owner.op("profiles", "fallbacks"),
-                      {"model_fallback:chat_agent": {"chain": ["head", "mid", "backup"], "healthy": False,
-                                                     "state": "backup", "durable": True}})
+                      {"model_fallback:chat_agent": {"chain": ["head"] + chain, "healthy": False, "state": "backup",
+                                                     "durable": True},
+                       "model_fallback:memory_dream": {"chain": ["head"] + chain, "healthy": None, "state": "unknown",
+                                                       "durable": True}})
         evidence["walk"] = {
-            "chain": ["head", "mid", "backup"],
+            "chain": ["head"] + chain,
             "attempts": [dict(h, request_sha256=digest) for h, digest in zip(hops, [sha(raw), None, sha(braw)])],
-            "root": {"reserved_requests": usage["reserved_requests"], "attempts": usage["attempts"]},
+            "next_request": [sha(raw1), None, sha(braw1)],
+            "root": {"reserved_requests": usage["reserved_requests"], "attempts": usage["attempts"],
+                     "reserved_units": usage["reserved_units"]},
         }
 
 
@@ -588,12 +614,12 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    walk(ctx, evidence)
     classes(ctx, wire)
     worked(ctx, wire)
     probe_proxy(ctx)
     embedding_refusals(ctx, wire)
     empties(ctx, wire)
-    walk(ctx, evidence)
     cut(ctx, evidence)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
