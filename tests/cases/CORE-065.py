@@ -3,6 +3,7 @@
 import hashlib
 import itertools
 import json
+import os
 import queue
 import socket
 import subprocess
@@ -437,6 +438,29 @@ def empties(ctx, wire):
                                      "execution": state, "attempt": attempt})
 
 
+def probe_proxy(ctx):
+    """An Admin probe keeps its proxy policy whatever connect bound its profile gives it."""
+    with Recorder() as peer, Recorder() as proxy, ThreadPoolExecutor(max_workers=1) as pool:
+        # timeout_seconds 5 bounds the connect phase below the default 10 seconds.
+        owner = profile_owner(ctx, "probe-proxy", peer, {"head": (base(peer), "head-model", {"timeout_seconds": 5.0})},
+                              None)
+        environment = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
+        environment["HTTP_PROXY"] = f"http://127.0.0.1:{proxy.server.server_port}"
+        with owner.svc.running(environment=environment):
+            probe = pool.submit(owner.svc.command, "operator", "control", "write", "model.test",
+                                json.dumps({"profile_id": "head"}),
+                                name="command operator control write model.test <proxied head> succeeds")
+            try:
+                path, _, q = proxy.wires.get(timeout=8)
+            except queue.Empty:
+                path, q = None, None
+            ctx.write("probe-proxy.json", {"proxied_path": path, "direct": not peer.wires.empty()})
+            ctx.equal("a probe whose connect bound is not the default still goes through the configured proxy",
+                      (path, peer.wires.empty()), (peer.url, True))
+            reply(q, "OK")
+            ctx.check("the proxied probe reads its answer", probe.result(timeout=12)["ok"])
+
+
 def card_module(ctx, card):
     import importlib.util
     spec = importlib.util.spec_from_file_location(card, ctx.root / "tests/cases" / (card + ".py"))
@@ -475,6 +499,7 @@ def embedding_refusals(ctx, wire):
                 query.result(timeout=30)
             rows = owner.rows("SELECT t.state,t.refusal,t.not_accepted FROM model_attempts t JOIN embedding_requests e "
                               "ON e.logical=t.logical WHERE e.purpose='query' ORDER BY t.rowid")
+    ctx.write("embedding-refusals.json", rows)
     ctx.equal("an embedding refusal keeps its structured error and usage, and a cut body stays unknown", rows,
               [("rejected", "quota_exhausted", 1), ("rejected", "unavailable", 0), ("unknown", None, 0)])
     wire["embedding"] = [{"label": label, "status": status, "body_sha256": sha(json.dumps(body)), "cut": bool(missing),
@@ -503,6 +528,7 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    probe_proxy(ctx)
     embedding_refusals(ctx, wire)
     empties(ctx, wire)
     walk(ctx, evidence)
