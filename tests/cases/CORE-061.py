@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import re
 import runpy
 import shutil
@@ -46,7 +47,7 @@ TRIPLE = "x86_64-unknown-linux-gnu"  # an explicit target, never the fixture too
 NATIVE = "aarch64-apple-darwin"  # the fixture toolchain's host, named outright as an explicit target
 FIXTURE_ASSERTIONS = ["fixture assertion one", "fixture assertion two",
                       "the fixture owner starts the service binary cargo reported"]
-PLATFORMS = ("linux", "macos", "windows")
+PLATFORMS = ("linux-aarch64", "linux-x86_64", "macos", "windows")  # Linux by its architecture
 LOCKS = [".cargo-artifact-lock", ".cargo-build-lock", ".cargo-lock"]  # cargo 1.96's, by name
 # Every hit of `grep -rn "target/debug\|/debug/" ci bench tests` that never names the yuki-core binary.
 DEBUG_PATHS = {
@@ -1023,7 +1024,7 @@ def platform_assertion_tests(ctx, check, budget, base, evidence):
     as often as they ran it, and only passed ones count; a platform with no verified run falls back
     to what the runs of every platform ran. A platform's own check, or one repeat of a check, is as
     required as any other."""
-    here = budget.platform_name()
+    here = check.platform_of({"platform": platform.platform()})  # as check.py keys the run it records
     others = [p for p in PLATFORMS if p != here]
     counted = {here: {"repeated": 2, "this platform's own": 1},
                **{p: {"repeated": 1, "another platform's own": 1} for p in others}}
