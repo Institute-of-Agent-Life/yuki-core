@@ -257,12 +257,42 @@ def telegram(host, unpacked, output, work):
 
 
 def memory_maintenance(host, unpacked, output, work):
-    """The released memory-maintenance worker given the private job directory it requires, empty: online, then
-    online again after a cold restart."""
+    """The released memory-maintenance worker's one scan: a person with a private entry, a scope "own" for them
+    that allows maintenance.audit only, then one scan job naming that scope and its purpose in the private job
+    directory the worker requires, until it reports; then a cold restart has it online again."""
+    manifest, binary = unpacked
+    log = output / "transcript.jsonl"
+    (work / "state").mkdir()
     jobs = work / "jobs"
     jobs.mkdir(mode=0o700)
     host.env["YUKI_MEMORY_MAINTENANCE_JOBS"] = str(jobs)
-    return plain(host, unpacked, output, work)
+    host.init()
+    with host.running():
+        person = str(uuid.uuid4())
+        host.cli("operator", "person", "create", person)
+        account = host.cli("operator", "account", "open", "fixture", "fixture.maintenance", "200", 1,
+                           "--person", person, "--start", 1)["assignment"]
+        bot = host.cli("operator", "account", "open", "fixture", "fixture.maintenance", "100", 1,
+                       "--start", 1)["assignment"]
+        entry = host.cli("operator", "entry", "private", account, bot)["entry"]
+    host.install(row(manifest, binary, log, work / "state", "official." + manifest["id"]))
+    scope = {"actor": person, "entry": entry, "methods": ["maintenance.audit"], "purposes": [JOB["purpose"]]}
+    # The policy table follows the plugin's [[plugins]] row, which install() wrote last.
+    with (host.data / "yuki.toml").open("a", encoding="utf-8") as config:
+        config.write(f"\n[plugins.maintenance.scopes.{JOB['scope']}]\n"
+                     + "".join(f"{key} = {toml(value)}\n" for key, value in scope.items()))
+    name, starts = "scan-1", []
+    with host.running():
+        starts.append(wait_until(lambda: host.online(manifest["id"]), 30))
+        staged = jobs / (name + ".tmp")
+        staged.write_text(json.dumps(JOB), encoding="utf-8")
+        staged.rename(jobs / (name + ".job"))  # whole, as the worker requires
+        wait_until(lambda: (jobs / (name + ".result")).is_file(), 30)
+    report = json.loads((jobs / (name + ".result")).read_bytes())
+    (output / "scan-1.result.json").write_bytes((jobs / (name + ".result")).read_bytes())
+    with host.running():
+        starts.append(wait_until(lambda: host.online(manifest["id"]), 30))
+    return {"starts": starts, "transcript": log, "scope": scope, "report": report}
 
 
 SCENARIOS = {"telegram": telegram, "web-fetch": plain, "memory-maintenance": memory_maintenance}
