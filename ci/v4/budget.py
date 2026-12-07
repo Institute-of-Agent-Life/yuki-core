@@ -814,8 +814,10 @@ class Lease:
                         skipped[text] = str(error)
                     if not self.still_held():
                         skipped[text] = "the build slot was lost partway"
-            # Stage records carry it, and they are evidence: its paths are written portably.
-            results[platform] = {"removed": removed, "skipped": {portable(k): portable(v) for k, v in skipped.items()}}
+            # Stage records carry it, and they are evidence: its paths are written portably, and the token a WSL
+            # run's command line carries into its error is masked.
+            results[platform] = {"removed": removed, "skipped": {public(k, self.token): public(v, self.token)
+                                                                 for k, v in skipped.items()}}
         if results:
             self.record("reclaimed_inactive", platforms=results)
         return results
