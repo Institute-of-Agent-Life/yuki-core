@@ -495,13 +495,12 @@ def released_host(ctx, lock, plugins):
     binary = Path(inputs["host"]["path"])
     seen = {"platform": HERE, "network": cells.NETWORK,
             "host": {"sha256": sha(binary.read_bytes()), "target": inputs["host"]["target"],
-                     "package": inputs["host"]["package"]}, "plugins": {}}
+                     "package": inputs["host"]["package"], "emulation": inputs["host"].get("emulation")},
+            "plugins": {}}
     if seen["host"]["sha256"] != stable["packages"]["host-" + HERE]["sha256"]:
         seen["refusal"] = {"status": "not run: the Host is not the locked one"}
         return seen
-    described = subprocess.run(cells.confined([str(binary), "plugin-surface"]), capture_output=True, timeout=60)
-    seen["host"]["plugin_surface"] = json.loads(described.stdout) if described.returncode == 0 else None
-    folder = ctx.output / "released-host"
+    admitted = {}
     for number, plugin in enumerate(pending):
         data = Path(inputs["plugins"][plugin["tag"]]["path"]).read_bytes()
         found = seen["plugins"][plugin["tag"]] = {"package_sha256": sha(data), "host_sha256": seen["host"]["sha256"]}
@@ -518,6 +517,23 @@ def released_host(ctx, lock, plugins):
             found["status"] = f"not run: {error}"
             continue
         found["manifest"] = unpacked[0]
+        admitted[plugin["tag"]] = plugin, unpacked, work
+    if seen["host"]["emulation"]:
+        # Under qemu nothing starts before the arm64 guest's loader has resolved every executable's libraries.
+        try:
+            seen["host"]["libraries"] = importlib.import_module("released_host").linked(
+                ctx.root, seen["host"]["emulation"], [binary, *(unpacked[1] for _, unpacked, _ in admitted.values())])
+        except ValueError as error:
+            seen["host"]["libraries"] = {"refused": str(error)}
+            for tag in admitted:
+                seen["plugins"][tag]["status"] = f"not run: {error}"
+            seen["refusal"] = {"status": f"not run: {error}"}
+            return seen
+    described = subprocess.run(cells.confined([str(binary), "plugin-surface"]), capture_output=True, timeout=60)
+    seen["host"]["plugin_surface"] = json.loads(described.stdout) if described.returncode == 0 else None
+    folder = ctx.output / "released-host"
+    for tag, (plugin, unpacked, work) in admitted.items():
+        found = seen["plugins"][tag]
         try:
             found.update(cells.run_cell(binary, unpacked, folder / plugin["id"], work, os.environ),
                          transcript=f"released-host/{plugin['id']}/transcript.jsonl")
@@ -538,6 +554,12 @@ def prove_released_host(ctx, sc, seen, lock, plugins, methods, handshake):
     stable = lock["stable"]
     ctx.equal("the Host this check runs is, byte for byte, the released 1.4 Host its signed manifest names for this "
               "platform", seen.get("host", {}).get("sha256"), stable["packages"]["host-" + HERE]["sha256"])
+    if seen["host"].get("emulation"):
+        admitted = [found["manifest"]["program"] + cells.EXECUTABLE for found in seen["plugins"].values()
+                    if "manifest" in found]
+        ctx.equal("under emulation the arm64 guest's own loader resolves the libraries of the released Host and of "
+                  "every released plugin admitted, before any of them starts",
+                  (seen["host"].get("libraries") or {}).get("resolved"), ["yuki-core", *admitted])
     described = seen["host"].get("plugin_surface") or {}
     ctx.equal("the released Host describes the locked 1.4: its version, surface, initialize contract and methods",
               [described.get(k) for k in ("version", "surface_sha256", "handshake_sha256", "methods")],

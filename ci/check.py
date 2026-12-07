@@ -1247,8 +1247,9 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
         if spec.get("released_host"):
             # The released 1.4 Host and the released plugin zips no record ran here, fetched from their fixed
             # release URLs into a new folder of the controlled TMPDIR and verified against the signed SHA256SUMS
-            # and GitHub's digests before the case's loopback guard. The folder goes with the run; a removal that
-            # fails is recorded here, and fails a run that had not failed already.
+            # and GitHub's digests before the case's loopback guard, by a child process stopped at the deadline.
+            # The folder goes with the run; a removal that fails is recorded here, and fails a run that had not
+            # failed already.
             from released_host import fetched as fetching
 
             manifest["network"] = "fixed-public-inputs-then-python-loopback-only"

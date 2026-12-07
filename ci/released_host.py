@@ -7,9 +7,10 @@ against the digest the signed manifest names, and each plugin zip against the di
 the line its release's SHA256SUMS asset holds for it, that asset checked against GitHub's digest first.
 
 Each request and each redirect it follows goes over HTTPS to GitHub's release downloads of yuki-core and
-yuki-extensions or the release-asset hosts they redirect to, and the whole fetch has one deadline. A download
-stopped short, an interruption included, takes its partial file with it. On Linux the arm64 guest the released
-Host runs in is checked before the first download.
+yuki-extensions or the release-asset hosts they redirect to, and the whole fetch has one deadline: ci/check.py runs
+it as a child process, which it stops there with whatever it is waiting on. A download stopped short, an
+interruption included, takes its partial file with it. On Linux the arm64 guest the released Host runs in is checked
+before the first download, and, once they are unpacked, every arm64 executable's libraries before any of them starts.
 
   python ci/released_host.py acquire --out DIR [--seconds N]   fetch and verify into DIR; print what it holds
 """
@@ -22,6 +23,7 @@ import os
 import platform
 import shutil
 from shutil import rmtree
+import subprocess
 import sys
 import tempfile
 import time
@@ -97,10 +99,14 @@ def download(address, path, size, digest, deadline):
             created = True
             sc.require(allowed(response.geturl()), "download", f"{path.name} was served off GitHub's release hosts")
             hasher, written = hashlib.sha256(), 0
-            while block := response.read1(BLOCK):
+            while True:
+                block = response.read1(BLOCK)
+                # After every read, the one that ends the download included.
+                sc.require(time.monotonic() < deadline, "deadline", f"{path.name} was not fetched by the deadline")
+                if not block:
+                    break
                 written += len(block)
                 sc.require(written <= size, "download", f"{path.name} is larger than its release says")
-                sc.require(time.monotonic() < deadline, "deadline", f"{path.name} was not fetched by the deadline")
                 hasher.update(block)
                 target.write(block)
         sc.require((written, hasher.hexdigest()) == (size, digest), "download",
@@ -150,6 +156,20 @@ def preflight(root, here, emulation, loader=None):
         if isinstance(error, sc.Refused):
             raise
         raise sc.Refused("runtime", str(error)) from None
+
+
+def linked(root, emulation, binaries, loader=None):
+    """Under emulation, each of binaries, verified and unpacked, resolved by the arm64 guest's own loader before any
+    of them starts, with compat_matrix's --list check: one that lacks a library is refused by its file's name.
+    Returns the guest's glibc and the files it resolved; natively, None."""
+    if emulation is None:
+        return None
+    from compat_matrix import guest_runtime, load
+    try:
+        glibc = guest_runtime(load(root), TARGET["linux"], binaries, loader)
+    except ValueError as error:
+        raise sc.Refused("runtime", str(error)) from None
+    return {"glibc": glibc, "resolved": [Path(binary).name for binary in binaries]}
 
 
 def acquire(root, folder, deadline, here=HERE, loader=None):
@@ -213,14 +233,37 @@ def remove(folder, report):
     return False
 
 
+def child(out, seconds):
+    """The command that fetches into out within seconds: this file's standalone acquire."""
+    return [sys.executable, str(Path(__file__).resolve()), "acquire", "--out", str(out), "--seconds", f"{seconds:.3f}"]
+
+
+def fetch(root, out, deadline):
+    """child()'s fetch into out, run from root as a child process that is stopped at deadline (a time.monotonic()
+    value) with its whole tree, whatever it waits on: a read, a redirect, the guest's loader. Returns the inputs it
+    printed."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "v4"))
+    import budget
+    left = deadline - time.monotonic()
+    sc.require(left > 0, "deadline", "no time is left to fetch the released bytes")
+    try:
+        done = budget.execute(child(out, left), capture_output=True, timeout=left, cwd=root)
+    except subprocess.TimeoutExpired:
+        raise sc.Refused("deadline", "the released fetch was still running at the card's deadline and was stopped") \
+            from None
+    sc.require(done.returncode == 0, "fetch", "the released fetch failed: "
+               + done.stderr.decode("utf-8", "replace").strip()[-800:])
+    return json.loads(done.stdout)
+
+
 @contextmanager
-def fetched(root, deadline, report, here=HERE):
-    """acquire() into a new folder of the controlled TMPDIR. Yields the path of an inputs.json naming what the
-    folder holds, and those inputs. The folder goes when the block ends, however it ends; a removal that fails
-    goes to report, and fails a block that had not failed already."""
+def fetched(root, deadline, report):
+    """fetch() into a new folder of the controlled TMPDIR. Yields the path of an inputs.json naming what the
+    folder holds, and those inputs. The folder goes when the block ends, however it ends, the fetch stopped at its
+    deadline included; a removal that fails goes to report, and fails a block that had not failed already."""
     folder = staging()
     try:
-        inputs = acquire(root, folder, deadline, here)
+        inputs = fetch(root, folder / "bytes", deadline)
         named = folder / "inputs.json"
         named.write_text(json.dumps(inputs), encoding="utf-8")
         yield named, inputs
