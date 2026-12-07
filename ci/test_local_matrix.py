@@ -59,7 +59,8 @@ class LocalMatrix(unittest.TestCase):
             pass
 
         def run(*platforms):
-            argv = ['local_matrix.py', '1', '--out', 'receipt.json']
+            # An empty checkout: on hjw the suite runs from a snapshot, whose .yuki-source.json the gate refuses.
+            argv = ['local_matrix.py', '1', '--out', 'receipt.json', '--checkout', checkout]
             argv += [arg for platform in platforms for arg in ('--' + platform, platform)]
             with patch.object(local_matrix.sys, 'argv', argv), \
                     patch.object(local_matrix, 'source_identity', side_effect=Parsed), \
@@ -70,9 +71,10 @@ class LocalMatrix(unittest.TestCase):
                     return 'parsed'
                 except SystemExit as stop:
                     return f'refused {stop.code}'
-        self.assertEqual(run('macos', 'linux'), 'parsed')
-        self.assertEqual(run('macos', 'linux', 'windows'), 'refused 2')
-        self.assertEqual(run('linux'), 'refused 2')
+        with TemporaryDirectory() as checkout:
+            self.assertEqual(run('macos', 'linux'), 'parsed')
+            self.assertEqual(run('macos', 'linux', 'windows'), 'refused 2')
+            self.assertEqual(run('linux'), 'refused 2')
 
     def test_stacked_pr_is_bound_to_the_current_base_and_merge(self):
         repo = {'full_name': local_matrix.REPO}
