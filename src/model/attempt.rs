@@ -30,6 +30,14 @@ pub struct Reservation {
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) chain: Option<String>,
+    /// The purpose the request serves, so each purpose's fallback fact reads its own answers.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) task: Option<String>,
+    /// The hop whose provider state the request carries: it is sent there and never falls back.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) continuation: Option<i64>,
 }
 
 /// Which request of a Main chain a logical request is; it never enters the request bytes.
@@ -50,7 +58,8 @@ impl RequestKind {
     }
 }
 
-/// A budget that cannot pay for one more physical request.
+/// A budget that cannot pay for one more physical request. Between two hops of a chain
+/// this, and only this, ends the walk on the refusal already recorded.
 #[derive(Debug)]
 pub(crate) struct BudgetExhausted(pub(crate) &'static str);
 
@@ -62,7 +71,8 @@ impl std::fmt::Display for BudgetExhausted {
 
 impl std::error::Error for BudgetExhausted {}
 
-/// The fallback profile a further attempt of a logical request is sent with.
+/// The profile an attempt of a logical request is sent with, from the purpose's frozen
+/// contract. A fallback carries the body built for it and its output bound.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hop {
@@ -71,6 +81,10 @@ pub struct Hop {
     pub(crate) provider: Option<String>,
     pub(crate) model: String,
     pub(crate) revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) request: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) output: Option<i64>,
 }
 
 #[derive(Subcommand, Serialize, Deserialize)]
@@ -101,7 +115,8 @@ pub enum Action {
     Dispatch {
         logical: String,
         attempt: String,
-        /// A fallback hop, which only an in-process chain walk asks for.
+        /// The hop an in-process caller sends: the first names its purpose's own profile,
+        /// a later one a fallback. Without it the first attempt reads Main's dimensions.
         #[arg(skip)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<Hop>,
@@ -213,9 +228,14 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
         .ok_or("invalid requested units")?;
     let kind = reservation.kind.map(RequestKind::as_str);
     let chain = reservation.chain.as_deref();
+    let task = reservation.task.as_deref();
+    let continuation = reservation.continuation;
+    if continuation.is_some_and(|hop| hop < 0) {
+        return Err("invalid continuation hop".into());
+    }
     let existing = sqlx::query(
         "SELECT activation, estimated_input, max_output, retry_unbilled, native_tools, request_json,
-         request_kind, request_chain FROM model_requests WHERE id=?",
+         request_kind, request_chain, route_task, continuation FROM model_requests WHERE id=?",
     )
     .bind(logical)
     .fetch_optional(&mut *conn)
@@ -228,6 +248,8 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
             && old.try_get::<bool, _>("native_tools")? == native
             && old.try_get::<Option<&str>, _>("request_kind")? == kind
             && old.try_get::<Option<&str>, _>("request_chain")? == chain
+            && old.try_get::<Option<&str>, _>("route_task")? == task
+            && old.try_get::<Option<i64>, _>("continuation")? == continuation
             && valid_json(old.try_get("request_json")?)? == body;
         if !same {
             return Err("logical request conflicts with original reservation".into());
@@ -260,13 +282,13 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
         }
         sqlx::query(
             "INSERT INTO model_requests(id,activation,ordinal,root,original_work_id,estimated_input,
-                 max_output,retry_unbilled,native_tools,request_json,request_kind,request_chain)
-             VALUES(?,?,(SELECT coalesce(max(ordinal),-1)+1 FROM model_requests WHERE activation=?),?,?,?,?,?,?,?,?,?)",
+                 max_output,retry_unbilled,native_tools,request_json,request_kind,request_chain,route_task,continuation)
+             VALUES(?,?,(SELECT coalesce(max(ordinal),-1)+1 FROM model_requests WHERE activation=?),?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(logical).bind(activation).bind(activation).bind(&root)
         .bind(context.try_get::<Option<String>,_>("work_id")?)
         .bind(input).bind(output).bind(safe).bind(native).bind(&reservation.request)
-        .bind(kind).bind(chain)
+        .bind(kind).bind(chain).bind(task).bind(continuation)
         .execute(conn).await?;
     }
     Ok(json!({"logical":logical,"root":root,"estimated_input":input,"reserved_output":output}))
@@ -290,7 +312,7 @@ async fn dispatch(
             json!({"attempt":attempt,"dispatch_now":false,"state":old.try_get::<String,_>("state")?}),
         );
     }
-    let meta=sqlx::query("SELECT a.id AS activation,a.execution,a.profile_contract,r.ordinal,r.root,r.estimated_input,r.max_output,r.retry_unbilled,r.native_tools,r.request_json
+    let meta=sqlx::query("SELECT a.execution,a.profile_contract,r.root,r.retry_unbilled,r.native_tools,r.request_json,r.continuation
         FROM model_requests r JOIN activations a ON a.id=r.activation WHERE r.id=?")
         .bind(logical).fetch_one(&mut *conn).await?;
     let execution = meta.try_get("execution")?;
@@ -299,42 +321,65 @@ async fn dispatch(
         return Err(Box::new(crate::social::model_receipt::SourceChanged));
     }
     let contract: String = meta.try_get("profile_contract")?;
-    let previous=sqlx::query("SELECT ordinal,state,retry_proof,hop,profile_id,provider,model,revision FROM model_attempts WHERE logical=? ORDER BY ordinal DESC LIMIT 1")
+    let continuation: Option<i64> = meta.try_get("continuation")?;
+    let previous=sqlx::query("SELECT ordinal,state,retry_proof,hop,profile_id,provider,model,revision,status_code,response,usage_json
+        FROM model_attempts WHERE logical=? ORDER BY ordinal DESC LIMIT 1")
         .bind(logical).fetch_optional(&mut *conn).await?;
-    // Once a request of the activation is answered, the later ones carry that hop's output
-    // and stay on that hop.
-    let pinned=sqlx::query("SELECT t.hop,t.profile_id,t.provider,t.model,t.revision FROM model_attempts t JOIN model_requests r ON r.id=t.logical
-        WHERE r.activation=? AND r.ordinal<? AND t.state IN ('response','response_held','paired') ORDER BY r.ordinal DESC,t.ordinal DESC LIMIT 1")
-        .bind(meta.try_get::<&str,_>("activation")?).bind(meta.try_get::<i64,_>("ordinal")?).fetch_optional(&mut *conn).await?;
+    let mut raw: String = meta.try_get("request_json")?;
+    // A fallback's own paid bytes; the first attempt sends the logical request's.
+    let mut sent = None;
     let (ordinal, route) = match (previous, next) {
-        (None, None) => match pinned {
-            Some(row) => (0, Route::of(&row)?),
-            None => {
-                let head: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-                    "SELECT nullif(profile_id,''),nullif(provider,''),nullif(model,'') FROM model_usage_dimensions WHERE logical=?",
-                )
-                .bind(logical)
-                .fetch_optional(&mut *conn)
-                .await?;
-                let (profile_id, provider, model) = head.unwrap_or_default();
-                (
-                    0,
-                    Route {
-                        hop: 0,
-                        profile_id,
-                        provider,
-                        model,
-                        revision: Some(contract.clone()),
-                    },
-                )
+        (None, None) => {
+            if continuation.is_some() {
+                return Err("a continued request names the hop holding its state".into());
             }
-        },
+            let head: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT nullif(profile_id,''),nullif(provider,''),nullif(model,'') FROM model_usage_dimensions WHERE logical=?",
+            )
+            .bind(logical)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let (profile_id, provider, model) = head.unwrap_or_default();
+            (
+                0,
+                Route {
+                    hop: 0,
+                    profile_id,
+                    provider,
+                    model,
+                    revision: Some(contract.clone()),
+                },
+            )
+        }
+        (None, Some(hop)) => {
+            // The first attempt goes where the request's provider state is, or to the head,
+            // and the head is the purpose's own frozen contract.
+            if hop.index != continuation.unwrap_or(0) || hop.request.is_some() {
+                return Err("the first attempt goes to the request's own hop".into());
+            }
+            let mut route = Route::from(hop);
+            if hop.index == 0 {
+                route.revision = Some(contract.clone());
+            }
+            (0, route)
+        }
         (Some(row), None) => {
+            // Judged again from the stored refusal, so retry authority an attempt kept from
+            // before 0065 cannot outlive a quota refusal or a reported usage count.
+            let status = row
+                .try_get::<Option<i64>, _>("status_code")?
+                .unwrap_or_default();
+            let response = row
+                .try_get::<Option<String>, _>("response")?
+                .unwrap_or_default();
+            let usage = row.try_get::<Option<String>, _>("usage_json")?;
             if row.try_get::<i64, _>("ordinal")? != 0
                 || row.try_get::<String, _>("state")? != "rejected"
                 || !row.try_get::<bool, _>("retry_proof")?
                 || !meta.try_get::<bool, _>("retry_unbilled")?
                 || meta.try_get::<bool, _>("native_tools")?
+                || refusal(status, &response).0 == "quota_exhausted"
+                || accepted(&response, usage.as_deref().unwrap_or("null"))
             {
                 return Err("query original attempt; retry not authorized".into());
             }
@@ -342,19 +387,27 @@ async fn dispatch(
         }
         (Some(row), Some(hop)) => {
             // Only refusals that prove the provider never accepted any attempt of this request
-            // may lead to another profile; a possibly paid attempt never buys a second.
+            // may lead to another profile; a possibly paid attempt never buys a second, and a
+            // request carrying a hop's provider state never leaves that hop.
             let accepted: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM model_attempts WHERE logical=? AND (state!='rejected' OR NOT not_accepted OR ever_unknown))",
             )
             .bind(logical)
             .fetch_one(&mut *conn)
             .await?;
-            if accepted || pinned.is_some() || hop.index != row.try_get::<i64, _>("hop")? + 1 {
+            let (Some(request), Some(output)) = (&hop.request, hop.output) else {
+                return Err("a fallback hop carries its own body".into());
+            };
+            if accepted || continuation.is_some() || hop.index <= row.try_get::<i64, _>("hop")? {
                 return Err("query original attempt; fallback not authorized".into());
             }
-            let units = meta
-                .try_get::<i64, _>("estimated_input")?
-                .checked_add(meta.try_get::<i64, _>("max_output")?)
+            if !valid_json(request)?.is_object() {
+                return Err("a logical model request must be an object".into());
+            }
+            // The hop's own body, built before this reservation, prices it.
+            let units = i64::try_from(request.len())?
+                .checked_add(output)
+                .filter(|_| output >= 0)
                 .ok_or("invalid requested units")?;
             let taken = sqlx::query(
                 "UPDATE root_budgets SET reserved_requests=reserved_requests+1, reserved_units=reserved_units+?
@@ -364,29 +417,12 @@ async fn dispatch(
             if taken.rows_affected() != 1 {
                 return Err(Box::new(BudgetExhausted("root budget exhausted")));
             }
-            let route = Route {
-                hop: hop.index,
-                profile_id: hop.profile_id.clone(),
-                provider: hop.provider.clone(),
-                model: Some(hop.model.clone()),
-                revision: Some(hop.revision.clone()),
-            };
-            (row.try_get::<i64, _>("ordinal")? + 1, route)
+            raw = request.clone();
+            sent = Some(request.clone());
+            (row.try_get::<i64, _>("ordinal")? + 1, Route::from(hop))
         }
-        (None, Some(_)) => return Err("a fallback hop follows a refused attempt".into()),
     };
-    let mut raw: String = meta.try_get("request_json")?;
-    // A fallback resends the same logical request; only the model it names changes.
-    if route.hop > 0
-        && let Some(model) = &route.model
-    {
-        let mut body = valid_json(&raw)?;
-        if body["model"].is_string() {
-            body["model"] = json!(model);
-            raw = body.to_string();
-        }
-    }
-    sqlx::query("INSERT INTO model_attempts(id,logical,ordinal,state,hop,profile_id,provider,model,revision) VALUES(?,?,?,'dispatched',?,?,?,?,?)")
+    sqlx::query("INSERT INTO model_attempts(id,logical,ordinal,state,hop,profile_id,provider,model,revision,request_json) VALUES(?,?,?,'dispatched',?,?,?,?,?,?)")
         .bind(attempt)
         .bind(logical)
         .bind(ordinal)
@@ -395,11 +431,12 @@ async fn dispatch(
         .bind(&route.provider)
         .bind(&route.model)
         .bind(&route.revision)
+        .bind(&sent)
         .execute(conn)
         .await?;
     Ok(
         json!({"attempt":attempt,"logical":logical,"ordinal":ordinal,"hop":route.hop,"profile_id":route.profile_id,"revision":route.revision,
-            "request_raw":raw,"profile_contract":contract,"dispatch_now":true}),
+            "request_raw":raw,"continuation":continuation,"profile_contract":contract,"dispatch_now":true}),
     )
 }
 
@@ -411,6 +448,17 @@ struct Route {
     model: Option<String>,
     revision: Option<String>,
 }
+impl From<&Hop> for Route {
+    fn from(hop: &Hop) -> Self {
+        Self {
+            hop: hop.index,
+            profile_id: hop.profile_id.clone(),
+            provider: hop.provider.clone(),
+            model: Some(hop.model.clone()),
+            revision: Some(hop.revision.clone()),
+        }
+    }
+}
 impl Route {
     fn of(row: &sqlx::sqlite::SqliteRow) -> Result<Self> {
         Ok(Self {
@@ -421,6 +469,24 @@ impl Route {
             revision: row.try_get("revision")?,
         })
     }
+}
+
+/// Whether a response shows the provider worked on the request: any positive count in its raw
+/// `usage` or `usageMetadata`, nested ones included, or in the usage its adapter parsed. Both
+/// a fallback and the same-profile retry ask this, and any positive count forbids either.
+pub(crate) fn accepted(raw: &str, parsed: &str) -> bool {
+    fn positive(value: &Value) -> bool {
+        match value {
+            Value::Number(n) => n.as_f64().is_some_and(|n| n > 0.0),
+            Value::Array(items) => items.iter().any(positive),
+            Value::Object(fields) => fields.values().any(positive),
+            _ => false,
+        }
+    }
+    let body = valid_json(raw).unwrap_or(Value::Null);
+    positive(&body["usage"])
+        || positive(&body["usageMetadata"])
+        || positive(&valid_json(parsed).unwrap_or(Value::Null))
 }
 
 /// A refusal's class, read from the status and the structured error identifiers only, never
@@ -442,17 +508,11 @@ pub(crate) fn refusal(status: i64, raw: &str) -> (&'static str, bool) {
         400 => "invalid_request",
         _ => "rejected",
     };
-    let usage = Some(&body["usage"])
-        .filter(|usage| !usage.is_null())
-        .unwrap_or(&body["usageMetadata"]);
-    let worked = usage
-        .as_object()
-        .is_some_and(|counts| counts.values().any(|v| v.as_u64().is_some_and(|n| n > 0)));
     let refused = matches!(
         class,
         "unavailable" | "authentication" | "quota_exhausted" | "rate_limited"
     );
-    (class, refused && !worked)
+    (class, refused && !accepted(raw, "null"))
 }
 
 fn usage_source(state: &str, refusal: Option<&str>, usage: Option<&str>) -> &'static str {
@@ -469,6 +529,13 @@ fn usage_source(state: &str, refusal: Option<&str>, usage: Option<&str>) -> &'st
     } else {
         "missing"
     }
+}
+
+/// The purpose a Main-chain request serves, for its per-task fallback fact.
+pub(crate) fn main_task(cfg: &crate::runtime::main::Config) -> String {
+    cfg.profile_task
+        .clone()
+        .unwrap_or_else(|| "chat_agent".into())
 }
 
 /// The chain a Main-chain request reserved now belongs to: its execution's own until one of
@@ -546,6 +613,7 @@ async fn reject(
     .bind(attempt)
     .fetch_one(&mut *conn)
     .await?;
+    // Proven unbilled is accounting evidence; it does not by itself grant a retry.
     let unbilled = body_valid
         && proof
         && status == 429
@@ -559,14 +627,16 @@ async fn reject(
             });
     let state: String = old.try_get("state")?;
     let (class, refused) = refusal(status, raw);
-    // A quota refusal proves no charge, yet retrying it cannot succeed (oracle: QuotaExhausted).
-    let unbilled = unbilled && class != "quota_exhausted";
-    let not_accepted = refused && !old.try_get::<bool, _>("ever_unknown")?;
+    let worked = accepted(raw, usage);
+    // A quota refusal proves no charge, yet retrying it cannot succeed (oracle: QuotaExhausted),
+    // and a refusal that reports any usage was worked on.
+    let retry = unbilled && class != "quota_exhausted" && !worked;
+    let not_accepted = refused && !worked && !old.try_get::<bool, _>("ever_unknown")?;
     if state == "rejected" {
         if old.try_get::<Option<i64>, _>("status_code")? != Some(status)
             || old.try_get::<Option<&str>, _>("response")? != Some(raw)
             || old.try_get::<Option<&str>, _>("usage_json")? != Some(usage)
-            || old.try_get::<bool, _>("retry_proof")? != unbilled
+            || old.try_get::<bool, _>("retry_proof")? != retry
         {
             return Err("original rejection conflicts".into());
         }
@@ -575,10 +645,16 @@ async fn reject(
             return Err("attempt cannot accept this rejection".into());
         }
         sqlx::query("UPDATE model_attempts SET state='rejected',status_code=?,response=?,usage_json=?,retry_proof=?,refusal=?,not_accepted=?,received_at=CURRENT_TIMESTAMP WHERE id=?")
-            .bind(status).bind(raw).bind(usage).bind(unbilled).bind(class).bind(not_accepted).bind(attempt).execute(conn).await?;
+            .bind(status).bind(raw).bind(usage).bind(retry).bind(class).bind(not_accepted).bind(attempt).execute(&mut *conn).await?;
+        if unbilled {
+            sqlx::query("INSERT OR IGNORE INTO model_usage_unbilled(attempt) VALUES(?)")
+                .bind(attempt)
+                .execute(conn)
+                .await?;
+        }
     }
     Ok(
-        json!({"attempt":attempt,"state":"rejected","retry_proof":unbilled,"refusal":class,"not_accepted":not_accepted}),
+        json!({"attempt":attempt,"state":"rejected","retry_proof":retry,"refusal":class,"not_accepted":not_accepted}),
     )
 }
 

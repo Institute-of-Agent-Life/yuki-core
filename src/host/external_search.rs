@@ -233,6 +233,8 @@ pub(super) async fn callback(
                     request: request.to_string(),
                     kind: None,
                     chain: None,
+                    task: None,
+                    continuation: None,
                 }),
             )
             .await?;

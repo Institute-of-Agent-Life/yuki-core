@@ -80,7 +80,7 @@ pub async fn tick(
     now: i64,
     foreground: bool,
 ) -> Result<Value> {
-    if let Some(r)=sqlx::query("SELECT j.id,j.execution,j.logical,j.contract,j.task,p.state,p.response,r.request_json FROM extraction_batches j LEFT JOIN model_requests r ON r.id=j.logical LEFT JOIN model_attempts p ON p.logical=j.logical
+    if let Some(r)=sqlx::query("SELECT j.id,j.execution,j.logical,j.contract,j.task,p.state,p.response,p.hop,coalesce(p.request_json,r.request_json) AS request_json FROM extraction_batches j LEFT JOIN model_requests r ON r.id=j.logical LEFT JOIN model_attempts p ON p.logical=j.logical
         WHERE j.state='prepared' ORDER BY j.rowid,p.ordinal DESC LIMIT 1").fetch_optional(&mut *conn).await?{
         let id:String=r.try_get("id")?;
         let logical:String=r.try_get("logical")?;
@@ -102,7 +102,9 @@ pub async fn tick(
         let frozen:Value=serde_json::from_str(r.get("task"))?;
         let profile:crate::runtime::main::Config=serde_json::from_value(frozen["profile"].clone())?;
         let task:Task=serde_json::from_value(frozen["task"].clone())?;
-        let output=profile.protocol.decode(r.get("response"),Some(&task),&profile,&serde_json::from_str(r.get("request_json"))?)?;
+        // The answer is read as the hop that was sent it, against the bytes it was sent.
+        let answering=crate::model::chain::hop(&profile,usize::try_from(r.get::<i64,_>("hop"))?)?;
+        let output=answering.protocol.decode(r.get("response"),Some(&task),&answering,&serde_json::from_str(r.get("request_json"))?)?;
         commit(conn,&id,profile.timezone.as_deref().unwrap_or("Asia/Shanghai"),&output.result).await?;
         return Ok(Value::Null);
     }
@@ -186,11 +188,7 @@ pub async fn tick(
     let mut layout = json!({"model":profile.model,"max_tokens":profile.max_output,"stream":false,"messages":[{"role":"system","content":GOLD["instruction"]},{"role":"user","content":input.to_string()}]});
     chat::configure(&mut layout, Some(&task), vec![]);
     let mut wire = profile.protocol.request(layout, profile, Some(&task))?;
-    if profile.protocol.is_gemini() {
-        wire["generationConfig"]["temperature"] = json!(0.1);
-    } else if !profile.protocol.is_messages() || wire.get("thinking").is_none() {
-        wire["temperature"] = json!(0.1);
-    }
+    temperature(profile, &mut wire);
     let raw = wire.to_string();
     execution::root(
         conn,
@@ -213,11 +211,27 @@ pub async fn tick(
             request: raw,
             kind: None,
             chain: None,
+            task: Some(
+                profile
+                    .profile_task
+                    .clone()
+                    .unwrap_or_else(|| "memory_extraction".into()),
+            ),
+            continuation: None,
         }),
     )
     .await?;
     Ok(json!({"logical":logical,"profile":profile,"task":task}))
 }
+/// Extraction samples near-deterministically on every profile its chain sends to.
+pub(crate) fn temperature(profile: &crate::runtime::main::Config, wire: &mut Value) {
+    if profile.protocol.is_gemini() {
+        wire["generationConfig"]["temperature"] = json!(0.1);
+    } else if !profile.protocol.is_messages() || wire.get("thinking").is_none() {
+        wire["temperature"] = json!(0.1);
+    }
+}
+
 async fn hold(conn: &mut SqliteConnection, id: &str, reason: &str) -> Result<()> {
     sqlx::query(
         "UPDATE extraction_batches SET state='held',diagnostic=? WHERE id=? AND state='prepared'",

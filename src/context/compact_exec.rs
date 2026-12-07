@@ -114,6 +114,7 @@ pub async fn consider(
     actor: &str,
     body: &Value,
     structured: bool,
+    continuation: Option<i64>,
 ) -> Result<Option<Value>> {
     let limit = input_budget(
         cfg.max_input_tokens,
@@ -203,7 +204,14 @@ pub async fn consider(
     let id = new_id(conn).await?;
     let logical = format!("private-compact:{id}");
     let activation = format!("E:{id}");
+    // E carries the provider state of the request it compacts, so it goes to the same hop.
+    // It is built from that request, so it already has the hop's shape; only the output
+    // bound it reserves is the hop's.
     let raw = plan.request.to_string();
+    let output = match continuation.map(usize::try_from).transpose()? {
+        Some(hop) if hop > 0 => crate::model::chain::hop(cfg, hop)?.max_output,
+        _ => cfg.max_output,
+    };
     // The private compaction belongs to the chain it compacts; publishing it starts the next.
     let chain = attempt::main_chain(conn, exec).await?;
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
@@ -213,12 +221,14 @@ pub async fn consider(
             activation,
             logical: logical.clone(),
             input: i64::try_from(raw.len())?,
-            output: cfg.max_output,
+            output,
             safe_rate_limit_once: false,
             native_tools: cfg.native_web_search,
             request: raw,
             kind: Some(attempt::RequestKind::ExecutionCompact),
             chain: Some(chain),
+            task: Some(attempt::main_task(cfg)),
+            continuation,
         }),
     )
     .await?;

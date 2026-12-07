@@ -60,12 +60,19 @@ pub(super) async fn run(
         store,
         &route.profile,
         permit,
+        chain::Caller {
+            task: task.as_ref(),
+            same_protocol: false,
+            fixed: jev,
+            finish: chain::finished,
+            incomplete: "auxiliary_incomplete_response",
+        },
         |hop| dispatch(Some(hop)),
         |hop, raw| {
             let client = &client;
             let preempted = preempted.clone();
             async move {
-                let physical = chain::send(client, &hop, &raw);
+                let physical = chain::send(client, chain::Proxy::Direct, &hop, &raw);
                 match preempted {
                     Some(((active, _), generation)) => tokio::select! {
                         biased;
@@ -83,7 +90,6 @@ pub(super) async fn run(
                 hop.protocol.usage(body)
             }
         },
-        "auxiliary_incomplete_response",
     )
     .await?;
     let chain::Answer {

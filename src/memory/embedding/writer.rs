@@ -72,6 +72,8 @@ async fn reserve(conn: &mut SqliteConnection, p: &Profile, job: Pending<'_>) -> 
             request: wire,
             kind: None,
             chain: None,
+            task: None,
+            continuation: None,
         }),
     )
     .await?;
@@ -251,6 +253,12 @@ pub async fn dispatch(conn: &mut SqliteConnection, p: &Profile, id: &str) -> Res
     .await?;
     Ok(res)
 }
+/// The input count an embedding response reports, or null when it reports none.
+fn usage_json(response: &Value) -> String {
+    let usage = &response["usage"];
+    json!({"input":usage["prompt_tokens"].as_u64().or(usage["total_tokens"].as_u64())}).to_string()
+}
+
 pub async fn settle(
     conn: &mut SqliteConnection,
     p: &Profile,
@@ -264,7 +272,7 @@ pub async fn settle(
     let (raw, values) = match http {
         Outcome::Ok(raw) => {
             let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
-            let usage=json!({"input":value["usage"]["prompt_tokens"].as_u64().or(value["usage"]["total_tokens"].as_u64())}).to_string();
+            let usage = usage_json(&value);
             let receipt = attempt::apply(
                 conn,
                 &attempt::Action::Response {
@@ -284,15 +292,16 @@ pub async fn settle(
             };
             (valid, vectors)
         }
-        Outcome::Rejected(code) => {
+        Outcome::Rejected(code, raw) => {
+            let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
             attempt::apply(
                 conn,
                 &attempt::Action::Rejected {
                     attempt,
                     status: *code,
                     unbilled_before_model: false,
-                    body: "{}".into(),
-                    usage: "null".into(),
+                    body: raw.clone(),
+                    usage: usage_json(&value),
                 },
             )
             .await?;

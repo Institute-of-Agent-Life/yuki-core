@@ -222,6 +222,8 @@ async fn request(
             request: raw,
             kind: None,
             chain: None,
+            task: profile.profile_task.clone(),
+            continuation: None,
         }),
     )
     .await?;
@@ -482,13 +484,18 @@ async fn dispatch(
         .bind(id)
         .execute(&mut *db)
         .await?;
-    let attempt = format!("{logical}:http-{}", next.map_or(0, |hop| hop.index));
+    // The first attempt names the route's own frozen profile.
+    let hop = match next {
+        Some(hop) => hop.clone(),
+        None => crate::model::chain::route(&route.profile, 0)?,
+    };
+    let attempt = format!("{logical}:http-{}", hop.index);
     let mut permit = attempt::apply(
         db,
         &attempt::Action::Dispatch {
             logical: logical.into(),
             attempt: attempt.clone(),
-            next: next.cloned(),
+            next: Some(hop),
         },
     )
     .await?;
@@ -539,7 +546,8 @@ async fn result(
     } else {
         Some(authorized_route(db, &row, plugin, generation, false).await?)
     };
-    let attempt=sqlx::query("SELECT state,response,usage_json FROM model_attempts WHERE logical=? ORDER BY ordinal DESC LIMIT 1")
+    let attempt=sqlx::query("SELECT t.state,t.response,t.usage_json,t.hop,coalesce(t.request_json,r.request_json) AS paid
+        FROM model_attempts t JOIN model_requests r ON r.id=t.logical WHERE t.logical=? ORDER BY t.ordinal DESC LIMIT 1")
         .bind(row.get::<&str,_>("logical")).fetch_optional(&mut *db).await?;
     let state = attempt
         .as_ref()
@@ -562,15 +570,12 @@ async fn result(
             .get::<Option<&str>, _>("task")
             .map(serde_json::from_str)
             .transpose()?;
-        let paid: String = sqlx::query_scalar("SELECT request_json FROM model_requests WHERE id=?")
-            .bind(row.get::<&str, _>("logical"))
-            .fetch_one(&mut *db)
-            .await?;
         serde_json::to_vec(&decode_result(
             &route,
             attempt.get("response"),
             task.as_ref(),
-            &paid,
+            attempt.get("paid"),
+            attempt.get("hop"),
         )?)?
     } else {
         vec![]
@@ -659,13 +664,10 @@ async fn decoded_receipt(
     if structured && task.is_none() {
         return Err("structured paid result required".into());
     }
-    let response:String=sqlx::query_scalar("SELECT response FROM model_attempts WHERE logical=? AND state IN('response','paired') ORDER BY ordinal DESC LIMIT 1")
+    let (response,request,hop):(String,String,i64)=sqlx::query_as("SELECT t.response,coalesce(t.request_json,r.request_json),t.hop
+        FROM model_attempts t JOIN model_requests r ON r.id=t.logical WHERE t.logical=? AND t.state IN('response','paired') ORDER BY t.ordinal DESC LIMIT 1")
         .bind(row.get::<&str,_>("logical")).fetch_one(&mut *db).await?;
-    let request: String = sqlx::query_scalar("SELECT request_json FROM model_requests WHERE id=?")
-        .bind(row.get::<&str, _>("logical"))
-        .fetch_one(&mut *db)
-        .await?;
-    let decoded = decode_result(&route, &response, task.as_ref(), &request)?;
+    let decoded = decode_result(&route, &response, task.as_ref(), &request, hop)?;
     let result = if serde_json::from_str::<Value>(row.get("origin"))?["session"].is_string() {
         json!(super::super::plugin_sessions::visible_text(&decoded))
     } else {
@@ -676,18 +678,20 @@ async fn decoded_receipt(
     )
 }
 
+/// A paid answer, read as the hop that was sent it against the bytes it was sent.
 fn decode_result(
     route: &Route,
     response: &str,
     task: Option<&chat::Task>,
     paid: &str,
+    hop: i64,
 ) -> Result<Value> {
     if let Some(jev) = &route.jev {
         return jev.result(response);
     }
-    Ok(route
-        .profile
+    let answering = crate::model::chain::hop(&route.profile, usize::try_from(hop)?)?;
+    Ok(answering
         .protocol
-        .decode(response, task, &route.profile, &serde_json::from_str(paid)?)?
+        .decode(response, task, &answering, &serde_json::from_str(paid)?)?
         .result)
 }

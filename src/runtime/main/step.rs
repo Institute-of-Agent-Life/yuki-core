@@ -2,7 +2,7 @@ use super::Config;
 use crate::{
     Result,
     context::assemble,
-    model::{attempt, chat::Input},
+    model::{attempt, chain, chat::Input},
     runtime::execution,
 };
 use serde_json::{Value, json};
@@ -54,8 +54,8 @@ pub async fn prepare(
     }
     let activation = format!("main:{exec}");
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
-    let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic
-      FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
+    let prior=sqlx::query("SELECT r.id,r.ordinal,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,
+      coalesce(p.request_json,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
         .bind(&activation).fetch_optional(&mut *conn).await?;
     let fresh: Vec<i64> = sqlx::query_scalar(
         "SELECT event FROM main_inputs WHERE execution=? AND NOT consumed ORDER BY event",
@@ -75,6 +75,8 @@ pub async fn prepare(
     }
     let mut index = 0;
     let mut original_logical = None;
+    // The hop that answered the previous request, as its own configuration.
+    let mut answered = None;
     let mut body;
     if let Some(row) = prior {
         let logical: String = row.try_get("id")?;
@@ -93,8 +95,12 @@ pub async fn prepare(
         let raw: String = row.try_get("response")?;
         let task = material.structured.as_ref();
         index = row.try_get::<i64, _>("ordinal")? + 1;
-        body = serde_json::from_str::<Value>(row.try_get("request_json")?)?;
-        let result = cfg.protocol.decode(&raw, task, cfg, &body);
+        // The conversation continues from the bytes the answering hop was sent, read as that
+        // hop; a Main chain keeps one protocol, so the rest reads as the head does.
+        let hop = usize::try_from(row.try_get::<i64, _>("hop")?)?;
+        let answering = chain::hop(cfg, hop)?;
+        body = serde_json::from_str::<Value>(row.try_get("sent")?)?;
+        let result = answering.protocol.decode(&raw, task, &answering, &body);
         let fresh_mail = crate::work::has_mail(conn, exec).await?;
         let mut continue_turn = !fresh.is_empty() || fresh_mail;
         match result {
@@ -102,7 +108,7 @@ pub async fn prepare(
                 let original: Value = serde_json::from_str(&raw)?;
                 cfg.protocol.replay(
                     &mut body,
-                    &crate::model::profile_store::wire::replay(cfg, &original),
+                    &crate::model::profile_store::wire::replay(&answering, &original),
                 )?;
                 continue_turn |=
                     cfg.protocol.is_messages() && original["stop_reason"] == "pause_turn";
@@ -201,6 +207,7 @@ pub async fn prepare(
         if !fresh.is_empty() {
             cfg.protocol.user(&mut body, &material.text)?;
         }
+        answered = Some((hop, answering));
     } else {
         let history = crate::context::compact_public::history::prepare(
             conn,
@@ -236,6 +243,24 @@ pub async fn prepare(
             .protocol
             .request(layout, cfg, material.structured.as_ref())?;
     }
+    // A request carrying the answering hop's provider state goes to that hop alone; any other
+    // walks its chain from the head, in the head's shape (oracle executor).
+    let mut continuation = None;
+    let mut output = cfg.max_output;
+    if let Some((hop, answering)) = answered {
+        if chain::carries_state(answering.protocol, &body) {
+            continuation = Some(hop);
+        } else if hop > 0 {
+            match chain::shape(&answering, cfg, &body, material.structured.as_ref()) {
+                Ok(shaped) => body = shaped,
+                Err(_) => continuation = Some(hop),
+            }
+        }
+        if continuation.is_some() {
+            output = answering.max_output;
+        }
+    }
+    let continuation = continuation.map(i64::try_from).transpose()?;
     if cfg.protocol.is_messages() {
         crate::model::messages::cache_last(&mut body)?;
     }
@@ -275,6 +300,7 @@ pub async fn prepare(
         &actor,
         &body,
         material.structured.is_some(),
+        continuation,
     )
     .await
     {
@@ -288,27 +314,21 @@ pub async fn prepare(
     let raw = body.to_string();
     let logical = format!("{exec}:logical:{index}");
     let estimated = i64::try_from(raw.len())?;
-    let chain = attempt::main_chain(conn, exec).await?;
+    let request_chain = attempt::main_chain(conn, exec).await?;
     attempt::apply(
         conn,
         &attempt::Action::Reserve(attempt::Reservation {
             activation,
             logical: logical.clone(),
             input: estimated,
-            output: cfg.max_output,
+            output,
             safe_rate_limit_once: false,
-            native_tools: body["tools"].as_array().is_some_and(|items| {
-                items.iter().any(|t| {
-                    t["googleSearch"].is_object()
-                        || matches!(
-                            t["type"].as_str(),
-                            Some("web_search" | "web_search_20250305")
-                        )
-                })
-            }),
+            native_tools: chain::native_tools(&body),
             request: raw,
             kind: Some(attempt::RequestKind::Main),
-            chain: Some(chain),
+            chain: Some(request_chain),
+            task: Some(attempt::main_task(cfg)),
+            continuation,
         }),
     )
     .await?;

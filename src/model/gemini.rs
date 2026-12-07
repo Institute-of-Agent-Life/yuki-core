@@ -67,10 +67,13 @@ pub fn complete(body: &Value) -> bool {
     body["error"].is_null()
         && body["promptFeedback"]["blockReason"].is_null()
         && body["candidates"].as_array().is_some_and(|c| {
-            let content = &c[0]["content"];
-            // A STOP with no content, or content without parts, is an empty answer (oracle #744).
-            c.len() == 1
-                && c[0]["finishReason"] == "STOP"
+            // One candidate, or none to read: an empty list is no answer at all. A STOP with no
+            // content, or content without parts, is an empty answer (oracle #744).
+            let [only] = c.as_slice() else {
+                return false;
+            };
+            let content = &only["content"];
+            only["finishReason"] == "STOP"
                 && (content.is_null()
                     || content.is_object()
                         && (content["parts"].is_null() || content["parts"].is_array())

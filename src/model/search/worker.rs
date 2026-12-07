@@ -117,6 +117,8 @@ async fn prepare(
                 request: body.to_string(),
                 kind: None,
                 chain: None,
+                task: None,
+                continuation: None,
             }),
         )
         .await?;
@@ -331,6 +333,7 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
         .ok_or("missing original logical request")?;
     let outcome = match chain::send(
         &eng.client,
+        chain::Proxy::System,
         profile,
         prepared["wire"].as_str().ok_or("missing wire")?,
     )

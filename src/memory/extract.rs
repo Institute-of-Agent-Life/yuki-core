@@ -157,7 +157,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
         attempt::Action::Dispatch {
             logical: logical.into(),
             attempt: format!("{logical}:http:0"),
-            next: None,
+            next: Some(chain::route(&profile, 0)?),
         },
     )
     .await?;
@@ -168,6 +168,13 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
         store,
         &profile,
         permit,
+        chain::Caller {
+            task: Some(&task),
+            same_protocol: false,
+            fixed: false,
+            finish: writer::temperature,
+            incomplete: "extraction_incomplete",
+        },
         |hop| {
             attempt::invoke(
                 store,
@@ -178,9 +185,8 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
                 },
             )
         },
-        |hop, raw| async move { Some(chain::send(client, &hop, &raw).await) },
+        |hop, raw| async move { Some(chain::send(client, chain::Proxy::Direct, &hop, &raw).await) },
         |hop, body| hop.protocol.usage(body),
-        "extraction_incomplete",
     )
     .await?;
     let chain::Walk::Answer(answer) = walked else {

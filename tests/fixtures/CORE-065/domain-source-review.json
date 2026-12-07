@@ -112,24 +112,27 @@
       "a1_behavior": "optional connect_timeout_seconds bounds only the connect phase, default 10 s, never above timeout_seconds; a connect failure has not reached the provider; a reply cut after sending is unknown",
       "rust": {
         "producer": ["src/model/chain.rs", "src/model/profile_store/runtime.rs"],
-        "consumer": ["src/runtime/main/transport.rs", "src/host/aux_model/transport.rs", "src/memory/extract.rs", "src/model/search.rs", "src/memory/embedding.rs"],
+        "consumer": ["src/runtime/main/transport.rs", "src/host/aux_model/transport.rs", "src/memory/extract.rs", "src/model/search.rs", "src/memory/embedding.rs", "src/model/profile_store/probe.rs"],
         "test": ["tests/cases/CORE-065.py"]
       },
       "status": "verified",
-      "note": "A refused connection is recorded as not sent; a connection cut after the request went out stays unknown. Upstream leaves the field out of the profile revision; in Rust a set value enters the frozen contract, which changes nothing for paid Work because Work keeps its frozen route either way.",
-      "pending": "a connect timeout proper (no SYN answer) cannot be produced deterministically on loopback; the refused-connection path is what the case proves"
+      "note": "Dispatch, model.test and model.discover read one connect bound. A client built for a bound other than the default keeps its caller's proxy policy: Main, auxiliary calls and extraction go direct, search and the Admin probe honour the system proxy. Upstream leaves the field out of the profile revision; in Rust a set value enters the frozen contract, which changes nothing for paid Work because Work keeps its frozen route either way.",
+      "results": [
+        {"path": "connection_refused", "status": "verified", "note": "a refused connection is recorded as not sent and reaches no peer; a connection cut after the request went out stays unknown"},
+        {"path": "connect_timeout", "status": "pending", "reason": "live witness: a connect timeout proper (no SYN answer) cannot be produced deterministically on loopback, so the bound expiring before any request byte is not shown"}
+      ]
     },
     {
       "id": "#713",
       "upstream": {"merge_commit": "c0d130a65140e9163c5d845f8b430a22ccd370aa", "files": [{"path": "src/yuki/model_runtime/executor.py", "a1_blob": "2a7b7f2df1acf23d3fe64e334a4c7dd7baa56043"}, {"path": "src/yuki/model_runtime/profiles.py", "a1_blob": "a6c4c3b2b803310fe1bd433710879364e232703d"}, {"path": "src/yuki/model_runtime/routes.py", "a1_blob": "a70d3f23283708fba2fdd91a9872d2d9eea2997b"}, {"path": "src/yuki/model_runtime/health.py", "a1_blob": "34fe5d363155558e986eaf009178a5f1876b0a91"}, {"path": "src/yuki/model_runtime/request_accounting.py", "a1_blob": "d9799a04d3a8996fb0e905f58b25d76aa23c4e81"}]},
       "a1_behavior": "[fallbacks] lists, per task, ordered fallback profiles, empty by default; a hop switches only when every physical attempt of the hop was not accepted and the request carries no continuation; each hop is one invocation row and spends the Work root budget; the route revision covers the chain and an empty chain keeps the old hash; a fallback fact per task reports whether the latest success was the head",
       "rust": {
-        "producer": ["src/model/profile_store/catalog.rs", "src/model/profile_store/runtime.rs", "src/model/chain.rs", "src/model/attempt.rs"],
-        "consumer": ["src/runtime/main/transport.rs", "src/host/aux_model/transport.rs", "src/memory/extract.rs", "src/operator/domain/usage.rs", "src/model/profile_store.rs"],
+        "producer": ["src/model/profile_store/catalog.rs", "src/model/profile_store/runtime.rs", "src/model/chain.rs", "src/model/attempt.rs", "src/runtime/main/step.rs"],
+        "consumer": ["src/runtime/main/transport.rs", "src/host/aux_model/transport.rs", "src/memory/extract.rs", "src/context/compact_exec.rs", "src/operator/domain/usage.rs", "src/model/profile_store.rs"],
         "test": ["tests/cases/CORE-065.py"]
       },
       "status": "verified",
-      "note": "Rust is stricter in two places: a fallback must share the head's wire contract (protocol, wire options and every request-shaping field), so one logical request keeps one set of paid bytes with only the model swapped; and a chain is walked only while its activation has no answered request, after which the hop that answered serves the rest of the activation. The fixed v4 Admin document has no fallbacks field: the chain lives in the TOML section, an Admin save keeps it, and operator profiles fallbacks reports it with the latest success profile. Rust has no watchdog subsystem; that read is the fact exit.",
+      "note": "A chain is validated by capabilities as A1 does: every fallback offers what the head's structured mode needs (tools, or structured output), and a Chat fallback needs a Chat head. Each hop sends a body built for its own profile under the purpose's own settings, and is skipped, unreserved and unsent, when the purpose may not reach it, when it lacks the request's native tools or image input, or when the request exceeds its input limit. A request carrying provider state stays on the hop that produced it: every non-Chat continuation, a Chat turn that keeps reasoning, and the private compaction built from such a request. Any other request walks its chain from the head. Rust narrows A1 in two places: a Main-chain request falls back only within its head's protocol, because compaction and history read the stored transcript back in that protocol; and a request is rebuilt in another protocol only from a Chat head. The fixed v4 Admin document has no fallbacks field: the chain lives in the TOML section, an Admin save keeps it, and operator profiles fallbacks reports, per task, the latest answer that task's own requests got on its current chain. Rust has no watchdog subsystem; that read is the fact exit.",
       "pending": "the Admin DTO for the chain is EXT-049's"
     },
     {

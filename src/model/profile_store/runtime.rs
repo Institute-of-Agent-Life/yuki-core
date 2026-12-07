@@ -238,7 +238,7 @@ pub(super) fn compile(
         for fallback in catalog.fallbacks.get(task).into_iter().flatten() {
             // A fallback only answers the head's request; search stays the head's.
             let fallback = original.get(fallback).ok_or("validation_error")?.clone();
-            same_wire(&route, &fallback)?;
+            fits(&route, &fallback)?;
             route
                 .profile_binding
                 .as_mut()
@@ -254,48 +254,34 @@ pub(super) fn compile(
     Ok(routes)
 }
 
-/// One logical request keeps one set of paid bytes along its chain, with only the model
-/// swapped, so a fallback must shape requests exactly as the head does. Only the connection
-/// (where, which model, which key, how long to wait) and the input bounds may differ.
-fn same_wire(head: &Config, fallback: &Config) -> Result<()> {
-    let shape = |cfg: &Config| -> Result<Value> {
-        let mut value = serde_json::to_value(cfg)?;
-        let object = value.as_object_mut().ok_or("validation_error")?;
-        for field in [
-            "endpoint",
-            "model",
-            "profile_binding",
-            "key_env",
-            "max_input_tokens",
-            "context_window",
-        ] {
-            object.remove(field);
-        }
-        let mut profile = cfg
+/// A fallback must offer what the head's requests are built to need: the tools or the
+/// structured output its structured mode asks for (oracle profiles.py), and a Chat fallback
+/// needs a Chat head, whose history a plain Chat answer can continue. Each hop builds its
+/// own body for its own protocol, so nothing else about the two profiles must agree.
+fn fits(head: &Config, fallback: &Config) -> Result<()> {
+    let profile = |cfg: &Config| -> Result<Value> {
+        Ok(cfg
             .profile_binding
             .as_ref()
             .ok_or("validation_error")?
             .profile
-            .clone();
-        let fields = profile.as_object_mut().ok_or("validation_error")?;
-        for field in [
-            "id",
-            "model",
-            "base_url",
-            "api_key_env",
-            "provider",
-            "timeout_seconds",
-            "connect_timeout_seconds",
-            "max_retries",
-            "max_input_tokens",
-            "context_window_tokens",
-        ] {
-            fields.remove(field);
-        }
-        object.insert("profile".into(), profile);
-        Ok(value)
+            .clone())
     };
-    if shape(head)? != shape(fallback)? {
+    let needed = match profile(head)?["structured_output_mode"]
+        .as_str()
+        .unwrap_or("function_tool")
+    {
+        "function_tool" => Some("tools"),
+        "json_schema" => Some("structured_output"),
+        _ => None,
+    };
+    let offered = profile(fallback)?["capabilities"].clone();
+    if needed.is_some_and(|needed| {
+        !offered
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == needed))
+    }) || fallback.protocol.is_chat() && !head.protocol.is_chat()
+    {
         return Err("validation_error".into());
     }
     Ok(())
@@ -513,7 +499,7 @@ pub(crate) async fn select(
     project(baseline, selected)
 }
 
-fn project(baseline: &Config, selected: &Config) -> Result<Config> {
+pub(crate) fn project(baseline: &Config, selected: &Config) -> Result<Config> {
     let mut cfg = baseline.clone();
     cfg.protocol = selected.protocol;
     cfg.endpoint = selected.endpoint.clone();
@@ -691,7 +677,8 @@ mod tests {
         serde_json::from_value(json!({"model":model,"endpoint":format!("http://127.0.0.1:{port}/v1/chat/completions"),
             "name":"Yuki","merge_ms":0,"max_input_units":200000,"max_output":128,"root_slots":5,
             "profile_binding":{"id":id,"credential_hash":id,"profile":{"id":id,"model":model,"provider":"fixture",
-                "base_url":format!("http://127.0.0.1:{port}/v1"),"timeout_seconds":10.0,"default_temperature":temperature}}}))
+                "base_url":format!("http://127.0.0.1:{port}/v1"),"timeout_seconds":10.0,"default_temperature":temperature,
+                "capabilities":["tools"]}}}))
         .unwrap()
     }
 
@@ -702,7 +689,7 @@ mod tests {
         assert!(value["profile_binding"].get("fallbacks").is_none());
         let mut chained = head.clone();
         let fallback = profile("backup", "backup-model", 2, 0.4);
-        same_wire(&chained, &fallback).unwrap();
+        fits(&chained, &fallback).unwrap();
         chained
             .profile_binding
             .as_mut()
@@ -718,7 +705,22 @@ mod tests {
         let mut responses = profile("responses", "responses-model", 2, 0.9);
         responses.protocol = Protocol::OpenaiResponses;
         responses.max_output = 256;
-        same_wire(&head, &responses).unwrap();
+        fits(&head, &responses).unwrap();
+        // A plain Chat answer leaves nothing a non-Chat head could continue.
+        let mut gemini = head.clone();
+        gemini.protocol = Protocol::Gemini;
+        assert!(fits(&gemini, &head).is_err());
+        // A head that builds its structured requests with tools needs a fallback with tools.
+        let mut bare = profile("bare", "bare-model", 3, 0.4);
+        bare.profile_binding.as_mut().unwrap().profile["capabilities"] = json!([]);
+        assert!(fits(&head, &bare).is_err());
+        let mut schema = head.clone();
+        schema.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
+            json!("json_schema");
+        assert!(fits(&schema, &responses).is_err());
+        responses.profile_binding.as_mut().unwrap().profile["capabilities"] =
+            json!(["structured_output"]);
+        fits(&schema, &responses).unwrap();
     }
 
     #[test]

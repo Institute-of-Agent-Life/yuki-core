@@ -6,6 +6,10 @@
 ALTER TABLE model_requests ADD COLUMN request_kind TEXT
     CHECK (request_kind IN ('main','execution_compact','public_compact'));
 ALTER TABLE model_requests ADD COLUMN request_chain TEXT;
+-- The purpose a request serves, so each purpose's fallback fact reads its own answers.
+ALTER TABLE model_requests ADD COLUMN route_task TEXT;
+-- The hop whose provider state the request carries; NULL walks the chain from its head.
+ALTER TABLE model_requests ADD COLUMN continuation INTEGER CHECK (continuation >= 0);
 ALTER TABLE model_attempts ADD COLUMN hop INTEGER NOT NULL DEFAULT 0 CHECK (hop >= 0);
 ALTER TABLE model_attempts ADD COLUMN profile_id TEXT;
 ALTER TABLE model_attempts ADD COLUMN provider TEXT;
@@ -13,3 +17,5 @@ ALTER TABLE model_attempts ADD COLUMN model TEXT;
 ALTER TABLE model_attempts ADD COLUMN revision TEXT;
 ALTER TABLE model_attempts ADD COLUMN refusal TEXT;
 ALTER TABLE model_attempts ADD COLUMN not_accepted INTEGER NOT NULL DEFAULT 0 CHECK (not_accepted IN (0,1));
+-- A fallback's own paid bytes; NULL when the attempt sent the logical request's.
+ALTER TABLE model_attempts ADD COLUMN request_json TEXT;

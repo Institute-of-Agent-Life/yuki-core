@@ -459,12 +459,19 @@ pub async fn run(
         if cfg.profile_binding.is_some() && cfg.credentials.is_none() {
             return Err("original_provider_credential_unavailable".into());
         }
+        // A request carrying a hop's provider state goes to that hop; any other to the head.
+        let entry: Option<i64> =
+            sqlx::query_scalar("SELECT continuation FROM model_requests WHERE id=?")
+                .bind(logical)
+                .fetch_one(store.readers())
+                .await?;
+        let entry = usize::try_from(entry.unwrap_or(0))?;
         let permit = attempt::invoke(
             store,
             Action::Dispatch {
                 logical: logical.into(),
-                attempt: format!("{logical}:http:0"),
-                next: None,
+                attempt: format!("{logical}:http:{entry}"),
+                next: Some(chain::route(cfg, entry)?),
             },
         )
         .await?;
@@ -475,6 +482,13 @@ pub async fn run(
             store,
             cfg,
             permit,
+            chain::Caller {
+                task: task.as_ref(),
+                same_protocol: true,
+                fixed: false,
+                finish: chain::finished,
+                incomplete: "body_interrupted",
+            },
             |hop| {
                 attempt::invoke(
                     store,
@@ -490,12 +504,11 @@ pub async fn run(
                 async move {
                     tokio::select! {
                         _ = cancel.changed() => None,
-                        exchange = chain::send(client, &hop, &raw) => Some(exchange),
+                        exchange = chain::send(client, chain::Proxy::Direct, &hop, &raw) => Some(exchange),
                     }
                 }
             },
             |hop, body| hop.protocol.usage(body),
-            "body_interrupted",
         )
         .await?;
         let chain::Walk::Answer(answer) = walked else {

@@ -360,6 +360,8 @@ pub async fn consider(
             request: raw,
             kind: Some(attempt::RequestKind::PublicCompact),
             chain: Some(chain),
+            task: Some(attempt::main_task(cfg)),
+            continuation: None,
         }),
     )
     .await?;

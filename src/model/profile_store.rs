@@ -660,8 +660,9 @@ pub(crate) async fn operator(store: &Store, action: Action) -> Result<Value> {
 }
 
 /// The per-task fallback fact (oracle #713: `model_fallback:{task}`). Rust has no watchdog,
-/// so this read is where the fact leaves the process. A chain is matched by its frozen
-/// binding, so a task whose chain changed reports only answers sent on its current chain.
+/// so this read is where the fact leaves the process. An answer counts for the task its
+/// request served and for the frozen binding it was sent on, so a task whose chain changed
+/// reports only answers sent on its current chain, and two tasks sharing a chain stay apart.
 async fn fallbacks(store: &Store) -> Result<Value> {
     let routes: Option<String> =
         sqlx::query_scalar("SELECT value FROM core_meta WHERE key='model-profile-routes'")
@@ -674,21 +675,23 @@ async fn fallbacks(store: &Store) -> Result<Value> {
         .unwrap_or_default();
     // Each answered attempt with the binding its request froze: Main pins its contract,
     // auxiliary calls and extraction keep their own copy.
-    let answers = sqlx::query_as::<_, (Option<String>, Option<String>)>(
-        "SELECT t.profile_id,coalesce(
+    let answers = sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
+        "SELECT q.route_task,t.profile_id,coalesce(
             (SELECT json_extract(value,'$.profile_binding') FROM core_meta WHERE key='aux-model-profile:'||t.logical),
             (SELECT json_extract(task,'$.profile.profile_binding') FROM extraction_batches WHERE logical=t.logical),
             (SELECT json_extract(c.value,'$.profile_binding') FROM model_requests r JOIN activations a ON a.id=r.activation
                JOIN core_meta c ON c.key='model-profile-contract:'||a.profile_contract WHERE r.id=t.logical))
-         FROM model_attempts t WHERE t.state IN ('response','paired') ORDER BY t.received_at DESC,t.rowid DESC",
+         FROM model_attempts t JOIN model_requests q ON q.id=t.logical
+         WHERE t.state IN ('response','paired') ORDER BY t.received_at DESC,t.rowid DESC",
     )
     .fetch_all(store.readers())
     .await?;
     let answers = answers
         .into_iter()
-        .filter_map(|(profile, binding)| {
+        .filter_map(|(task, profile, binding)| {
             let binding: Value = serde_json::from_str(&binding?).ok()?;
             Some((
+                task?,
                 profile.or_else(|| binding["id"].as_str().map(str::to_owned)),
                 binding,
             ))
@@ -712,8 +715,8 @@ async fn fallbacks(store: &Store) -> Result<Value> {
         let frozen = serde_json::to_value(binding)?;
         let latest = answers
             .iter()
-            .find(|(_, answered)| *answered == frozen)
-            .and_then(|(profile, _)| profile.as_deref());
+            .find(|(served, _, answered)| *served == task && *answered == frozen)
+            .and_then(|(_, profile, _)| profile.as_deref());
         facts.insert(
             format!("model_fallback:{task}"),
             json!({"chain":chain,"healthy":latest.map(|id| id == chain[0]),
