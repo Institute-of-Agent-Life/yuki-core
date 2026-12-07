@@ -370,7 +370,7 @@ def extraction_chain(ctx, evidence):
     with Recorder() as head, Recorder("/v1/responses") as responses:
         owner = extraction_owner(ctx, "fallback-extraction-responses", head, {
             "head": (base(head), "head-model"),
-            "responses": (base(responses), "responses-model", {"protocol": "responses"}),
+            "responses": (responses.url.removesuffix("/responses"), "responses-model", {"protocol": "responses"}),
         }, ["responses"])
         with owner.svc.running():
             events.event(owner, "extract-responses", "Responses fallback fact")
