@@ -108,7 +108,7 @@ class LocalMatrix(unittest.TestCase):
             folder.mkdir(parents=True)
             artifact = folder / 'proof.json'
             artifact.write_bytes(b'{}')
-            manifest = dict(card='CORE-001', platform='Linux-aarch64', source=source,
+            manifest = dict(card='CORE-001', platform='Linux-6.18-microsoft-standard-WSL2-x86_64-with-glibc2.39', source=source,
                 lock_sha256=digest(registry), exit_code=0, status='verified', failure=None,
                 assertions=[{'passed': True}], artifacts={'proof.json': digest(b'{}')})
             (folder / 'manifest.json').write_text(json.dumps(manifest))
@@ -117,6 +117,21 @@ class LocalMatrix(unittest.TestCase):
                     'exit_code': 0, 'manifest_sha256': digest((folder / 'manifest.json').read_bytes())}})))
             suite = (root / 'suite.json').read_bytes()
             stage = root / 'k16-stage.json'  # where hjw's runner puts it
+            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
+            self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
+            # Until the Docker arm64 runner has its own slot, the Linux slot is hjw's x86_64 suite alone.
+            for other in ('Linux-6.8-aarch64-with-glibc2.39', 'Linux-6.1-armv7l-with-glibc2.36'):
+                (folder / 'manifest.json').write_text(json.dumps(dict(manifest, platform=other)))
+                suite_record = json.loads((root / 'suite.json').read_text())
+                suite_record['cards']['CORE-001']['manifest_sha256'] = digest((folder / 'manifest.json').read_bytes())
+                (root / 'suite.json').write_text(json.dumps(suite_record))
+                stage.write_text(json.dumps(k16_record('linux:suite', (root / 'suite.json').read_bytes())))
+                with self.subTest(platform=other), self.assertRaisesRegex(ValueError, 'wrong source or platform'):
+                    verify_suite(root, 'linux', source, registry, RULES)
+            (folder / 'manifest.json').write_text(json.dumps(manifest))
+            suite_record['cards']['CORE-001']['manifest_sha256'] = digest((folder / 'manifest.json').read_bytes())
+            (root / 'suite.json').write_text(json.dumps(suite_record))
+            suite = (root / 'suite.json').read_bytes()
             stage.write_text(json.dumps(k16_record('linux:suite', suite)))
             self.assertEqual(verify_suite(root, 'linux', source, registry, RULES)['cards'], 1)
             for platform, expected in [('macos', source), ('linux', dict(source, commit='other'))]:

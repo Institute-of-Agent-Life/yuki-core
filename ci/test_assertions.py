@@ -43,7 +43,7 @@ class Normalized(unittest.TestCase):
         from check import unanswered
         registry = json.loads((ROOT / 'ci/assertions.json').read_text(encoding='utf-8'))
         entries = registry['platforms']['CORE-026']
-        self.assertEqual(sorted(entries), ['linux', 'macos', 'windows'])
+        self.assertEqual(sorted(entries), ['linux', 'macos'])  # the owner dropped Windows on 2026-12-07
         for platform, counts in entries.items():
             first, second = (next((name for name in counts if f' memory edit <uuid> <uuid> {key} {{' in name), key)
                              for key in ('withdraw', 'withdraw-after-metadata'))
