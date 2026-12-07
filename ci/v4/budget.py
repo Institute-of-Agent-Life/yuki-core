@@ -568,14 +568,16 @@ class Lease:
         refuses this lock whichever platform it holds for: one host, one slot. The env roots that name none
         are bound here to this lock's slot together, each made without links first, in one order whichever
         platform holds, so of two locks binding at once the one that loses the first root binds nothing. A
-        refused lock is never made, and binds nothing. A root only a WSL distribution reaches is left to a
-        holder there."""
+        refused lock is never made, and binds nothing. Every root is then read again, before any generation
+        is taken: each must be reached without links and name this lock's slot, so a root another lock bound
+        after the first reading refuses this one. A root only a WSL distribution reaches is left to a holder
+        there."""
         if self.host is None:
             return
         own = self.directory / SLOT
         reached = {str(self.host["env_root"])} | {spec["env_root"] for spec in (self.host.get("inactive") or {}).values()
                                                    if not spec["env_root"].startswith(WSL)}
-        named = [Path(top) / SLOT for top in sorted(reached)]
+        tops = [Path(top) for top in sorted(reached)]
         slot = slot_identity(own)
 
         def foreign(path, bound):
@@ -585,22 +587,30 @@ class Lease:
                 "A checkout outside the workspace, or another clone, finds a lock of its own there; run from the "
                 f"one whose lock binds them. Only if {self.directory} is that slot: stop every holder of both, "
                 f"then remove {path}.")
-        for path in named:
-            bound = slot_identity(path)
-            if bound is not None and bound != slot:
-                raise foreign(path, bound)
-        unbound = [path for path in named if slot_identity(path) is None]
-        for path in unbound:
-            make_real_dir(path.parent)
+        seen = {}
+        for top in tops:
+            if os.path.lexists(top):
+                real_dir(top)
+            seen[top] = slot_identity(top / SLOT)
+            if seen[top] is not None and seen[top] != slot:
+                raise foreign(top / SLOT, seen[top])
+        unbound = [top for top in tops if seen[top] is None]
+        for top in unbound:
+            make_real_dir(top)
         if unbound:
             make_real_dir(self.directory)
             publish(own, uuid.uuid4().hex.encode(), self.token)
             slot = slot_identity(own)
-        for path in unbound:
-            publish(path, slot, self.token)
-            if slot_identity(path) != slot:  # another lock bound it meanwhile
-                raise foreign(path, slot_identity(path))
-        self.slot = slot.decode() if slot else None
+        for top in unbound:
+            publish(top / SLOT, slot, self.token)
+            if slot_identity(top / SLOT) != slot:  # another lock bound it meanwhile
+                raise foreign(top / SLOT, slot_identity(top / SLOT))
+        for top in tops:
+            real_dir(top)
+            bound = slot_identity(top / SLOT)
+            if not slot or bound != slot:
+                raise foreign(top / SLOT, bound)
+        self.slot = slot.decode()
 
     def _generations(self):
         names = os.listdir(self.directory)
