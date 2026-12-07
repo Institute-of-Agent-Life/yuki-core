@@ -71,10 +71,11 @@ class Daemon:
         raise AssertionError(args)
 
 
-def make(base, daemon):
-    """image.py's main() against daemon, the Mac's roots under base. Returns its exit code or the message
-    it exited with, and the acceptance record it left (None: none)."""
-    accepted = base / 'linux-arm64-image.json'
+def make(base, daemon, accepted='linux-arm64-image.json'):
+    """image.py's main() against daemon, the Mac's roots under base, its acceptance record at accepted below base.
+    Returns its exit code or the message it exited with, and the acceptance record it left (None: none)."""
+    base = base.resolve()  # as {workspace} is: reached without links
+    accepted = base / accepted
     roots = json.loads((HERE / 'v4/roots.json').read_text(encoding='utf-8'))
     sealed = roots['hosts']['mac']['platforms']['linux-aarch64']['docker']
     sealed.update(raw=str(base / 'Docker.raw'), accepted=str(accepted))
@@ -136,6 +137,25 @@ class Image(unittest.TestCase):
         self.assertEqual(outcome, 0)
         self.assertEqual(daemon.tested, [INFO['Id']])
         self.assertEqual((accepted or {}).get('id'), INFO['Id'], 'what was accepted is what ran')
+
+
+    def test_a_fresh_workspace_accepts_its_first_image(self):
+        # No {workspace}/.yuki-v41/mac yet: the record's folder is made, without links, before anything else.
+        with TemporaryDirectory() as tmp:
+            outcome, accepted = make(Path(tmp), Daemon(), accepted='.yuki-v41/mac/linux-arm64-image.json')
+        self.assertEqual(outcome, 0)
+        self.assertEqual((accepted or {}).get('id'), INFO['Id'])
+
+    def test_a_record_folder_reached_through_a_link_is_refused_before_anything_is_built(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            (base / 'elsewhere').mkdir()
+            os.symlink(base / 'elsewhere', base / 'linked', target_is_directory=True)
+            daemon = Daemon()
+            outcome, _ = make(base, daemon, accepted='linked/linux-arm64-image.json')
+            self.assertNotEqual(outcome, 0)
+            self.assertEqual(os.listdir(base / 'elsewhere'), [])
+        self.assertEqual([call for call in daemon.calls if call[0] in ('build', 'run')], [])
 
 
 if __name__ == '__main__':
