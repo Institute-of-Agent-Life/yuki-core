@@ -53,6 +53,27 @@ def measured_last(record):
 
 
 class LocalMatrix(unittest.TestCase):
+    def test_the_gate_takes_a_macos_and_a_linux_suite_and_no_windows_suite(self):
+        # The owner dropped Windows on 2026-12-07: Yuki ships in Docker, so Linux is what a merge must pass.
+        class Parsed(Exception):
+            pass
+
+        def run(*platforms):
+            argv = ['local_matrix.py', '1', '--out', 'receipt.json']
+            argv += [arg for platform in platforms for arg in ('--' + platform, platform)]
+            with patch.object(local_matrix.sys, 'argv', argv), \
+                    patch.object(local_matrix, 'source_identity', side_effect=Parsed), \
+                    patch('sys.stderr'):  # argparse's usage line on a refusal
+                try:
+                    local_matrix.main()
+                except Parsed:
+                    return 'parsed'
+                except SystemExit as stop:
+                    return f'refused {stop.code}'
+        self.assertEqual(run('macos', 'linux'), 'parsed')
+        self.assertEqual(run('macos', 'linux', 'windows'), 'refused 2')
+        self.assertEqual(run('linux'), 'refused 2')
+
     def test_hosted_windows_receipt_requires_the_successful_run_for_this_merge(self):
         url = f"https://github.com/{local_matrix.REPO}/actions/runs/42"
         receipt = dict(merge_commit='merge', run=42, job=43, attempt=2,
