@@ -210,6 +210,7 @@ pub async fn prepare(
             zone,
         )
         .await?;
+        let mut origin_kind = None;
         if let Some(origin) = turn.try_get::<Option<String>, _>("origin")? {
             let kind: String = sqlx::query_scalar("SELECT kind FROM main_origins WHERE ref=?")
                 .bind(&origin)
@@ -218,6 +219,7 @@ pub async fn prepare(
             material
                 .context
                 .insert(0, json!({"source_kind":kind,"source_ref":origin}));
+            origin_kind = Some(kind);
         }
         let mut work = crate::work::context(conn, exec).await?;
         let inbox = crate::work::private_input(conn, exec).await?;
@@ -225,13 +227,37 @@ pub async fn prepare(
             work["private_inbox"] = json!(inbox);
         }
         material.context.push(work);
+        // Child agents, plugin and extraction turns carry no layers. A render failure costs this
+        // turn its layers, never the turn.
+        let (layers, recent) = match origin_kind.as_deref() {
+            Some("plugin" | "child" | "memory_extract") => Default::default(),
+            _ => {
+                let conversation: String = turn.try_get("conversation")?;
+                crate::memory::layers::turn(conn, &conversation, zone)
+                    .await
+                    .unwrap_or_else(|e| {
+                        eprintln!("memory_layers_render_failed: {e}");
+                        Default::default()
+                    })
+            }
+        };
+        if !recent.is_empty() {
+            material.context.push(json!({"episodes_recent":recent}));
+        }
         let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
         let slots =
             crate::tools::transient::live(conn, exec, crate::tools::transient::now()?).await?;
         if !slots.is_empty() {
             material.context.push(json!({"short_state":slots}));
         }
-        let layout = assemble::body(cfg, soul, &material, history, manifest.declarations(code));
+        let layout = assemble::body(
+            cfg,
+            soul,
+            &layers,
+            &material,
+            history,
+            manifest.declarations(code),
+        );
         body = cfg
             .protocol
             .request(layout, cfg, material.structured.as_ref())?;

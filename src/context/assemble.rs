@@ -20,14 +20,21 @@ pub fn static_program(profile: &Config, soul: &str) -> String {
 }
 
 /// Assemble once, before reservation. Runtime data has its own message and never impersonates the trigger.
+/// `layers` (the resident segment and the episode index) ends the one system message; the stored
+/// static program, the contract and compaction never carry it.
 pub fn body(
     profile: &Config,
     soul: &str,
+    layers: &str,
     input: &Input,
     history: Vec<Value>,
     declarations: Vec<Value>,
 ) -> Value {
-    let prefix = static_program(profile, soul);
+    let mut prefix = static_program(profile, soul);
+    if !layers.is_empty() {
+        prefix.push_str("\n\n");
+        prefix.push_str(layers);
+    }
     let mut messages = vec![json!({"role":"system","content":prefix})];
     messages.extend(history);
     if !input.context.is_empty() {
