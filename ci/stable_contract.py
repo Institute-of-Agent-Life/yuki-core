@@ -159,11 +159,7 @@ def fetch(root):
             gh("release", "download", name, "--repo", CORE, "--pattern", asset, "--dir", str(folder), "--clobber")
             require(sha((folder / asset).read_bytes()) == entry["sha256"], "download",
                     f"{name}/{asset} differs from the digest GitHub reports")
-    plugins = [name.split("/") for name in index["extensions"]["releases"] if name.startswith("plugin/")]
-    paths = [f"compat/stable-{v.rsplit('.', 1)[0]}/source.lock.json" for v in STABLE]
-    paths += [f"releases/{plugin}/{version.removeprefix('v')}/plugin.toml" for _, plugin, version in plugins]
-    paths += sorted(RECEIPTS.values())
-    for path in paths:
+    for path in extension_paths(index):
         meta = json.loads(gh("api", f"repos/{EXTENSIONS}/contents/{path}?ref={EXTENSIONS_PIN}"))
         data = base64.b64decode(meta["content"])
         require(blob(data) == meta["sha"], "download", f"extensions {path} differs from its git blob")
@@ -173,6 +169,15 @@ def fetch(root):
         index["extensions"]["files"][path] = {"blob": meta["sha"], "sha256": sha(data)}
     (out / "releases.json").write_bytes(encoded(index))
     return index
+
+
+def extension_paths(index):
+    """Every extensions file the records rest on, at the pin: each stable's source lock, each released plugin's
+    plugin.toml and each receipt of a released-package run."""
+    plugins = [name.split("/") for name in index["extensions"]["releases"] if name.startswith("plugin/")]
+    paths = [f"compat/stable-{v.rsplit('.', 1)[0]}/source.lock.json" for v in STABLE]
+    paths += [f"releases/{plugin}/{version.removeprefix('v')}/plugin.toml" for _, plugin, version in plugins]
+    return sorted(paths + list(RECEIPTS.values()))
 
 
 # -- the released records, offline ----------------------------------------------------------------------------
@@ -246,6 +251,9 @@ def records(root):
         require(set(packages) <= named.keys() and all(signed.get(asset) == digest for asset, digest in named.items())
                 and signer == SIGNERS[version], "receipt",
                 f"{name}'s receipt names a package or key its signed SHA256SUMS does not")
+    # The whole set, not just what the index lists: a file read without an indexed digest is read unchecked.
+    require(sorted(index["extensions"]["files"]) == extension_paths(index), "extensions-index",
+            "the release index does not hold the digest of every extensions file the records rest on")
     for path, entry in index["extensions"]["files"].items():
         data = (root / COMPAT / "extensions" / path).read_bytes()
         require(sha(data) == entry["sha256"] and blob(data) == entry["blob"], "release-bytes",
@@ -824,6 +832,10 @@ def frame_problems(rows, methods, handshake):
     problems, pending = [], {}
     for number, row in enumerate(rows):
         frame, side = row["frame"], row["direction"]
+        envelope = envelope_problem(frame)
+        if envelope:
+            problems.append((number, envelope))
+            continue
         if "method" in frame:
             name = frame["method"]
             sender = "from_plugin" if name == "initialize" else SENDER.get(methods.get(name, {}).get("direction"))
@@ -855,6 +867,18 @@ def frame_problems(rows, methods, handshake):
                 errors = schema_errors(frame.get("result"), methods[name].get("result", True))
         problems += [(number, f"{name}: {error}") for error in errors]
     return problems
+
+
+def envelope_problem(frame):
+    """Why frame is no JSON-RPC 2.0 call or reply, or None: a call names its method, a reply its id and exactly
+    one of result and error."""
+    if not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0":
+        return "not a JSON-RPC 2.0 frame"
+    if "method" in frame:
+        return None if isinstance(frame["method"], str) else "a call whose method is not a string"
+    if "id" not in frame or ("result" in frame) == ("error" in frame):
+        return "a reply without its id, or without exactly one of result and error"
+    return None
 
 
 def host_refusals(rows):
@@ -968,7 +992,6 @@ def handoff(root, work, selection, retired=()):
         raise Refused("selection", str(error)) from error
     verdict = classify(released_contract(root), contract, retired)
     generated = stage(root, work / "candidate", surface)
-    rust, python = (generated["sdk/rust/src/host-preview.json"], generated["sdk/python/yuki_plugin_sdk/host-preview.json"])
     step = increment(latest["manifest"]["surface"], surface)
     pending = "pending: the card that owns this capability supplies it; this record only hands the candidate over"
     record = {
@@ -982,10 +1005,7 @@ def handoff(root, work, selection, retired=()):
                       "handshake_sha256": sha(encoded(contract["handshake"]))},
         "increment": {**step, "features": verdict["features"]},
         "classification": verdict["verdict"], "breaking": verdict["breaking"],
-        "sdks": {"rust": {"host_projection_sha256": sha(rust),
-                          "generated": {p: sha(d) for p, d in sorted(generated.items()) if p.startswith("sdk/rust/")}},
-                 "python": {"host_projection_sha256": sha(python),
-                            "generated": {p: sha(d) for p, d in sorted(generated.items()) if p.startswith("sdk/python/")}}},
+        "sdks": sdk_entries(generated),
         "status": "candidate", "published": False,
         "promotion": {"producer_measurement": {"status": "pending", "reason": pending},
                       "consumer_witness": {"status": "pending", "reason": pending}},
@@ -1032,7 +1052,7 @@ def handoff_problems(record, root, folder=None):
     if candidate["idl_files"] != canonical(root)[1]:
         problems.append(("idl", "the handoff was made from other IDL than this checkout's; it is re-derived only there"))
     else:
-        problems += rederived(record, released_contract(root), checkout_contract(root))
+        problems += rederived(record, released_contract(root), checkout_contract(root), root)
     projections = {record["sdks"][kind]["host_projection_sha256"] for kind in ("rust", "python")}
     if projections != {candidate["surface_sha256"]}:
         problems.append(("idl-hash", "the Rust and Python SDKs do not carry the candidate's one IDL"))
@@ -1045,9 +1065,18 @@ def handoff_problems(record, root, folder=None):
     return problems
 
 
-def rederived(record, released, contract):
+def sdk_entries(generated):
+    """What a record names of both SDKs generated for a candidate: each one's host projection digest and the
+    digest of every file the generator wrote for it."""
+    return {kind: {"host_projection_sha256": sha(generated[f"sdk/{kind}/{projection}"]),
+                   "generated": {p: sha(d) for p, d in sorted(generated.items()) if p.startswith(f"sdk/{kind}/")}}
+            for kind, projection in (("rust", "src/host-preview.json"), ("python", "yuki_plugin_sdk/host-preview.json"))}
+
+
+def rederived(record, released, contract, root):
     """Where record disagrees with what the released contract and the candidate's own contract give: its surface,
-    its increment, its verdict with what it breaks (retirements included), and its initialize schema."""
+    its increment, its verdict with what it breaks (retirements included), its initialize schema, and both SDKs as
+    the generator writes them for the candidate."""
     candidate, problems = record["candidate"], []
     try:
         surface = json.loads(encoded(project(released["surface"], contract["surface"], candidate["selection"])))
@@ -1056,6 +1085,10 @@ def rederived(record, released, contract):
     verdict = classify(released, contract, candidate["retired"])
     if sha(encoded(surface)) != candidate["surface_sha256"]:
         problems.append(("idl-hash", "the candidate surface is not what its selection makes of the IDL"))
+    with tempfile.TemporaryDirectory() as temporary:
+        generated = stage(root, Path(temporary), surface)
+    if record["sdks"] != sdk_entries(generated):
+        problems.append(("sdk", "the record's SDK files are not the ones the generator writes for its candidate"))
     if record["increment"] != {**increment(released["surface"], surface), "features": verdict["features"]}:
         problems.append(("increment", "the increment is not what the locked 1.4 and the candidate give"))
     if (record["classification"], record["breaking"]) != (verdict["verdict"], verdict["breaking"]):
@@ -1067,10 +1100,9 @@ def rederived(record, released, contract):
 
 def witness_problems(record, folder, schema):
     """Each reason the two witnesses a qualified record names do not hold it up: a file missing from folder or
-    changed since, a document that is no passing witness of its kind for this candidate's surface and both its
-    SDKs, or two witnesses that name different Hosts or consumers."""
-    surface = record["candidate"]["surface_sha256"]
-    sdks = {kind: record["sdks"][kind]["host_projection_sha256"] for kind in ("rust", "python")}
+    changed since, a document that is no passing witness of its kind for this candidate's surface, its initialize
+    schema and both its SDKs' generated files, or two witnesses that name different Hosts or consumers."""
+    surface, handshake = record["candidate"]["surface_sha256"], record["candidate"]["handshake_sha256"]
     found, problems = {}, []
     for role, kind in WITNESSES.items():
         entry = record["promotion"][role]
@@ -1092,8 +1124,9 @@ def witness_problems(record, folder, schema):
         if errors or document["kind"] != kind:
             problems.append(("witness", f"{role} is no passing {kind}: " + "; ".join(errors or ["another kind"])))
         elif document["candidate_surface_sha256"] != surface or document["host"]["surface_sha256"] != surface \
-                or document["sdks"] != sdks:
-            problems.append(("witness", f"{role} names another candidate, Host surface or SDK than the handoff"))
+                or document["handshake_sha256"] != handshake or document["sdks"] != record["sdks"]:
+            problems.append(("witness", f"{role} names another candidate, Host surface, initialize schema or SDK "
+                                        "than the handoff"))
         else:
             found[role] = document
     if len(found) == 2 and len({encoded([w["host"], w["consumer"]]) for w in found.values()}) != 1:

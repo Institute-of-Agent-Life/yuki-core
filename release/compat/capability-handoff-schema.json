@@ -123,15 +123,16 @@
   ],
   "$defs": {
     "witness": {
-      "description": "A promotion witness, written by the card that owns the capability: a passing run of the candidate's Host and both its SDKs with one consumer. A verified promotion entry names one by a path in the handoff's folder and its SHA-256; handoff_problems() reads it before it accepts qualified.",
+      "description": "A promotion witness, written by the card that owns the capability: a passing run of the candidate's Host and both its SDKs with one consumer. A verified promotion entry names one by a path in the handoff's folder and its SHA-256; handoff_problems() reads it before it accepts qualified, and requires the candidate surface, the initialize schema and every generated SDK file it names to be the handoff's own.",
       "type": "object",
-      "required": ["kind", "status", "candidate_surface_sha256", "host", "sdks", "consumer"],
+      "required": ["kind", "status", "candidate_surface_sha256", "handshake_sha256", "host", "sdks", "consumer"],
       "properties": {
         "kind": {"enum": ["producer-measurement", "consumer-witness"]},
         "status": {"const": "PASS"},
         "candidate_surface_sha256": {"$ref": "#/$defs/sha256"},
+        "handshake_sha256": {"$ref": "#/$defs/sha256"},
         "host": {"type": "object", "required": ["sha256", "surface_sha256"], "properties": {"sha256": {"$ref": "#/$defs/sha256"}, "surface_sha256": {"$ref": "#/$defs/sha256"}}},
-        "sdks": {"type": "object", "required": ["rust", "python"], "additionalProperties": false, "properties": {"rust": {"$ref": "#/$defs/sha256"}, "python": {"$ref": "#/$defs/sha256"}}},
+        "sdks": {"type": "object", "required": ["rust", "python"], "additionalProperties": false, "properties": {"rust": {"$ref": "#/$defs/sdk"}, "python": {"$ref": "#/$defs/sdk"}}},
         "consumer": {"type": "object", "required": ["id", "package_sha256"], "properties": {"id": {"type": "string", "minLength": 1}, "package_sha256": {"$ref": "#/$defs/sha256"}}}
       }
     },
