@@ -397,6 +397,7 @@
       "artifact": "stable-1.4-contract-lock.json",
       "timeout_seconds": 1800,
       "builds": true,
+      "prefetch": "sdk/rust/Cargo.lock",
       "released_host": true,
       "capabilities": ["released-stable-1.4-lock", "preview-index-refusal", "one-idl-two-sdks", "released-plugin-replay", "incremental-host-sdk-handoff", "undeclared-capability-refusal"]
     }
