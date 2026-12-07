@@ -54,7 +54,7 @@ def run(ctx):
                 label = case["case"]
                 ctx.equal(label + " fact count follows original", row["after"] - row["before"], case["created"])
                 receipt = row["receipt"]
-                ctx.equal(label + " outcome", outcome.state(receipt), "confirmed" if case["created"] else "failed")
+                ctx.equal(label + " outcome", outcome.settled(owner, row["case"], receipt), "confirmed" if case["created"] else "failed")
                 if case["created"]:
                     continue
                 if "target" in case["arguments"]:

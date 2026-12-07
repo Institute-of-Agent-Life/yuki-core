@@ -232,7 +232,7 @@ def gateway_delivery(ctx, sdk, paper):
                       quoted["reply"], {"event_id":event, "native_id":"99"})
             ctx.equal("quoted dispatch preserves the plan's first immutable part", quoted["part"]["reply"], quoted["reply"])
             ctx.equal("quoted send succeeds on its original operation",
-                      outcome.state(json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "original-reply"))), "confirmed")
+                      outcome.settled(owner, "original-reply", json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "original-reply"))), "confirmed")
             sent = owner.rows("SELECT d.event,o.locator,o.child FROM personal_deliveries d JOIN social_outbound o ON o.id=d.outbound WHERE o.namespace=? ORDER BY o.id", execution)
             ctx.equal("two original gateway deliveries have public event identities", len(sent), 2)
             recall_results = {}
@@ -243,7 +243,7 @@ def gateway_delivery(ctx, sdk, paper):
                 wire, q = owner.wire(model)
                 result = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == name))
                 recall_results[name] = result
-                ctx.equal(name + " retains the original terminal state", outcome.state(result), "failed" if name == "recall-refused" else "confirmed")
+                ctx.equal(name + " retains the original terminal state", outcome.settled(owner, name, result), "failed" if name == "recall-refused" else "confirmed")
             (peer / "recall-failed").unlink()
             physical = [json.loads(line) for line in (peer / "recalls.ndjson").read_bytes().splitlines()]
             ctx.equal("two logical recalls share one physical original recall", len(physical), 2)
@@ -635,7 +635,7 @@ def run(ctx):
                     [(("ready" if vision else "no_vision"),)] * 2 + [("unavailable",)],
                 )
                 ctx.equal(
-                    "handler effect remains confirmed", outcome.state(receipt), "confirmed"
+                    "handler effect remains confirmed", outcome.settled(actor, "paint", receipt), "confirmed"
                 )
                 images = [
                     part["image_url"]["url"]
@@ -699,7 +699,7 @@ def run(ctx):
                 )
                 ctx.equal(
                     "presentation and actual Social part keep separate receipts",
-                    outcome.state(original),
+                    outcome.settled(actor, "deliver-version", original),
                     "confirmed",
                 )
                 reply(q, "done")

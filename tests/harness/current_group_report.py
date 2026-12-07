@@ -54,7 +54,7 @@ def run(ctx):
                 want = oracle["cases"][name]
                 ctx.equal(
                     name + " original mutation decision",
-                    outcome.state(answer) == "confirmed",
+                    outcome.settled(owner, "record", answer) == "confirmed",
                     want["ok"],
                 )
                 if want["ok"]:

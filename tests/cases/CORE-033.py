@@ -321,7 +321,7 @@ def run(ctx):
                     if m.get("tool_call_id") == "schedule"
                 )
             )
-            ctx.equal("real model created schedule", outcome.state(delivered), "confirmed")
+            ctx.equal("real model created schedule", outcome.settled(o, "schedule", delivered), "confirmed")
             reply(sched_q, "scheduled")
             o.finished(sched_evt)
             schedules_url = "/client/v1/automations"

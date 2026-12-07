@@ -232,7 +232,7 @@ def run(ctx, sdk, profile="ci"):
                         if v.get("tool_call_id") == "send"
                     )
                 )
-                ctx.equal(mode + " original text result", outcome.state(result), expected)
+                ctx.equal(mode + " original text result", outcome.settled(owner, "send", result), expected)
                 sent = [
                     json.loads(p.read_bytes())
                     for p in peer.glob("sent-" + mode + "-*.json")

@@ -74,7 +74,7 @@ def paid(ctx):
             # Contract 41 saves a kind and an importance; the key and category follow the kind, and
             # update_metadata is retired from the model, staying with the operator above.
             created=tool('new','save_memory',{'content':'tea facts','target':{'person_id':o.actor},'kind':'preference','importance':3})
-            ctx.equal('paid create accepts real metadata',outcome.state(created),'confirmed')
+            ctx.equal('paid create accepts real metadata',outcome.settled(o,'new',created),'confirmed')
             n=created['fact_id']
             view=tool('view','search_memory',{'fact_id':n})
             ctx.equal('paid view returns persisted classification',[view['fact_key'],view['metadata']['category'],view['metadata']['kind'],view['metadata']['importance']],['preference','preference','preference',3])

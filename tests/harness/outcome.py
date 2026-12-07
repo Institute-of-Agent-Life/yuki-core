@@ -7,10 +7,27 @@ CONTRACT = Path(__file__).resolve().parents[2] / "src/tools/contract-41.json"
 
 
 def state(payload):
-    """The receipt state a model-visible tool result stands for."""
-    if isinstance(payload, dict) and payload.get("ok") is False:
+    """The receipt state a model-visible tool result stands for. Success is business data: no
+    result, an empty one, or an old receipt that says it failed is never read as confirmed."""
+    if not isinstance(payload, dict) or not payload:
+        return "malformed"
+    if payload.get("ok") is False:
         return "unknown" if payload.get("status") == "unknown" else "failed"
+    if payload.get("state") in ("intent", "dispatched", "failed", "unknown"):
+        return "receipt:" + payload["state"]
     return "confirmed"
+
+
+def settled(owner, call_id, payload):
+    """state(payload), held against the operation the latest call with this ID became: the model's
+    result and the persisted operation must agree, and a confirmed operation must hold a result."""
+    rows = owner.rows(
+        "SELECT o.state,o.result IS NOT NULL FROM model_tool_intents i JOIN operations o"
+        " ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE i.call_id=?"
+        " ORDER BY i.rowid DESC LIMIT 1", call_id)
+    persisted = rows[0][0] if rows and (rows[0][0] != "confirmed" or rows[0][1]) else None
+    shown = state(payload)
+    return shown if shown == persisted else shown + " shown, " + str(persisted) + " persisted"
 
 
 def receipt(payload):

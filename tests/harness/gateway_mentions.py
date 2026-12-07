@@ -284,7 +284,7 @@ def run(ctx, sdk, profile="ci"):
                         if message.get("tool_call_id") == "send"
                     )
                 )
-                ctx.equal(mode + " original result", outcome.state(result), expected)
+                ctx.equal(mode + " original result", outcome.settled(owner, "send", result), expected)
                 planned = json.loads(
                     (peer / ("planned-" + mode + ".json")).read_bytes()
                 )

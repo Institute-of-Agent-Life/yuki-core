@@ -95,11 +95,11 @@ def paid(ctx):
             # Contract 41 edits memory with correct and invalidate only; restore and its state
             # guard are retired from the model, and stay with the operator above.
             created=tool('new','save_memory',{'content':'latest remembered tea','target':{'person_id':o.actor}})
-            ctx.equal('omitted quote binds real original inbound text',outcome.state(created),'confirmed')
+            ctx.equal('omitted quote binds real original inbound text',outcome.settled(o,'new',created),'confirmed')
             n=created['fact_id'];fid=created['fact']
             tool('read','search_memory',{'fact_id':n})
             withdrawn=tool('withdraw','edit_memory',{'fact_id':n,'action':'invalidate'})
-            ctx.equal('model withdrawal succeeds',outcome.state(withdrawn),'confirmed')
+            ctx.equal('model withdrawal succeeds',outcome.settled(o,'withdraw',withdrawn),'confirmed')
             reply(q,'withdrawn');o.finished(event)
             event=o.human('please correct the withdrawn original fact')
             wire,q=o.wire(model)

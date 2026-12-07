@@ -1673,7 +1673,7 @@ def tool_receipts(ctx, sdk, aux):
                     if m.get("tool_call_id") == "original-tool"
                 )
             )
-            ctx.equal("actual Work child tool succeeded", outcome.state(receipt), "confirmed")
+            ctx.equal("actual Work child tool succeeded", outcome.settled(o, "original-tool", receipt), "confirmed")
             execution, operation = o.rows(
                 "SELECT execution,operation_id FROM model_tool_intents WHERE call_id='original-tool'"
             )[0]

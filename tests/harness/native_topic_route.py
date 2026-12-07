@@ -193,7 +193,7 @@ def run(ctx, sdk, profile="ci"):
                         if m.get("tool_call_id") == "send-root"
                     )
                 )
-                ctx.equal("original topic send confirms", outcome.state(sent), "confirmed")
+                ctx.equal("original topic send confirms", outcome.settled(owner, "send-root", sent), "confirmed")
                 planned = [
                     json.loads(p.read_bytes()) for p in folder.glob("route-plan-*.json")
                 ]

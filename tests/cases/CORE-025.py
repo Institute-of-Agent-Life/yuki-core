@@ -374,7 +374,7 @@ def run(ctx):
             final, q = o.wire(http)
             ctx.equal(
                 "physical delivery succeeded",
-                outcome.state(pair(final, "send-file")),
+                outcome.settled(o, "send-file", pair(final, "send-file")),
                 "confirmed",
             )
             reply(q, "done")
