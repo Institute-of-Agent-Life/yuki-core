@@ -826,9 +826,10 @@ SENDER = {"plugin_to_host": "from_plugin", "host_to_plugin": "from_host", "host_
 
 
 def frame_problems(rows, methods, handshake):
-    """Each frame of a recorded wire the contract refuses, as (frame number, why): a call going the other way
-    than its method's direction, a request, notification or reply checked against its method's params or
-    result in methods, initialize against handshake."""
+    """Each frame of a recorded wire the contract refuses, as (frame number, why): a frame outside the JSON-RPC 2.0
+    envelope, a call going the other way than its method's direction, a request, notification or reply checked
+    against its method's params or result in methods, initialize against handshake. A request awaits its reply
+    even when the call itself is refused, so that reply is judged as the reply it is."""
     problems, pending = [], {}
     for number, row in enumerate(rows):
         frame, side = row["frame"], row["direction"]
@@ -838,29 +839,30 @@ def frame_problems(rows, methods, handshake):
             continue
         if "method" in frame:
             name = frame["method"]
+            if name == "initialize":
+                pending.clear()
+            if "id" in frame:
+                pending[(side, json.dumps(frame["id"]))] = name
             sender = "from_plugin" if name == "initialize" else SENDER.get(methods.get(name, {}).get("direction"))
             if name in methods or name == "initialize":
                 if side != sender:
                     problems.append((number, f"{name} goes {side}, against its direction"))
                     continue
             if name == "initialize":
-                pending.clear()
                 errors = schema_errors(frame.get("params"), {"$ref": "#/$defs/Initialize"}, handshake)
             elif name not in methods:
                 problems.append((number, f"{name} is not in the contract"))
                 continue
             else:
                 errors = schema_errors(frame.get("params"), methods[name]["params"])
-            if "id" in frame:
-                pending[(side, json.dumps(frame["id"]))] = name
         else:
             other = "from_plugin" if side == "from_host" else "from_host"
             name = pending.pop((other, json.dumps(frame.get("id"))), None)
             if name is None:
                 problems.append((number, "a reply to no request"))
                 continue
-            if "error" in frame:
-                continue
+            if "error" in frame or (name != "initialize" and name not in methods):
+                continue  # an error reply, or the reply to a call already refused as outside the contract
             if name == "initialize":
                 errors = schema_errors(frame.get("result"), {"$ref": "#/$defs/Initialized"}, handshake)
             else:

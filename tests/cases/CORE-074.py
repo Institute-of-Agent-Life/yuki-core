@@ -240,17 +240,48 @@ def refusal_verdict(seen):
             "field": code(answered(declared, field)), "method": code(answered(declared, method))}
 
 
+# What the candidate's two requests on the declared connection are sent to cause, the only problems the refusal's
+# frames may show: request 8's field and request 9's method, which the 1.4 contract lacks.
+EXCUSED = {8: "gateway.inbound: $.sender_profile: is a field the contract does not declare",
+           9: "forget.ack is not in the contract"}
+
+
 def refusal_problems(sc, seen, methods, handshake):
-    """What the 1.4 contract refuses in the frames of the refusal's two connections, as (label, frame number, why),
-    leaving out frames 8 and 9, which carry the candidate's field and method."""
-    judged = {label: [row for row in seen.get(label, []) if row["frame"].get("id") not in (8, 9)] for label in REFUSAL}
-    return [(label, number, why) for label, rows in judged.items()
-            for number, why in sc.frame_problems(rows, methods, handshake)]
+    """What the 1.4 contract refuses in any frame of the refusal's two connections, the Host's replies included, as
+    (label, frame number, why): all but the one problem each of the candidate's two requests is sent to cause."""
+    problems = []
+    for label in REFUSAL:
+        rows = seen.get(label, [])
+        for number, why in sc.frame_problems(rows, methods, handshake):
+            frame = rows[number]["frame"]
+            if not (label == "declared" and rows[number]["direction"] == "from_plugin" and isinstance(frame, dict)
+                    and EXCUSED.get(frame.get("id")) == why):
+                problems.append((label, number, why))
+    return problems
+
+
+def holds(value, part):
+    """Whether part is value or sits at any depth inside it."""
+    if value == part:
+        return True
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return any(holds(child, part) for child in children)
 
 
 def handed_back(models, answer):
-    """Whether the main model's requests show the released Host handing web-fetch's answer back to it."""
-    return len(models) >= 2
+    """Whether the main model's second request carries web-fetch's answer back to it: a tool message for the call
+    the first reply made, fetch-1, whose content holds the data the plugin answered."""
+    data = (answer.get("result") or {}).get("data")
+    messages = (models[1].get("messages") if len(models) >= 2 else None) or []
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "tool" and message.get("tool_call_id") == "fetch-1":
+            try:
+                content = json.loads(message.get("content"))
+            except (TypeError, ValueError):
+                content = message.get("content")
+            if data and holds(content, data):
+                return True
+    return False
 
 
 def raised(action):
