@@ -8,10 +8,12 @@ limited to loopback; elsewhere nothing confines them but the loopback upstreams 
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
+import stat
 import subprocess
 import sys
 import threading
@@ -133,17 +135,28 @@ class Host:
                      if row["plugin"] == plugin and row["online"]), None)
 
 
-def unpack(archive, folder):
-    """The released zip's plugin.toml and executable, unpacked into folder."""
-    with zipfile.ZipFile(archive) as bundle:
-        names = bundle.namelist()
-        if any(PurePosixPath(name).name != name for name in names):
-            raise ValueError(f"{archive.name} holds a member outside its top level")
+def admit(data, pinned, folder):
+    """The plugin.toml and executable of the released zip whose bytes are data, unpacked into folder once the zip
+    is found to hold them as released: every member at its top level, its plugin.toml byte for byte the pinned
+    one, and the program that plugin.toml names a regular file. Nothing is unpacked before all three hold, so
+    nothing it holds can run."""
+    with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+        members = {info.filename: info for info in bundle.infolist()}
+        if any(PurePosixPath(name).name != name or "\\" in name for name in members):
+            raise ValueError("the zip holds a member outside its top level")
+        if "plugin.toml" not in members or bundle.read("plugin.toml") != pinned:
+            raise ValueError("the zip's plugin.toml is not the one at the extensions pin")
+        manifest = tomllib.loads(pinned.decode("utf-8"))
+        if set(manifest) - MANIFEST:
+            raise ValueError(f"plugin.toml has keys no row carries: {sorted(set(manifest) - MANIFEST)}")
+        program = manifest["program"] + EXECUTABLE
+        info = members.get(program)
+        mode = info.external_attr >> 16 if info else 0
+        # A zip made on Windows may record no mode at all; one that records any must record a regular file.
+        if info is None or info.is_dir() or (mode and not stat.S_ISREG(mode)):
+            raise ValueError(f"the zip holds no regular file {program} for plugin.toml's program")
         bundle.extractall(folder)
-    manifest = tomllib.loads((folder / "plugin.toml").read_text(encoding="utf-8"))
-    if set(manifest) - MANIFEST:
-        raise ValueError(f"{archive.name}'s plugin.toml has keys no row carries: {sorted(set(manifest) - MANIFEST)}")
-    binary = folder / (manifest["program"] + EXECUTABLE)
+    binary = folder / program
     binary.chmod(0o755)
     return manifest, binary
 
