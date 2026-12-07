@@ -131,8 +131,10 @@ def qq_config(owner, model, bridge, search):
     extra = ('\n[qq]\nnamespace="compact"\ndesignated_ingress="100"\n[qq.groups]\n"700"="open"\n'
              f'[[qq.bots]]\nself_id="100"\nstage={json.dumps(owner.bot["assignment"])}\ntoken_env="CORE063_QQ"\n')
     extra += search.cfg(bridge, "openai_responses")
-    with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
-        cfg.write(extra)
+    path = owner.svc.data / "yuki.toml"
+    # One live turn walks every round below, more model requests than Owner's eight root slots.
+    path.write_text(path.read_text(encoding="utf-8").replace("root_slots=8\n", "root_slots=24\n") + extra,
+                    encoding="utf-8")
 
 
 def results(wire, ids):
