@@ -80,8 +80,10 @@ MACHINE = {
         "dream_finish": "claims the run (a second finish is refused; a resumed one takes the claim over), stages"
                         " the rest under that claim, then one short transaction refuses while an audience is still"
                         " pending and publishes each staged audience whose revision, lock, pool and comparison"
-                        " inputs still match begin's (through = snapshot) and the run's sets, which take no fact"
-                        " above the snapshot; an audience deferred, refused or in conflict keeps its own watermark;"
+                        " inputs still match begin's (through = snapshot) and the run's sets, each a choice among"
+                        " its kept facts and an offered prefix of its unseen candidates up to the snapshot, which"
+                        " moves its considered watermark through the last offered one only; an audience deferred,"
+                        " refused or in conflict keeps its own watermark;"
                         " a failed or abandoned run publishes nothing",
     },
     "guards": ["owner", "revision", "lock", "pool", "comparison_inputs", "room", "snapshot", "plan_fields",
@@ -440,7 +442,8 @@ def watermark(ctx, s, states):
               [crossed["through"], crossed["recent"], crossed["window"]], [first["snapshot"], [sixteenth], s.episodes])
     row, cleanup = s.row("private", s.alice), s.core_set(s.space2)
     # Between finish's steps: the run has staged a selection that archives the leaver and a cleanup set.
-    stage(s, running["run"], episodes={me: {"selected": [], "reason": "日常闲聊"}}, resident={s.space2: []})
+    stage(s, running["run"], episodes={me: {"selected": [], "reason": "日常闲聊"}},
+          resident={s.space2: {"offered": [], "selected": []}})
     ctx.check("the staging keeps whether a reason was given, never its text",
               "日常闲聊" not in json.dumps(s.o.rows("SELECT * FROM memory_dream_audiences"), ensure_ascii=False))
     between = render(s)
@@ -487,7 +490,7 @@ def compared_once(ctx, s, states):
     late = s.fact(g2, group(s.space2), "二群明天聚餐")
     s.done(g2)
     done = finish(s, run["run"], episodes={me: {"selected": [], "reason": "日常闲聊"}, her: {"selected": [], "reason": "日常"}},
-                  resident={s.space2: [late]})
+                  resident={s.space2: {"offered": [late], "selected": [late]}})
     ctx.equal("the compared leaver is archived and counted by month",
               s.row("private", s.alice), {"recent": s.episodes[1:] + [s.sixteenth], "memorable": [],
                                            "months": {"2026-11": 1}, "through": run["snapshot"], "locked": False,
@@ -499,11 +502,23 @@ def compared_once(ctx, s, states):
               [[r["owner"] for r in done["resident"]["rejected"]], s.core_set(s.space2)["fact_ids"]],
               [[label("space", s.space2)], [s.listed]])
     ctx.check("the index counts the archived episode under its month", "[其余]\n- 2026-11：共 1 条" in render(s)["index_text"])
+    g2 = s.turn("二群下周爬山。", "3069")
+    later = s.fact(g2, group(s.space2), "二群下周爬山")
+    s.done(g2)
     again = begin(s)
     ctx.equal("an archived episode is never offered again", [audience(again, me)["offerable"],
                                                               audience(again, me)["pool"]], [[], []])
-    quiet = finish(s, again["run"])
+    ctx.equal("begin lists a due group's kept facts and unseen candidates in number order",
+              [p for p in again["resident"]["pending"] if p["owner"] == label("space", s.space2)],
+              [{"owner": label("space", s.space2), "kept": [], "unseen": [late, later]}])
+    # The input budget held one candidate: the comparison was offered the first only.
+    finish(s, again["run"], resident={s.space2: {"offered": [late], "selected": [late]}})
     ctx.equal("a run with nothing to compare keeps the row's revision", s.row("private", s.alice)["revision"], 2)
+    status = s.mem("resident", "status")
+    ctx.equal("a Dream set moves the considered watermark through the last offered candidate; the next stays pending",
+              [s.core_set(s.space2)["fact_ids"], s.core_set(s.space2)["considered_through"],
+               [p["unseen"] for p in status["pending"] if p["owner"] == label("space", s.space2)]],
+              [[late], late, [[later]]])
     seventeenth = episode(s, "和 Alice 的第17件事", 17)
     run = begin(s)
     ctx.equal("the next leaver meets the current impressions in one pool",
@@ -512,9 +527,13 @@ def compared_once(ctx, s, states):
     s.mem("episodes", "set", "--entry", s.private_entry, "--facts", str(first))
     s.mem("episodes", "unlock", "--entry", s.private_entry)
     owned = s.row("private", s.alice)
-    done = finish(s, run["run"], episodes={me: {"selected": [second], "reason": "第一次一起做的事"}})
+    done = finish(s, run["run"], episodes={me: {"selected": [second], "reason": "第一次一起做的事"}},
+                  resident={s.space2: {"offered": [], "selected": [later]}})
     ctx.equal("a selection made before the owner changed the row is refused and the owner's row is kept whole",
               [[x["owner"] for x in done["conflicts"]], s.row("private", s.alice)], [[me], owned])
+    ctx.equal("a Dream set choosing a candidate it was not offered is refused and the set is kept",
+              [[r["owner"] for r in done["resident"]["rejected"]], s.core_set(s.space2)["fact_ids"]],
+              [[label("space", s.space2)], [late]])
     run = begin(s)
     ctx.equal("the next run offers the leaver beside the owner's impression",
               [audience(run, me)["offerable"], audience(run, me)["pool"]], [[second], [first, second]])
