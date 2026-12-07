@@ -823,9 +823,9 @@ class Lease:
     def _clear_containers(self):
         """Stop and remove every container an earlier holder of this slot started, before this holder
         deletes anything (end_containers). Returns {"removed": names} once Docker lists none left, and
-        {"error": why} when Docker cannot answer, and then no root of a platform in Docker is emptied
-        (_containers_unknown); None on a host none of whose platforms is in Docker. Raises Busy while Docker
-        still lists one: acquire() then leaves the slot."""
+        {"error": why} when Docker does not answer its first listing, and then no root of a platform in Docker
+        is emptied (_containers_unknown); None on a host none of whose platforms is in Docker. Raises Busy while
+        Docker still lists one, or stops answering once it listed one: acquire() then leaves the slot."""
         if not any(spec.get("docker") for spec in ((self.host or {}).get("platforms") or {}).values()):
             return None
         try:
@@ -1831,20 +1831,30 @@ def end_containers(slot, only=None):
     slot's, is never touched. A holder asks before it deletes anything (Lease.acquire), and a run before it packs
     or deletes what its containers wrote (ci/windows.py). only, when given, names the containers one run started:
     a run that lost the slot removes those alone, since the slot's others are its new holder's. Returns the names
-    removed; raises Busy naming those Docker still lists after docker rm --force, OSError or RuntimeError when
-    Docker cannot answer."""
+    removed. Raises OSError or RuntimeError when Docker does not answer the first listing. Once it has listed one,
+    raises Busy naming it until a listing shows it gone: docker rm --force, or a listing after it, may fail or not
+    answer while the container still writes."""
     def listed():
         return [name for name in slot_containers(slot) if only is None or name in only]
     found = listed()
-    if found:
+    if not found:
+        return found
+    left, why = found, "docker rm --force did not remove them"
+    try:
         docker("rm", "--force", *found, check=False)  # one already being removed fails; the listing decides
+    except (OSError, RuntimeError) as error:
+        why = str(error)
     for _ in range(20):
-        left = listed()
+        try:
+            left = listed()
+        except (OSError, RuntimeError) as error:
+            why = f"Docker did not answer whether they are gone: {error}"
+            break
         if not left:
             return found
         time.sleep(0.5)
-    raise Busy("Docker still lists the slot's containers after docker rm --force, and they may still write in its "
-               "roots: " + ", ".join(left))
+    raise Busy(f"Docker listed the slot's containers {', '.join(left)}, and does not say they are gone ({why}): they "
+               "may still write in its roots")
 
 
 def fetch_crates(cwd, env, wrap=list):
