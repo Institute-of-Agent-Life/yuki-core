@@ -256,6 +256,24 @@ def telegram(host, unpacked, output, work):
             server.shutdown()
 
 
+def unlocked(path):
+    """Whether no process holds the lock on path the way the maintenance worker takes it (Rust's File::try_lock:
+    flock on POSIX, LockFileEx on Windows), taken and let go at once."""
+    with path.open("r+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        except OSError:
+            return False
+    return True
+
+
 def memory_maintenance(host, unpacked, output, work):
     """The released memory-maintenance worker's one scan: a person with a private entry, a scope "own" for them
     that allows maintenance.audit only, then one scan job naming that scope and its purpose in the private job
@@ -290,6 +308,9 @@ def memory_maintenance(host, unpacked, output, work):
         wait_until(lambda: (jobs / (name + ".result")).is_file(), 30)
     report = json.loads((jobs / (name + ".result")).read_bytes())
     (output / "scan-1.result.json").write_bytes((jobs / (name + ".result")).read_bytes())
+    # The released Host returns from shutdown before the worker it started exits, and a worker started while the
+    # last one still holds the job directory's lock fails, not to be started again: wait for that lock.
+    wait_until(lambda: unlocked(jobs / ".worker.lock"), 30)
     with host.running():
         starts.append(wait_until(lambda: host.online(manifest["id"]), 30))
     return {"starts": starts, "transcript": log, "scope": scope, "report": report}
