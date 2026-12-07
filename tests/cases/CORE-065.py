@@ -248,10 +248,11 @@ def walk(ctx, evidence):
             frozen = contract(owner, exec_id)
             ctx.equal("the frozen Main contract carries the ordered chain",
                       [f["profile_binding"]["id"] for f in frozen["profile_binding"]["fallbacks"]], chain)
-            ctx.equal("the fallback fact reports each purpose's own latest answer",
-                      owner.op("profiles", "fallbacks"),
-                      {"model_fallback:chat_agent": {"chain": ["head"] + chain, "healthy": False, "state": "backup",
-                                                     "durable": True},
+            facts = owner.op("profiles", "fallbacks")
+            ctx.equal("the fallback fact reports that a fallback answered last", facts.get("model_fallback:chat_agent"),
+                      {"chain": ["head"] + chain, "healthy": False, "state": "backup", "durable": True})
+            ctx.equal("a purpose sharing the chain reads only its own answers", facts,
+                      {"model_fallback:chat_agent": facts.get("model_fallback:chat_agent"),
                        "model_fallback:memory_dream": {"chain": ["head"] + chain, "healthy": None, "state": "unknown",
                                                        "durable": True}})
         evidence["walk"] = {
