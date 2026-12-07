@@ -235,6 +235,58 @@ def walk(ctx, evidence):
         }
 
 
+def gemini_text(text):
+    return {"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [{"text": text}]}}]}
+
+
+def gemini_peer(model):
+    return Recorder(f"/v1beta/models/{model}:generateContent")
+
+
+def gemini_root(http):
+    return f"http://127.0.0.1:{http.server.server_port}/v1beta"
+
+
+def continuation(ctx, evidence):
+    """The hop whose answer carries provider state serves every request that carries it, the private
+    compaction in its own activation included."""
+    with gemini_peer("head-model") as head, gemini_peer("backup-model") as backup:
+        owner = profile_owner(ctx, "fallback-continuation", head, {
+            "head": (gemini_root(head), "head-model", {"protocol": "gemini"}),
+            "backup": (gemini_root(backup), "backup-model", {"protocol": "gemini"}),
+        }, {"chat_agent": ["backup"]}, "compact_soft_tokens=1\n")
+        with owner.svc.running():
+            event = owner.human("continuation source")
+            _, q = head.receive()
+            q.put((QUOTA, 0, 429))
+            _, bq = backup.receive()
+            signed = {"functionCall": {"name": "get", "args": {"target": "continuation lookup"}, "id": "signed-call"},
+                      "thoughtSignature": "fallback-signature"}
+            bq.put(({"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [signed]}}]}, 0))
+            private = arrival(backup, 8)
+            ctx.write("continuation.json", {"backup": private is not None, "head": not head.wires.empty(),
+                                            "compaction": private is not None and "[Host 上下文压缩要求]" in private[0]})
+            ctx.check("a private compaction carrying a fallback's provider state goes to that fallback",
+                      private is not None and head.wires.empty())
+            raw, q = private
+            ctx.check("that compaction carries the signed part it continues",
+                      "[Host 上下文压缩要求]" in raw and "fallback-signature" in raw)
+            q.put((gemini_text("continuation checkpoint"), 0))
+            got = arrival(backup, 8)
+            ctx.check("the next Main request stays on the fallback whose state it carries",
+                      got is not None and head.wires.empty())
+            got[1].put((gemini_text("continuation done"), 0))
+            owner.finished(event)
+            hops = owner.rows("SELECT r.request_kind,t.hop,t.profile_id FROM model_attempts t JOIN model_requests r "
+                              "ON r.id=t.logical JOIN activations a ON a.id=r.activation WHERE a.execution=? "
+                              "ORDER BY t.rowid", execution(owner, event))
+            ctx.equal("after the fallback answered, every request went to the fallback alone", hops,
+                      [("main", 0, "head"), ("main", 1, "backup"), ("execution_compact", 1, "backup"),
+                       ("main", 1, "backup")])
+        evidence["continuation"] = {"protocol": "gemini", "chain": ["head", "backup"],
+                                    "attempts": [{"kind": k, "hop": h, "profile_id": p} for k, h, p in hops]}
+
+
 WORKED = [
     ("nested", {"error": {"type": "server_error"}, "usage": {"server_tool_use": {"web_search_requests": 1}}}),
     ("metadata", {"error": {"type": "server_error"}, "usage": {}, "usageMetadata": {"promptTokenCount": 3}}),
@@ -614,6 +666,7 @@ def source_review(ctx):
 
 def run(ctx):
     evidence, wire = {}, {}
+    continuation(ctx, evidence)
     walk(ctx, evidence)
     classes(ctx, wire)
     worked(ctx, wire)
