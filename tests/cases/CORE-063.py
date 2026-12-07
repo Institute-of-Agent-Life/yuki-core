@@ -634,6 +634,24 @@ def review(ctx):
 
 
 
+def final_artifact(ctx, pinned):
+    """The worker writes run()'s return value as the card's artifact after run() ends; check that
+    file, as the worker leaves it, before the case result is written."""
+    write = ctx.write
+
+    def checked(name, value):
+        write(name, value)
+        if name != "tool-contract-41.json" or ctx.write is write:
+            return
+        ctx.write = write
+        left = json.loads((ctx.output / name).read_bytes())
+        ctx.equal("the artifact the worker leaves holds contract version 41",
+                  (left or {}).get("version"), pinned["version"])
+        ctx.equal("the artifact the worker leaves names the 27 tools",
+                  sorted(t.get("name") for t in (left or {}).get("tools", [])), sorted(t["name"] for t in pinned["tools"]))
+    ctx.write = checked
+
+
 def run(ctx):
     pinned = contract(ctx)
     evidence, retired = live(ctx, pinned)
@@ -654,3 +672,4 @@ def run(ctx):
                                                         ("device-copy", "to-device", "artifact-copy",
                                                          *(key for key, _, _ in COPY_REFUSED))}})
     ctx.write("domain-source-review.json", source)
+    final_artifact(ctx, pinned)
