@@ -1024,7 +1024,8 @@ def platform_assertion_tests(ctx, check, budget, base, evidence):
     as often as they ran it, and only passed ones count; a platform with no verified run falls back
     to what the runs of every platform ran. A platform's own check, or one repeat of a check, is as
     required as any other."""
-    here = check.platform_of({"platform": platform.platform()})  # as check.py keys the run it records
+    from assertions import platform_of
+    here = platform_of({"platform": platform.platform()})  # as check.py keys the run it records
     others = [p for p in PLATFORMS if p != here]
     counted = {here: {"repeated": 2, "this platform's own": 1},
                **{p: {"repeated": 1, "another platform's own": 1} for p in others}}
