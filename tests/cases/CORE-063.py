@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 
 from tests.harness import outcome
@@ -294,12 +295,13 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     ]
     reply(answer, calls=calls)
     searched = []
-    # web_search and read_webpage each reach the provider once; a call that never arrives is a red below.
-    for wait in (12, 4, 4, 4):
+    # Each web call reaches the provider; answer every request until the model is asked again.
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline and model.wires.empty():
         try:
-            raw, response = bridge.receive(timeout=wait)
+            raw, response = bridge.receive(timeout=0.5)
         except queue.Empty:
-            break
+            continue
         searched.append(raw)
         if PAGE in raw:
             response.put((opened(PAGE, PAGE_TEXT), 0))
