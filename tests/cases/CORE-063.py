@@ -358,12 +358,12 @@ class Manager:
 
     def __init__(self, owner, folder):
         self.owner, self.folder, self.seen, self.seq = owner, folder, set(), 100
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
 
-    def config(self, ctx, tools, grants='["tool.call","forget.owner"]'):
+    def config(self, ctx, tools, grants='["tool.call","forget.owner"]', plugin="manager"):
         argv = json.dumps([str(ctx.root / "tests/peers/terminal/consumer.py"), str(self.folder),
                            str(ctx.root / "sdk/python")])
-        return (f'\n[[plugins]]\nid="manager"\nnamespace="manager"\nprogram={json.dumps(sys.executable)}\n'
+        return (f'\n[[plugins]]\nid="{plugin}"\nnamespace="{plugin}"\nprogram={json.dumps(sys.executable)}\n'
                 f'args={argv}\ngrants={grants}\n' + "".join(plugin_tool(t) for t in tools))
 
     def take(self):
@@ -513,6 +513,79 @@ def registration(ctx):
     return {"reserved": refused, "code_projection": projected}
 
 
+def canonical(value):
+    """serde_json's compact form of a JSON value: keys sorted, no spaces, UTF-8 kept."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def approved_install(ctx):
+    """An install that v63 approved, with a code_direct=false tool, keeps its revision, approval and
+    grants through the upgrade, and its tool runs after an owner start; a changed declaration
+    still waits for a fresh approval."""
+    folder = ctx.working / "tea-peer"
+    grants = ["forget.owner", "tool.call"]
+    tool = {"name": "tea_lookup", "description": "Look up a tea", "schema": {"type": "object"},
+            "parallel_read": False, "cacheable": False, "code_direct": False}
+    argv = [str(ctx.root / "tests/peers/terminal/consumer.py"), str(folder), str(ctx.root / "sdk/python")]
+    # The install as v63's Install and Tool serialized it (Tool.code_direct was a required bool),
+    # and the two digests its approval was recorded under.
+    install = {"id": "tea", "namespace": "tea", "program": sys.executable, "args": argv, "env": [],
+               "platform": None, "bot_stage": None, "grants": grants, "commands": [], "tools": [tool]}
+    revision = hashlib.sha256(canonical({k: install[k] for k in
+                                         ("id", "namespace", "platform", "bot_stage", "commands", "tools", "grants")})).hexdigest()
+    declaration = hashlib.sha256(canonical(install)).hexdigest()
+    config = (f'\n[[plugins]]\nid="tea"\nnamespace="tea"\nprogram={json.dumps(sys.executable)}\nargs={json.dumps(argv)}\n'
+              f'grants={json.dumps(grants)}\n[[plugins.tools]]\nname="tea_lookup"\ndescription="Look up a tea"\n'
+              'cacheable=false\nparallel_read=false\ncode_direct=false\nschema={type="object"}\n')
+
+    def seed(data):
+        folder.mkdir()
+        with (data / "yuki.toml").open("a", encoding="utf-8") as cfg:
+            cfg.write(config)
+        approval = {"manifest": revision, "declaration": declaration, "deployment": "00000000-0000-4000-8000-0000000000a1",
+                    "requested": grants, "approved": grants}
+        with closing(sqlite3.connect(data / "core.sqlite")) as db:
+            db.execute("INSERT INTO core_meta(key,value) VALUES('plugin-approval:tea',?)", (canonical(approval).decode(),))
+            db.execute("INSERT INTO host_installations(plugin,namespace,revision,grants,tools,enabled) VALUES('tea','tea',?,?,?,1)",
+                       (revision, canonical(grants).decode(), canonical([tool]).decode()))
+            db.commit()
+
+    owner = Owner(ctx, "approved-v63", 63, seed=seed)
+    peer = Manager(owner, folder)
+
+    def installed():
+        return [(r[0], json.loads(r[1]), r[2]) for r in
+                owner.rows("SELECT revision,grants,enabled FROM host_installations WHERE plugin='tea'")]
+    ctx.equal("an approved v63 install keeps its revision, grants and approval through the upgrade",
+              installed(), [(revision, grants, 1)])
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        with owner.svc.running():
+            owner.until(lambda: (folder / "ready.json").is_file())
+            event = owner.human("查一下茶")
+            wire, answer = owner.wire(model)
+            ctx.check("the upgraded install's tool is declared to the model", "tea_lookup" in wire_names(wire))
+            reply(answer, calls=[call("tea", "tea_lookup", {})])
+            frame = peer.take()
+            ctx.equal("the upgraded install's tool reaches its plugin", frame["params"]["name"], "tea_lookup")
+            peer.answer(frame, {"tea": "乌龙"})
+            wire, answer = owner.wire(model)
+            seen, _ = results(wire, {"tea"})
+            ctx.equal("the upgraded install's tool returns the plugin's result", seen["tea"], {"ok": True, "data": {"tea": "乌龙"}})
+            reply(answer, "done")
+            owner.finished(event)
+    ctx.equal("after two owner starts the install still holds its v63 approval", installed(), [(revision, grants, 1)])
+    store = owner.svc.data / "yuki.toml"
+    store.write_text(store.read_text(encoding="utf-8").replace('description="Look up a tea"', 'description="Look up two teas"'),
+                     encoding="utf-8")
+    with owner.svc.running():
+        owner.until(lambda: owner.rows("SELECT 1 FROM host_installations WHERE plugin='tea' AND revision<>?", revision))
+    approval = json.loads(owner.rows("SELECT value FROM core_meta WHERE key='plugin-approval:tea'")[0][0])
+    ctx.equal("a changed tool declaration waits for a fresh approval",
+              (approval["approved"], [r[1:] for r in installed()]), (None, [([], 0)]))
+    return {"v63_revision": revision, "v63_declaration": declaration, "after_change": approval}
+
+
 SEED = """
     INSERT INTO persons(id) VALUES('00000000-0000-4000-8000-000000000088');
     INSERT INTO accounts VALUES('a','qq','history','1'),('b','qq','history','2');
@@ -657,6 +730,7 @@ def run(ctx):
     evidence, retired = live(ctx, pinned)
     hosted = manager(ctx)
     names = registration(ctx)
+    names["approved_v63_install"] = approved_install(ctx)
     history = code_history(ctx)
     source = review(ctx)
     ctx.write("tool-contract-41.json", {
