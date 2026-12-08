@@ -470,7 +470,8 @@ def drive(S, roots, policy, measure=None):
                         record["problems"].append(f"evidence not packed, since the build slot was lost: the run's "
                                                   f"files stay in {run}")
                         record["status"] = "fail"
-            record["problems"] = [budget.public(problem, lease.token) for problem in record["problems"]]
+            record["problems"] = [budget.public(problem, lease.token, S.get("workspace"))
+                                  for problem in record["problems"]]
             summary = out / "suite.json"  # binds the record to this run for the merge gate
             if sealed:  # Docker's own disk, which K16's host total does not hold, and each container's memory
                 peaks = {name: max([o.get("tmpfs", {}).get(name, 0) for o in record["observations"]], default=None)

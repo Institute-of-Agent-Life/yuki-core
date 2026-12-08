@@ -91,10 +91,10 @@ def portable(text, workspace=None):
     return text
 
 
-def public(text, token=None):
-    """text as evidence that may be published shows it: written portably, and token, a lease's, which names a
-    run's directory, masked."""
-    text = portable(text)
+def public(text, token=None, workspace=None):
+    """text as evidence that may be published shows it: written portably (under workspace, when the caller
+    serves one other than this checkout's), and token, a lease's, which names a run's directory, masked."""
+    text = portable(text, workspace)
     return text.replace(token, "<token>") if token else text
 
 
@@ -143,6 +143,7 @@ def host(roots, name=None, workspace=None, platform=None):
                 measured.append(root)
     return {
         "name": name,
+        "workspace": None if workspace is None else str(workspace),  # given: what evidence writes as {workspace}
         "platforms": {p: {k: (expand(v, workspace) if k in ("controlled_root", "env_root", "transfer") else v)
                           for k, v in spec.items()} for p, spec in entry["platforms"].items()},
         "controlled_root": place(entry["platforms"][key]["controlled_root"]),
@@ -824,9 +825,10 @@ class Lease:
                         skipped[text] = "the build slot was lost partway"
             # Stage records carry it, and they are evidence: its paths are written portably, and the token a WSL
             # run's command line carries into its error is masked.
+            served = (self.host or {}).get("workspace")
             results[platform] = {"removed": removed,
-                                 "emptied": {public(k, self.token): n for k, n in emptied.items()},
-                                 "skipped": {public(k, self.token): public(v, self.token)
+                                 "emptied": {public(k, self.token, served): n for k, n in emptied.items()},
+                                 "skipped": {public(k, self.token, served): public(v, self.token, served)
                                              for k, v in skipped.items()}}
         if results:
             self.record("reclaimed_inactive", platforms=results)
