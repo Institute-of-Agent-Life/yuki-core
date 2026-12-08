@@ -119,11 +119,16 @@ def serve(frame):
             chosen = p["arguments"].get("media")
             if (folder / "tamper-plan").exists() and chosen:
                 chosen = dict(chosen, version="0" * 64)
-            result = {
-                "parts": [
-                    {"text": "selected result", **({"media": chosen} if chosen else {})}
-                ]
-            }
+            message = p["arguments"]["message"]
+            # A picture asked for alone is planned alone; tamper-image-text adds text to it anyway.
+            alone = bool(chosen) and message.get("attachment_kind") == "image" and not message.get("text")
+            part = {"media": chosen} if chosen else {}
+            if not alone or (folder / "tamper-image-text").exists():
+                part = {"text": "selected result", **part}
+            result = {"parts": [part]}
+            if alone and (folder / "prepare-image").exists():
+                result = {"parts": [{"preparation": True, "kind": "image", "media": chosen},
+                                    {"prepared_part": 0, "kind": "image"}]}
             if original_reply := p["arguments"].get("reply"):
                 result["parts"][0]["reply"] = original_reply
                 if (folder / "tamper-reply").exists():
@@ -143,7 +148,8 @@ def serve(frame):
                     result["parts"][1]["reply"] = original_reply
         elif method == "gateway.prepare_part":
             args = p["arguments"]
-            mode = (folder / "preparation-case").read_text()
+            case = folder / "preparation-case"
+            mode = case.read_text() if case.exists() else "normal"
             offset = 0
             chunks = []
             while True:
@@ -154,7 +160,7 @@ def serve(frame):
                 if page["done"]: break
             note("prepare-"+p["handle"],{"arguments":args,"sha256":hashlib.sha256(b"".join(chunks)).hexdigest(),"mode":mode})
             if mode == "prepare-lost": os._exit(7)
-            result = {"state":"confirmed","resource":{"kind":"file","key":"file-"+p["operation"]}}
+            result = {"state":"confirmed","resource":{"kind":args["part"]["kind"],"key":"file-"+p["operation"]}}
             if mode == "prepare-unknown": result = {"state":"unknown"}
             if mode == "missing-resource": result = {"state":"confirmed"}
             if (folder / "pause-preparation").exists():

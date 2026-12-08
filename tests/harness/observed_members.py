@@ -16,10 +16,12 @@ def run(ctx):
     owner=Owner(ctx,'observed-members',42)
     space=json.dumps(['qq','compact','700'],separators=(',',':'))
     foreign=json.dumps(['qq','compact','701'],separators=(',',':'))
-    bob=str(uuid.uuid4());stranger=str(uuid.uuid4())
+    bob=str(uuid.uuid4());stranger=str(uuid.uuid4());admin=str(uuid.uuid4())
     with owner.svc.running():
         owner.op('person','create',bob);owner.op('person','create',stranger)
-        owner.op('person','set-admin',owner.actor,'true')  # the superuser of the group's one switch
+        # The group's one switch belongs to a superuser of its own; the reader stays an ordinary member.
+        owner.op('person','create',admin);owner.op('person','set-admin',admin,'true')
+        owner.op('account','open','qq','compact','209',1,'--person',admin,'--start',1)
         second=owner.op('account','open','qq','compact','201',1,'--person',owner.actor,'--start',1)
         peer=owner.op('account','open','qq','compact','202',1,'--person',bob,'--start',1)
         hidden=owner.op('account','open','qq','compact','203',1,'--person',stranger,'--start',1)
@@ -52,7 +54,7 @@ def run(ctx):
             socket=QQ(owner.svc.address,'100','offline-members')
             try:
                 owner.until(lambda:owner.op('qq','status','100')['online'])
-                socket.send({'post_type':'message','message_type':'group','self_id':100,'user_id':200,'group_id':700,'message_id':message_id,'time':100,'sender':{'user_id':200,'nickname':'Alice live'},'message':text})
+                socket.send({'post_type':'message','message_type':'group','self_id':100,'user_id':209,'group_id':700,'message_id':message_id,'time':100,'sender':{'user_id':209,'nickname':'Group admin'},'message':text})
                 action=socket.receive()
                 if probe:
                     socket.send({'echo':action['echo'],'status':'ok','retcode':0,'data':{'group_id':700,'user_id':100}})
@@ -109,7 +111,11 @@ def run(ctx):
         with owner.svc.running(environment=environment):
             ctx.equal('the group reopens after restart',switch('/ai admin group current enable',13003,True),'group recovery: enabled')
             fresh=owner.human('Read current observed directory after restart',group=space)
-            _,q=owner.wire(model);reply(q,calls=[call('after-erasure','get_members',{})])
+            _,q=owner.wire(model)
+            # The fresh turn is admitted while the group is open; the ordinary member then reads with the group
+            # closed and the Bot offline.
+            ctx.equal('the group closes again before the fresh read',switch('/ai admin group current disable',13004),'group control: disabled')
+            reply(q,calls=[call('after-erasure','get_members',{})])
             wire,q=owner.wire(model)
             result=outcome.receipt(json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')=='after-erasure')))
             ctx.equal('fresh original directory call succeeds after restart',result['state'],'confirmed')

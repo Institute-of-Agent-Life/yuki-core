@@ -11,6 +11,8 @@ import sqlite3
 import stat
 import struct
 import sys
+import time
+import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
@@ -37,7 +39,10 @@ KEYS = {
     "shared": "core072-shared-synthetic-key",
     "k": "core072-k-synthetic-key",
     "l": "core072-l-synthetic-key",
+    "fifth": "core072-fifth-synthetic-key",
 }
+# The relay's own application, which its inbound messages and native uploads name.
+RELAY_MEDIA = {"application": "core072-relay", "tenant": "core072-tenant"}
 # The admin forms of the group switch; the short aliases stay outside the core (CORE-056).
 OFF, ON = "/ai admin group current disable", "/ai admin group current enable"
 MEMBER = "00000000-0000-4000-8000-000000000721"
@@ -146,8 +151,9 @@ class Scene:
             + "".join(json.dumps(entry) + "=" + json.dumps(stage) + "\n" for entry, stage in targets.items())
             + '\n[[plugins]]\nid="relay"\nnamespace="relay"\nprogram=' + json.dumps(sys.executable)
             + "\nargs=" + json.dumps(relay)
-            + '\ngrants=["media.open","gateway.inbound","gateway.send","forget.owner"]\nplatform="telegram"\nbot_stage='
-            + json.dumps(self.relay_bot["assignment"]) + "\n")
+            + '\ngrants=["media.open","gateway.inbound","gateway.media","gateway.send","forget.owner"]\n'
+            + 'platform="telegram"\nbot_stage=' + json.dumps(self.relay_bot["assignment"]) + "\n"
+            + "[plugins.gateway_media]\n" + "".join(k + "=" + json.dumps(v) + "\n" for k, v in RELAY_MEDIA.items()))
         self.env = {**os.environ, "CORE072_KEY": KEYS["env"], "CORE072_OTHER_KEY": KEYS["other"]}
         self.key = KEYS["env"]
 
@@ -614,7 +620,8 @@ def switch(s, address, key, generation, name=None):
 
 def keyfile(s):
     """B3: a switch writes the key through a fresh private file of its own, leaves no copy of the key
-    when the write fails, and refuses a key file reached through a symlink."""
+    when the write fails, and refuses a key file reached through a symlink. r2 B11: a switch writes the
+    key file the data directory names when it switches, not one in a directory replaced since start."""
     ctx, o = s.ctx, s.o
     keys = s.data / "qq-keys"
     s.configure("file")
@@ -671,10 +678,32 @@ def keyfile(s):
             s.refuse("a key file reached through a symlink is refused", "qq", "rotate", BOT, "qq-keys/100.link")
             ctx.equal("the refused symlink stages nothing", s.status()["staged"], False)
 
-        steps(private_file, unwritable, symlink)
+        def parent_swap():
+            # The operator replaces the key directory while the service runs; the candidate is read from
+            # the new one, and the switch must land there too.
+            generation = s.status()["generation"]
+            current = (keys / "100.key").read_text(encoding="utf-8")
+            replaced = s.data / "qq-keys-replaced"
+            keys.rename(replaced)
+            keys.mkdir()
+            (keys / "100.key").write_text(current, encoding="utf-8")
+            (keys / "100.key").chmod(0o600)
+            (keys / "100.fifth").write_text(KEYS["fifth"] + "\n", encoding="utf-8")
+            s.op("qq", "rotate", BOT, "qq-keys/100.fifth")
+            stack.callback(switch(s, address, KEYS["fifth"], generation + 1,
+                                  "a switch after the key directory was replaced lands").close)
+            visible = (keys / "100.key").read_text(encoding="utf-8").strip()
+            evidence["parent_swap"] = {"visible_key_switched": visible == KEYS["fifth"],
+                                       "replaced_directory_unchanged":
+                                           (replaced / "100.key").read_text(encoding="utf-8") == current}
+            ctx.equal("a switch writes the key file the data directory names now", visible, KEYS["fifth"])
+            ctx.equal("the replaced directory's key file is left as it was",
+                      evidence["parent_swap"]["replaced_directory_unchanged"], True)
+
+        steps(private_file, unwritable, symlink, parent_swap)
     return {"switched_key_mode": evidence.get("mode"), "decoy_left_alone": True,
             "copies_after_failed_write": evidence.get("unwritable_copies"), "symlink": "refused",
-            "parent_swap": {"status": "pending", "reason": "out of scope: the data directory belongs to the operator"}}
+            "parent_swap": evidence.get("parent_swap")}
 
 
 def rotations(s):
@@ -772,17 +801,34 @@ def closed(s):
             ctx.equal("the plugin is never asked for the queued command", s.invoked()[start:], ["/game slow"])
             ctx.check("no reply reaches the closed group", quiet(peer))
 
+        def record(source, where):
+            return json.dumps({"source": source, "native_id": source, "account": s.member["account"],
+                               "bot_stage": o.bot["assignment"], "space": where, "occurred": 2000,
+                               "observed": 2000, "kind": "message",
+                               "segments": [{"type": "text", "text": "/game recorded"}]})
+
         def recorded():
-            frame = json.dumps({"source": "core072-closed-command", "native_id": "core072-closed-command",
-                                "account": s.member["account"], "bot_stage": o.bot["assignment"],
-                                "space": space("qq", NAMESPACE, "703"), "occurred": 2000, "observed": 2000,
-                                "kind": "message", "segments": [{"type": "text", "text": "/game recorded"}]})
-            s.refuse("an accepted record of a closed group's command is refused", "ingress", "record", frame, "--accept")
+            s.refuse("an accepted record of a closed group's command is refused", "ingress", "record",
+                     record("core072-closed-command", space("qq", NAMESPACE, "703")), "--accept")
             ctx.equal("the refused record routes no command",
                       s.rows("SELECT count(*) FROM events WHERE source_key='core072-closed-command'"), [(0,)])
 
-        steps(queued, recorded)
-    return {"queued_before_close": evidence.get("queued_command"), "operator_accepted_record": "refused"}
+        def other_spellings():
+            """r2 B2: the bare OneBot value and a numeric ID name the same closed group."""
+            for source, where, name in (
+                    ("core072-closed-bare", "703",
+                     "an accepted record naming the closed group by its bare OneBot value is refused"),
+                    ("core072-closed-number", json.dumps(["qq", NAMESPACE, 703], separators=(",", ":")),
+                     "an accepted record naming the closed group by a numeric ID is refused")):
+                s.refuse(name, "ingress", "record", record(source, where), "--accept")
+            ctx.equal("the refused bare and numeric records route no command",
+                      s.rows("SELECT count(*) FROM events WHERE source_key IN"
+                             "('core072-closed-bare','core072-closed-number')"), [(0,)])
+            evidence["other_spellings"] = "refused"
+
+        steps(queued, recorded, other_spellings)
+    return {"queued_before_close": evidence.get("queued_command"), "operator_accepted_record": "refused",
+            "bare_and_numeric_records": evidence.get("other_spellings")}
 
 
 def two_bots(s):
@@ -906,9 +952,69 @@ def control_replay(s):
     return {"same_action": "group recovery: enabled", "other_action": "group control: conflict"}
 
 
+def restarted_notice(s):
+    """r2 B3: the platform confirmed a notification to a group, the group then closed, and the process
+    stopped before the delivery recorded the receipt. After the restart the delivery settles from that
+    receipt, and a later notification still goes out."""
+    ctx, o = s.ctx, s.o
+    s.configure("env")
+    group = {"target_type": "group", "target_id": space("qq", NAMESPACE, "705"), "conversation_id": s.notice_entry}
+    private = {"target_type": "private", "target_id": o.actor, "conversation_id": s.private_entry}
+    evidence = {}
+
+    def delivery(notification):
+        return s.rows("SELECT state FROM notification_deliveries WHERE publication=?", notification)
+
+    with o.svc.running(environment=s.env), ExitStack() as stack:
+        peer = s.connect(s.key)
+        stack.callback(peer.close)
+        s.until(lambda: s.rows("SELECT plugin FROM host_installations WHERE plugin='game' AND online"))
+        peer.send(s.packet(ON, group="705", user="200"))
+        probe = expect(peer, "get_group_member_info")
+        ack(peer, probe, {"user_id": int(BOT), "group_id": 705})
+        ctx.equal("the superuser opens the notice group again", s.replied(peer), "group recovery: enabled")
+        rpc = s.publish("acked-before-restart", group, "重启前已确认")
+        notification = s.until(lambda: s.replies([rpc]))[rpc]["result"]["notification_id"]
+        sent = expect(peer, "send_group_msg")
+        ack(peer, sent, {"message_id": 9600})
+        s.until(lambda: delivery(notification) == [("confirmed",)])
+        peer.send(s.packet(OFF, group="705", user="200"))
+        ctx.equal("the superuser closes the notice group before the restart", s.replied(peer),
+                  "group control: disabled")
+    # The platform's receipt is committed and the delivery's own row is not, as if the process had
+    # stopped between the two writes.
+    with closing(sqlite3.connect(s.data / "core.sqlite")) as db:
+        db.execute("UPDATE notification_deliveries SET state='pending' WHERE publication=?", (notification,))
+        db.execute("UPDATE notification_outbox_control SET attempts=attempts-1 WHERE publication=?", (notification,))
+        db.execute("UPDATE executions SET state='running' WHERE id="
+                   "(SELECT delivery_execution FROM notification_publications WHERE id=?)", (notification,))
+        db.commit()
+    with o.svc.running(environment=s.env), ExitStack() as stack:
+        peer = s.connect(s.key)
+        stack.callback(peer.close)
+        s.until(lambda: s.rows("SELECT plugin FROM host_installations WHERE plugin='game' AND online"))
+        deadline = time.monotonic() + 8
+        while delivery(notification) == [("pending",)] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        evidence["acked_before_restart"] = delivery(notification)[0][0]
+        ctx.equal("a notification the platform confirmed before the restart settles from its receipt",
+                  evidence["acked_before_restart"], "confirmed")
+        ctx.check("the confirmed notification is not sent again", quiet(peer))
+        later = s.publish("after-restart", private, "重启后的通知")
+        later_id = s.until(lambda: s.replies([later]))[later]["result"]["notification_id"]
+        sent = expect(peer, "send_private_msg")
+        ack(peer, sent, {"message_id": 9601})
+        s.until(lambda: delivery(later_id) == [("confirmed",)])
+        evidence["later_notification"] = "confirmed"
+    return evidence
+
+
 def model(s):
     """B10 on a gateway plugin, and B11: a model's text and picture reach the gateway as two plans and
-    two effects; a PNG sent as a file with a caption reads back as a file and its caption."""
+    two effects; a PNG sent as a file with a caption reads back as a file and its caption. Round 2: the
+    picture effect carries no text (B7), an upload between text and picture is found by its own child
+    (B6), a mixed plan frozen before the upgrade resumes as it was planned (B8), and a file reads back
+    with a caption of two lines (B9)."""
     ctx, o = s.ctx, s.o
     evidence = {}
     (s.relay / "ready.json").unlink(missing_ok=True)
@@ -946,6 +1052,153 @@ def model(s):
                     ctx.equal("a PNG sent as a file reads back as a file and its caption", evidence["as_file"],
                               {"attachment_kind": "file", "texts": ["", "图片说明"]})
 
+                def as_file_lines():
+                    message = s.packet("send me the picture as a file with two lines", private=True)
+                    peer.send(message)
+                    _, q = o.wire(http)
+                    event = s.event(message["message_id"])[0][0]
+                    execution = s.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
+                    s.op("social", "bind-media", execution, o.actor, "pic-l", "image", "c.png", "fixtures/c.png",
+                         name="bind the picture sent as a file with two caption lines")
+                    reply(q, calls=[call("as-file-lines", "send", {"text": "图片说明\n第二行",
+                                                                   "file": {"artifact_id": "pic-l"}, "as_file": True})])
+                    frames = []
+                    for n in range(3):
+                        frames.append(expect(peer, "send_private_msg"))
+                        ack(peer, frames[-1], {"message_id": 8310 + n})
+                    wire, q = o.wire(http)
+                    result = json.loads(next(m["content"] for m in wire["messages"]
+                                             if m.get("tool_call_id") == "as-file-lines"))
+                    reply(q, "done")
+                    o.finished(event)
+                    ctx.equal("a file and two caption lines leave as three messages", layout(frames),
+                              [["file"], ["text"], ["text"]])
+                    data = result.get("data") or {}
+                    evidence["as_file_lines"] = {"attachment_kind": data.get("attachment_kind"),
+                                                 "texts": [p.get("delivered_text") for p in data.get("parts") or []]}
+                    ctx.equal("a file with a two-line caption reads back as a file and both lines",
+                              evidence["as_file_lines"], {"attachment_kind": "file", "texts": ["", "图片说明", "第二行"]})
+
+                def inbound(source, occurred):
+                    """A message from the relay's own room, accepted under the relay's own application."""
+                    (s.relay / "probed.json").unlink(missing_ok=True)
+                    command = s.relay / "probe.tmp"
+                    command.write_text(json.dumps({"method": "gateway.inbound", "params": {
+                        "source": source, "native_id": source, "sender": "room-72", "occurred": occurred,
+                        "kind": "message", "segments": [{"type": "text", "text": "send me a picture"}],
+                        "accept": True, "media_identity": RELAY_MEDIA}}), encoding="utf-8")
+                    command.rename(s.relay / "probe.json")
+                    s.until((s.relay / "probed.json").exists)
+                    accepted = json.loads((s.relay / "probed.json").read_bytes())
+                    ctx.equal("the gateway's own room is accepted under its application", accepted["denied"], False)
+                    event = accepted["result"]["event"]
+                    _, q = o.wire(http)
+                    return event, s.rows("SELECT id FROM executions WHERE source=?", event)[0][0], q
+
+                def answered(key):
+                    wire, q = o.wire(http)
+                    return json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == key)), q
+
+                def children(execution, operation):
+                    """The send's gateway children in order: ordinal, method, state and arguments."""
+                    return [(int(op.rsplit(":", 1)[1]), method, state, json.loads(args)) for op, method, state, args
+                            in s.rows("SELECT operation,method,state,args FROM host_calls WHERE execution=? AND "
+                                      "operation LIKE ? ORDER BY rowid", execution, operation + ":gateway:%")]
+
+                def image_text():
+                    (s.relay / "tamper-image-text").touch()
+                    try:
+                        event, execution, q = inbound("relay-image-text", 12)
+                        s.op("social", "bind-media", execution, o.actor, "pic-t", "image", "c.png", "fixtures/c.png",
+                             name="bind the picture whose plan adds text")
+                        reply(q, calls=[call("image-text", "send", {"text": "前面", "file": {"artifact_id": "pic-t"}})])
+                        result, q = answered("image-text")
+                        reply(q, "done")
+                        o.finished(event)
+                    finally:
+                        (s.relay / "tamper-image-text").unlink()
+                    operation = outcome.effect(o, execution, "image-text")
+                    error = s.rows("SELECT json_extract(result,'$.error') FROM operations WHERE namespace=? AND "
+                                   "operation_id=?", execution, operation)[0][0]
+                    evidence["image_text"] = {"state": outcome.state(result), "error": error,
+                                              "picture_effects": sum("media" in c[3] for c in children(execution, operation)
+                                                                     if c[1] == "gateway.dispatch_part")}
+                    ctx.equal("a picture plan that adds text is refused before the picture leaves", evidence["image_text"],
+                              {"state": "failed", "error": "gateway_plan_text_mismatch", "picture_effects": 0})
+
+                def uploaded():
+                    (s.relay / "prepare-image").touch()
+                    try:
+                        event, execution, q = inbound("relay-upload", 13)
+                        s.op("social", "bind-media", execution, o.actor, "pic-u", "image", "d.png", "fixtures/d.png",
+                             name="bind the picture the gateway uploads first")
+                        reply(q, calls=[call("upload-image", "send", {"text": "前面", "file": {"artifact_id": "pic-u"}})])
+                        result, q = answered("upload-image")
+                        reply(q, "done")
+                        o.finished(event)
+                    finally:
+                        (s.relay / "prepare-image").unlink()
+                    operation = outcome.effect(o, execution, "upload-image")
+                    found = children(execution, operation)
+                    evidence["upload"] = {"children": [c[:3] for c in found], "state": outcome.state(result),
+                                          "prepared_by": (found[-1][3].get("prepared") or {}).get("operation", "")
+                                          .removeprefix(operation)}
+                    ctx.equal("text, upload, then picture: each child keeps its own ordinal", evidence["upload"]["children"],
+                              [(0, "gateway.plan_send", "confirmed"), (1, "gateway.dispatch_part", "confirmed"),
+                               (2, "gateway.plan_send", "confirmed"), (3, "gateway.prepare_part", "confirmed"),
+                               (4, "gateway.dispatch_part", "confirmed")])
+                    ctx.equal("the picture is sent with its own upload's receipt", evidence["upload"]["prepared_by"],
+                              ":gateway:3")
+                    ctx.equal("text, upload and picture are all confirmed", evidence["upload"]["state"], "confirmed")
+
+                def legacy_plan():
+                    event, execution, q = inbound("relay-legacy", 14)
+                    s.op("social", "bind-media", execution, o.actor, "pic-m", "image", "a.png", "fixtures/a.png",
+                         name="bind the picture of a plan frozen before the upgrade")
+                    (s.relay / "route-plan-waiting.json").unlink(missing_ok=True)
+                    (s.relay / "pause-route-plan").touch()
+                    try:
+                        # The second send waits behind the first, whose plan is paused, and is still an intent.
+                        reply(q, calls=[call("before-legacy", "send", {"text": "先发"}),
+                                        call("legacy", "send", {"text": "前面", "file": {"artifact_id": "pic-m"}})])
+                        s.until((s.relay / "route-plan-waiting.json").is_file)
+                        route = json.loads(s.rows("SELECT args FROM host_calls WHERE execution=? AND "
+                                                  "method='gateway.plan_send'", execution)[0][0])["route"]
+                        operation = outcome.effect(o, execution, "legacy")
+                        media = {"artifact_id": "pic-m",
+                                 "version": s.rows("SELECT digest FROM media_versions WHERE id='pic-m'")[0][0]}
+                        # What main froze for this send before the upgrade: one confirmed plan for the text and the
+                        # picture together, while the send itself is not yet settled.
+                        frozen = {"route": route, "media": media, "message": {
+                            "text": "前面", "artifact_id": "pic-m", "attachment_kind": "image", "name": "a.png"}}
+                        planned = {"parts": [{"text": "selected result", "media": media}]}
+
+                        def canonical(value):
+                            return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+                        revision, generation = s.rows("SELECT revision,generation FROM host_installations "
+                                                      "WHERE plugin='relay'")[0]
+                        with closing(sqlite3.connect(s.data / "core.sqlite")) as db:
+                            db.execute("INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,"
+                                       "state,result) VALUES(?,?,'external','gateway.plan_send',?,?,0,'confirmed',?)",
+                                       (execution, operation + ":gateway:0", canonical(frozen), operation,
+                                        canonical(planned)))
+                            db.execute("INSERT INTO host_calls VALUES(?,'relay',?,?,?,?,'gateway.plan_send',?,'confirmed',?)",
+                                       (str(uuid.uuid4()), revision, generation, execution, operation + ":gateway:0",
+                                        canonical(frozen), canonical(planned)))
+                            db.commit()
+                    finally:
+                        (s.relay / "pause-route-plan").unlink()
+                    result, q = answered("legacy")
+                    reply(q, "done")
+                    o.finished(event)
+                    evidence["legacy_plan"] = {"state": outcome.state(result),
+                                               "children": [c[:2] for c in children(execution, operation)]}
+                    ctx.equal("a mixed plan frozen before the upgrade resumes without a conflict and settles",
+                              evidence["legacy_plan"]["state"], "confirmed")
+                    ctx.equal("the frozen plan keeps its ID and sends its text and picture as it planned",
+                              evidence["legacy_plan"]["children"], [(0, "gateway.plan_send"), (1, "gateway.dispatch_part")])
+
                 def gateway():
                     command = s.relay / "probe.tmp"
                     command.write_text(json.dumps({"method": "gateway.inbound", "params": {
@@ -980,8 +1233,15 @@ def model(s):
                     ctx.equal("the picture leaves as its own gateway effect", evidence["gateway"]["effects"],
                               [False, True])
                     ctx.equal("both gateway effects are confirmed", outcome.state(result), "confirmed")
+                    picture = {"artifact_id": "pic-g",
+                               "version": s.rows("SELECT digest FROM media_versions WHERE id='pic-g'")[0][0]}
+                    evidence["gateway"]["dispatched"] = [{"text": p["part"].get("text"), "media": p["part"].get("media")}
+                                                         for p in parts]
+                    ctx.equal("the text effect carries text alone and the picture effect the picture alone",
+                              evidence["gateway"]["dispatched"],
+                              [{"text": "selected result", "media": None}, {"text": None, "media": picture}])
 
-                steps(as_file, gateway)
+                steps(as_file, as_file_lines, gateway, image_text, uploaded, legacy_plan)
     finally:
         # The sections after this one start from the configuration without QQ or Main.
         (s.data / "yuki.toml").write_text(s.base, encoding="utf-8")
@@ -1037,7 +1297,8 @@ def run(ctx):
                                     ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
                                     ("B7", two_bots, "two-bot-group-switch.json"),
                                     ("B8", notices, "closed-group-notifications.json"),
-                                    ("B9", control_replay, "group-control-replays.json")):
+                                    ("B9", control_replay, "group-control-replays.json"),
+                                    ("r2-B3", restarted_notice, "restarted-group-notification.json")):
         try:
             evidence[artifact] = section(s)
             ctx.write(artifact, evidence[artifact])
