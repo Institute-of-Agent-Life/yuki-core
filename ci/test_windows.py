@@ -65,12 +65,13 @@ IMAGE = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Co
 ACCEPTED = {'image': TAG, 'id': IMAGE['Id'], 'recipe_sha256': digest((windows.ROOT / RECIPE).read_bytes())}
 
 
-def launch(base, argv, image=IMAGE, accepted=ACCEPTED, driver=None):
+def launch(base, argv, image=IMAGE, accepted=ACCEPTED, driver=None, identities=None):
     """windows.main() with argv on a Mac whose roots are all under base, as `ci/windows.py --linux-arm64`
     starts a run there: Docker describing the recipe's tag as image (None: no such image), image.py's
     acceptance record holding accepted (None: none), and the driver, should it start, played by
-    driver(settings, transfer), which returns what it prints. Returns the exit code, what main() printed
-    and wrote to stderr, and the settings of each driver started."""
+    driver(settings, transfer), which returns what it prints. The checkout's source identity is each of
+    identities in turn, the last one from then on. Returns the exit code, what main() printed and wrote to
+    stderr, and the settings of each driver started."""
     layout = {'format': 1, 'hosts': {'mac': {
         'platforms': {'macos': {'controlled_root': str(base / 'mac'), 'env_root': str(base / 'yk41')},
                       'linux-aarch64': {'controlled_root': str(base / 'arm64'), 'transfer': str(base / 'mac/transfer'),
@@ -104,10 +105,14 @@ def launch(base, argv, image=IMAGE, accepted=ACCEPTED, driver=None):
         return subprocess.CompletedProcess(command, 1, said, '')
 
     printed, errors = io.StringIO(), io.StringIO()
-    identity = {'files': [], 'dirty': False, 'commit': 'c' * 40, 'tree_sha256': 't' * 64}
+    identities = list(identities or [{'files': [], 'dirty': False, 'commit': 'c' * 40, 'tree_sha256': 't' * 64}])
+
+    def identity(repo):
+        return identities.pop(0) if len(identities) > 1 else identities[0]
+
     with patch.dict(os.environ, {'YUKI_V4_ROOTS_PATH': str(base / 'roots.json'), 'YUKI_V4_WORKSPACE': str(base)}), \
             patch.object(sys, 'argv', ['windows.py', *argv]), patch.object(windows, 'docker', docker), \
-            patch.object(windows, 'source_identity', lambda repo: identity), \
+            patch.object(windows, 'source_identity', identity), \
             patch.object(windows.subprocess, 'run', run), \
             contextlib.redirect_stdout(printed), contextlib.redirect_stderr(errors):
         try:
@@ -147,7 +152,7 @@ def value(argv, option):
 
 
 def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
-          mode='card', growth=GROWTH):
+          mode='card', growth=GROWTH, staging=None):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -156,7 +161,9 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     run's own container until docker rm --force names it. Returns the events in order (each docker call with its
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
     what it raised. measure observes the host's disk, under policy. mode 'suite' runs the suite instead, with
-    growth as the suite's planned growth (None: none planned)."""
+    growth as the suite's planned growth (None: none planned). With staging, the launcher stages the snapshot only
+    once the run holds the slot: staging(transfer, events) plays it, from the run's first word that it does
+    (r-held) on, with the snapshot set aside at r.zip.later; the run waits for it as long as this process runs."""
     events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -227,6 +234,18 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
                 'policy_path': str(base / 'transfer/r-policy.json'), 'roots_sha256': 'r' * 64,
                 'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab',
                 'workspace': str(base)}
+    launcher, done = None, threading.Event()
+    if staging:
+        zipped.rename(base / 'transfer/r.zip.later')
+        settings.update(zip_sha256=None, launcher=os.getppid(), staging_seconds=5)
+
+        def play():
+            while not (base / 'transfer/r-held').exists():
+                if done.wait(0.01):
+                    return
+            staging(base / 'transfer', list(events))
+        launcher = threading.Thread(target=play, daemon=True)
+        launcher.start()
     with patch.object(windows.budget, 'Lease', make), patch.object(windows.budget, 'execute', run), \
             patch.object(windows, 'docker', docker), patch.object(windows.budget, 'docker', docker), \
             patch.object(windows.budget.time, 'sleep'), patch('builtins.print'):
@@ -238,10 +257,43 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             outcome = windows.drive(settings, layout, policy, measure=measure)
         except Exception as error:
             outcome = error
+    done.set()
+    if launcher:
+        launcher.join()
     return events, started, outcome
 
 
 class Arm64Runner(unittest.TestCase):
+    def test_a_run_whose_snapshot_comes_once_it_holds_the_slot_asks_for_it_only_then_and_checks_it(self):
+        def launcher(sha=None, refused=None, silent=False):
+            def play(transfer, events):
+                seen.append(events)
+                if silent:
+                    return
+                if refused is None:
+                    (transfer / 'r.zip.later').rename(transfer / 'r.zip')
+                said = {'refused': refused} if refused else {'sha256': sha or digest((transfer / 'r.zip').read_bytes())}
+                (transfer / 'r-staged.json').write_text(json.dumps(said), encoding='utf-8')
+            return play
+
+        for label, play in [('staged', launcher()), ('refused', launcher(refused='the checkout changed')),
+                            ('another snapshot', launcher(sha='0' * 64)), ('no answer', launcher(silent=True))]:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                seen = []
+                events, started, outcome = drive(base, staging=play)
+                self.assertEqual(len(seen), 1, 'the run says it holds the slot')
+                self.assertEqual(seen[0][0], ('acquire', []), 'only once it holds the slot')
+                self.assertFalse([e for e in seen[0] if e[0] == 'execute'], 'and before anything runs')
+                if label == 'staged':
+                    self.assertEqual(outcome, 0, events)
+                    self.assertEqual(len(started), 1)
+                else:
+                    self.assertIsInstance(outcome, RuntimeError)
+                    self.assertEqual(started, [])
+                    self.assertFalse((base / 'transfer/r.zip').exists(), 'a snapshot it does not run goes')
+                self.assertEqual(events[-1], ('release',))
+
     def test_a_run_takes_the_mac_slot_first_and_runs_sealed_in_a_container(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
@@ -688,6 +740,76 @@ class Arm64Launcher(unittest.TestCase):
             self.assertEqual(staged(base), sorted(Path(path).name for path in evidence), 'the only copy stays')
             reported = json.loads(printed.strip().splitlines()[-1])
             self.assertEqual(sorted(reported.get('local_evidence', [])), sorted(evidence), reported)
+
+
+    def test_a_queued_run_stages_its_snapshot_only_once_its_driver_holds_the_slot(self):
+        def answer(path):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    return json.loads(path.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    time.sleep(0.02)
+            return None
+
+        def driver(settings, transfer):
+            run_id = settings['run_id']
+            seen['before'] = sorted(p.name for p in transfer.iterdir())
+            with zipfile.ZipFile(transfer / f'{run_id}-runner.zip') as runner:
+                seen['runner'] = runner.namelist()
+            seen['runner_sha256'] = digest((transfer / f'{run_id}-runner.zip').read_bytes())
+            (transfer / f'{run_id}-held').write_bytes(b'')
+            seen['staged'] = answer(transfer / f'{run_id}-staged.json')
+            snapshot = transfer / f'{run_id}.zip'
+            seen['zip'] = digest(snapshot.read_bytes()) if snapshot.exists() else None
+            return ''
+
+        identity = {'files': [], 'dirty': False, 'commit': 'c' * 40, 'tree_sha256': 't' * 64}
+        for label, identities in [('unchanged', [identity]), ('changed', [identity, dict(identity, commit='d' * 40)])]:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                seen = {}
+                _, _, _, started = launch(base, ['CORE-001', '--linux-arm64', '--out', str(base / 'out')],
+                                          driver=driver, identities=identities)
+                run_id = started[0]['run_id']
+                self.assertIsNone(started[0]['zip_sha256'], 'no snapshot is staged before the slot is held')
+                self.assertEqual(seen['before'], sorted(run_id + name for name in
+                                                        ('-driver.py', '-policy.json', '-roots.json', '-runner.zip')))
+                self.assertEqual(seen['runner'], list(windows.RUNNER_FILES), 'the driver starts from these alone')
+                self.assertEqual(started[0]['runner_sha256'], seen['runner_sha256'])
+                if label == 'unchanged':
+                    self.assertIsNotNone(seen['zip'])
+                    self.assertEqual(seen['staged'], {'sha256': seen['zip']})
+                else:  # the run is of the checkout as it was when it started
+                    self.assertIn('changed', (seen['staged'] or {}).get('refused', ''), seen['staged'])
+                    self.assertIsNone(seen['zip'])
+                self.assertEqual(staged(base), [], 'every file of the run goes once it ends')
+
+    def test_a_driver_whose_snapshot_comes_later_starts_from_the_runner_s_files_alone(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            runner = base / 'r-runner.zip'
+            with zipfile.ZipFile(runner, 'w') as bundle:
+                bundle.writestr('.yuki-runner/ci/windows.py',
+                                'def drive(S, roots, policy):\n    print("drove", S["zip_sha256"], roots, policy)\n'
+                                '    return 3\n')
+            sent = {'roots': base / 'r-roots.json', 'policy': base / 'r-policy.json'}
+            for name, path in sent.items():
+                path.write_text(json.dumps(name), encoding='utf-8')
+            for label, sha, said in [('as sent', digest(runner.read_bytes()), (3, 'drove None roots policy')),
+                                     ('another runner', '0' * 64, (1, ''))]:
+                with self.subTest(label):
+                    values = {'snapshot': str(base / 'r.zip'), 'zip_sha256': None, 'runner': '.yuki-runner/',
+                              'runner_zip': str(runner), 'runner_sha256': sha,
+                              **{f'{name}_path': str(path) for name, path in sent.items()},
+                              **{f'{name}_sha256': digest(path.read_bytes()) for name, path in sent.items()}}
+                    (base / 'r-driver.py').write_text('SETTINGS = ' + repr(json.dumps(values)) + '\n' + windows.DRIVER,
+                                                      encoding='utf-8')
+                    ran = subprocess.run([sys.executable, '-I', str(base / 'r-driver.py')], capture_output=True,
+                                         text=True, cwd=base)
+                    self.assertEqual((ran.returncode, ran.stdout.strip()), said, ran.stderr)
+                    if label != 'as sent':
+                        self.assertIn('is not what the launcher sent', ran.stderr)
 
 
 if __name__ == '__main__':
