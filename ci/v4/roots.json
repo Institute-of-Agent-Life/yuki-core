@@ -11,6 +11,19 @@
         "macos": {
           "controlled_root": "{workspace}/.yuki-v41/mac",
           "env_root": "{home}/.yk41"
+        },
+        "linux-aarch64": {
+          "controlled_root": "{home}/.yk41a",
+          "transfer": "{workspace}/.yuki-v41/mac/transfer",
+          "docker": {
+            "recipe": "ci/v4/docker/linux-arm64.Dockerfile",
+            "platform": "linux/arm64",
+            "memory": "6g",
+            "tmpfs": {"CARGO_TARGET_DIR": "3g", "TMPDIR": "512m", "CARGO_HOME": "768m"},
+            "suite_growth": {"bytes": 2348810240, "from": "measured by two arm64 suites at 3d85035 (k-suite-1, k-suite-2), each its peak less its opening after the switch: 2808012800 - 497233920 = 2310778880 and 2772242432 - 497233920 = 2275008512; the larger rounded up to 64 MiB"},
+            "raw": "{home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+            "accepted": "{workspace}/.yuki-v41/mac/linux-arm64-image.json"
+          }
         }
       },
       "repos": {

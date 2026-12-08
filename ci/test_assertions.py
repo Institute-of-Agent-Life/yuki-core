@@ -3,6 +3,7 @@ must pass under ci/assertions.json."""
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import unittest
 
@@ -43,8 +44,8 @@ class Normalized(unittest.TestCase):
         from check import unanswered
         registry = json.loads((ROOT / 'ci/assertions.json').read_text(encoding='utf-8'))
         entries = registry['platforms']['CORE-026']
-        self.assertEqual(sorted(entries), ['linux', 'macos'])  # the owner dropped Windows on 2026-12-07
-        for platform, counts in entries.items():
+        self.assertTrue(entries)
+        for platform, counts in entries.items():  # each platform's entry, whichever runs derived them
             first, second = (next((name for name in counts if f' memory edit <uuid> <uuid> {key} {{' in name), key)
                              for key in ('withdraw', 'withdraw-after-metadata'))
             self.assertEqual([counts.get(first), counts.get(second)], [1, 1], platform)
@@ -55,6 +56,74 @@ class Normalized(unittest.TestCase):
         # <hex> and <number> are now <id>. A name still holding either passes the test above, yet no run matches it.
         text = (ROOT / 'ci/assertions.json').read_text(encoding='utf-8')
         self.assertEqual([placeholder for placeholder in ('<hex>', '<number>') if placeholder in text], [])
+
+
+class Platforms(unittest.TestCase):
+    """Linux is keyed by architecture: the Mac's Docker aarch64, which the merge gate requires, and hjw's x86_64,
+    kept as an ungated platform, answer for different entries."""
+
+    def test_a_run_is_keyed_by_the_platform_its_manifest_names(self):
+        for text, key in [('Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39', 'linux-x86_64'),
+                          ('Linux-6.10.14-linuxkit-aarch64-with-glibc2.41', 'linux-aarch64'),
+                          ('Linux-6.8-aarch64', 'linux-aarch64'),
+                          ('macOS-26.1-arm64-arm-64bit-Mach-O', 'macos'),  # a Mac dev run answers for macos
+                          ('Windows-11-10.0.26100-SP0', 'windows'),
+                          ('Linux-6.1-armv7l-with-glibc2.36', None), ('', None)]:
+            self.assertEqual(assertions.platform_of({'platform': text}), key, text)
+
+    def test_the_registry_keys_linux_by_architecture(self):
+        registry = json.loads((ROOT / 'ci/assertions.json').read_text(encoding='utf-8'))
+        keys = {platform for section in ('platforms', 'derived_from') for entry in registry[section].values()
+                for platform in entry}
+        self.assertLessEqual(keys, {'linux-x86_64', 'linux-aarch64', 'macos', 'windows'})
+
+
+class Rename(unittest.TestCase):
+    """The rename that keys hjw's existing Linux entries by their architecture moves each entry whole."""
+
+    REGISTRY = {'format_version': 2, 'about': 'fixture',
+                'cards': {'CORE-001': {'a': 1}, 'CORE-002': {'b': 2}},
+                'platforms': {'CORE-001': {'linux': {'a': 1, 'x': 3}, 'macos': {'a': 2}, 'windows': {'a': 1}},
+                              'CORE-002': {'macos': {'b': 2}}},
+                'derived_from': {'CORE-001': {'linux': [{'run': 'suite-l/CORE-001/ci/manifest.json', 'commit': 'c',
+                                                         'manifest_sha256': 'm', 'case_sha256': 's'}],
+                                              'macos': [{'run': 'm'}], 'windows': [{'run': 'w'}]},
+                                 'CORE-002': {'macos': [{'run': 'm2'}]}}}
+
+    def write(self, folder, registry):
+        path = Path(folder) / 'assertions.json'
+        path.write_text(json.dumps(registry, indent=1) + '\n', encoding='utf-8')
+        return path
+
+    def test_every_linux_entry_moves_with_its_sources_and_nothing_else_changes(self):
+        with TemporaryDirectory() as folder:
+            path = self.write(folder, self.REGISTRY)
+            assertions.rename('linux', 'linux-x86_64', path)
+            after, before = json.loads(path.read_text(encoding='utf-8')), self.REGISTRY
+            self.assertEqual(after['platforms']['CORE-001'], {'linux-x86_64': before['platforms']['CORE-001']['linux'],
+                                                              'macos': {'a': 2}, 'windows': {'a': 1}})
+            self.assertEqual(after['derived_from']['CORE-001'], {
+                'linux-x86_64': before['derived_from']['CORE-001']['linux'],
+                'macos': [{'run': 'm'}], 'windows': [{'run': 'w'}]})
+            self.assertEqual(list(after['platforms']['CORE-001']), ['linux-x86_64', 'macos', 'windows'])
+            for key in ('format_version', 'about', 'cards'):
+                self.assertEqual(after[key], before[key])
+            for section in ('platforms', 'derived_from'):
+                self.assertEqual(after[section]['CORE-002'], before[section]['CORE-002'])
+            written = path.read_bytes()
+            assertions.rename('linux', 'linux-x86_64', path)  # once main brings more entries, it runs again
+            self.assertEqual(path.read_bytes(), written)
+
+    def test_a_card_holding_both_names_is_refused_and_nothing_is_written(self):
+        both = json.loads(json.dumps(self.REGISTRY))
+        both['platforms']['CORE-001']['linux-x86_64'] = {'a': 1}
+        both['derived_from']['CORE-001']['linux-x86_64'] = [{'run': 'x'}]
+        with TemporaryDirectory() as folder:
+            path = self.write(folder, both)
+            written = path.read_bytes()
+            with self.assertRaises(SystemExit):
+                assertions.rename('linux', 'linux-x86_64', path)
+            self.assertEqual(path.read_bytes(), written)
 
 
 class Waiting(unittest.TestCase):
