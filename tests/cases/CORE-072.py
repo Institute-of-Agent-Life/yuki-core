@@ -16,6 +16,7 @@ import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
+from itertools import count
 
 from tests.harness import CaseFailure, outcome
 from tests.harness.compact import Owner, call, reply
@@ -892,6 +893,10 @@ def spellings(s):
         stack.callback(peer.close)
         s.until(lambda: s.rows("SELECT plugin FROM host_installations WHERE plugin='game' AND online"))
 
+        # Each send gets its own message ID: two sends to one group share an entry, and a
+        # repeated ID there is the same message.
+        message_ids = count(9700)
+
         def sent(execution, operation, text):
             """The group send a delivery puts on the wire, acknowledged, and its receipt; a refusal raises."""
             while not quiet(peer, 0.2):  # a frame an earlier, failed step left unanswered
@@ -904,7 +909,7 @@ def spellings(s):
                 pending.result(timeout=15)
                 raise CaseFailure(operation + " put nothing on the wire")
             frame = expect(peer, "send_group_msg")
-            ack(peer, frame, {"message_id": 9700 + len(evidence)})
+            ack(peer, frame, {"message_id": next(message_ids)})
             return frame, pending.result(timeout=15)
 
         def one_event():
