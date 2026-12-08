@@ -393,6 +393,28 @@ class Arm64Runner(unittest.TestCase):
                 self.assertTrue(any('over H with the planned output' in p for p in record['problems']),
                                 record['problems'])
 
+    def test_a_sealed_card_run_is_refused_before_its_first_container_when_opening_and_planned_growth_cross_h(self):
+        # A card in Docker starts cold as the suite does, its target, cargo home and temporaries in tmpfs: the
+        # suite's planned growth bounds it, and the same check keeps it from starting.
+        h = POLICY['hard_limit_bytes']
+        growth = 2240 << 20
+        for opening, status in [(h - growth, 'pass'), (h - growth + 1, 'fail')]:
+            with self.subTest(opening=opening), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, started, outcome = drive(base, growth=growth, measure=lambda: opening)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            checked = record.get('precheck', {})
+            self.assertEqual((checked.get('status'), checked.get('planned_bytes'), checked.get('pre_stage')),
+                             (status, growth, opening))
+            if status == 'pass':
+                self.assertEqual(outcome, 0)
+                self.assertTrue(started)
+            else:
+                self.assertEqual(started, [], 'no container started')
+                self.assertNotEqual(outcome, 0)
+                self.assertTrue(any('over H with the planned output' in p for p in record['problems']),
+                                record['problems'])
+
     def test_the_stage_counts_each_tmpfs_and_fails_once_together_they_take_the_host_over_h(self):
         # The tmpfs bytes sit in the container's memory, which no walk on the Mac reaches: the container answers
         # for each mount at each of the holder's observations, and the stage judges their sum with the disk.
