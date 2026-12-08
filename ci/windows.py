@@ -66,6 +66,7 @@ REPOS = {"CORE": {"slot": "core", "wrapper": "ci/check.py", "passes": "verified"
                   and (m.get("source") or {}).get("snapshot_sha256") == snapshot}}
 CORE = ROOT  # the yuki-core checkout whose git objects hold the files another repository's lock pins
 RUNNER, TOOLS = ".yuki-runner/", ".yuki-core-tools"  # where another repository's snapshot carries them
+LOCK = "ci/v4/core-tools.lock.json"  # in another repository, the yuki-core commit and files it pins
 RESERVED = (RUNNER.rstrip("/"), TOOLS, ".yuki-source.json")  # never a name of that repository's own
 
 
@@ -205,10 +206,11 @@ def docker_disk(settings):
         return {"error": budget.portable(str(error))}
 
 
-def core_tools(repo, core):
-    """{path: bytes} of every yuki-core file repo's lock pins, read from the pinned commit's git objects
-    in core, never from its working tree, each checked against the SHA-256 the lock states."""
-    lock = json.loads((repo / "ci/v4/core-tools.lock.json").read_bytes())
+def core_tools(lock, core):
+    """{path: bytes} of every yuki-core file lock pins, given as the bytes of another repository's LOCK as its
+    source identity fixed them, read from the pinned commit's git objects in core, never from its working tree,
+    each checked against the SHA-256 the lock states."""
+    lock = json.loads(lock)
     if not re.fullmatch(r"[0-9a-f]{40}", str(lock.get("commit"))) or not lock.get("files"):
         raise ValueError("the lock does not pin a full yuki-core commit and its files")
     kind = subprocess.run(["git", "--no-optional-locks", "-C", str(core), "cat-file", "-t", lock["commit"]],
@@ -227,20 +229,31 @@ def core_tools(repo, core):
     return files
 
 
+def snapshot_sha256(files):
+    """On this Mac, where no snapshot is packed, the SHA-256 a run announces for its snapshot: of its files' own,
+    {path: sha256}, by path."""
+    return digest(json.dumps(files, sort_keys=True).encode())
+
+
 def take_checkout(S, checkout):
     """On this Mac, once the run holds the slot: write into checkout, in the run's own directory, each file of the
     source identity the launch fixed in S["source"], read once from the launcher's checkout and written only when
     it has the SHA-256 that identity states, and the record naming them; for another repository also the runner's
-    files, from the runner zip whose SHA-256 the launch fixed, and the yuki-core files its lock pins. Raises
-    ValueError naming what changed when the checkout no longer is what the identity says: the files git lists
-    (source.listed()), its commit, branch or dirtiness (source.head()), or a file's bytes."""
+    files, from the runner zip whose SHA-256 the launch fixed, and the yuki-core files its LOCK pins, as the bytes
+    read here fix it. Raises ValueError naming what changed when the checkout no longer is what the identity says:
+    the files git lists (source.listed()), its commit, branch or dirtiness (source.head()), or a file's bytes; and
+    when the files written are not the snapshot whose SHA-256 the launch announced (S["zip_sha256"]), which the
+    card is told."""
+    taken = {}  # {path: sha256} of each file written but the record
+
     def write(name, data):
         path = checkout / name
         if not path.resolve().is_relative_to(checkout.resolve()):
             raise ValueError("snapshot path escapes the run directory")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    repo, fixed = Path(S["repo"]), S["source"]
+        taken[name] = digest(data)
+    repo, fixed, lock = Path(S["repo"]), S["source"], None
     changed = [key for key, value in head(repo).items() if value != fixed[key]]
     changed += sorted(set(listed(repo)) ^ set(fixed["files"]))
     for name, expected in fixed["files"].items():
@@ -252,9 +265,9 @@ def take_checkout(S, checkout):
             changed.append(name)
         else:
             write(name, data)
+            lock = data if name == LOCK else lock
     if changed:
         raise ValueError("the checkout changed while the run waited for the slot: " + ", ".join(dict.fromkeys(changed)))
-    write(".yuki-source.json", json.dumps(S["source"], ensure_ascii=False).encode())
     if S["runner"]:  # another repository's: yuki-core's runner and tools travel with it
         runner = Path(S["runner_zip"]).read_bytes()
         if digest(runner) != S["runner_sha256"]:
@@ -262,8 +275,11 @@ def take_checkout(S, checkout):
         with zipfile.ZipFile(io.BytesIO(runner)) as bundle:
             for name in bundle.namelist():
                 write(name, bundle.read(name))
-        for name, data in core_tools(checkout, Path(S["core"])).items():
+        for name, data in core_tools(lock, Path(S["core"])).items():
             write(TOOLS + "/" + name, data)
+    if snapshot_sha256(taken) != S["zip_sha256"]:
+        raise ValueError("the files the run took are not the snapshot its launch announced")
+    (checkout / ".yuki-source.json").write_bytes(json.dumps(fixed, ensure_ascii=False).encode())
 
 
 def drive(S, roots, policy, measure=None):
@@ -673,10 +689,6 @@ def main():
         here = spec["transfer"]  # and as the driver on the run's platform sees it
     if args.linux and not all(UNQUOTED.fullmatch(value) for value in (spec["wsl_distribution"], here)):
         parser.exit(2, "the WSL distribution and transfer path must be plain text wsl.exe takes unquoted\n")
-    try:
-        carried = core_tools(repo, CORE) if foreign else {}  # before any file: a lock that does not hold refuses here
-    except (OSError, ValueError) as error:
-        parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
     local = budget.host(roots, "mac", platform="macos")["controlled_root"] / "transfer"
     if args.linux_arm64 and Path(here) != local:
         parser.exit(2, "the linux-aarch64 platform's transfer directory must be this Mac's own\n")
@@ -687,6 +699,15 @@ def main():
     taken = [name for name in source["files"] if foreign and reserved(name)]
     if taken:
         parser.exit(2, f"{repo} uses the names the runner adds to its snapshot: {', '.join(taken)}\n")
+    carried = {}
+    if foreign:  # by the lock as the identity fixed it, before any file: a lock that does not hold refuses here
+        try:
+            lock = (repo / LOCK).read_bytes()
+            if digest(lock) != source["files"].get(LOCK):
+                raise ValueError(f"{LOCK} is not what the source identity fixed; start the run again")
+            carried = core_tools(lock, CORE)
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
     run_id = uuid.uuid4().hex
     launch = run_id + "-launch.sh"
     inputs = [run_id + ".zip", run_id + "-driver.py", run_id + "-roots.json", run_id + "-policy.json"]
@@ -717,9 +738,6 @@ def main():
                 bundle.writestr(name, data)
         return digest((local / inputs[0]).read_bytes())
 
-    def listed():  # on this Mac, where none is packed, the snapshot's SHA-256 is of its files' own, by path
-        files = dict(source["files"], **{name: digest(data) for name, data in added.items()})
-        return digest(json.dumps(files, sort_keys=True).encode())
     try:
         for name in sent:
             (local / f"{run_id}-{name}.json").write_bytes(sent[name])
@@ -727,7 +745,8 @@ def main():
             with zipfile.ZipFile(local / runner_zip, "w", zipfile.ZIP_DEFLATED) as bundle:
                 for name, data in runner.items():
                     bundle.writestr((RUNNER if foreign else "") + name, data)
-        values = {"run_id": run_id, "zip_sha256": listed() if args.linux_arm64 else pack(), "host": host,
+        announced = snapshot_sha256(dict(source["files"], **{name: digest(data) for name, data in added.items()}))
+        values = {"run_id": run_id, "zip_sha256": announced if args.linux_arm64 else pack(), "host": host,
                   "platform": platform, "snapshot": here + "/" + inputs[0], "mode": "suite" if args.card == "suite" else "card",
                   "card": args.card, "fault": args.fault, "host_candidate": args.host_candidate,
                   "release_candidate": args.release_candidate, "dirty": source["dirty"],
