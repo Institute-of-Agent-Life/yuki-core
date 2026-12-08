@@ -147,7 +147,7 @@ class WhatACardBuildsForItself(unittest.TestCase):
 
     def test_with_an_explicit_target_a_card_s_own_build_leaves_both_layers_and_the_prepared_profiles_stay(self):
         # Astra (ci-headroom r1, B6): with an explicit target, cargo builds the host's layer and <triple>/'s; the
-        # cleanup kept the whole <triple>/ folder, so a card's own <triple>/debug/ stayed to the end of the suite.
+        # cleanup kept the whole <triple> folder, so a card's own debug folder under it stayed to the end of the suite.
         seen, _, _ = self.suite(explicit=True)
         prepared = sorted(layer + built for layer in (self.TRIPLE + '/', '')
                           for built in ('ci/deps/libyuki.rlib', 'ci/yuki-core', 'release/yuki-core'))
