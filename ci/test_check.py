@@ -132,6 +132,37 @@ class CratesAfterASwitch(unittest.TestCase):
                     self.assertTrue(found, f'{" ".join(command[:3])} ran offline without its crates: {issued}')
 
 
+class OfflineMetadata(unittest.TestCase):
+    def test_a_build_directory_built_from_another_source_is_cleaned_by_the_packages_of_the_build_s_own_target(self):
+        # Astra (ci-headroom r1, B7): offline, the arm64 card's fetch unpacks the host's crates alone, and a cache
+        # holding them all passes it without the other platforms' .crate files. cargo metadata for every platform
+        # then fails offline; for the build's own target it needs none of them (ci-headroom report-b's probe: with
+        # 3 Windows-only .crate files gone, exit 101 for every platform, exit 0 for aarch64-unknown-linux-gnu, which
+        # unpacked 266 crates, none for Windows or wasm).
+        triple, issued = 'aarch64-unknown-linux-gnu', []
+
+        def execute(command, **options):
+            issued.append(list(command))
+            listed = {'packages': [{'name': 'yuki-core', 'source': None},
+                                   {'name': 'serde', 'source': 'registry+https://github.com/rust-lang/crates.io-index'}]}
+            return subprocess.CompletedProcess(command, 0, json.dumps(listed).encode() if 'metadata' in command else b'',
+                                               b'')
+        key = {name: name for name in check.schema()['generation_fields']}
+        key.update(target={'triple': triple, 'explicit': False}, source_tree_sha256='a' * 64, source_dirty=False)
+        with TemporaryDirectory() as tmp, patch.object(budget, 'execute', execute):
+            target, logs = Path(tmp).resolve() / 'target', Path(tmp).resolve() / 'logs'
+            target.mkdir()
+            logs.mkdir()
+            check.ready(target, key, 'ci', {}, logs)  # built from one source, then readied for another
+            done = check.ready(target, dict(key, source_tree_sha256='b' * 64), 'ci', {}, logs)
+        self.assertEqual(done['cleaned']['packages'], ['yuki-core'])
+        metadata = [command for command in issued if command[:2] == ['cargo', 'metadata']]
+        self.assertEqual(len(metadata), 1, issued)
+        self.assertIn('--offline', metadata[0])
+        self.assertIn('--filter-platform', metadata[0], 'listed for the build\'s own target')
+        self.assertEqual(metadata[0][metadata[0].index('--filter-platform') + 1], triple)
+
+
 class PublicEvidence(unittest.TestCase):
     """The evidence a card leaves is committed to a public repository. It names the home directory as {home},
     and the lease's token, which names a linux-aarch64 run's directory, not at all; what the run reads keeps the
