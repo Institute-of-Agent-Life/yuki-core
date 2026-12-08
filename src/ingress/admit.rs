@@ -456,7 +456,10 @@ async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -
             .bind(event)
             .fetch_one(&mut *conn)
             .await?;
-    if !accepted && crate::ingress::group_recovery::closed(conn, frame.space.as_deref()).await? {
+    if !accepted
+        && crate::ingress::group_recovery::closed(conn, frame.space.as_deref(), &frame.bot_stage)
+            .await?
+    {
         return Err(crate::ingress::group_recovery::Closed.into());
     }
     let inserted = sqlx::query(

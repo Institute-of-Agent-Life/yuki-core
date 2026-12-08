@@ -146,38 +146,76 @@ pub async fn reconcile(conn: &mut SqliteConnection, cfg: &Config, id: i64, now: 
     Ok(())
 }
 
+/// The receiver a QQ group entry's route names now, by the rule replies use: the Bot a switch pinned,
+/// or the configured receiver of a group no switch pinned, while it is an active SELF. None while the
+/// group is closed or has no such receiver. Also the route's revision and the native group.
+pub(crate) async fn group_receiver(
+    conn: &mut SqliteConnection,
+    entry: &str,
+) -> Result<Option<(String, i64, i64)>> {
+    let space: Option<String> =
+        sqlx::query_scalar("SELECT space FROM entries WHERE id=? AND scope='group'")
+            .bind(entry)
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten();
+    let Some(Ok((platform, namespace, group))) =
+        space.map(|s| serde_json::from_str::<(String, String, String)>(&s))
+    else {
+        return Ok(None);
+    };
+    if platform != "qq" {
+        return Ok(None);
+    }
+    let Some((stage, revision, true)) =
+        crate::host::participation::qq_route(conn, &namespace, &group).await?
+    else {
+        return Ok(None);
+    };
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE id=? AND status='active' AND kind='self')",
+    )
+    .bind(&stage)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !live {
+        return Ok(None);
+    }
+    Ok(Some((stage, revision, group.parse()?)))
+}
+
 /// A scheduled SELF can use its own registered group receiver even without a human
-/// event in the execution ancestry. Its original entry, receiver and window must agree.
+/// event in the execution ancestry. Its original entry, receiver and window must agree, and the
+/// receiver kept at creation must still be the one the group's route names.
 pub async fn self_group_route(
     conn: &mut SqliteConnection,
     exec: &str,
 ) -> Result<Option<crate::social::send::Route>> {
     let row=sqlx::query("WITH RECURSIVE family(id) AS(SELECT ?1 UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
-        SELECT s.owner,s.entry,s.self_receiver,e.space,g.stage,g.revision,t.window,m.generation,
-          (g.enabled AND stage.status='active' AND stage.kind='self') AS live
+        SELECT s.entry,s.self_receiver,t.window,m.generation
         FROM family f JOIN executions x ON x.id=f.id JOIN schedule_occurrences so ON so.id=x.source_occurrence
         JOIN schedules s ON s.id=so.schedule JOIN main_origins own ON own.ref=s.owner AND own.kind='self'
         JOIN entries e ON e.id=s.entry AND e.scope='group' JOIN main_turns t ON t.execution=?1 JOIN main_windows m ON m.conversation=e.id
-        LEFT JOIN recovered_groups g ON g.namespace=json_extract(e.space,'$[1]') AND g.native_group=json_extract(e.space,'$[2]')
-        LEFT JOIN assignments stage ON stage.id=g.stage
-        WHERE json_extract(e.space,'$[0]')='qq' LIMIT 1").bind(exec).fetch_optional(conn).await?;
+        WHERE json_extract(e.space,'$[0]')='qq' LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
     let Some(r) = row else { return Ok(None) };
     let pinned: Option<String> = r.try_get("self_receiver")?;
-    if pinned.is_none()
-        || pinned != r.try_get::<Option<String>, _>("stage")?
-        || r.try_get::<Option<bool>, _>("live")? != Some(true)
-        || r.get::<i64, _>("window") != r.get::<i64, _>("generation")
-    {
+    let entry: String = r.try_get("entry")?;
+    let current = group_receiver(conn, &entry).await?;
+    let Some((stage, revision, target)) =
+        current.filter(|(stage, _, _)| pinned.as_ref() == Some(stage))
+    else {
+        return Err("registered SELF group receiver unavailable".into());
+    };
+    if r.get::<i64, _>("window") != r.get::<i64, _>("generation") {
         return Err("registered SELF group receiver unavailable".into());
     }
-    let space: Vec<String> = serde_json::from_str(r.get("space"))?;
     Ok(Some(crate::social::send::Route {
-        entry: r.get("entry"),
-        stage: pinned.ok_or("receiver unavailable")?,
-        target: space.get(2).ok_or("missing group")?.parse()?,
+        entry,
+        stage,
+        target,
         private_stage: None,
         group: true,
         window: r.get("window"),
-        revision: r.try_get("revision")?,
+        revision: Some(revision),
     }))
 }

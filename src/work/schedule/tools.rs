@@ -155,10 +155,20 @@ async fn create(
     let name = task.name.clone().or(None);
     let zone = cfg.timezone.as_deref().unwrap_or("Asia/Shanghai");
     let due = trigger.initial(now, zone)?;
-    // A SELF group has only the explicitly selected receiver. Never infer it from the latest human.
-    let stage:Option<String>=sqlx::query_scalar("SELECT g.stage FROM recovered_groups g JOIN entries e ON e.id=?1 AND e.scope='group'
-        WHERE json_extract(e.space,'$[0]')='qq' AND json_extract(e.space,'$[1]')=g.namespace AND json_extract(e.space,'$[2]')=g.native_group AND g.enabled AND g.stage IS NOT NULL
-        AND EXISTS(SELECT 1 FROM main_origins WHERE ref=?2 AND kind='self')").bind(&scope.entry).bind(&scope.principal).fetch_optional(&mut *conn).await?;
+    // A SELF group has only the receiver its route names, by the rule replies use: the Bot a switch
+    // pinned, or the configured receiver of a group left unpinned. Never inferred from a human.
+    let self_origin: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main_origins WHERE ref=? AND kind='self')")
+            .bind(&scope.principal)
+            .fetch_one(&mut *conn)
+            .await?;
+    let stage = if self_origin {
+        super::due::group_receiver(conn, &scope.entry)
+            .await?
+            .map(|(stage, _, _)| stage)
+    } else {
+        None
+    };
     let id:i64=sqlx::query_scalar("INSERT INTO schedules(owner,creator_execution,entry,status,next_due,max_runs,self_receiver) VALUES(?,?,?,'active',?,?,?) RETURNING id")
         .bind(&scope.principal).bind(exec).bind(&scope.entry).bind(due).bind(max_runs(task.max_runs.clone().or(None))?).bind(stage).fetch_one(&mut *conn).await?;
     let version = Version {

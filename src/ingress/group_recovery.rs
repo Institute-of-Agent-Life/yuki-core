@@ -54,25 +54,77 @@ pub async fn route(
     .await?)
 }
 
-/// Whether a conversation's space is a QQ group whose one switch is off.
-pub async fn closed(conn: &mut SqliteConnection, space: Option<&str>) -> Result<bool> {
-    let Some(Ok(Value::Array(address))) = space.map(serde_json::from_str::<Value>) else {
+/// One QQ group, however the space naming it was spelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub namespace: String,
+    pub native: String,
+}
+
+impl Group {
+    /// The group a space names for a Bot receiving on `platform` and `namespace`. An address
+    /// `["qq", namespace, id]` names its own group, its ID a string or an integer; OneBot's legacy
+    /// bare ID, a JSON string or number or plain text, names the receiving Bot's group of that ID.
+    /// Anything else names no QQ group.
+    pub fn parse(space: &str, platform: &str, namespace: &str) -> Option<Self> {
+        let id = |value: &Value| match value {
+            Value::String(id) if !id.is_empty() => Some(id.clone()),
+            Value::Number(id) if id.is_u64() || id.is_i64() => Some(id.to_string()),
+            _ => None,
+        };
+        let (namespace, native) = match serde_json::from_str::<Value>(space) {
+            Ok(Value::Array(address)) => match address.as_slice() {
+                [Value::String(qq), Value::String(namespace), native] if qq == "qq" => {
+                    (namespace.clone(), id(native)?)
+                }
+                _ => return None,
+            },
+            _ if platform != "qq" => return None,
+            Ok(native @ (Value::String(_) | Value::Number(_))) => {
+                (namespace.to_owned(), id(&native)?)
+            }
+            Ok(_) => return None,
+            Err(_) if !space.is_empty() => (namespace.to_owned(), space.to_owned()),
+            Err(_) => return None,
+        };
+        Some(Self { namespace, native })
+    }
+}
+
+/// The one check every path makes, each in its own final transaction: whether the group a space
+/// names, read the way the Bot `stage` receives it, has its one switch off.
+pub async fn closed(conn: &mut SqliteConnection, space: Option<&str>, stage: &str) -> Result<bool> {
+    let Some(space) = space else {
         return Ok(false);
     };
-    let [
-        Value::String(platform),
-        Value::String(namespace),
-        Value::String(group),
-    ] = address.as_slice()
+    let receiver: Option<(String, String)> = sqlx::query_as(
+        "SELECT a.platform,a.namespace FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.id=?",
+    )
+    .bind(stage)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(group) =
+        receiver.and_then(|(platform, namespace)| Group::parse(space, &platform, &namespace))
     else {
         return Ok(false);
     };
-    if platform != "qq" {
-        return Ok(false);
-    }
-    Ok(route(conn, namespace, group)
+    Ok(route(conn, &group.namespace, &group.native)
         .await?
         .is_some_and(|(_, _, enabled)| !enabled))
+}
+
+/// Whether the group an execution's source came from is closed now.
+pub async fn source_closed(conn: &mut SqliteConnection, execution: &str) -> Result<bool> {
+    let source: Option<(Option<String>, String)> = sqlx::query_as(
+        "SELECT d.space,e.bot_stage FROM executions x JOIN events e ON e.id=x.source JOIN entries d ON d.id=e.entry_id WHERE x.id=?",
+    )
+    .bind(execution)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match source {
+        Some((space, stage)) => closed(conn, space.as_deref(), &stage).await,
+        None => Ok(false),
+    }
 }
 
 /// The pin a switch leaves: none for a configured group this stage receives by configuration and

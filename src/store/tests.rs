@@ -842,7 +842,10 @@ async fn control_failure_rolls_back_partial_mutation_but_commits_original_receip
 /// A command for the plugin `game`, sent in a group whose space is spelled `space`; the plugin is
 /// online and the command queued for it. Returns the request its observer would make and the
 /// plugin's generation.
-async fn queued_command(conn: &mut SqliteConnection, space: &str) -> (crate::host::calls::Request, String) {
+async fn queued_command(
+    conn: &mut SqliteConnection,
+    space: &str,
+) -> (crate::host::calls::Request, String) {
     use crate::host::{Change, Install, calls, domain};
     seed_history_event(conn).await;
     sqlx::query("INSERT INTO entries(id,scope,space) VALUES('group','group',?)")
@@ -953,12 +956,16 @@ async fn a_command_queued_before_its_group_closed_is_refused_at_dispatch() {
         ("not_dispatched", "intent", "refused"),
         "a command dispatched after its group closed reached the plugin ({dispatched:?})"
     );
-    sqlx::query("UPDATE recovered_groups SET enabled=1,revision=revision+1 WHERE native_group='700'")
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE recovered_groups SET enabled=1,revision=revision+1 WHERE native_group='700'",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
     assert!(
-        calls::apply(conn, &calls::Change::Open(request)).await.is_err(),
+        calls::apply(conn, &calls::Change::Open(request))
+            .await
+            .is_err(),
         "a command refused while its group was closed ran once the group opened again"
     );
     let state: String = sqlx::query_scalar("SELECT state FROM host_command_events WHERE event=2")

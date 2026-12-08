@@ -15,10 +15,11 @@ use std::{
 
 pub(super) type Key = [u8; 32];
 
-/// A key file named relative to the data directory, opened one component at a time below the
-/// directory's own handle and never through a link.
+/// A key file named relative to the data directory. Its directory is opened again from the data
+/// directory for each switch, one component at a time and never through a link, so a switch writes
+/// the file the data directory names then, not one in a directory replaced since startup.
 struct KeyFile {
-    directory: Root,
+    parent: Option<String>,
     name: String,
 }
 
@@ -33,6 +34,9 @@ struct Candidate {
     rotate: u64,
     key: Key,
     secret: String,
+    /// The key file's directory, opened when the key was staged, and which directory that was.
+    directory: Root,
+    identity: (u64, u64),
 }
 
 struct Slot {
@@ -41,6 +45,8 @@ struct Slot {
     current: Key,
     candidate: Option<Candidate>,
     last: Option<&'static str>,
+    /// The last switch renamed the new key into place, but the directory entry may not be on disk.
+    warning: Option<&'static str>,
     refused: u64,
 }
 
@@ -86,44 +92,56 @@ fn read(data: &Root, file: &str) -> Result<String> {
     secret(&snapshot.data)
 }
 
+/// A data-directory path as its directory and its name.
+fn split(file: &str) -> (Option<&str>, &str) {
+    match file.rsplit_once('/') {
+        Some((parent, name)) => (Some(parent), name),
+        None => (None, file),
+    }
+}
+
 impl KeyFile {
-    fn open(data: &Root, file: &str) -> Result<Self> {
-        let (directory, name) = match file.rsplit_once('/') {
-            Some((parent, name)) => (data.directory(parent), name),
-            None => (data.try_clone(), file),
-        };
-        Ok(Self {
-            directory: directory
-                .map_err(|_| "QQ key file must be a regular file in the data directory")?,
+    fn new(file: &str) -> Self {
+        let (parent, name) = split(file);
+        Self {
+            parent: parent.map(str::to_owned),
             name: name.to_owned(),
-        })
+        }
     }
 
-    fn read(&self) -> Result<String> {
-        read(&self.directory, &self.name)
+    /// The key file's directory, opened now from the data directory.
+    fn directory(&self, data: &Root) -> Result<Root> {
+        let directory = match &self.parent {
+            Some(parent) => data.directory(parent),
+            None => data.try_clone(),
+        };
+        directory.map_err(|_| "QQ key file must be a regular file in the data directory".into())
     }
 
     /// Replace the key file whole: a crash leaves the old key or the new one, never a mix. The new
-    /// key goes through a file this switch alone creates, private from its first byte, which is
-    /// gone again whatever fails.
-    fn replace(&self, secret: &str) -> Result<()> {
-        let mut nonce = [0u8; 8];
+    /// key goes through a file this switch alone creates, private from its first byte and named
+    /// apart from the key file's own name, which is gone again whatever fails before the rename.
+    /// Once the rename has happened the new key is the file's; what is left to report is only
+    /// whether the directory entry reached the disk.
+    fn replace(&self, directory: &Root, secret: &str) -> Result<bool> {
+        let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| "QQ key switch nonce unavailable")?;
-        let staging = format!(".{}.{:016x}.switch", self.name, u64::from_le_bytes(nonce));
-        let file = self.directory.create(&staging)?;
-        let written = self.write(file, &staging, secret);
-        if written.is_err() {
-            let _ = self.directory.unlink(&staging);
+        let staging = format!(".{:032x}.switch", u128::from_le_bytes(nonce));
+        let file = directory.create(&staging)?;
+        let written =
+            Self::write(file, secret).and_then(|()| directory.rename(&staging, &self.name));
+        if let Err(error) = written {
+            let _ = directory.unlink(&staging);
+            return Err(error);
         }
-        written
+        Ok(directory.sync().is_ok())
     }
 
-    fn write(&self, mut file: std::fs::File, staging: &str, secret: &str) -> Result<()> {
+    fn write(mut file: std::fs::File, secret: &str) -> Result<()> {
         file.write_all(secret.as_bytes())?;
         file.write_all(b"\n")?;
         file.sync_all()?;
-        drop(file);
-        self.directory.replace(staging, &self.name)
+        Ok(())
     }
 }
 
@@ -139,9 +157,8 @@ impl Credentials {
                     std::env::var(name).map_err(|_| "QQ token unavailable")?,
                 ),
                 (None, Some(file)) => {
-                    let file = KeyFile::open(&root, file)?;
-                    let secret = file.read()?;
-                    (Source::File(file), secret)
+                    let secret = read(&root, file)?;
+                    (Source::File(KeyFile::new(file)), secret)
                 }
                 _ => return Err("a QQ Bot names exactly one of token_env and token_file".into()),
             };
@@ -157,6 +174,7 @@ impl Credentials {
                     current: key,
                     candidate: None,
                     last: None,
+                    warning: None,
                     refused: 0,
                 },
             );
@@ -205,19 +223,28 @@ impl Credentials {
     /// proves it is the Bot; a later stage replaces an earlier one. A key current or staged for any
     /// Bot cannot be staged for another, checked under the one lock every stage takes.
     pub(super) fn stage(&self, bot: &str, file: &str) -> Result<Value> {
-        if !matches!(
-            self.slots
-                .lock()
-                .unwrap()
-                .bots
-                .get(bot)
-                .ok_or("QQ Bot not configured")?
-                .source,
-            Source::File(_)
-        ) {
-            return Err("an environment QQ key changes only on restart".into());
-        }
-        let secret = read(&self.data, file)?;
+        let (parent, name) = split(file);
+        let (directory, beside) = match &self
+            .slots
+            .lock()
+            .unwrap()
+            .bots
+            .get(bot)
+            .ok_or("QQ Bot not configured")?
+            .source
+        {
+            Source::File(key) => (key.directory(&self.data)?, key.parent.as_deref() == parent),
+            Source::Environment => {
+                return Err("an environment QQ key changes only on restart".into());
+            }
+        };
+        let identity = directory.identity()?;
+        // A candidate beside the key file is read through the handle the switch will write through.
+        let secret = if beside {
+            read(&directory, name)?
+        } else {
+            read(&self.data, file)?
+        };
         let key = digest(&secret);
         let mut slots = self.slots.lock().unwrap();
         if slots.bots.values().any(|s| same(&s.current, &key)) {
@@ -237,6 +264,8 @@ impl Credentials {
             rotate,
             key,
             secret,
+            directory,
+            identity,
         });
         Ok(json!({"bot":bot,"generation":slot.generation,"staged":true}))
     }
@@ -254,13 +283,24 @@ impl Credentials {
         let Source::File(file) = &slot.source else {
             return Err("an environment QQ key changes only on restart".into());
         };
-        if let Err(error) = file.replace(&candidate.secret) {
-            slot.last = Some("key_file_unwritable");
-            return Err(error);
+        // The switch writes through the directory the key was staged against, and only while the
+        // data directory still names that directory.
+        let now = file.directory(&self.data).and_then(|d| d.identity());
+        if now.ok() != Some(candidate.identity) {
+            slot.last = Some("key_directory_changed");
+            return Err("QQ key directory changed since the key was staged".into());
         }
+        let durable = match file.replace(&candidate.directory, &candidate.secret) {
+            Ok(durable) => durable,
+            Err(error) => {
+                slot.last = Some("key_file_unwritable");
+                return Err(error);
+            }
+        };
         slot.current = candidate.key;
         slot.generation += 1;
         slot.last = Some("switched");
+        slot.warning = (!durable).then_some("key_directory_not_synced");
         Ok(slot.generation)
     }
 
@@ -280,7 +320,7 @@ impl Credentials {
             json!({"generation":s.generation,"credential":match s.source {
                 Source::Environment => "environment",
                 Source::File(_) => "file",
-            },"staged":s.candidate.is_some(),"last_switch":s.last,"late_events_refused":s.refused})
+            },"staged":s.candidate.is_some(),"last_switch":s.last,"durability_warning":s.warning,"late_events_refused":s.refused})
         })
     }
 }
@@ -390,7 +430,11 @@ mod tests {
                 &status["last_switch"],
                 &status["durability_warning"]
             ),
-            (&json!(2), &json!("switched"), &json!("key_directory_not_synced"))
+            (
+                &json!(2),
+                &json!("switched"),
+                &json!("key_directory_not_synced")
+            )
         );
         assert!(matches!(
             credentials.admit("100", SECOND),

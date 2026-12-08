@@ -137,22 +137,30 @@ pub(crate) async fn confirmed_parts(
             "event_id":event,"original_event_id":event,"original_conversation_id":entry,"error_category":null,
             "delivered_text_available":true});
         let wire: &str = row.try_get("wire_action")?;
+        let uploaded = matches!(wire, "upload_private_file" | "upload_group_file");
         let body: Option<Value> = match wire {
-            "send_private_msg" | "send_group_msg" => {
+            "send_private_msg" | "send_group_msg" | "upload_private_file" | "upload_group_file" => {
                 Some(serde_json::from_str(row.try_get("body")?)?)
             }
             _ => None,
         };
-        let bound =
-            index == 0 && rows.len() == 2 && row.try_get::<Option<&str>, _>("artifact")?.is_some();
-        // v4.0 uploaded a file; a private file is now one send_private_msg file segment.
-        let uploaded = matches!(wire, "upload_private_file" | "upload_group_file");
-        let segment = body
-            .as_ref()
-            .and_then(|body| body["message"].as_array())
-            .is_some_and(|message| matches!(message.as_slice(), [one] if one["type"] == "file"));
+        // The file comes first, then any number of confirmed caption lines.
+        let bound = index == 0 && row.try_get::<Option<&str>, _>("artifact")?.is_some();
+        let named = |fields: &Value| {
+            fields["file"].as_str().is_some_and(|s| !s.is_empty())
+                && fields["name"].as_str().is_some_and(|s| !s.is_empty())
+        };
+        // v4.0 uploaded a file with its reference and name as parameters; a private file is now one
+        // send_private_msg file segment carrying the same two fields.
+        let file = match body.as_ref() {
+            Some(body) if uploaded => named(body),
+            Some(body) => body["message"].as_array().is_some_and(|message| {
+                matches!(message.as_slice(), [one] if one["type"] == "file" && named(&one["data"]))
+            }),
+            None => false,
+        };
         match body {
-            _ if bound && (uploaded || segment) => {
+            _ if bound && file => {
                 for (key, column) in [
                     ("artifact_id", "artifact"),
                     ("name", "filename"),
@@ -170,7 +178,7 @@ pub(crate) async fn confirmed_parts(
                 child["text_planned"] = json!(false);
                 child["delivered_text"] = json!("");
             }
-            Some(body) => {
+            Some(body) if !uploaded => {
                 let Some([segment]) = body["message"].as_array().map(Vec::as_slice) else {
                     return Ok(None);
                 };
@@ -183,7 +191,7 @@ pub(crate) async fn confirmed_parts(
                 child["text_planned"] = json!(true);
                 child["delivered_text"] = json!(text);
             }
-            None => return Ok(None),
+            _ => return Ok(None),
         }
         parts.push(child);
         events.push(event);

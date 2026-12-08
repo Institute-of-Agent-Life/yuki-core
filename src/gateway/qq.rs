@@ -463,6 +463,7 @@ async fn connection(
     session: u64,
     join: Join,
 ) {
+    use futures_util::{SinkExt, StreamExt};
     let (tx, outgoing) = mpsc::channel(32);
     let (cancel, cancelled) = watch::channel(Phase::Live);
     let registering = inner.topology.write().await;
@@ -508,54 +509,84 @@ async fn connection(
             tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
     };
-    // At the drain deadline the whole exchange stops, whatever write or read it is waiting on.
+    // Receipts and writes stop on their own: a write the peer never takes does not keep the
+    // reader from settling a receipt that has arrived. At the drain deadline both stop, whatever
+    // they are waiting on.
+    let (mut sink, mut stream) = socket.split();
     tokio::select! {
         biased;
         _ = drained(cancelled.clone()) => {}
-        _ = serve(&inner, &bot, &mut socket, session, generation, cancelled.clone(), outgoing) => {}
+        _ = inbound(&inner, &bot, &mut stream, session, generation, cancelled.clone()) => {}
+        _ = outbound(&mut sink, cancelled.clone(), outgoing) => {}
     }
-    {
-        let _unregister = inner.topology.write().await;
-        let mut active = inner.active.lock().unwrap();
-        if active.get(&bot).is_some_and(|p| p.session == session) {
-            active.remove(&bot);
-        }
-        inner.retired.lock().unwrap().remove(&session);
-    }
-    let farewell = match *cancelled.borrow() {
+    // The socket goes first; the topology lock, which a switch or a group control may hold, after.
+    let phase = *cancelled.borrow();
+    let farewell = match phase {
         Phase::Draining(deadline) => deadline,
         _ => tokio::time::Instant::now() + Duration::from_secs(1),
     };
-    let _ = tokio::time::timeout_at(farewell, socket.send(Message::Close(None))).await;
+    let _ = tokio::time::timeout_at(farewell, sink.send(Message::Close(None))).await;
+    drop((sink, stream));
+    let _unregister = inner.topology.write().await;
+    let mut active = inner.active.lock().unwrap();
+    if active.get(&bot).is_some_and(|p| p.session == session) {
+        active.remove(&bot);
+    }
+    inner.retired.lock().unwrap().remove(&session);
 }
 
-async fn serve(
-    inner: &Arc<Inner>,
-    bot: &str,
-    socket: &mut WebSocket,
-    session: u64,
-    generation: u64,
+/// What is queued goes out while the connection is live. Once replaced it writes nothing more: what
+/// is still queued never reached its wire.
+async fn outbound(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     mut cancelled: watch::Receiver<Phase>,
     mut outgoing: mpsc::Receiver<String>,
 ) {
+    use futures_util::SinkExt;
+    loop {
+        tokio::select! {
+            biased;
+            changed = cancelled.changed() => {
+                let phase = *cancelled.borrow();
+                match (changed, phase) {
+                    (Ok(()), Phase::Live) => {}
+                    (Ok(()), Phase::Draining(_)) => return std::future::pending().await,
+                    _ => return,
+                }
+            },
+            body = outgoing.recv() => match body {
+                Some(body) => if sink.send(Message::Text(body.into())).await.is_err() { return },
+                None => return std::future::pending().await,
+            },
+        }
+    }
+}
+
+/// Events while the connection is live, and the receipts of what it sent until it is closed or its
+/// drain deadline passes.
+async fn inbound(
+    inner: &Arc<Inner>,
+    bot: &str,
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    session: u64,
+    generation: u64,
+    mut cancelled: watch::Receiver<Phase>,
+) {
+    use futures_util::StreamExt;
     let mut controls = tokio::task::JoinSet::new();
     let mut refresh = tokio::time::interval(Duration::from_secs(4));
     refresh.tick().await;
-    // Once replaced, the connection writes nothing more: what is still queued never reached its
-    // wire, and only receipts of what did are settled here.
-    let mut draining = false;
     loop {
         tokio::select! {
             biased;
             changed=cancelled.changed()=>{
                 let phase=*cancelled.borrow();
                 match (changed, phase) {
-                    (Ok(()), Phase::Draining(_)) => draining = true,
-                    (Ok(()), Phase::Live) => {}
+                    (Ok(()), Phase::Draining(_) | Phase::Live) => {}
                     _ => break,
                 }
             },
-            message=socket.recv()=>match message{
+            message=stream.next()=>match message{
                 Some(Ok(Message::Text(raw)))=>{
                     let Ok(packet)=serde_json::from_str::<Value>(&raw)else{break};
                     if packet.get("post_type").is_some(){
@@ -584,12 +615,11 @@ async fn serve(
                         }
                     }
                 },
-                Some(Ok(Message::Ping(bytes)))=>{if socket.send(Message::Pong(bytes)).await.is_err(){break}},
-                Some(Ok(Message::Pong(_)))=>{},
+                // The socket answers a ping itself, from either half.
+                Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
                 _=>break,
             },
             _=controls.join_next(), if !controls.is_empty()=>{},
-            Some(body)=outgoing.recv(), if !draining=>if socket.send(Message::Text(body.into())).await.is_err(){break},
             _=refresh.tick()=>activity::refresh(inner,bot,session).await,
         }
     }
@@ -915,7 +945,10 @@ mod switch_tests {
         let hub = f.hub.clone();
         let request =
             tokio::spawn(async move { hub.request(STAGE, "get_status", json!({})).await });
-        let asked = old.receive().await.expect("the request reaches the old connection");
+        let asked = old
+            .receive()
+            .await
+            .expect("the request reaches the old connection");
         assert_eq!(asked["action"], "get_status");
         let _queued = fill(&f.hub, 24);
         tokio::time::sleep(Duration::from_millis(500)).await;

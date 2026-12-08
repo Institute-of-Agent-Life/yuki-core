@@ -225,10 +225,25 @@ impl Hub {
             },
         )
         .await?;
+        // A send already planned keeps its plan and its children's IDs: main froze text and image
+        // in one plan before images were sent alone, and resuming it must not change that plan.
+        let frozen: Option<String> = sqlx::query_scalar(
+            "SELECT payload FROM operations WHERE namespace=? AND operation_id=?",
+        )
+        .bind(exec)
+        .bind(format!("{operation}:gateway:0"))
+        .fetch_optional(store.readers())
+        .await?;
+        let merged = frozen
+            .as_deref()
+            .map(serde_json::from_str::<Value>)
+            .transpose()?
+            .is_some_and(|plan| plan.get("media").is_some());
         // An image is its own effect on every platform, as on QQ: text with its quote and mentions
         // is planned and sent first, then the image alone. A file, or an image sent as a file,
         // keeps its caption.
-        let split = selected.is_some()
+        let split = !merged
+            && selected.is_some()
             && message["attachment_kind"] == "image"
             && message["text"]
                 .as_str()
@@ -302,9 +317,18 @@ impl Hub {
             let reply_matches = visible.next().and_then(|p| p.get("reply")) == reply.as_ref()
                 && visible.all(|p| p.get("reply").is_none());
             let preparations_match = super::preparation::validate(parts);
+            // An image planned alone leaves alone: no part of its plan may carry text.
+            let alone = selected.is_some()
+                && message["attachment_kind"] == "image"
+                && message["text"].as_str().is_none_or(str::is_empty);
             let text_matches = super::gateway_text::validate(parts, message["text"].as_str())
                 .is_ok()
-                && super::gateway_mentions::validate(parts, mentions).is_ok();
+                && super::gateway_mentions::validate(parts, mentions).is_ok()
+                && !(alone
+                    && parts.iter().any(|p| {
+                        p.get("text_range").is_some()
+                            || p.get("text").is_some_and(|t| !t.is_null() && *t != "")
+                    }));
             if !text_matches
                 || !preparations_match
                 || !reply_matches

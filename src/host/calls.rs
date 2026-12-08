@@ -56,14 +56,7 @@ async fn gate(conn: &mut SqliteConnection, r: &Request, id: &str, generation: &s
         if !bound {
             return Err("command has no original matched source".into());
         }
-        let space = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT d.space FROM executions x JOIN events e ON e.id=x.source JOIN entries d ON d.id=e.entry_id WHERE x.id=?",
-        )
-        .bind(&r.execution)
-        .fetch_optional(&mut *conn)
-        .await?
-        .flatten();
-        if crate::ingress::group_recovery::closed(conn, space.as_deref()).await? {
+        if crate::ingress::group_recovery::source_closed(conn, &r.execution).await? {
             return Err(crate::ingress::group_recovery::Closed.into());
         }
     }
@@ -111,7 +104,7 @@ async fn gate(conn: &mut SqliteConnection, r: &Request, id: &str, generation: &s
             generation,
             &r.execution,
             &r.method,
-            r.parent.as_deref(),
+            r.parent.as_deref().zip(r.ordinal),
             &r.args,
         )
         .await?;
@@ -294,6 +287,23 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                     .ok_or("unknown grant")?,
             )
             .await?;
+            // The switch is read again where the command would leave. A group closed since the
+            // command was queued refuses it here, and the refusal outlives a reopening.
+            if method == "command.invoke"
+                && crate::ingress::group_recovery::source_closed(conn, &exec).await?
+            {
+                sqlx::query("UPDATE host_calls SET state='not_dispatched' WHERE handle=?")
+                    .bind(handle)
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::query("UPDATE host_command_events SET state='refused' WHERE execution=? AND plugin=? AND 'command:'||event=? AND state='queued'")
+                    .bind(&exec)
+                    .bind(plugin)
+                    .bind(row.get::<&str, _>("operation"))
+                    .execute(&mut *conn)
+                    .await?;
+                return Ok(json!({"refused":"group_closed"}));
+            }
             if method == "gateway.recall" {
                 let parent: String = sqlx::query_scalar(
                     "SELECT parent FROM operations WHERE namespace=? AND operation_id=?",
@@ -315,8 +325,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 super::send::check_reply(conn, plugin, &args).await?;
                 super::gateway_mentions::check(conn, plugin, &args).await?;
                 super::native_route::check(conn, plugin, &exec, &args).await?;
-                let parent: Option<String> = sqlx::query_scalar(
-                    "SELECT parent FROM operations WHERE namespace=? AND operation_id=?",
+                let (parent, ordinal): (Option<String>, Option<i64>) = sqlx::query_as(
+                    "SELECT parent,ordinal FROM operations WHERE namespace=? AND operation_id=?",
                 )
                 .bind(&exec)
                 .bind(row.get::<&str, _>("operation"))
@@ -328,7 +338,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                     generation,
                     &exec,
                     &method,
-                    parent.as_deref(),
+                    parent.as_deref().zip(ordinal),
                     &args,
                 )
                 .await?;

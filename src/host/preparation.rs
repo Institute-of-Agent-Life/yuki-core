@@ -66,11 +66,15 @@ async fn origin(db: &mut SqliteConnection, plugin: &str, execution: &str) -> Res
     Ok(prior)
 }
 
+/// `own` is the delivering child's ordinal under the send. A plan numbers its parts from zero, and
+/// their children follow the plan one after another, so the preparation's child stands as far
+/// before this child as its part stands before this part, whatever came before the plan.
 async fn receipt(
     db: &mut SqliteConnection,
     plugin: &str,
     execution: &str,
     parent: &str,
+    own: i64,
     args: &Value,
 ) -> Result<Value> {
     let prior = args["part"]["prepared_part"]
@@ -83,7 +87,11 @@ async fn receipt(
     if prior >= current {
         return Err("preparation must precede delivery".into());
     }
-    let operation = format!("{parent}:gateway:{}", prior + 1);
+    let ordinal = own - (current - prior);
+    if ordinal < 1 {
+        return Err("preparation must follow its plan".into());
+    }
+    let operation = format!("{parent}:gateway:{ordinal}");
     let row = sqlx::query(
         "SELECT c.args,c.result,s.version,s.digest FROM host_calls c
         JOIN operations o ON o.namespace=c.execution AND o.operation_id=c.operation
@@ -98,7 +106,7 @@ async fn receipt(
     .bind(execution)
     .bind(&operation)
     .bind(parent)
-    .bind(prior + 1)
+    .bind(ordinal)
     .fetch_one(&mut *db)
     .await?;
     let original: Value = serde_json::from_str(row.try_get("args")?)?;
@@ -130,6 +138,9 @@ pub(super) async fn attach(db: &mut SqliteConnection, request: &mut calls::Reque
                 .parent
                 .as_deref()
                 .ok_or("preparation requires original send")?,
+            request
+                .ordinal
+                .ok_or("preparation requires original ordinal")?,
             &request.args,
         )
         .await?;
@@ -146,7 +157,7 @@ pub(super) async fn check(
     generation: &str,
     execution: &str,
     method: &str,
-    parent: Option<&str>,
+    child: Option<(&str, i64)>,
     args: &Value,
 ) -> Result<()> {
     if method == "gateway.prepare_part" {
@@ -159,14 +170,9 @@ pub(super) async fn check(
         }
     } else if args["part"].get("prepared_part").is_some() {
         domain::active(db, plugin, generation, "media.open").await?;
-        let proof = receipt(
-            db,
-            plugin,
-            execution,
-            parent.ok_or("missing original send")?,
-            args,
-        )
-        .await?;
+        // The delivering child's original send, and its ordinal under it.
+        let (parent, own) = child.ok_or("missing original send")?;
+        let proof = receipt(db, plugin, execution, parent, own, args).await?;
         if args["prepared"] != proof || args["media"] != proof["media"] {
             return Err("prepared resource differs from original receipt".into());
         }
