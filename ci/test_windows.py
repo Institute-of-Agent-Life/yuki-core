@@ -365,13 +365,19 @@ class Arm64Runner(unittest.TestCase):
             self.assertLessEqual(size(docker['tmpfs'][name]), 2 << 30, name)
             self.assertEqual(size(docker['tmpfs'][name]) % (256 << 20), 0, name)
 
-    def test_the_mac_plans_its_arm64_suite_s_growth_in_whole_64_mib_and_says_where_it_came_from(self):
+    def test_the_mac_plans_its_arm64_suite_s_growth_a_quarter_over_the_larger_of_two_measured_growths(self):
+        # The rule EXT-073's card growth was planned by: the larger growth of two suites, each its peak less its
+        # opening after the switch, a quarter over, rounded up to 64 MiB, from the runs the plan names.
         docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
             'hosts']['mac']['platforms']['linux-aarch64']['docker']
         growth = docker['suite_growth']
-        self.assertEqual(growth['bytes'] % (64 << 20), 0)
-        self.assertLess(growth['bytes'], POLICY['hard_limit_bytes'])
         self.assertRegex(growth['from'], r'\b[0-9a-f]{7}\b', 'it names the commit whose runs it came from')
+        measured = [tuple(map(int, found)) for found in re.findall(r'(\d+) - (\d+) = (\d+)', growth['from'])]
+        self.assertEqual(len(measured), 2, growth['from'])
+        self.assertTrue(all(peak - opening == grew for peak, opening, grew in measured), measured)
+        quarter_over = -(-max(grew for _, _, grew in measured) * 5 // 4)
+        self.assertEqual(growth['bytes'], -(-quarter_over // (64 << 20)) * (64 << 20))
+        self.assertLess(growth['bytes'], POLICY['hard_limit_bytes'])
 
     def test_the_arm64_suite_builds_one_card_at_a_time(self):
         with TemporaryDirectory() as tmp:
