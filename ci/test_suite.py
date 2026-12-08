@@ -95,7 +95,7 @@ class WhatACardBuildsForItself(unittest.TestCase):
                  'CORE-003': {'builds': True, 'rust': True}, 'CORE-004': {'builds': False}}
         for one_builder, lease, shed in [(True, 'l' * 32, True), (False, 'l' * 32, False), (True, None, False)]:
             with self.subTest(one_builder=one_builder, lease=bool(lease)), TemporaryDirectory() as tmp:
-                root, target = Path(tmp) / 'repo', Path(tmp) / 'cargo-target'
+                root, target = Path(tmp).resolve() / 'repo', Path(tmp).resolve() / 'cargo-target'  # no link above it
                 (root / 'ci').mkdir(parents=True)
                 (root / 'ci/checks.json').write_text(json.dumps({'cards': cards}))
                 seen = {}
