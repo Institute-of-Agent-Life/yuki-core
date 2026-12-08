@@ -128,7 +128,7 @@ def value(argv, option):
     return argv[argv.index(option) + 1]
 
 
-def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False):
+def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -136,7 +136,7 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     once the first command ran, and starts SUCCESSOR, which Docker lists under the slot's label, as it lists the
     run's own container until docker rm --force names it. Returns the events in order (each docker call with its
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
-    what it raised. measure observes the host."""
+    what it raised. measure observes the host's disk, under policy."""
     events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -210,7 +210,7 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             patch.object(windows, 'docker', docker), patch.object(windows.budget, 'docker', docker), \
             patch.object(windows.budget.time, 'sleep'), patch('builtins.print'):
         try:
-            outcome = windows.drive(settings, roots(base), POLICY, measure=measure)
+            outcome = windows.drive(settings, roots(base), policy, measure=measure)
         except Exception as error:
             outcome = error
     return events, started, outcome
@@ -231,7 +231,9 @@ class Arm64Runner(unittest.TestCase):
         self.assertIn('--read-only', argv)  # nothing lands in the container's own layer
         self.assertFalse({'-v', '--volume', '--volumes-from'} & set(argv))
         image = argv.index('yuki-v41/linux-arm64:0123456789ab')
-        self.assertEqual(argv[image + 1:image + 3], ['python3', 'ci/check.py'])
+        card = argv.index('ci/check.py')
+        self.assertGreater(card, image)
+        self.assertEqual(argv[card - 1:card + 2], ['python3', 'ci/check.py', 'CORE-001'])
         name = value(argv, '--name')
         self.assertRegex(name, NAME)
         self.assertEqual(value(argv, '--hostname'), name)
@@ -248,6 +250,54 @@ class Arm64Runner(unittest.TestCase):
         for path in writable:
             self.assertTrue(Path(path) == env_root or env_root in Path(path).parents, path)
         self.assertEqual(events[-1], ('release',))
+
+    def test_a_card_s_cargo_target_is_an_exec_tmpfs_in_its_container(self):
+        # Docker Desktop's bind mount keeps whole seconds of an mtime set inside the container, so cargo's dep-info
+        # stamps land before what a build script wrote that second, and the next cargo call rebuilds
+        # (ci-arm64/f/virtiofs-mtime-evidence.txt). The target lives in memory, where the test binaries run from.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base)
+        argv = started[-1][0]
+        target, _, options = value(argv, '--tmpfs').partition(':')
+        self.assertEqual(outcome, 0)
+        self.assertEqual(target, str(base / 'arm64' / POLICY['controlled_env']['CARGO_TARGET_DIR']))
+        self.assertLessEqual({'rw', 'exec', 'nosuid', 'size=3g'}, set(options.split(',')))
+        self.assertNotIn('noexec', options.split(','))
+        self.assertNotIn(target, [m['target'] for m in mounts(argv)], 'nothing else is mounted on the target')
+
+    def test_the_stage_counts_the_tmpfs_target_and_fails_once_it_takes_the_host_over_h(self):
+        # The target's bytes sit in the container's memory, which no walk on the Mac reaches: the container
+        # answers for them at each of the holder's observations, and the stage judges the sum against H and W.
+        quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
+        h = POLICY['hard_limit_bytes']
+        for held, status in [(5 << 20, 'pass'), (h - 999, 'fail')]:
+            def execute(command, held=held, **options):
+                if '--tmpfs' in command:  # the card's container, its target holding held bytes
+                    observer = Path(next(a.split('=', 1)[1] for a in command if a.startswith('YUKI_V4_OBSERVER=')))
+                    asked, stop = threading.Event(), threading.Event()
+
+                    def size():
+                        asked.set()
+                        return held
+                    server = threading.Thread(target=budget.answer_observations,
+                                              args=(observer, size, stop, budget.MEMORY), daemon=True)
+                    server.start()
+                    asked.wait(10)
+                    time.sleep(0.2)  # the holder samples again while the target still holds them
+                    stop.set()
+                    server.join()
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            with self.subTest(held=held), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, _, outcome = drive(base, execute=execute, measure=lambda: 1000, policy=quick)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            counted = [o for o in record['observations'] if o.get('tmpfs_bytes')]
+            self.assertTrue(counted, record['observations'])
+            self.assertTrue(all(o['tmpfs_bytes'] == held and o['bytes'] == 1000 + held for o in counted), counted)
+            self.assertTrue(all(o.get('tmpfs_bytes') == 0 for o in record['observations'] if o not in counted))
+            self.assertEqual((record['status'], record['over_h'], outcome), (status, status == 'fail', int(status == 'fail')))
 
     def test_a_run_starts_nothing_while_docker_cannot_say_no_container_of_the_slot_is_left(self):
         with TemporaryDirectory() as tmp:

@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import threading
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -495,6 +496,60 @@ def longest_socket(cfg):
 def sun_path(platform):
     """The bytes sun_path holds, with the NUL: 104 on macOS, 108 on Linux."""
     return 104 if platform == 'macos' else 108
+
+
+class TmpfsTarget(unittest.TestCase):
+    """In the arm64 container the cargo target is a tmpfs, whose bytes only the container sees: budget.py contain runs
+    the card's command there, and meanwhile answers the holder, at each of its observations, with the target's bytes."""
+
+    @staticmethod
+    def mounts(folder, target, kind):
+        """A mount table, as /proc/self/mounts lists it, with target mounted as kind."""
+        table = Path(folder) / 'mounts'
+        table.write_text(f'{kind} {target} {kind} rw,nosuid,nodev,relatime 0 0\n', encoding='utf-8')
+        return table
+
+    def test_a_target_that_is_not_a_tmpfs_runs_nothing(self):
+        # On the bind mount the holder already walks the target: answering for it too would count it twice.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, observer, ran = base / 'target', base / 'observer', base / 'ran'
+            target.mkdir()
+            observer.mkdir()
+            with patch('sys.stderr'):
+                code = budget.contain(target, observer, [sys.executable, '-c', f'open({str(ran)!r}, "w")'],
+                                      mounts=self.mounts(tmp, target, 'virtiofs'))
+            self.assertNotEqual(code, 0)
+            self.assertFalse(ran.exists())
+
+    def test_the_command_runs_while_the_holder_is_told_the_target_s_bytes(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, observer, go = base / 'target', base / 'observer', base / 'go'
+            target.mkdir()
+            observer.mkdir()
+            (target / 'deps.bin').write_bytes(b'x' * 8192)
+            child = [sys.executable, '-c', 'import os, time\n'
+                     f'while not os.path.exists({str(go)!r}): time.sleep(0.02)\nraise SystemExit(3)']
+            result = {}
+
+            def run():
+                result['code'] = budget.contain(target, observer, child, mounts=self.mounts(tmp, target, 'tmpfs'))
+            runner = threading.Thread(target=run)
+            runner.start()
+            try:
+                told = budget.ask(observer, budget.MEMORY, timeout=30)
+            finally:
+                go.write_text('')
+                runner.join()
+            self.assertGreaterEqual(told, 8192)
+            self.assertEqual(result['code'], 3, 'the command\'s own exit code')
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+            self.assertEqual(left['exit_code'], 3)
+            self.assertIn('cgroup', left)  # the container's memory peak, or why it could not be read
+            # Once the container is gone its tmpfs is too: a question nobody can answer counts its bytes as gone.
+            self.assertEqual(budget.ask(observer, budget.MEMORY, timeout=30, gone=lambda: True), 0)
+            self.assertEqual(sorted(p.name for p in observer.iterdir()), [socket.gethostname() + '.memory.json'])
 
 
 class Sockets(unittest.TestCase):
