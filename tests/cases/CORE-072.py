@@ -124,6 +124,8 @@ class Scene:
             # The notification targets: a QQ group and the actor's private chat with Bot 100.
             self.notice_entry = o.op("entry", "group", space("qq", NAMESPACE, "705"))["entry"]
             self.private_entry = o.op("entry", "private", o.user["assignment"], o.bot["assignment"])["entry"]
+            # Group 710 as an older version stored a group admitted by its bare OneBot value.
+            self.bare_entry = o.op("entry", "group", "710")["entry"]
             # A gateway plugin's own Bot and room, where official QQ's plugin gateway stands.
             self.relay_bot = o.op("account", "open", "telegram", "relay", "bot-72", 1, "--start", 1)
             o.op("account", "open", "telegram", "relay", "room-72", 1, "--person", o.actor, "--start", 1)
@@ -141,7 +143,8 @@ class Scene:
         self.relay.mkdir()
         argv = [str(ctx.root / "tests/peers/host/peer.py"), str(self.plugin), str(ctx.root / "sdk/python")]
         relay = [str(ctx.root / "tests/peers/host-media/peer.py"), str(self.relay), str(ctx.root / "sdk/python")]
-        targets = {self.notice_entry: o.bot["assignment"], self.private_entry: o.bot["assignment"]}
+        targets = {self.notice_entry: o.bot["assignment"], self.private_entry: o.bot["assignment"],
+                   self.bare_entry: o.bot["assignment"]}
         self.base = (self.data / "yuki.toml").read_text(encoding="utf-8") + (
             "\n[media]\ngateway_transfer_directory=" + json.dumps(str(self.data / "media-transfer")) + "\n"
             + '\n[[plugins]]\nid="game"\nnamespace="game.fixture"\nprogram=' + json.dumps(sys.executable)
@@ -166,7 +169,7 @@ class Scene:
         main = "" if model is None else (
             f"\n[main]\nendpoint={json.dumps(model.url)}\nmodel=\"fixture\"\nname=\"Yuki\"\nmax_output=256\n"
             "root_slots=8\nmax_input_units=4000000\nmerge_ms=1\n")
-        groups = "".join(f'"{group}"="open"\n' for group in range(700, 710))
+        groups = "".join(f'"{group}"="open"\n' for group in range(700, 713))
         (self.data / "yuki.toml").write_text(
             self.base + main + f'\n[qq]\nnamespace="{NAMESPACE}"\ndesignated_ingress="{BOT}"\n'
             f'[qq.groups]\n{groups}'
@@ -763,8 +766,11 @@ def bare(s):
                  frame("5101", s.official_user["account"], s.official_bot["assignment"], "official bare"))
     entries = s.rows("SELECT d.space,count(*) FROM events e JOIN entries d ON d.id=e.entry_id "
                      "WHERE e.source_key='5101' AND d.topic='core072-topic' GROUP BY d.id")
-    ctx.equal("the bare value and topic hold one OneBot event and no official one", entries, [("760", 1)])
-    return {"onebot_bare": "recorded as before", "official_bare": "refused", "shared_entries": 0}
+    # r3: admission keeps a group under its one spelling, so the bare value is stored as its address.
+    ctx.equal("the bare value and topic hold one OneBot event and no official one", entries,
+              [(space("qq", NAMESPACE, "760"), 1)])
+    return {"onebot_bare": "recorded under the group's one spelling", "official_bare": "refused",
+            "shared_entries": 0}
 
 
 def closed(s):
@@ -801,6 +807,33 @@ def closed(s):
             ctx.equal("the plugin is never asked for the queued command", s.invoked()[start:], ["/game slow"])
             ctx.check("no reply reaches the closed group", quiet(peer))
 
+        def reopened():
+            """r3 B1: a command queued before a disable stays refused when the group opens again at once."""
+            begin = len(s.invoked())
+            hold.touch()
+            try:
+                peer.send(s.packet("/game hold", group="711", user="201"))
+                s.until(lambda: s.invoked()[begin:] == ["/game hold"])
+                waiting = s.packet("/game waiting", group="711", user="201")
+                peer.send(waiting)
+                event = s.until(lambda: s.event(waiting["message_id"]))[0][0]
+                s.until(lambda: s.rows("SELECT state FROM host_command_events WHERE event=?", event) == [("queued",)])
+                peer.send(s.packet(OFF, group="711", user="200"))
+                ctx.equal("the superuser closes the group while a command waits behind another", s.replied(peer),
+                          "group control: disabled")
+                peer.send(s.packet(ON, group="711", user="200"))
+                probe = expect(peer, "get_group_member_info")
+                ack(peer, probe, {"user_id": int(BOT), "group_id": 711})
+                ctx.equal("the superuser opens the group again at once", s.replied(peer), "group recovery: enabled")
+            finally:
+                hold.unlink(missing_ok=True)
+            settled = s.until(lambda: (r := s.rows("SELECT state FROM host_command_events WHERE event=?", event))
+                              and r[0][0] != "queued" and r)
+            evidence["queued_across_reopen"] = settled[0][0]
+            ctx.equal("a command queued before a disable stays refused after a quick enable", settled, [("refused",)])
+            ctx.equal("the plugin is never asked for the command that crossed the disable", s.invoked()[begin:],
+                      ["/game hold"])
+
         def record(source, where):
             return json.dumps({"source": source, "native_id": source, "account": s.member["account"],
                                "bot_stage": o.bot["assignment"], "space": where, "occurred": 2000,
@@ -819,16 +852,182 @@ def closed(s):
                     ("core072-closed-bare", "703",
                      "an accepted record naming the closed group by its bare OneBot value is refused"),
                     ("core072-closed-number", json.dumps(["qq", NAMESPACE, 703], separators=(",", ":")),
-                     "an accepted record naming the closed group by a numeric ID is refused")):
+                     "an accepted record naming the closed group by a numeric ID is refused"),
+                    ("core072-closed-zero", space("qq", NAMESPACE, "0703"),
+                     "an accepted record naming the closed group with a leading zero is refused")):
                 s.refuse(name, "ingress", "record", record(source, where), "--accept")
             ctx.equal("the refused bare and numeric records route no command",
                       s.rows("SELECT count(*) FROM events WHERE source_key IN"
-                             "('core072-closed-bare','core072-closed-number')"), [(0,)])
+                             "('core072-closed-bare','core072-closed-number','core072-closed-zero')"), [(0,)])
             evidence["other_spellings"] = "refused"
 
-        steps(queued, recorded, other_spellings)
-    return {"queued_before_close": evidence.get("queued_command"), "operator_accepted_record": "refused",
-            "bare_and_numeric_records": evidence.get("other_spellings")}
+        steps(queued, reopened, recorded, other_spellings)
+    return {"queued_before_close": evidence.get("queued_command"),
+            "queued_across_disable_and_enable": evidence.get("queued_across_reopen"),
+            "operator_accepted_record": "refused", "bare_and_numeric_records": evidence.get("other_spellings")}
+
+
+def spellings(s):
+    """r3 B2-B4: one key per QQ group, computed at admission. Every spelling of a group's number names that
+    group: a record under another spelling of a closed group is refused and a send there is refused too;
+    one native message under several spellings is one event in one entry; a group admitted by its bare
+    value or a numeric ID is answered; a group an older version stored under its bare value is notified;
+    and an entry stored under an older spelling is found by the one spelling, with no second entry."""
+    ctx, o = s.ctx, s.o
+    s.configure("env")
+    evidence = {}
+
+    def frame(source, where, text, topic=None):
+        return json.dumps({"source": source, "native_id": source, "account": s.member["account"],
+                           "bot_stage": o.bot["assignment"], "space": where, "topic": topic, "reply_bot": BOT,
+                           "occurred": 3000, "observed": 3000, "kind": "message",
+                           "segments": [{"type": "text", "text": text}]}, ensure_ascii=False)
+
+    def number(group):
+        return json.dumps(["qq", NAMESPACE, group], separators=(",", ":"))
+
+    with o.svc.running(environment=s.env), ExitStack() as stack, ThreadPoolExecutor(1) as pool:
+        peer = s.connect(s.key)
+        stack.callback(peer.close)
+        s.until(lambda: s.rows("SELECT plugin FROM host_installations WHERE plugin='game' AND online"))
+
+        def sent(execution, operation, text):
+            """The group send a delivery puts on the wire, acknowledged, and its receipt; a refusal raises."""
+            while not quiet(peer, 0.2):  # a frame an earlier, failed step left unanswered
+                ack(peer, peer.receive())
+            s.intent(execution, operation, {"text": text})
+            pending = pool.submit(s.deliver, execution, operation)
+            while not pending.done() and quiet(peer, 0.1):
+                pass
+            if quiet(peer, 0):
+                pending.result(timeout=15)
+                raise CaseFailure(operation + " put nothing on the wire")
+            frame = expect(peer, "send_group_msg")
+            ack(peer, frame, {"message_id": 9700 + len(evidence)})
+            return frame, pending.result(timeout=15)
+
+        def one_event():
+            """B3: the same native message from the same Bot and topic, its group spelled three ways."""
+            events = [s.op("ingress", "record", frame("core072-spelled", where, "同一条", topic="core072-spelled"),
+                           name="record one native message with its group spelled " + where)["event"]
+                      for where in (space("qq", NAMESPACE, "707"), number(707), "707")]
+            evidence["one_message_three_spellings"] = len(set(events))
+            ctx.equal("one native message under three spellings of its group is one event", len(set(events)), 1)
+            ctx.equal("that event is in one entry, stored under the group's one spelling",
+                      s.rows("SELECT d.space,count(*) FROM events e JOIN entries d ON d.id=e.entry_id "
+                             "WHERE e.source_key='core072-spelled' GROUP BY d.id"), [(space("qq", NAMESPACE, "707"), 1)])
+
+        older = {}
+
+        def older_entry():
+            """Rows written before: group 708 has an entry an older version stored as "0708"."""
+            older["entry"] = s.op("entry", "group", space("qq", NAMESPACE, "0708"),
+                                  name="an entry stored under an older spelling of group 708")["entry"]
+            older["event"] = s.op("ingress", "record", frame("core072-older-708", space("qq", NAMESPACE, "0708"),
+                                                             "旧写法"), "--accept",
+                                  name="record a message under the older spelling of group 708")["event"]
+            packet = s.packet("群 708 的新消息", group="708")
+            peer.send(packet)
+            arrived = s.until(lambda: s.event(packet["message_id"]))[0][0]
+            ctx.equal("the gateway's message to group 708 is found in the entry stored under its older spelling",
+                      s.rows("SELECT entry_id FROM events WHERE id IN(?,?) ORDER BY id", older["event"], arrived),
+                      [(older["entry"],), (older["entry"],)])
+            ctx.equal("group 708 keeps one entry",
+                      s.rows("SELECT count(*) FROM entries WHERE scope='group' AND instr(space,'708')>0"), [(1,)])
+
+        def closed_older():
+            """B2: group 708 closed, its older spelling "0708" is closed with it."""
+            execution = s.op("ingress", "claim", older["event"],
+                             name="claim the message under the older spelling")["execution"]
+            wire, receipt = sent(execution, "to-708", "回 708")
+            ctx.equal("a send to the older spelling goes to group 708", wire["params"]["group_id"], 708)
+            ctx.equal("that send is confirmed", [p["state"] for p in receipt["parts"]], ["confirmed"])
+            peer.send(s.packet(OFF, group="708", user="200"))
+            ctx.equal("the superuser closes group 708", s.replied(peer), "group control: disabled")
+            s.intent(execution, "after-708-off", {"text": "关群后"})
+            s.refuse("a send to the closed group under its older spelling is refused", "social", "deliver", execution,
+                     "after-708-off", o.actor)
+            ctx.check("nothing reaches the closed group 708", quiet(peer))
+            s.refuse("an accepted record naming closed group 708 as 0708 is refused", "ingress", "record",
+                     frame("core072-closed-0708", space("qq", NAMESPACE, "0708"), "/game 0708"), "--accept")
+            ctx.equal("the refused record leaves no event",
+                      s.rows("SELECT count(*) FROM events WHERE source_key='core072-closed-0708'"), [(0,)])
+            evidence["older_spelling"] = {"sent_to": 708, "after_close": "refused"}
+
+        def answered():
+            """B4: a group admitted by its bare value and by a numeric ID is one group, answered there."""
+            bare = s.op("ingress", "record", frame("core072-bare-709", "709", "裸写法"), "--accept",
+                        name="record a message in group 709 by its bare value")["event"]
+            numeric = s.op("ingress", "record", frame("core072-number-709", number(709), "数字写法"), "--accept",
+                           name="record a message in group 709 by a numeric ID")["event"]
+            replies = []
+            for event, name in ((bare, "bare"), (numeric, "numeric")):
+                execution = s.op("ingress", "claim", event, name="claim the message by its " + name + " group")["execution"]
+                wire, receipt = sent(execution, "answer-" + name, "回答")
+                replies.append((wire["params"]["group_id"], [p["state"] for p in receipt["parts"]]))
+            evidence["answered"] = replies
+            ctx.equal("a group admitted by its bare value or a numeric ID is answered there", replies,
+                      [(709, ["confirmed"]), (709, ["confirmed"])])
+            ctx.equal("the bare value and the numeric ID are one group, stored under its one spelling",
+                      s.rows("SELECT DISTINCT d.space FROM events e JOIN entries d ON d.id=e.entry_id WHERE e.id IN(?,?)",
+                             bare, numeric), [(space("qq", NAMESPACE, "709"),)])
+
+        def notified():
+            """B4: a notification to group 710, whose entry an older version stored under its bare value."""
+            target = {"target_type": "group", "target_id": space("qq", NAMESPACE, "710"),
+                      "conversation_id": s.bare_entry}
+            rpc = s.publish("bare-group", target, "旧群通知")
+            answer = s.until(lambda: s.replies([rpc]))[rpc]
+            if "result" not in answer:
+                raise CaseFailure("the notification to the bare group was refused: " + json.dumps(answer.get("error")))
+            notification = answer["result"]["notification_id"]
+            wire = expect(peer, "send_group_msg")
+            ack(peer, wire, {"message_id": 9790})
+            s.until(lambda: s.rows("SELECT state FROM notification_deliveries WHERE publication=?", notification)
+                    == [("confirmed",)])
+            evidence["notified"] = wire["params"]["group_id"]
+            ctx.equal("a notification to a group stored under its bare value reaches that group",
+                      wire["params"]["group_id"], 710)
+
+        steps(one_event, older_entry, closed_older, answered, notified)
+    return evidence
+
+
+def older_rows(s):
+    """Rows written before the one spelling: an entry and an event stored under the numeric spelling of
+    group 712 are found again by the one spelling, with no second entry and no second event."""
+    ctx, o = s.ctx, s.o
+    s.configure("env")
+    source = json.dumps({"source": "core072-older-event", "native_id": "core072-older-event",
+                         "account": s.member["account"], "bot_stage": o.bot["assignment"],
+                         "space": space("qq", NAMESPACE, "712"), "topic": "core072-older", "reply_bot": BOT,
+                         "occurred": 3100, "observed": 3100, "kind": "message",
+                         "segments": [{"type": "text", "text": "旧事件"}]}, ensure_ascii=False)
+    with o.svc.running(environment=s.env):
+        event = s.op("ingress", "record", source, name="record the message an older version will have stored")["event"]
+    entry = s.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0]
+    older = json.dumps(["qq", NAMESPACE, 712], separators=(",", ":"))
+    # What an older version stored for this message: the numeric spelling in its entry, its source
+    # scope and its envelope.
+    with closing(sqlite3.connect(s.data / "core.sqlite")) as db:
+        db.execute("UPDATE entries SET space=? WHERE id=?", (older, entry))
+        db.execute("UPDATE events SET source_scope=?,envelope=json_set(envelope,'$.space',?) WHERE id=?",
+                   (json.dumps(["group", older, "core072-older", o.bot["assignment"]], separators=(",", ":")),
+                    older, event))
+        db.commit()
+    with o.svc.running(environment=s.env):
+        again = s.op("ingress", "record", source, name="deliver the older message again under the one spelling")
+        later = json.loads(source)
+        later.update(source="core072-later-event", native_id="core072-later-event")
+        fresh = s.op("ingress", "record", json.dumps(later, ensure_ascii=False),
+                     name="record a new message in the group stored under the numeric spelling")
+    ctx.equal("the older message delivered again is the same event", again["event"], event)
+    ctx.equal("a new message joins the entry stored under the numeric spelling",
+              s.rows("SELECT entry_id FROM events WHERE id=?", fresh["event"]), [(entry,)])
+    ctx.equal("group 712's topic keeps one entry and two events",
+              s.rows("SELECT count(DISTINCT e.entry_id),count(*) FROM events e JOIN entries d ON d.id=e.entry_id "
+                     "WHERE d.topic='core072-older'"), [(1, 2)])
+    return {"same_event": again["event"] == event, "entry": "found under the older spelling"}
 
 
 def two_bots(s):
@@ -1079,6 +1278,31 @@ def model(s):
                     ctx.equal("a file with a two-line caption reads back as a file and both lines",
                               evidence["as_file_lines"], {"attachment_kind": "file", "texts": ["", "图片说明", "第二行"]})
 
+                def as_file_alone():
+                    """r3 B8: a file with no caption line reads back as a file with its own receipt."""
+                    message = s.packet("send me the picture as a file alone", private=True)
+                    peer.send(message)
+                    _, q = o.wire(http)
+                    event = s.event(message["message_id"])[0][0]
+                    execution = s.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
+                    s.op("social", "bind-media", execution, o.actor, "pic-z", "image", "d.png", "fixtures/d.png",
+                         name="bind the picture sent as a file with no caption")
+                    reply(q, calls=[call("as-file-alone", "send", {"file": {"artifact_id": "pic-z"}, "as_file": True})])
+                    file = expect(peer, "send_private_msg")
+                    ack(peer, file, {"message_id": 8320})
+                    wire, q = o.wire(http)
+                    result = json.loads(next(m["content"] for m in wire["messages"]
+                                             if m.get("tool_call_id") == "as-file-alone"))
+                    reply(q, "done")
+                    o.finished(event)
+                    ctx.equal("a file with no caption leaves as one file message", layout([file]), [["file"]])
+                    data = result.get("data") or {}
+                    evidence["as_file_alone"] = {"attachment_kind": data.get("attachment_kind"),
+                                                 "parts": [(p.get("artifact_id"), p.get("delivered_text"))
+                                                           for p in data.get("parts") or []]}
+                    ctx.equal("a file with no caption reads back as a file with its own receipt",
+                              evidence["as_file_alone"], {"attachment_kind": "file", "parts": [("pic-z", "")]})
+
                 def inbound(source, occurred):
                     """A message from the relay's own room, accepted under the relay's own application."""
                     (s.relay / "probed.json").unlink(missing_ok=True)
@@ -1199,6 +1423,60 @@ def model(s):
                     ctx.equal("the frozen plan keeps its ID and sends its text and picture as it planned",
                               evidence["legacy_plan"]["children"], [(0, "gateway.plan_send"), (1, "gateway.dispatch_part")])
 
+                def legacy_picture():
+                    """r3 B7: main froze a picture-only send whose plan put text beside the picture, and that
+                    child is confirmed while the send is not settled. Resumed, it settles from that receipt."""
+                    event, execution, q = inbound("relay-legacy-picture", 15)
+                    s.op("social", "bind-media", execution, o.actor, "pic-o", "image", "b.png", "fixtures/b.png",
+                         name="bind the picture of a picture-only plan frozen before the upgrade")
+                    (s.relay / "route-plan-waiting.json").unlink(missing_ok=True)
+                    (s.relay / "pause-route-plan").touch()
+                    try:
+                        reply(q, calls=[call("before-picture", "send", {"text": "先发"}),
+                                        call("legacy-picture", "send", {"file": {"artifact_id": "pic-o"}})])
+                        s.until((s.relay / "route-plan-waiting.json").is_file)
+                        route = json.loads(s.rows("SELECT args FROM host_calls WHERE execution=? AND "
+                                                  "method='gateway.plan_send'", execution)[0][0])["route"]
+                        operation = outcome.effect(o, execution, "legacy-picture")
+                        media = {"artifact_id": "pic-o",
+                                 "version": s.rows("SELECT digest FROM media_versions WHERE id='pic-o'")[0][0]}
+                        frozen = {"route": route, "media": media, "message": {
+                            "text": "", "artifact_id": "pic-o", "attachment_kind": "image", "name": "b.png"}}
+                        part = {"text": "selected result", "media": media}
+                        child = {"route": route, "part": part, "part_ordinal": 0, "media": media, "purpose": "deliver"}
+                        receipt = {"state": "confirmed", "locator": "original-native-" + operation + ":gateway:1"}
+
+                        def canonical(value):
+                            return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+                        revision, generation = s.rows("SELECT revision,generation FROM host_installations "
+                                                      "WHERE plugin='relay'")[0]
+                        with closing(sqlite3.connect(s.data / "core.sqlite")) as db:
+                            for ordinal, method, payload, result in (
+                                    (0, "gateway.plan_send", frozen, {"parts": [part]}),
+                                    (1, "gateway.dispatch_part", child, receipt)):
+                                key = f"{operation}:gateway:{ordinal}"
+                                db.execute("INSERT INTO operations(namespace,operation_id,action,target,payload,parent,"
+                                           "ordinal,state,result) VALUES(?,?,'external',?,?,?,?,'confirmed',?)",
+                                           (execution, key, method, canonical(payload), operation, ordinal,
+                                            canonical(result)))
+                                db.execute("INSERT INTO host_calls VALUES(?,'relay',?,?,?,?,?,?,'confirmed',?)",
+                                           (str(uuid.uuid4()), revision, generation, execution, key, method,
+                                            canonical(payload), canonical(result)))
+                            db.commit()
+                    finally:
+                        (s.relay / "pause-route-plan").unlink()
+                    result, q = answered("legacy-picture")
+                    reply(q, "done")
+                    o.finished(event)
+                    evidence["legacy_picture"] = {"state": outcome.state(result),
+                                                  "children": [c[:3] for c in children(execution, operation)]}
+                    ctx.equal("a picture-only send frozen with text beside its picture settles from its confirmed child",
+                              evidence["legacy_picture"]["state"], "confirmed")
+                    ctx.equal("the frozen picture-only send keeps its plan and child and sends nothing again",
+                              evidence["legacy_picture"]["children"],
+                              [(0, "gateway.plan_send", "confirmed"), (1, "gateway.dispatch_part", "confirmed")])
+
                 def gateway():
                     command = s.relay / "probe.tmp"
                     command.write_text(json.dumps({"method": "gateway.inbound", "params": {
@@ -1241,7 +1519,8 @@ def model(s):
                               evidence["gateway"]["dispatched"],
                               [{"text": "selected result", "media": None}, {"text": None, "media": picture}])
 
-                steps(as_file, as_file_lines, gateway, image_text, uploaded, legacy_plan)
+                steps(as_file, as_file_lines, as_file_alone, gateway, image_text, uploaded, legacy_plan,
+                      legacy_picture)
     finally:
         # The sections after this one start from the configuration without QQ or Main.
         (s.data / "yuki.toml").write_text(s.base, encoding="utf-8")
@@ -1298,7 +1577,9 @@ def run(ctx):
                                     ("B7", two_bots, "two-bot-group-switch.json"),
                                     ("B8", notices, "closed-group-notifications.json"),
                                     ("B9", control_replay, "group-control-replays.json"),
-                                    ("r2-B3", restarted_notice, "restarted-group-notification.json")):
+                                    ("r2-B3", restarted_notice, "restarted-group-notification.json"),
+                                    ("r3-B2-B4", spellings, "group-spellings.json"),
+                                    ("r3-rows", older_rows, "older-group-rows.json")):
         try:
             evidence[artifact] = section(s)
             ctx.write(artifact, evidence[artifact])
