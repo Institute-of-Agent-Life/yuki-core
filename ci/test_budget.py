@@ -259,6 +259,24 @@ class SwitchCaches(unittest.TestCase):
             self.assertEqual(switched['removed'], sum(switched['emptied'].values()))
 
 
+    def test_a_switch_record_writes_the_folders_under_the_workspace_its_host_was_expanded_with(self):
+        # The arm64 driver runs from the transfer directory, where no checkout says which workspace it serves: the
+        # host it was expanded with does. Every folder of a switch is in its record, which is evidence.
+        with TemporaryDirectory() as tmp, quiet():
+            base = Path(tmp).resolve()
+            cfg = budget.host(roots(base), HOST, workspace=base, platform='linux-aarch64')
+            holder = budget.Lease(cfg['lock'], 'core:suite', POLICY, cfg)
+            holder.acquire(timeout=0)
+            try:
+                (base / 'yk41').mkdir(exist_ok=True)
+                (base / 'yk41/slot-id').write_bytes((Path(cfg['lock']) / 'slot-id').read_bytes())
+                switched = holder.reclaim_inactive()['macos']
+            finally:
+                holder.release()
+        self.assertTrue(switched['emptied'])
+        self.assertEqual([k for k in switched['emptied'] if not k.startswith('{workspace}/')], [])
+
+
 class SwitchRecord(unittest.TestCase):
     def test_a_switch_whose_emptying_in_wsl_times_out_on_hjw_records_no_token(self):
         # On hjw's Windows side, the WSL platform's roots are emptied by a run in the distribution whose command line
