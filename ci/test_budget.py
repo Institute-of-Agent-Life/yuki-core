@@ -596,7 +596,7 @@ class MemoryMounts(unittest.TestCase):
             runner = threading.Thread(target=run)
             # Its folders are on the disk, which statvfs reports whole: a tmpfs reports its own blocks, here none.
             empty = type('statvfs', (), {'f_frsize': 4096, 'f_blocks': 1, 'f_bfree': 1})()
-            with patch.object(budget.os, 'statvfs', lambda path: empty):
+            with patch.object(budget.os, 'statvfs', lambda path: empty, create=True):
                 runner.start()
                 try:
                     told = budget.ask(observer, budget.MEMORY, timeout=30)
@@ -648,7 +648,7 @@ class MemoryMounts(unittest.TestCase):
                                             'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
             child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
             mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
-            with patch.object(budget.os, 'statvfs', statvfs):
+            with patch.object(budget.os, 'statvfs', statvfs, create=True):
                 runner = threading.Thread(target=budget.contain, args=(observer, child),
                                           kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
                                                   'mounts': mounts})
@@ -685,7 +685,7 @@ class MemoryMounts(unittest.TestCase):
                                             'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
             child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
             mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
-            with patch.object(budget.os, 'statvfs', statvfs):
+            with patch.object(budget.os, 'statvfs', statvfs, create=True):
                 runner = threading.Thread(target=budget.contain, args=(observer, child),
                                           kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
                                                   'mounts': mounts}, daemon=True)
@@ -727,7 +727,7 @@ class MemoryMounts(unittest.TestCase):
                     'command missing': ({'memory': {'CARGO_TARGET_DIR': target}, 'mounts': {target: 'tmpfs'}},
                                         [str(base / 'no-such-command')], FileNotFoundError)}
             for label, (given, command, outcome) in ways.items():
-                with self.subTest(label), patch.object(budget.os, 'statvfs', lambda path: empty), patch('sys.stderr'):
+                with self.subTest(label), patch.object(budget.os, 'statvfs', lambda path: empty, create=True), patch('sys.stderr'):
                     left.unlink(missing_ok=True)
                     given = dict(given, mounts=self.table(tmp, given['mounts']))
                     if isinstance(outcome, int):

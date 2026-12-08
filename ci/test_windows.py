@@ -524,20 +524,16 @@ class Arm64Runner(unittest.TestCase):
         h, disk = POLICY['hard_limit_bytes'], 512 << 20
         held = h - disk + 4096
         slow = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=3600))  # no question comes
-        real = os.statvfs
+        # The tmpfs as its statvfs reports it, whatever the host's own os offers (native Windows' has no statvfs).
+        statvfs = type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                       'f_bfree': ((1 << 40) - held) // 4096})()
 
         def execute(command, **options):  # the container, as budget.py contain runs in it
             with TemporaryDirectory() as tmp:
                 target = Path(tmp).resolve() / 'target'
                 target.mkdir()
                 (target.parent / 'mounts').write_text(f'tmpfs {target} tmpfs rw 0 0\n', encoding='utf-8')
-
-                def statvfs(path):
-                    if Path(path) != target:
-                        return real(path)
-                    return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
-                                                'f_bfree': ((1 << 40) - held) // 4096})()
-                with patch.object(budget.os, 'statvfs', statvfs), \
+                with patch.object(budget.os, 'statvfs', lambda path: statvfs, create=True), \
                         patch.object(budget.socket, 'gethostname', return_value=value(command, '--name')):
                     code = budget.contain(Path(value(command, 'contain')),
                                           [sys.executable, '-c', 'import time; time.sleep(0.3)'],
