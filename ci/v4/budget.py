@@ -1645,7 +1645,7 @@ def writable(path, bits):
 
 
 def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None, save=None,
-          switch=None):
+          switch=None, answer=None):
     """Run one stage between exact observations: before it, while it works, after it and after
     cleanup. measure returns the host's bytes, or a dict of them under "bytes" with the parts it names,
     which the observation keeps: tmpfs_bytes, the memory-backed cargo target already in "bytes".
@@ -1666,14 +1666,18 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
 
     switch, when given, makes this platform the host's active one (Lease.reclaim_inactive) right
     after the first observation, so a host over H at the handoff stays red; the reclaim over the
-    warning line then follows what is left."""
+    warning line then follows what is left.
+
+    answer, when given, is the directory where a card in a container asks for the host (HOST): while the
+    work runs, each question is answered with one of the stage's own observations, marked answered, so H
+    judges what any card was told as it judges the sampler's."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
     interval = policy["observation"]["interval_seconds"] if interval is None else interval
     record = {"stage": name, "h_bytes": h, "warning_bytes": warn, "started": now(), "observations": [],
               "reclaimed": False, "problems": [], "pre_stage": None, "post_stage": None, "post_cleanup": None}
     interrupted = []
 
-    def observe(label):
+    def observe(label, **marks):
         start = time.perf_counter()
         try:
             got = measure()
@@ -1682,8 +1686,14 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
         except Exception as error:  # a failed measurement is recorded, never read as zero
             record["problems"].append(f"missing {label}: {error}")
             return None
-        record["observations"].append({"at": label, "bytes": value, **parts, "time": now(), "start": start,
+        record["observations"].append({"at": label, "bytes": value, **parts, **marks, "time": now(), "start": start,
                                        "end": time.perf_counter()})
+        return value
+
+    def tell():  # a card's question, answered with an observation of the stage's own
+        value = observe("during", answered=True)
+        if value is None:
+            raise OSError("the slot holder could not measure the host")
         return value
 
     def attempt(label, action):
@@ -1727,8 +1737,11 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
             observe("during")
             while interval and not stop.wait(interval):
                 observe("during")
-        sampler = threading.Thread(target=sample, daemon=True)
-        sampler.start()
+        threads = [threading.Thread(target=sample, daemon=True)]
+        if answer is not None:
+            threads.append(threading.Thread(target=answer_observations, args=(Path(answer), tell, stop), daemon=True))
+        for thread in threads:
+            thread.start()
         work = record["work"] = {"start": time.perf_counter()}
         started.set()
         try:
@@ -1736,7 +1749,8 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
         finally:
             work["end"] = time.perf_counter()
             stop.set()
-            sampler.join()
+            for thread in threads:
+                thread.join()
         if not overlapping(record["observations"], work):
             record["problems"].append("missing during: no observation overlapped the stage's work")
         held()
@@ -1891,8 +1905,14 @@ def fetch_crates(cwd, env, wrap=list):
     the downloads of a platform while another builds. ci/check.py calls it before every card that
     builds, whoever took the slot; the runners (ci/suite.py --k16, ci/windows.py) call it before a
     suite, and ci/windows.py before a card for each lock its prefetches() names. wrap gives the
-    command a container runs it in."""
-    if execute(wrap([*FETCH, "--offline"]), cwd=cwd, env=env).returncode:
+    command a container runs it in.
+
+    cargo fetch unpacks every crate it fetches, and with no target every platform's: offline, where the
+    downloads are already there, it asks for the host's alone (in the arm64 container, 184 of yuki-core's
+    383 MB of unpacked crates; the rest are Windows and wasm crates nothing there builds). Online it still
+    downloads every platform's, so an offline step that reads every package, as cargo metadata does,
+    finds its download."""
+    if execute(wrap([*FETCH, "--offline", "--target", "host-tuple"]), cwd=cwd, env=env).returncode:
         online = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
         execute(wrap(list(FETCH)), cwd=cwd, env=online, check=True)
 
@@ -2456,11 +2476,13 @@ def link_downloads(source, target):
 def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/self/mounts")):
     """In a linux-aarch64 container: run command and, until it exits, answer each MEMORY question its slot
     holder leaves in observer with the bytes of each tmpfs in memory ({name: path}), which no walk outside the
-    container reaches; a container without one answers that it holds nothing. Each tmpfs named in downloads
-    ({name: source}) is first made to reach the cargo downloads at source (link_downloads()). Returns the
-    command's exit code, and leaves <hostname>.memory.json in observer: that code, each mount's most bytes, as
-    answered and as sampled every half second, what each tmpfs linked and copied, and the container's memory
-    (cgroup_memory). A path that is not a tmpfs
+    container reaches; a container without one answers that it holds nothing. An answer holds each mount's bytes
+    now, or, when they held more together at one sample since the previous answer, what each held then: the
+    holder asks every few seconds, and a card's temporaries rise and fall in between. Each tmpfs named in
+    downloads ({name: source}) is first made to reach the cargo downloads at source (link_downloads()). Returns
+    the command's exit code, and leaves <hostname>.memory.json in observer: that code, each mount's most bytes,
+    as answered and as sampled every tenth of a second, what each tmpfs linked and copied, and the container's
+    memory (cgroup_memory). A path that is not a tmpfs
     runs nothing: the holder already walks it on disk, and answering too would count it twice."""
     memory = {name: Path(path) for name, path in (memory or {}).items()}
     downloads = {name: Path(path) for name, path in (downloads or {}).items()}
@@ -2470,20 +2492,29 @@ def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/s
         print(f"budget.py contain: {', '.join(refused)} is not a tmpfs, so nothing runs", file=sys.stderr)
         return 2
     peaks = {name: {"answered_peak": 0, "sampled_peak": 0} for name in memory}
+    since, lock = {}, threading.Lock()  # since the previous answer: the sample whose mounts held the most together
 
     def measure():
         parts = {name: memory_backed(path) for name, path in memory.items()}
+        with lock:
+            held = since.pop("mounts", {})
+        if sum(held.values()) > sum(parts.values()):
+            parts = held
         for name, held in parts.items():
             peaks[name]["answered_peak"] = max(peaks[name]["answered_peak"], held)
         return {"bytes": sum(parts.values()), "mounts": parts}
 
     def sample():  # the used blocks only, which a walk between two answers could miss
-        while not stop.wait(0.5):
+        while not stop.wait(0.1):
+            now = {}
             for name, path in memory.items():
                 with contextlib.suppress(OSError):
                     used = os.statvfs(path)
-                    peaks[name]["sampled_peak"] = max(peaks[name]["sampled_peak"],
-                                                      (used.f_blocks - used.f_bfree) * used.f_frsize)
+                    now[name] = (used.f_blocks - used.f_bfree) * used.f_frsize
+                    peaks[name]["sampled_peak"] = max(peaks[name]["sampled_peak"], now[name])
+            with lock:
+                if len(now) == len(memory) and sum(now.values()) > sum(since.get("mounts", {}).values()):
+                    since["mounts"] = now
     stop = threading.Event()
     threads = [threading.Thread(target=answer_observations, args=(Path(observer), measure, stop, MEMORY),
                                 daemon=True), threading.Thread(target=sample, daemon=True)]

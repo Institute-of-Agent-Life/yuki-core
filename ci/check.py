@@ -861,6 +861,15 @@ def prepared_dirs(receipt):
                    for relative in generation_dirs(receipt["build_key"], profile)})
 
 
+def keep_prepared(receipt):
+    """Empty the shared cargo target but for the top-level folders holding the suite's prepared build, by the
+    anchor's receipt: what a card built there for itself, as CORE-074 builds the Rust SDK's probes, goes."""
+    sys.path.insert(0, str(ROOT / "ci/v4"))
+    import budget
+    target = target_dir(rust_environment())
+    budget.empty(target, keep={Path(path).relative_to(target).parts[0] for path in prepared_dirs(receipt)})
+
+
 def k16_stage(guard, work, out, manifest, keep=()):
     """Run a business build's work in its own K16 stage: refused before it starts while the host is
     over H, and failed by any observation over H. The record is written to k16-stage.json whatever

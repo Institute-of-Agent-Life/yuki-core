@@ -392,24 +392,17 @@ def drive(S, roots, policy, measure=None):
                     budget.fetch_crates(checkout / Path(lock).parent, env)
                 result["exit_code"] = budget.execute(command, cwd=checkout, env=env).returncode
             else:
-                # A card in the container measures the host through this driver, which can see it.
+                # A card in the container measures the host through this driver, which can see it: the stage
+                # answers with an observation of its own (budget.stage(answer=...)).
                 budget.make_real_dir(run / "observer")
-                stop = threading.Event()
-                answering = threading.Thread(target=budget.answer_observations, args=(run / "observer", observe, stop),
-                                             daemon=True)
-                answering.start()
-                try:
-                    for lock in locks:
-                        try:
-                            docked_run(lambda lock=lock: budget.fetch_crates(
-                                None, dict(os.environ),
-                                wrap=lambda line: container(line, checkout / Path(lock).parent, card=False)))
-                        except subprocess.CalledProcessError as error:  # the stage records its text
-                            raise RuntimeError(f"{masked(error.cmd, lease.token)} exited {error.returncode}") from None
-                    result["exit_code"] = docked_run(lambda: budget.execute(container(command))).returncode
-                finally:
-                    stop.set()
-                    answering.join()
+                for lock in locks:
+                    try:
+                        docked_run(lambda lock=lock: budget.fetch_crates(
+                            None, dict(os.environ),
+                            wrap=lambda line: container(line, checkout / Path(lock).parent, card=False)))
+                    except subprocess.CalledProcessError as error:  # the stage records its text
+                        raise RuntimeError(f"{masked(error.cmd, lease.token)} exited {error.returncode}") from None
+                result["exit_code"] = docked_run(lambda: budget.execute(container(command))).returncode
             if result["exit_code"]:
                 raise RuntimeError(f"{S['card']} exited {result['exit_code']}")
             if S["host_candidate"]:
@@ -493,7 +486,8 @@ def drive(S, roots, policy, measure=None):
             evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
 
         record = budget.stage(S["platform"] + ":" + S["card"], stage, observe, policy, reclaim=lease.reclaim,
-                              cleanup=cleanup, lease=lease, save=save, switch=lease.reclaim_inactive)
+                              cleanup=cleanup, lease=lease, save=save, switch=lease.reclaim_inactive,
+                              answer=run / "observer" if sealed else None)
     finally:
         lease.release()
     passed = (record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]

@@ -10,12 +10,12 @@ import unittest
 import time
 
 sys.dont_write_bytecode = True  # a formal run writes nothing into the checkout
-from check import ROOT, run_card
+from check import ROOT, keep_prepared, run_card
 
 
 def run(out, one_builder=False):
     """Run every card into out. With one_builder, the cards that build run one at a time, as outside a held slot,
-    and the rest two at a time."""
+    and the rest two at a time; under a held slot, each then leaves the shared target as the prepared build."""
     out.mkdir(parents=True, exist_ok=False)
     cards = json.loads((ROOT / 'ci/checks.json').read_bytes())['cards']
     if not cards:
@@ -27,6 +27,10 @@ def run(out, one_builder=False):
         print('Starting ' + card, flush=True)
         clock = time.monotonic()
         rc = run_card(argparse.Namespace(card=card, out=out / card / 'ci', fault=None), prepared)
+        if prepared and builds[card] and one_builder and os.environ.get('YUKI_V4_LEASE'):
+            # It ran alone, in the slot this suite holds: what it built for itself in the shared target goes before
+            # the next card starts, on the prepared build alone. CORE-074's SDK probes were 111 MB (suite-165).
+            keep_prepared(prepared[1])
         manifest = out / card / 'ci' / 'manifest.json'  # the evidence this run, and its K16 record, cover
         return {'exit_code': rc, 'seconds': round(time.monotonic() - clock, 3),
                 'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None}
