@@ -7,7 +7,7 @@ python ci/v4/budget.py observe [--host mac]   # one complete observation of this
 python ci/v4/budget.py env [--host mac]       # the controlled environment, as JSON
 python ci/v4/budget.py precheck --planned-bytes N --out FILE [--host mac]
                                               # refuse a stage whose known output would cross H
-python3 ci/v4/budget.py contain OBSERVER [--tmpfs NAME=PATH]... [--seed NAME=FROM] -- COMMAND...
+python3 ci/v4/budget.py contain OBSERVER [--tmpfs NAME=PATH]... [--downloads NAME=FROM] -- COMMAND...
                                               # in the arm64 container: run COMMAND, answering for
                                               # each tmpfs (ci/windows.py)
 """
@@ -752,7 +752,7 @@ class Lease:
         """Make this platform the host's active one before a stage builds (stage(switch=...), once it
         has measured the host): empty what the host's other platforms can regenerate, their shared
         targets, end-to-end output and temporaries, the downloads in their cargo home (never its
-        configuration), and their run directories. Taking the slot alone empties nothing. No
+        configuration), their package caches, and their run directories. Taking the slot alone empties nothing. No
         generation of theirs runs: acquire() waits while one has not ended, and a Windows holder's
         children end with its job. Nothing is emptied on a platform any of whose targets meets a
         protected root or distribution, a toolchain, the archive or this platform's own roots, or
@@ -763,14 +763,17 @@ class Lease:
         WSL distribution is emptied by a run there, which goes on only while the lock shows this
         generation and token as the current holder, and only under that platform's roots; this side
         cannot read its slot-id, and its lock, unlike the Mac's, names no {workspace}.
-        Returns, for each other platform, what was removed and what was skipped."""
+        Returns, for each other platform, how many entries were removed, how many of them in each
+        directory (emptied), and what was skipped."""
         results = {}
         for platform, spec in ((self.host or {}).get("inactive") or {}).items():
             home = f"{spec['env_root']}/{self.names['CARGO_HOME']}"
             directories = [f"{spec['env_root']}/{self.names[name]}" for name in REGENERABLE]
             directories += [f"{home}/{name}" for name in CARGO_DOWNLOADS]
+            directories += [f"{spec['env_root']}/{self.names[name]}" for name in PACKAGE_CACHES]
+            directories.append(f"{spec['env_root']}/{COMPAT_CACHE}")
             directories.append(f"{spec['controlled_root']}/runs")
-            removed, skipped = 0, {}
+            removed, skipped, emptied = 0, {}, {}
             met = [(text, kept) for text in directories for kept in self.host.get("kept", []) if overlaps(text, kept)]
             if met:
                 skipped = {text: "the targets meet " + met[0][1] + ", which a switch never empties"
@@ -801,6 +804,7 @@ class Lease:
                     for path, outcome in report.items():
                         if "skipped" in outcome:
                             skipped[f"{WSL}{distribution}{path}"] = outcome["skipped"]
+                        emptied[f"{WSL}{distribution}{path}"] = outcome.get("removed", 0)
                         removed += outcome.get("removed", 0)
             elif why := self._unbound(spec["env_root"]):
                 skipped = {text: why for text in directories}
@@ -812,15 +816,18 @@ class Lease:
                     try:
                         if os.path.lexists(text) and (os.path.islink(text) or not os.path.isdir(text)):
                             raise OSError("not a real directory")
-                        removed += self._empty_seen(text)
+                        emptied[text] = self._empty_seen(text)
+                        removed += emptied[text]
                     except OSError as error:
                         skipped[text] = str(error)
                     if not self.still_held():
                         skipped[text] = "the build slot was lost partway"
             # Stage records carry it, and they are evidence: its paths are written portably, and the token a WSL
             # run's command line carries into its error is masked.
-            results[platform] = {"removed": removed, "skipped": {public(k, self.token): public(v, self.token)
-                                                                 for k, v in skipped.items()}}
+            results[platform] = {"removed": removed,
+                                 "emptied": {public(k, self.token): n for k, n in emptied.items()},
+                                 "skipped": {public(k, self.token): public(v, self.token)
+                                             for k, v in skipped.items()}}
         if results:
             self.record("reclaimed_inactive", platforms=results)
         return results
@@ -1504,6 +1511,11 @@ def empty(directory, keep=()):
 
 REGENERABLE = ("CARGO_TARGET_DIR", "YUKI_E2E_OUTPUT", "TMPDIR")
 CARGO_DOWNLOADS = ("registry", "git")  # what cargo downloads into its home; its configuration stays
+# What each package manager downloads, and the public inputs compat_matrix downloads (by digest): all fetched again
+# on the platform's next run.
+PACKAGE_CACHES = ("UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache", "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE",
+                  "PLAYWRIGHT_BROWSERS_PATH")
+COMPAT_CACHE = "cache/compat"
 
 
 def comparable(text):
@@ -2280,6 +2292,7 @@ UNANSWERED = {HOST: "the slot holder did not observe the host",
               MEMORY: "the container did not measure its memory-backed mounts"}
 CARGO_SEED = "/yuki-v41/cargo-home"  # in the arm64 container: the bind-mounted cargo downloads, read-only
 SEED_SKIPS = ("registry/src", "git/checkouts")  # what cargo unpacks again from the downloads it keeps
+CARGO_LINKED = ("registry/cache", "registry/index")  # the downloads cargo only reads offline
 
 
 def observe_host(cfg):
@@ -2407,42 +2420,50 @@ def cgroup_memory(folder=Path("/sys/fs/cgroup")):
         return {"error": portable(str(error))}
 
 
-def seed(source, target):
-    """Copy what the cargo home at source holds into target, but for what cargo unpacks again from its
-    downloads (SEED_SKIPS); links are copied as links. target itself, a tmpfs's root that root owns, keeps
-    its own mode and times. Returns the bytes and files copied."""
-    source, target, copied = Path(source), Path(target), {"bytes": 0, "files": 0}
+def link_downloads(source, target):
+    """Make target, a tmpfs's cargo home, reach the downloads in the cargo home at source, which the container
+    mounts read-only: each folder in CARGO_LINKED becomes a link to source's, since cargo only reads it offline
+    (ci-arm64/f/cargo-readonly-downloads-evidence.txt), so those bytes are counted once, on disk. Everything else
+    is copied (links as links), but for what cargo unpacks again from the downloads (SEED_SKIPS) and the state it
+    keeps at the top of its home (dot-files), which it makes again. target itself, a tmpfs's root that root owns,
+    keeps its own mode and times. Returns the paths linked and the files copied, relative to target."""
+    source, target, done = Path(source), Path(target), {"linked": [], "copied": []}
 
-    def skip(folder, names):
-        inside = Path(folder).relative_to(source).as_posix()
-        return [name for name in names if (name if inside == "." else inside + "/" + name) in SEED_SKIPS]
-
-    def copy(origin, destination):
-        shutil.copy2(origin, destination, follow_symlinks=False)
-        copied["bytes"] += os.lstat(destination).st_size
-        copied["files"] += 1
-    for entry in sorted(source.iterdir()):
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.copytree(entry, target / entry.name, symlinks=True, ignore=skip, copy_function=copy)
+    def place(entry, inside):
+        if inside in SEED_SKIPS or (entry.parent == source and entry.name.startswith(".")):
+            return
+        if inside in CARGO_LINKED:
+            os.symlink(entry, target / inside)
+            done["linked"].append(inside)
         elif entry.is_symlink():
-            os.symlink(os.readlink(entry), target / entry.name)
+            os.symlink(os.readlink(entry), target / inside)
+            done["copied"].append(inside)
+        elif entry.is_dir():
+            (target / inside).mkdir()
+            shutil.copystat(entry, target / inside)
+            for child in sorted(entry.iterdir()):
+                place(child, inside + "/" + child.name)
         else:
-            copy(entry, target / entry.name)
-    return copied
+            shutil.copy2(entry, target / inside, follow_symlinks=False)
+            done["copied"].append(inside)
+    for entry in sorted(source.iterdir()):
+        place(entry, entry.name)
+    return done
 
 
-def contain(observer, command, memory=None, seeds=None, mounts=Path("/proc/self/mounts")):
+def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/self/mounts")):
     """In a linux-aarch64 container: run command and, until it exits, answer each MEMORY question its slot
     holder leaves in observer with the bytes of each tmpfs in memory ({name: path}), which no walk outside the
-    container reaches; a container without one answers that it holds nothing. Each tmpfs named in seeds
-    ({name: source}) is first filled from source (seed()). Returns the command's exit code, and leaves
-    <hostname>.memory.json in observer: that code, each mount's most bytes, as answered and as sampled every
-    half second, what each seed copied, and the container's memory (cgroup_memory). A path that is not a tmpfs
+    container reaches; a container without one answers that it holds nothing. Each tmpfs named in downloads
+    ({name: source}) is first made to reach the cargo downloads at source (link_downloads()). Returns the
+    command's exit code, and leaves <hostname>.memory.json in observer: that code, each mount's most bytes, as
+    answered and as sampled every half second, what each tmpfs linked and copied, and the container's memory
+    (cgroup_memory). A path that is not a tmpfs
     runs nothing: the holder already walks it on disk, and answering too would count it twice."""
     memory = {name: Path(path) for name, path in (memory or {}).items()}
-    seeds = {name: Path(path) for name, path in (seeds or {}).items()}
+    downloads = {name: Path(path) for name, path in (downloads or {}).items()}
     refused = [name for name, path in memory.items() if mount_type(path, mounts) != "tmpfs"]
-    refused += [name for name in seeds if name not in memory]
+    refused += [name for name in downloads if name not in memory]
     if refused:
         print(f"budget.py contain: {', '.join(refused)} is not a tmpfs, so nothing runs", file=sys.stderr)
         return 2
@@ -2466,15 +2487,15 @@ def contain(observer, command, memory=None, seeds=None, mounts=Path("/proc/self/
                                 daemon=True), threading.Thread(target=sample, daemon=True)]
     for thread in threads:
         thread.start()
-    forwarded, seeded = {}, {}
+    forwarded, reached = {}, {}
     try:
         try:
-            for name, source in seeds.items():
-                started = time.monotonic()
-                seeded[name] = dict(seed(source, memory[name]), seconds=round(time.monotonic() - started, 1))
-        except (OSError, shutil.Error) as error:  # the command needs what it was to find there
-            seeded["error"] = portable(str(error))
-            print(f"budget.py contain: the seed failed, so nothing runs: {seeded['error']}", file=sys.stderr)
+            for name, source in downloads.items():
+                reached[name] = link_downloads(source, memory[name])
+        except OSError as error:  # the command needs what it was to find there
+            reached["error"] = portable(str(error))
+            print(f"budget.py contain: the downloads are out of reach, so nothing runs: {reached['error']}",
+                  file=sys.stderr)
             code = 2
         else:
             child = subprocess.Popen(command)
@@ -2490,7 +2511,7 @@ def contain(observer, command, memory=None, seeds=None, mounts=Path("/proc/self/
             thread.join()
     code = code if code >= 0 else 128 - code
     write_json(Path(observer) / (socket.gethostname() + ".memory.json"),
-               {"exit_code": code, "mounts": peaks, "seeded": seeded, "cgroup": cgroup_memory()})
+               {"exit_code": code, "mounts": peaks, "downloads": reached, "cgroup": cgroup_memory()})
     return code
 
 
@@ -2533,13 +2554,14 @@ def main():
         parser = argparse.ArgumentParser(prog="budget.py contain", description=contain.__doc__)
         parser.add_argument("observer", type=Path)
         parser.add_argument("--tmpfs", action="append", default=[], metavar="NAME=PATH")
-        parser.add_argument("--seed", action="append", default=[], metavar="NAME=FROM")
+        parser.add_argument("--downloads", action="append", default=[], metavar="NAME=FROM")
         at = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
         args, command = parser.parse_args(sys.argv[2:at]), sys.argv[at + 1:]
         if not command:
             parser.error("contain needs a command after --")
-        pairs = {option: dict(item.split("=", 1) for item in getattr(args, option)) for option in ("tmpfs", "seed")}
-        return contain(args.observer, command, memory=pairs["tmpfs"], seeds=pairs["seed"])
+        pairs = {option: dict(item.split("=", 1) for item in getattr(args, option))
+                 for option in ("tmpfs", "downloads")}
+        return contain(args.observer, command, memory=pairs["tmpfs"], downloads=pairs["downloads"])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["observe", "env", "precheck"])
     parser.add_argument("--host")

@@ -337,8 +337,8 @@ def drive(S, roots, policy, measure=None):
                 # f/bindmount-probe-all-paths.json). Exec, since tests and build scripts run from them; mode 1777
                 # lets the image's user write them. Their bytes are memory, which budget.py contain answers for,
                 # each mount apart, at each observation. A fetch container runs one cargo at a time, the only
-                # one of the slot, so it writes the downloads to the bind mount, from which the cargo home of a
-                # card's container is copied (budget.seed()).
+                # one of the slot, so it writes the downloads to the bind mount, which a card's container mounts
+                # read-only and its cargo home links to (budget.link_downloads()), so they are counted once.
                 # What cargo fetch unpacks goes to a tmpfs (CARGO_SOURCES), so the bind mount keeps only the
                 # downloads, which each card's cargo home unpacks again (budget.SEED_SKIPS).
                 held = memory if card else {"CARGO_SOURCES": memory["CARGO_HOME"] + "/registry/src"}
@@ -358,7 +358,7 @@ def drive(S, roots, policy, measure=None):
                 contain = [python, str(checkout / S["runner"] / "ci/v4/budget.py"), "contain", str(run / "observer")]
                 for name, path in held.items():
                     contain += ["--tmpfs", f"{name}={path}"]
-                contain += ["--seed", f"CARGO_HOME={budget.CARGO_SEED}"] if "CARGO_HOME" in held else []
+                contain += ["--downloads", f"CARGO_HOME={budget.CARGO_SEED}"] if "CARGO_HOME" in held else []
                 return [*line, S["image"], *contain, "--", *command]
 
             # The switch may have emptied this platform's cargo downloads while another one built: what

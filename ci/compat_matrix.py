@@ -93,7 +93,7 @@ def asset_path(asset):
         raise ValueError("invalid asset digest")
     if Path(asset["name"]).name != asset["name"]:
         raise ValueError("invalid asset name")
-    return budget.host(budget.load_roots())["env_root"] / "cache/compat" / asset["sha256"] / asset["name"]
+    return budget.host(budget.load_roots())["env_root"] / budget.COMPAT_CACHE / asset["sha256"] / asset["name"]
 
 
 def verify_asset(path, asset):

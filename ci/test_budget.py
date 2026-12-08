@@ -251,12 +251,12 @@ class SwitchCaches(unittest.TestCase):
                 switched = holder.reclaim_inactive()['macos']
             finally:
                 holder.release()
-        self.assertEqual([p for p in caches if p.exists()], [])
-        self.assertTrue(configuration.exists(), 'a cargo home keeps its configuration')
-        self.assertEqual(switched['skipped'], {})
-        for folder in folders:
-            self.assertEqual(switched['emptied'].get(str(base / 'yk41' / folder)), 1, switched)
-        self.assertEqual(switched['removed'], sum(switched['emptied'].values()))
+            self.assertEqual([p for p in caches if p.exists()], [])
+            self.assertTrue(configuration.exists(), 'a cargo home keeps its configuration')
+            self.assertEqual(switched['skipped'], {})
+            for folder in folders:
+                self.assertEqual(switched['emptied'].get(str(base / 'yk41' / folder)), 1, switched)
+            self.assertEqual(switched['removed'], sum(switched['emptied'].values()))
 
 
 class SwitchRecord(unittest.TestCase):
@@ -566,7 +566,7 @@ class MemoryMounts(unittest.TestCase):
             (downloads / 'registry/cache/index/a-1.crate').write_bytes(b'c' * 4096)
             (downloads / 'registry/src/index/a-1/lib.rs').write_bytes(b'unpacked again from the .crate')
             (downloads / 'config.toml').write_bytes(b'')
-            (downloads / '.global-cache').write_bytes(b'the fetch container\'s own')
+            (downloads / '.global-cache').write_bytes(b'what the fetch container\'s cargo kept')
             child = [sys.executable, '-c', 'import os, time\n'
                      f'while not os.path.exists({str(go)!r}): time.sleep(0.02)\nraise SystemExit(3)']
             result = {}
@@ -594,7 +594,8 @@ class MemoryMounts(unittest.TestCase):
             self.assertTrue((home / 'config.toml').is_file() and not (home / 'config.toml').is_symlink())
             self.assertFalse((home / 'registry/src').exists())
             self.assertFalse((home / '.global-cache').exists())
-            self.assertLess(told['mounts']['CARGO_HOME'], 4096, 'the .crate files are not in memory')
+            # On a tmpfs, the links' few bytes; here, outside one, the walk alone says so.
+            self.assertLess(budget.walk([home])['logical'], 4096, 'the .crate files are not in memory')
             left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
             self.assertEqual(left['exit_code'], 3)
             self.assertEqual(sorted(left['mounts']), ['CARGO_HOME', 'CARGO_TARGET_DIR'])
