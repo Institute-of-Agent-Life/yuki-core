@@ -19,7 +19,7 @@
             "recipe": "ci/v4/docker/linux-arm64.Dockerfile",
             "platform": "linux/arm64",
             "memory": "6g",
-            "tmpfs": {"CARGO_TARGET_DIR": "3g", "TMPDIR": "2g", "CARGO_HOME": "2g"},
+            "tmpfs": {"CARGO_TARGET_DIR": "3g", "TMPDIR": "512m", "CARGO_HOME": "768m"},
             "raw": "{home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
             "accepted": "{workspace}/.yuki-v41/mac/linux-arm64-image.json"
           }
