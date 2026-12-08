@@ -53,14 +53,14 @@ def measured_last(record):
 
 
 class LocalMatrix(unittest.TestCase):
-    def test_the_gate_takes_a_linux_suite_of_each_architecture_and_nothing_else(self):
-        # The owner, 2026-12-07: Yuki ships in Docker, so a merge passes on Linux x86_64 (hjw) and Linux aarch64
-        # (Docker on the Mac). macOS leaves the gate, as Windows did.
+    def test_the_gate_takes_a_linux_aarch64_suite_and_nothing_else(self):
+        # The owner, 2026-12-07: only Docker counts, so a merge passes on Linux aarch64 (Docker on the Mac) alone.
+        # hjw's Linux x86_64 stays a platform ci/windows.py runs and the registry keeps, ungated.
         class Parsed(Exception):
             pass
 
         def run(*platforms):
-            # An empty checkout: on hjw the suite runs from a snapshot, whose .yuki-source.json the gate refuses.
+            # An empty checkout: a runner's snapshot carries .yuki-source.json, which the gate refuses.
             argv = ['local_matrix.py', '1', '--out', 'receipt.json', '--checkout', checkout]
             argv += [arg for platform in platforms for arg in ('--' + platform, platform)]
             with patch.object(local_matrix.sys, 'argv', argv), \
@@ -73,18 +73,18 @@ class LocalMatrix(unittest.TestCase):
                 except SystemExit as stop:
                     return f'refused {stop.code}'
         with TemporaryDirectory() as checkout:
-            self.assertEqual(run('linux-x86_64', 'linux-aarch64'), 'parsed')
-            for other in ('macos', 'windows', 'linux'):
-                self.assertEqual(run('linux-x86_64', 'linux-aarch64', other), 'refused 2', other)
-            self.assertEqual(run('linux-x86_64'), 'refused 2')
-            self.assertEqual(run('linux-aarch64'), 'refused 2')
-            self.assertEqual(run('macos', 'linux'), 'refused 2')
+            self.assertEqual(run('linux-aarch64'), 'parsed')
+            for other in ('linux-x86_64', 'macos', 'windows', 'linux'):
+                self.assertEqual(run('linux-aarch64', other), 'refused 2', other)
+                self.assertEqual(run(other), 'refused 2', other)
+            self.assertEqual(run(), 'refused 2')
 
-    def test_each_linux_slot_takes_only_its_own_architecture(self):
+    def test_the_gate_takes_only_the_aarch64_suite_the_docker_runner_ran(self):
         registry = b'{"cards":{"CORE-001":{"artifact":"proof.json"}}}'
         source = dict(commit='merge', dirty=False, tree_sha256='tree', files={'file': 'hash'})
         x86_64 = 'Linux-6.18-microsoft-standard-WSL2-x86_64-with-glibc2.39'
         aarch64 = 'Linux-6.10.14-linuxkit-aarch64-with-glibc2.41'
+        mac = 'macOS-26.1-arm64-arm-64bit-Mach-O'
 
         def suite(root, platform, stage):
             """A one-card suite whose manifest names platform, with its K16 record of stage."""
@@ -103,28 +103,47 @@ class LocalMatrix(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # hjw's runner names its stage linux:suite; the Docker runner names its own by its architecture.
-            for slot, platform, stage in [('linux-x86_64', x86_64, 'linux:suite'),
-                                          ('linux-aarch64', aarch64, 'linux-aarch64:suite')]:
-                with self.subTest(slot=slot):
-                    result = verify_suite(suite(root / slot, platform, stage), slot, source, registry, RULES)
-                    self.assertEqual((result['platform'], result['cards']), (slot, 1))
-            for slot, platform, stage in [('linux-x86_64', aarch64, 'linux:suite'),
-                                          ('linux-aarch64', x86_64, 'linux-aarch64:suite'),
-                                          ('linux-x86_64', 'macOS-26.1-arm64-arm-64bit-Mach-O', 'linux:suite'),
-                                          ('linux-aarch64', 'macOS-26.1-arm64-arm-64bit-Mach-O', 'linux-aarch64:suite')]:
-                with self.subTest(slot=slot, platform=platform), \
-                        self.assertRaisesRegex(ValueError, 'wrong source or platform'):
-                    verify_suite(suite(root / ('other-' + slot + platform), platform, stage), slot, source,
-                                 registry, RULES)
-            # Each slot's K16 record is its own runner's: hjw's stage passes in the aarch64 slot no more than
-            # the Docker runner's passes in the x86_64 slot.
-            for slot, platform, stage in [('linux-aarch64', aarch64, 'linux:suite'),
-                                          ('linux-x86_64', x86_64, 'linux-aarch64:suite'),
-                                          ('linux-aarch64', aarch64, 'mac:suite')]:
-                with self.subTest(slot=slot, stage=stage), self.assertRaisesRegex(ValueError, 'K16'):
-                    verify_suite(suite(root / ('stage-' + slot + stage), platform, stage), slot, source,
-                                 registry, RULES)
+            result = verify_suite(suite(root / 'aarch64', aarch64, 'linux-aarch64:suite'), source, registry, RULES)
+            self.assertEqual((result['platform'], result['cards']), ('linux-aarch64', 1))
+            # hjw's x86_64 suite, whose runner names its stage linux:suite, no longer passes, nor a Mac's.
+            for platform, stage in [(x86_64, 'linux:suite'), (x86_64, 'linux-aarch64:suite'),
+                                    (mac, 'mac:suite'), (mac, 'linux-aarch64:suite')]:
+                with self.subTest(platform=platform, stage=stage), \
+                        self.assertRaisesRegex(ValueError, 'wrong source or platform|K16'):
+                    verify_suite(suite(root / ('other-' + platform + stage), platform, stage), source, registry, RULES)
+            # The K16 record is the Docker runner's own: another runner's stage fails an aarch64 suite.
+            for stage in ('linux:suite', 'mac:suite'):
+                with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, 'K16'):
+                    verify_suite(suite(root / ('stage-' + stage), aarch64, stage), source, registry, RULES)
+
+    def test_the_gate_posts_one_status_for_linux_aarch64(self):
+        result = {'platform': 'linux-aarch64', 'cards': 1}
+        posted = []
+
+        def api(endpoint, *args):
+            if endpoint.startswith('statuses/'):
+                context = next(arg.split('=', 1)[1] for arg in args if arg.startswith('context='))
+                posted.append((endpoint, context))
+                return {'state': 'success', 'context': context}
+            raise AssertionError(endpoint)
+        with TemporaryDirectory() as tmp:
+            checkout, out = Path(tmp) / 'checkout', Path(tmp) / 'receipt.json'
+            (checkout / 'ci/v4').mkdir(parents=True)
+            for name in ('ci/checks.json', 'ci/v4/budget-policy.json', 'ci/v4/roots.json'):
+                (checkout / name).write_text('{}')
+            argv = ['local_matrix.py', '7', '--checkout', str(checkout), '--out', str(out),
+                    '--linux-aarch64', 'suite', '--publish']
+            with patch.object(local_matrix.sys, 'argv', argv), \
+                    patch.object(local_matrix, 'source_identity',
+                                 return_value={'commit': 'merge', 'dirty': False, 'tree_sha256': 'tree'}), \
+                    patch.object(local_matrix.subprocess, 'check_output', return_value='base head\n'), \
+                    patch.object(local_matrix, 'verify_pr'), \
+                    patch.object(local_matrix, 'verify_suite', return_value=result) as verified, \
+                    patch.object(local_matrix, 'api', side_effect=api), patch('builtins.print'):
+                local_matrix.main()
+            self.assertEqual([call.args[0] for call in verified.call_args_list], [Path('suite')])
+            self.assertEqual(posted, [('statuses/head', 'local-ci/linux-aarch64')])
+            self.assertEqual(json.loads(out.read_text())['platforms'], [result])
 
     def test_stacked_pr_is_bound_to_the_current_base_and_merge(self):
         repo = {'full_name': local_matrix.REPO}
@@ -160,7 +179,7 @@ class LocalMatrix(unittest.TestCase):
             folder.mkdir(parents=True)
             artifact = folder / 'proof.json'
             artifact.write_bytes(b'{}')
-            manifest = dict(card='CORE-001', platform='Linux-6.18-microsoft-standard-WSL2-x86_64-with-glibc2.39', source=source,
+            manifest = dict(card='CORE-001', platform='Linux-6.10.14-linuxkit-aarch64-with-glibc2.41', source=source,
                 lock_sha256=digest(registry), exit_code=0, status='verified', failure=None,
                 assertions=[{'passed': True}], artifacts={'proof.json': digest(b'{}')})
             (folder / 'manifest.json').write_text(json.dumps(manifest))
@@ -168,63 +187,62 @@ class LocalMatrix(unittest.TestCase):
                 not_finished=[], seconds=1, cards={'CORE-001': {
                     'exit_code': 0, 'manifest_sha256': digest((folder / 'manifest.json').read_bytes())}})))
             suite = (root / 'suite.json').read_bytes()
-            stage = root / 'k16-stage.json'  # where hjw's runner puts it
-            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
-            self.assertEqual(verify_suite(root, 'linux-x86_64', source, registry, RULES)['cards'], 1)
-            # The x86_64 slot takes hjw's x86_64 suite alone.
-            for other in ('Linux-6.8-aarch64-with-glibc2.39', 'Linux-6.1-armv7l-with-glibc2.36'):
+            stage = root / 'k16-stage.json'  # where the Docker runner puts it
+            stage.write_text(json.dumps(k16_record('linux-aarch64:suite', suite)))
+            self.assertEqual(verify_suite(root, source, registry, RULES)['cards'], 1)
+            # The gate takes the aarch64 suite alone.
+            for other in ('Linux-6.18-microsoft-standard-WSL2-x86_64-with-glibc2.39', 'Linux-6.1-armv7l-with-glibc2.36'):
                 (folder / 'manifest.json').write_text(json.dumps(dict(manifest, platform=other)))
                 suite_record = json.loads((root / 'suite.json').read_text())
                 suite_record['cards']['CORE-001']['manifest_sha256'] = digest((folder / 'manifest.json').read_bytes())
                 (root / 'suite.json').write_text(json.dumps(suite_record))
-                stage.write_text(json.dumps(k16_record('linux:suite', (root / 'suite.json').read_bytes())))
+                stage.write_text(json.dumps(k16_record('linux-aarch64:suite', (root / 'suite.json').read_bytes())))
                 with self.subTest(platform=other), self.assertRaisesRegex(ValueError, 'wrong source or platform'):
-                    verify_suite(root, 'linux-x86_64', source, registry, RULES)
+                    verify_suite(root, source, registry, RULES)
             (folder / 'manifest.json').write_text(json.dumps(manifest))
             suite_record['cards']['CORE-001']['manifest_sha256'] = digest((folder / 'manifest.json').read_bytes())
             (root / 'suite.json').write_text(json.dumps(suite_record))
             suite = (root / 'suite.json').read_bytes()
-            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
-            self.assertEqual(verify_suite(root, 'linux-x86_64', source, registry, RULES)['cards'], 1)
-            for platform, expected in [('linux-aarch64', source), ('linux-x86_64', dict(source, commit='other'))]:
-                with self.assertRaises(ValueError):
-                    verify_suite(root, platform, expected, registry, RULES)
+            stage.write_text(json.dumps(k16_record('linux-aarch64:suite', suite)))
+            self.assertEqual(verify_suite(root, source, registry, RULES)['cards'], 1)
+            with self.assertRaises(ValueError):
+                verify_suite(root, dict(source, commit='other'), registry, RULES)
             for label, record in [('another platform', k16_record('windows:suite', suite)),
-                                  ('another run', k16_record('linux:suite', suite + b' ')),
-                                  ('another H', k16_record('linux:suite', suite, h=4 * 2 ** 30)),
-                                  ('over H', k16_record('linux:suite', suite, peak=3221225473)),
-                                  ('another policy', k16_record('linux:suite', suite, policy_sha256='x' * 64)),
-                                  ('other roots', k16_record('linux:suite', suite, roots_sha256='x' * 64)),
-                                  ('no reclaim over W', k16_record('linux:suite', suite, first=2684354561)),
+                                  ('another run', k16_record('linux-aarch64:suite', suite + b' ')),
+                                  ('another H', k16_record('linux-aarch64:suite', suite, h=4 * 2 ** 30)),
+                                  ('over H', k16_record('linux-aarch64:suite', suite, peak=3221225473)),
+                                  ('another policy', k16_record('linux-aarch64:suite', suite, policy_sha256='x' * 64)),
+                                  ('other roots', k16_record('linux-aarch64:suite', suite, roots_sha256='x' * 64)),
+                                  ('no reclaim over W', k16_record('linux-aarch64:suite', suite, first=2684354561)),
                                   ('no reclaim over W after the switch',
-                                   k16_record('linux:suite', suite, first=10, switched=2684354561)),
+                                   k16_record('linux-aarch64:suite', suite, first=10, switched=2684354561)),
                                   ('a switch that emptied without the host measured after it',
-                                   k16_record('linux:suite', suite, switch={'windows': {'removed': 1, 'skipped': {}}})),
+                                   k16_record('linux-aarch64:suite', suite, switch={'windows': {'removed': 1, 'skipped': {}}})),
                                   ('a measurement after a switch that never ran',
-                                   k16_record('linux:suite', suite, switched=10, switch={})),
+                                   k16_record('linux-aarch64:suite', suite, switched=10, switch={})),
                                   ('two measurements after the switch, the last over W',
-                                   twice_switched(k16_record('linux:suite', suite, switched=10))),
+                                   twice_switched(k16_record('linux-aarch64:suite', suite, switched=10))),
                                   ('a reclaim stated over W without its result or the host measured after it',
-                                   k16_record('linux:suite', suite, first=2684354561, reclaimed=True)),
+                                   k16_record('linux-aarch64:suite', suite, first=2684354561, reclaimed=True)),
                                   ('a reclaim measured only after the work began',
-                                   measured_last(reclaimed(k16_record('linux:suite', suite, first=2684354561), 10)))]:
+                                   measured_last(reclaimed(k16_record('linux-aarch64:suite', suite, first=2684354561), 10)))]:
                 stage.write_text(json.dumps(record))
                 with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'K16'):
-                    verify_suite(root, 'linux-x86_64', source, registry, RULES)
+                    verify_suite(root, source, registry, RULES)
             # The stage reclaims only above the warning line, so a start exactly on it needs none.
-            stage.write_text(json.dumps(k16_record('linux:suite', suite, first=POLICY['warning_bytes'])))
-            self.assertEqual(verify_suite(root, 'linux-x86_64', source, registry, RULES)['cards'], 1)
+            stage.write_text(json.dumps(k16_record('linux-aarch64:suite', suite, first=POLICY['warning_bytes'])))
+            self.assertEqual(verify_suite(root, source, registry, RULES)['cards'], 1)
             # A stage that began over the warning line reclaims first, and measures the host right after.
-            stage.write_text(json.dumps(reclaimed(k16_record('linux:suite', suite, first=2900000000), 10)))
-            self.assertEqual(verify_suite(root, 'linux-x86_64', source, registry, RULES)['cards'], 1)
+            stage.write_text(json.dumps(reclaimed(k16_record('linux-aarch64:suite', suite, first=2900000000), 10)))
+            self.assertEqual(verify_suite(root, source, registry, RULES)['cards'], 1)
             # The platform switch empties the host's other platform first; the own reclaim follows what is left.
-            stage.write_text(json.dumps(k16_record('linux:suite', suite, first=2900000000, switched=10)))
-            self.assertEqual(verify_suite(root, 'linux-x86_64', source, registry, RULES)['cards'], 1)
-            stage.write_text(json.dumps(k16_record('linux:suite', suite)))
+            stage.write_text(json.dumps(k16_record('linux-aarch64:suite', suite, first=2900000000, switched=10)))
+            self.assertEqual(verify_suite(root, source, registry, RULES)['cards'], 1)
+            stage.write_text(json.dumps(k16_record('linux-aarch64:suite', suite)))
             (folder / 'manifest.json').write_text(json.dumps(dict(manifest, assertions=[{'passed': True}] * 2)))
             with self.assertRaises(ValueError):  # a manifest the suite did not record
-                verify_suite(root, 'linux-x86_64', source, registry, RULES)
+                verify_suite(root, source, registry, RULES)
             (folder / 'manifest.json').write_text(json.dumps(manifest))
             artifact.write_bytes(b'changed')
             with self.assertRaises(ValueError):
-                verify_suite(root, 'linux-x86_64', source, registry, RULES)
+                verify_suite(root, source, registry, RULES)

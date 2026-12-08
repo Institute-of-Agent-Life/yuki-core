@@ -59,7 +59,8 @@ class Normalized(unittest.TestCase):
 
 
 class Platforms(unittest.TestCase):
-    """Linux is keyed by architecture: hjw's x86_64 and the Mac's Docker aarch64 answer for different entries."""
+    """Linux is keyed by architecture: the Mac's Docker aarch64, which the merge gate requires, and hjw's x86_64,
+    kept as an ungated platform, answer for different entries."""
 
     def test_a_run_is_keyed_by_the_platform_its_manifest_names(self):
         for text, key in [('Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39', 'linux-x86_64'),
