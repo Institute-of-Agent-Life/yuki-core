@@ -54,6 +54,11 @@ def size(text):
     return int(text[:-1]) << {'m': 20, 'g': 30}[text[-1]]
 
 
+def allocated(size, unit):
+    """What a file of size bytes takes on a volume that allocates whole units of unit bytes."""
+    return -(-size // unit) * unit
+
+
 def tool_archives(node=b'node', uv=b'uv'):
     """uv's and Node's release archives in small: upstream's names, layout and npm's link, node's and uv's bytes
     given. Returns the docker.tools entry that pins them, each by its HTTPS address, length, SHA-256 and the bytes
@@ -116,18 +121,20 @@ class Body(io.BytesIO):
 
 @contextlib.contextmanager
 def served(pages):
-    """urllib's HTTP and HTTPS transports answering from pages instead of the network, each redirect still
-    followed or refused by urllib's own handlers: by address, bytes or a Body as a 200 response, ('redirect',
-    address) as a 302 to it. Yields the addresses asked for, in order."""
+    """urllib's HTTP and HTTPS transports answering from pages instead of the network: by address, bytes or a Body
+    as a 200 response, ('redirect', address) as a 302 to it, with the Body given third as its own body, if any. A
+    page that is a function is called when its address is asked for, which may block as a connection or its headers
+    may, and answers with the page it returns. Yields the addresses asked for, in order."""
     asked = []
 
     def answer(handler, request):
         asked.append(request.full_url)
         page = pages[request.full_url]
+        page = page() if callable(page) else page
         headers = email.message.Message()
         if isinstance(page, tuple):
             headers['Location'] = page[1]
-            body, code, message = Body(b''), 302, 'Found'
+            body, code, message = (page[2] if len(page) > 2 else Body(b'')), 302, 'Found'
         else:
             body, code, message = page if isinstance(page, Body) else Body(page), 200, 'OK'
         response = urllib.response.addinfourl(body, headers, request.full_url, code)
@@ -583,21 +590,40 @@ class Arm64Runner(unittest.TestCase):
 
     def test_a_run_s_planned_growth_is_at_least_what_its_snapshot_and_tools_put_on_the_mac(self):
         # Before anything starts the runner knows what the run must add: its snapshot's files, as the ZIP declares
-        # them unpacked, and each tool's archive and unpacked files, all of them on the Mac at once. The precheck
-        # takes that or the roots' plan, whichever is larger. EXT-073 planned at its 1,677,721,600 bytes, opening at
-        # 1 GiB, with a snapshot of 2 GiB and 1 byte, would reach H + 1 by unpacking alone: it is refused.
+        # them unpacked, and each tool's archive and unpacked files, all of them on the Mac at once. K16 counts a
+        # file by what the volume allocates for it, whole units, so the precheck rounds each file up the same way:
+        # each of the snapshot's, each archive, and each tool's files, as a whole until its archive's member table
+        # is read. It takes that or the roots' plan, whichever is larger. EXT-073 planned at its 1,677,721,600
+        # bytes, opening at 1 GiB, with a snapshot of 2 GiB and 1 byte, would reach H + 1 by unpacking alone: it is
+        # refused. A snapshot whose files' lengths fit under H but whose allocation does not is refused too. Once
+        # the member tables are read, before anything of the tools unpacks, each of their files rounds up: what no
+        # longer fits is refused then, with no container started.
         h = POLICY['hard_limit_bytes']
         docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
             'hosts']['mac']['platforms']['linux-aarch64']['docker']
         planned = docker['card_growth']['EXT-073']['bytes']
-        tools, _, pages = tool_archives()
-        fetched = sum(tool['bytes'] + tool['unpacked'] for tool in tools.values())
-        for label, tooled, expands, opening, least, status in [
-                ('the 2 GiB + 1 snapshot', None, (2 << 30) + 1, 1 << 30, (2 << 30) + 1, 'fail'),
-                ('a snapshot at H less the opening', None, 2 << 30, 1 << 30, 2 << 30, 'pass'),
-                ('a snapshot and the tools', tools, 2 << 30, h - (2 << 30) - fetched, (2 << 30) + fetched, 'pass'),
-                ('a byte more', tools, 2 << 30, h - (2 << 30) - fetched + 1, (2 << 30) + fetched, 'fail'),
-                ('the roots plan more', tools, 1 << 20, h - planned, planned, 'pass')]:
+        tools, files, pages = tool_archives()
+        with TemporaryDirectory() as tmp:
+            unit = os.statvfs(tmp).f_frsize
+            unpacks = {}
+            for expands in (1 << 20, 2 << 30, (2 << 30) + 1):
+                with zipfile.ZipFile(snapshot(Path(tmp) / 'probe.zip', {'CORE-001': {}}, expands)) as bundle:
+                    unpacks[expands] = sum(allocated(m.file_size, unit) for m in bundle.infolist() if not m.is_dir())
+        archives = sum(allocated(tool['bytes'], unit) for tool in tools.values())
+        known = archives + sum(allocated(tool['unpacked'], unit) for tool in tools.values())
+        members = sum(allocated(len(data), unit) for archive in files.values() for data in archive.values())
+        self.assertGreater(unpacks[2 << 30], 2 << 30)
+        self.assertGreater(archives + members, known, 'each file rounds up, not only their sum')
+        for label, tooled, expands, opening, least, status, runs in [
+                ('the 2 GiB + 1 snapshot', None, (2 << 30) + 1, 1 << 30, unpacks[(2 << 30) + 1], 'fail', False),
+                ('a snapshot whose length fits and allocation does not', None, 2 << 30, h - (2 << 30),
+                 unpacks[2 << 30], 'fail', False),
+                ('a snapshot at H by allocation', None, 2 << 30, h - unpacks[2 << 30], unpacks[2 << 30], 'pass', True),
+                ('a snapshot and the tools at H by allocation', tools, 2 << 30, h - unpacks[2 << 30] - archives - members,
+                 unpacks[2 << 30] + known, 'pass', True),
+                ('a byte more, seen once the tools\' member tables are read', tools, 2 << 30,
+                 h - unpacks[2 << 30] - archives - members + 1, unpacks[2 << 30] + known, 'pass', False),
+                ('the roots plan more', tools, 1 << 20, h - planned, planned, 'pass', True)]:
             with self.subTest(label), TemporaryDirectory() as tmp, served(pages):
                 base = Path(tmp).resolve()
                 _, started, outcome = drive(base, card='EXT-073', tools=tooled, expands=expands,
@@ -607,9 +633,11 @@ class Arm64Runner(unittest.TestCase):
                 checked = record.get('precheck', {})
                 self.assertEqual((checked.get('status'), checked.get('planned_bytes'), checked.get('pre_stage')),
                                  (status, least, opening))
-                self.assertEqual(checked.get('planned_from'), {'roots': planned, 'snapshot': expands,
-                                                               'tools': fetched if tooled else 0})
-                self.assertEqual((bool(started), outcome == 0), (status == 'pass', status == 'pass'))
+                self.assertEqual(checked.get('planned_from'), {'roots': planned, 'snapshot': unpacks[expands],
+                                                               'tools': known if tooled else 0})
+                self.assertEqual((bool(started), outcome == 0), (runs, runs))
+                if status == 'pass' and not runs:
+                    self.assertTrue(any(str(members) in p for p in record['problems']), record['problems'])
 
     def test_the_stage_counts_each_tmpfs_and_fails_once_together_they_take_the_host_over_h(self):
         # The tmpfs bytes sit in the container's memory, which no walk on the Mac reaches: the container answers
@@ -897,11 +925,13 @@ class Arm64Runner(unittest.TestCase):
                 landed = sorted(str(p.relative_to(elsewhere)) for p in elsewhere.rglob('*'))
                 self.assertEqual((outcome, started, landed), (1, [], []))
 
-    def test_what_unpacks_is_the_download_that_was_verified_though_its_file_is_then_replaced(self):
+    def test_a_download_whose_file_is_replaced_before_it_unpacks_is_refused(self):
         # Another process on the Mac able to write the run replaces every file in the tools' folder once Node's last
-        # byte has come, with an archive of other files under the same names: the tools the card runs are still
-        # the pinned archives' own files, since what unpacks is what was verified, read from the file the download
-        # wrote, never whatever its name holds later.
+        # byte has come, with an archive of other files under the same names. Under POSIX the run then refuses: an
+        # archive whose name no longer holds the file its download wrote and verified is closed, never unpacked, so
+        # no file K16 cannot see stays held open, and no container starts. Windows refuses the replacement itself
+        # while the download holds the file, and the card runs the pinned archives' own files.
+        names = {Path(path).name for archive in tool_archives()[1].values() for path in archive}
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             tools, files, pages = tool_archives()
@@ -913,13 +943,21 @@ class Arm64Runner(unittest.TestCase):
                         info.size, info.mode = len(data), 0o755
                         bundle.addfile(info, io.BytesIO(data))
             folder = base / 'arm64/runs' / TOKEN / 'tools'
+            refused, unpacked, seen = [], [], {}
 
             def replace(body):
                 if body.at_end():
                     for entry in [e for e in folder.iterdir() if e.is_file() and not e.is_symlink()]:
                         (base / 'other').write_bytes(other.getvalue())
-                        os.replace(base / 'other', entry)
-            seen = {}
+                        try:
+                            os.replace(base / 'other', entry)
+                        except PermissionError:  # Windows: the download holds it open
+                            refused.append(entry.name)
+
+            def measure():  # the stage observes the host once more after it fails, before the cleanup
+                runs = base / 'arm64/runs'
+                unpacked.extend(str(p) for p in runs.rglob('*') if p.name in names and p.is_file())
+                return 0
 
             def execute(command, **options):
                 seen.update({name: found_on_path(command, name).read_bytes() for name in ('uv', 'node')})
@@ -927,10 +965,16 @@ class Arm64Runner(unittest.TestCase):
 
             pages[tools['node']['archive']] = Body(pages[tools['node']['archive']], before=replace)
             with served(pages):
-                _, started, outcome = drive(base, card='EXT-001', tools=tools, execute=execute)
-        self.assertEqual((outcome, len(started)), (0, 1))
-        self.assertEqual(seen, {'uv': files['uv']['uv-aarch64-unknown-linux-gnu/uv'],
-                                'node': files['node']['node-v22.17.1-linux-arm64/bin/node']})
+                _, started, outcome = drive(base, card='EXT-001', tools=tools, execute=execute, measure=measure)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        if os.name == 'nt':
+            self.assertEqual(sorted(refused), ['node.download', 'uv.download'])
+            self.assertEqual((outcome, len(started)), (0, 1))
+            self.assertEqual(seen, {'uv': files['uv']['uv-aarch64-unknown-linux-gnu/uv'],
+                                    'node': files['node']['node-v22.17.1-linux-arm64/bin/node']})
+            return
+        self.assertEqual((refused, outcome, started, unpacked), ([], 1, [], []))
+        self.assertTrue(any('replaced' in p for p in record['problems']), record['problems'])
 
     def test_a_download_stops_before_the_block_that_would_take_it_past_its_pinned_length(self):
         # A source that sends more than the length roots.json pins: the runner never writes past that length, so
@@ -972,6 +1016,57 @@ class Arm64Runner(unittest.TestCase):
         self.assertEqual((outcome, started), (1, []))
         self.assertLess(slow.sent, whole, 'the source was not read to its end')
         self.assertTrue(any('node' in p for p in record['problems']), record['problems'])
+
+    def test_the_deadline_holds_from_the_first_request_through_every_redirect_and_read(self):
+        # The deadline holds for the download as a whole, not only between its reads: a connection or its headers
+        # that do not come, at roots.json's address or at the one a redirect names, and a read that blocks past the
+        # time left, each stop the download at its deadline, though none blocks as long as one step may (TOOL_WAIT).
+        # The archive is refused and no container starts.
+        for label in ('the first address does not answer', 'the redirect\'s address does not answer',
+                      'a read blocks past the deadline'):
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = tool_archives()
+                release = threading.Event()  # drive() stubs time.sleep: the source waits on an event instead
+                name, address = {'the first address does not answer': ('uv', tools['uv']['archive']),
+                                 'the redirect\'s address does not answer': ('uv', 'https://assets.test/uv'),
+                                 'a read blocks past the deadline': ('node', tools['node']['archive'])}[label]
+                page = pages[address]
+                if label == 'a read blocks past the deadline':
+                    pages[address] = Body(page, before=lambda body: release.wait(5))
+                else:
+                    pages[address] = lambda page=page: (release.wait(5), page)[1]
+                began = time.monotonic()
+                with served(pages), patch.object(windows, 'TOOL_SECONDS', 0.5):
+                    try:
+                        _, started, outcome = drive(base, card='EXT-001', tools=tools)
+                    finally:
+                        took = time.monotonic() - began
+                        release.set()
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started), (1, []))
+                self.assertLess(took, 3, 'the run did not wait for the source')
+                self.assertTrue(any(name in p and 'seconds' in p for p in record['problems']), record['problems'])
+
+    def test_a_redirect_is_followed_with_its_own_body_closed_unread(self):
+        # A redirect's own body says nothing the runner needs, however long it runs: it is closed unread, and the
+        # download goes on at the address the redirect names.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            tools, files, pages = tool_archives()
+            endless = Body(bytes(16 << 20), before=lambda body: threading.Event().wait(0.01), most=1 << 10)
+            pages[tools['uv']['archive']] += (endless,)
+            seen = {}
+
+            def execute(command, **options):
+                seen['uv'] = found_on_path(command, 'uv').read_bytes()
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            with served(pages) as asked:
+                _, started, outcome = drive(base, card='EXT-001', tools=tools, execute=execute)
+        self.assertEqual((outcome, len(started)), (0, 1))
+        self.assertEqual(asked[:2], [tools['uv']['archive'], 'https://assets.test/uv'])
+        self.assertEqual((endless.sent, seen['uv']), (0, files['uv']['uv-aarch64-unknown-linux-gnu/uv']))
 
     def test_a_tool_is_fetched_over_https_alone_from_its_first_request_through_every_redirect(self):
         # roots.json's address must be HTTPS, and so must every address a redirect leads to: one that is not is
@@ -1021,19 +1116,29 @@ class Arm64Runner(unittest.TestCase):
                 self.assertEqual((outcome, started, unpacked), (1, [], []))
                 self.assertTrue(any('node' in p and pinned in p for p in record['problems']), record['problems'])
 
-    def test_a_tool_whose_files_unpack_to_other_than_its_pinned_bytes_is_refused(self):
-        # The precheck counts each tool's unpacked files by the bytes roots.json pins: a pin the archive does not
-        # bear out is refused before any card runs, so a wrong pin cannot shrink the plan unseen.
-        for change in (-1, 1):
-            with self.subTest(change=change), TemporaryDirectory() as tmp:
+    def test_a_tool_whose_files_are_not_its_pinned_bytes_is_refused_before_any_archive_unpacks(self):
+        # The precheck counts each tool's unpacked files by the bytes roots.json pins: once every archive's SHA-256 is
+        # checked, every archive's member table is read before any unpacks, so a pin the archive does not bear out,
+        # uv's or Node's, larger or smaller, is refused with nothing of either written. A wrong pin cannot shrink the
+        # plan unseen and then write past it. No container starts.
+        names = {Path(path).name for archive in tool_archives()[1].values() for path in archive}
+        for name, change in [('uv', 1), ('node', -1), ('node', 1)]:
+            with self.subTest(name=name, change=change), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 tools, _, pages = tool_archives()
-                tools['node']['unpacked'] += change
+                tools[name]['unpacked'] += change
+                unpacked = []
+
+                def measure():  # the stage observes the host once more after it fails, before the cleanup
+                    runs = base / 'arm64/runs'
+                    unpacked.extend(str(p) for p in runs.rglob('*') if p.name in names and p.is_file())
+                    return 0
+
                 with served(pages):
-                    _, started, outcome = drive(base, card='EXT-001', tools=tools)
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
                 record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
-                self.assertEqual((outcome, started), (1, []))
-                self.assertTrue(any('node' in p and str(tools['node']['unpacked']) in p for p in record['problems']),
+                self.assertEqual((outcome, started, unpacked), (1, [], []))
+                self.assertTrue(any(name in p and str(tools[name]['unpacked']) in p for p in record['problems']),
                                 record['problems'])
 
     def test_the_tools_bytes_count_in_the_run_s_k16_stage_and_leave_with_the_run(self):
