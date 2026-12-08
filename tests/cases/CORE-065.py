@@ -1066,13 +1066,17 @@ def embedding_refusals(ctx, wire):
         historical = owner.svc.command("operator", "model", "usage", root,
                                        name="command operator model usage reads a historical all-null usage")
     ctx.write("embedding-refusals.json", {"rows": rows, "usage": stored})
-    ctx.equal("an embedding refusal keeps its structured error and usage, and a cut body stays unknown", rows,
+    # The registry names the refusal assertions, so they keep their names and the four refusals; the success
+    # that follows them is judged under its own name.
+    ctx.equal("an embedding refusal keeps its structured error and usage, and a cut body stays unknown", rows[:4],
               [("rejected", "quota_exhausted", 1), ("rejected", "unavailable", 0), ("unknown", None, 0),
-               ("rejected", "unavailable", 1), ("response", None, 0)])
-    ctx.equal("an embedding answer that reports no usage stores none, success or refusal, and a reported zero stays",
-              [s[0] for s in stored], ["null", json.dumps({"input": 5}, separators=(",", ":")), None,
-                                       json.dumps({"input": 0}, separators=(",", ":")), "null"])
-    ctx.equal("only answers that reported usage count as attempts with usage",
+               ("rejected", "unavailable", 1)])
+    ctx.equal("an embedding refusal that reports no usage stores none, and a reported zero stays zero",
+              [s[0] for s in stored[:4]], ["null", json.dumps({"input": 5}, separators=(",", ":")), None,
+                                           json.dumps({"input": 0}, separators=(",", ":"))])
+    ctx.equal("an embedding success that reports no usage stores none, by the rule a refusal follows",
+              (rows[4:], [s[0] for s in stored[4:]]), ([("response", None, 0)], ["null"]))
+    ctx.equal("only refusals that reported usage count as attempts with usage",
               (totals["usage_attempts"], totals["fields"]["input"]["reported"],
                totals["fields"]["input"]["known_subtotal"]), (2, 2, 5))
     ctx.equal("a historical usage object whose counts are all null is no attempt with usage",
