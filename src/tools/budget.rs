@@ -46,22 +46,13 @@ pub(crate) async fn charge(
     }
     let action: &str = row.get("action");
     let target: &str = row.get("target");
+    // Reading a result and steering one's own Work never spend the root's call budget.
     let free = action == "external"
         && matches!(
             target,
-            "read_tool_artifact"
-                | "task_control"
-                | "subagent_start"
-                | "subagent_control"
-                | "complete"
+            "read_result" | "get_tasks" | "manage_task" | "wait" | "start_subtask" | "message_task"
         );
-    let composition = if action == "external" && !free {
-        sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM execution_tool_views v JOIN tool_manifests m USING(revision),json_each(m.body) t JOIN code_contracts c ON c.plugin=json_extract(t.value,'$.provider.id') AND c.revision=json_extract(t.value,'$.provider.revision') WHERE v.execution=? AND t.key=? AND json_extract(c.body,'$.tool')=t.key)")
-            .bind(exec).bind(target).fetch_one(&mut *db).await?
-    } else {
-        false
-    };
-    let charged = !free && !composition;
+    let charged = !free;
     let root: String = row.get("root");
     let accepted = !charged || sqlx::query("UPDATE root_tool_budgets SET used_calls=used_calls+1 WHERE root=? AND (max_calls IS NULL OR used_calls<max_calls)")
         .bind(&root).execute(&mut *db).await?.rows_affected() == 1;

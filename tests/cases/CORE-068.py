@@ -28,12 +28,12 @@ def tables(o, names):
 
 def run(ctx):
     review = source_review(ctx)
-    o = Owner(ctx, "layers", 63)
-    ctx.equal("reader 64 adds the derived resident and episode index tables, the Dream runs and their staging",
+    o = Owner(ctx, "layers", 66)
+    ctx.equal("reader 67 adds the derived resident and episode index tables, the Dream runs and their staging",
               tables(o, DERIVED), DERIVED)
-    ctx.equal("reader 64 adds the record of the facts each execution showed and of the executions redacted for it",
+    ctx.equal("reader 67 adds the record of the facts each execution showed and of the executions redacted for it",
               tables(o, READS), READS)
-    ctx.equal("reader 64 adds the episode title column without a default",
+    ctx.equal("reader 67 adds the episode title column without a default",
               [r[1:5] for r in o.rows("SELECT * FROM pragma_table_info('memory_facts') WHERE name='title'")],
               [("title", "TEXT", 0, None)])
     s = Scene(ctx, o)
@@ -1095,8 +1095,8 @@ def migration(ctx, s):
                          " DROP TABLE memory_dream_audiences; DROP TABLE memory_dream_sets;"
                          " DROP TABLE memory_dream_runs; DROP TABLE memory_read_redactions;"
                          " DROP TABLE memory_reads; ALTER TABLE memory_facts DROP COLUMN title;"
-                         " DELETE FROM _sqlx_migrations WHERE version=64;")
-    ctx.equal("the upgrade runs again over the downgraded store", o.svc.command("migrate")["schema_version"], 64)
+                         " DELETE FROM _sqlx_migrations WHERE version=67;")
+    ctx.equal("the upgrade runs again over the downgraded store", o.svc.command("migrate")["schema_version"], 67)
     s.start()
     ctx.equal("the upgrade starts the read record empty", [o.rows("SELECT count(*) FROM " + table)[0][0]
                                                          for table in READS], [0, 0])
@@ -1138,10 +1138,10 @@ def migration(ctx, s):
     after = counted()
     s.stop()
     s.sql(("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)"
-           " VALUES(65,'a newer reader',1,x'00',0)", ()))
+           " VALUES(68,'a newer reader',1,x'00',0)", ()))
     refused = o.svc.command("migrate", accepted=False, name="a reader that does not know an applied migration refuses the store")
-    ctx.check("the refusal names the migration it does not know", "65" in refused)
-    s.sql(("DELETE FROM _sqlx_migrations WHERE version=65", ()))
+    ctx.check("the refusal names the migration it does not know", "68" in refused)
+    s.sql(("DELETE FROM _sqlx_migrations WHERE version=68", ()))
     s.start()
     ctx.equal("the refused reader wrote nothing", counted(), after)
     return {"before": before, "after_upgrade": upgraded, "after_rebuild": after,
@@ -1152,7 +1152,7 @@ def migration(ctx, s):
                                   "memory_reads (the facts each kept request showed: a later erasure of a fact"
                                   " cleans only requests kept after the upgrade)",
                                   "memory_read_redactions (which executions such an erasure cleaned)"],
-            "refused_reader": {"unknown_version": 65, "wrote": False}}
+            "refused_reader": {"unknown_version": 68, "wrote": False}}
 
 
 def source_review(ctx):

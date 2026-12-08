@@ -72,6 +72,47 @@ async fn authorized(
         None => Ok(ids),
     }
 }
+/// search_memory without a query: the memories in scope, newest first, in the shape a search
+/// returns.
+pub(super) async fn recent(
+    store: &Store,
+    q: &Query,
+    target: Option<&super::search_tool::Target>,
+) -> Result<Value> {
+    if q.operation.trim().is_empty() || q.limit == 0 {
+        return Err("invalid retrieval bounds".into());
+    }
+    let (start, end) = (date(&q.start)?, date(&q.end)?);
+    if matches!((start,end),(Some(a),Some(b)) if a>=b) {
+        return Err("invalid half-open dates".into());
+    }
+    let mut tx = store.readers().begin().await?;
+    let ids = authorized(&mut tx, q, target).await?;
+    let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM ({ELIGIBLE})"))
+        .bind(&ids)
+        .bind(start)
+        .bind(end)
+        .fetch_one(&mut *tx)
+        .await?;
+    let rows = sqlx::query(&format!("{ELIGIBLE} ORDER BY d.number DESC LIMIT ?4"))
+        .bind(&ids)
+        .bind(start)
+        .bind(end)
+        .bind(i64::try_from(q.limit)?)
+        .fetch_all(&mut *tx)
+        .await?;
+    let items = rows
+        .iter()
+        .map(|r| {
+            let h = hit(r)?;
+            Ok(json!({"fact_id":h.number,"revision":h.revision,"fact":h.id,"text":h.text,"conflict_state":h.conflict,"key":h.key,"selection_reason":"recent"}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(
+        json!({"items":items,"mode":"list","authorized":count,"stale_count":0,"approximate":false,
+        "truncated":count>i64::try_from(items.len())?,"partial_failure":false}),
+    )
+}
 pub async fn retrieve(store: &Store, q: &Query) -> Result<Value> {
     scoped(store, q, None).await
 }

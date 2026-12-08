@@ -102,7 +102,9 @@ struct Tool {
     target: String,
     payload: Value,
     #[serde(default)]
-    rejected: Option<super::tool_rejection::Rejection>,
+    rejected: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
 }
 
 /// A new exclusive owner cannot know whether the previous HTTP write reached a provider.
@@ -376,8 +378,10 @@ async fn response(
             )
             .await?;
             if let Some(error) = tool.rejected {
+                let refusal =
+                    crate::tools::contract::Refusal::new(&error, tool.message.unwrap_or_default());
                 sqlx::query("UPDATE operations SET state='failed',result=? WHERE namespace=? AND operation_id=? AND state='intent'")
-                    .bind(json!({"error":error,"executed":false,"dispatched":false}).to_string())
+                    .bind(refusal.result().to_string())
                     .bind(&exec).bind(&id).execute(&mut *conn).await?;
             }
             sqlx::query("INSERT INTO model_tool_intents(logical,ordinal,call_id,execution,operation_id) VALUES(?,?,?,?,?)")
@@ -437,12 +441,7 @@ pub(crate) async fn tool_receipt(
     .fetch_one(&mut *conn)
     .await?;
     let receipt = if row.try_get::<String, _>("action")? == "external"
-        && row.try_get::<String, _>("target")? == "history_query"
-        && row.try_get::<String, _>("state")? != "failed"
-    {
-        crate::history::query::material(conn, exec, actor, id).await?
-    } else if row.try_get::<String, _>("action")? == "external"
-        && row.try_get::<String, _>("target")? == "query_chat_history"
+        && row.try_get::<String, _>("target")? == "read_chat"
         && row.try_get::<String, _>("state")? != "failed"
     {
         crate::history::query::original::material(conn, exec, actor, id).await?
@@ -516,7 +515,7 @@ async fn pair(conn: &mut SqliteConnection, logical: &str, ordinal: i64) -> Resul
     } else {
         // Pairing an already settled self-cancellation records its receipt. It grants no right
         // to dispatch the subsequent intent. All other pairings retain the dispatch fence.
-        let cancelled_here:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work JOIN operations o ON o.namespace=r.execution WHERE r.execution=? AND o.operation_id=? AND o.state='confirmed' AND o.target IN ('task_control','subagent_control') AND json_extract(o.payload,'$.action') IN ('cancel','fail') AND w.status IN ('cancelled','failed'))").bind(&exec).bind(&id).fetch_one(&mut *conn).await?;
+        let cancelled_here:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work JOIN operations o ON o.namespace=r.execution WHERE r.execution=? AND o.operation_id=? AND o.state='confirmed' AND o.target='manage_task' AND json_extract(o.payload,'$.action') IN ('cancel','fail') AND w.status IN ('cancelled','failed'))").bind(&exec).bind(&id).fetch_one(&mut *conn).await?;
         if !cancelled_here {
             effects::authorize(conn, &exec, &actor, true).await?;
         }
@@ -525,7 +524,11 @@ async fn pair(conn: &mut SqliteConnection, logical: &str, ordinal: i64) -> Resul
         if earlier {
             return Err("earlier tool result has not been paired".into());
         }
-        let receipt = tool_receipt(conn, &exec, &actor, &id, None).await?;
+        // The model reads business data or the one failure shape, never the core receipt.
+        let receipt = crate::tools::contract::model_payload(
+            row.try_get("target")?,
+            &tool_receipt(conn, &exec, &actor, &id, None).await?,
+        );
         sqlx::query("UPDATE model_tool_intents SET paired_receipt=? WHERE logical=? AND ordinal=?")
             .bind(receipt.to_string())
             .bind(logical)

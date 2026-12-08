@@ -81,6 +81,27 @@ pub async fn prepare(
         original_logical = Some(logical.clone());
         let state: Option<String> = row.try_get("state")?;
         if state.is_none() {
+            // v63 may have reserved this request and stopped before sending it, so its stored body
+            // can still offer v63's tool table. It goes out with contract 41's tools or not at all.
+            if crate::tools::registry::under_v63(conn, exec).await? {
+                let stored = serde_json::from_str::<Value>(row.try_get("request_json")?)
+                    .ok()
+                    .filter(Value::is_object);
+                let Some(mut body) = stored else {
+                    // The turn keeps its v63 manifest, so a later try is refused the same way.
+                    return hold(conn, exec, "v63_request_not_carried").await;
+                };
+                let declarations = crate::tools::registry::pinned(conn, exec, cfg)
+                    .await?
+                    .declarations();
+                retool(cfg, soul, &material, &mut body, declarations)?;
+                sqlx::query("UPDATE model_requests SET request_json=? WHERE id=?")
+                    .bind(body.to_string())
+                    .bind(&logical)
+                    .execute(&mut *conn)
+                    .await?;
+                crate::tools::registry::refreeze(conn, exec, cfg).await?;
+            }
             return Ok(json!({"logical":logical,"actor":actor,"task":material.structured}));
         }
         if matches!(
@@ -244,7 +265,7 @@ pub async fn prepare(
         if !recent.is_empty() {
             material.context.push(json!({"episodes_recent":recent}));
         }
-        let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
+        let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
         let slots =
             crate::tools::transient::live(conn, exec, crate::tools::transient::now()?).await?;
         if !slots.is_empty() {
@@ -256,11 +277,20 @@ pub async fn prepare(
             &layers,
             &material,
             history,
-            manifest.declarations(code),
+            manifest.declarations(),
         );
         body = cfg
             .protocol
             .request(layout, cfg, material.structured.as_ref())?;
+    }
+    if original_logical.is_some() && crate::tools::registry::under_v63(conn, exec).await? {
+        // A turn paid under v63 goes on under contract 41: its old tool table is never offered
+        // again, and its history stays as it was paid. The turn keeps its v63 manifest until this
+        // body is reserved, so a step that returns first, such as a compaction, comes back here.
+        let declarations = crate::tools::registry::pinned(conn, exec, cfg)
+            .await?
+            .declarations();
+        retool(cfg, soul, &material, &mut body, declarations)?;
     }
     if cfg.protocol.is_messages() {
         crate::model::messages::cache_last(&mut body)?;
@@ -335,6 +365,7 @@ pub async fn prepare(
         }),
     )
     .await?;
+    crate::tools::registry::refreeze(conn, exec, cfg).await?;
     sqlx::query("UPDATE main_inputs SET consumed=1 WHERE execution=?")
         .bind(exec)
         .execute(&mut *conn)
@@ -344,6 +375,41 @@ pub async fn prepare(
         .execute(conn)
         .await?;
     Ok(json!({"logical":logical,"actor":actor,"task":material.structured}))
+}
+
+/// Gives a body built under v63 contract 41's tool table, `tool_choice` and `toolConfig` from a
+/// fresh body, and leaves the rest of it as it was paid.
+fn retool(
+    cfg: &Config,
+    soul: &str,
+    material: &Input,
+    body: &mut Value,
+    declarations: Vec<Value>,
+) -> Result<()> {
+    let layout = assemble::body(
+        cfg,
+        soul,
+        "",
+        &Input {
+            structured: material.structured.clone(),
+            ..Input::default()
+        },
+        Vec::new(),
+        declarations,
+    );
+    let fresh = cfg
+        .protocol
+        .request(layout, cfg, material.structured.as_ref())?;
+    let body = body
+        .as_object_mut()
+        .ok_or("paid request is not an object")?;
+    for key in ["tools", "tool_choice", "toolConfig"] {
+        match fresh.get(key) {
+            Some(value) => body.insert(key.into(), value.clone()),
+            None => body.remove(key),
+        };
+    }
+    Ok(())
 }
 
 pub async fn hold(conn: &mut SqliteConnection, exec: &str, diagnostic: &str) -> Result<Value> {

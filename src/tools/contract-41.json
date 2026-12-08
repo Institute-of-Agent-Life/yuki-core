@@ -1,0 +1,1607 @@
+{
+ "version": 41,
+ "source": "YuanYeYouTao/Yuki@b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+ "assumed": [
+  "memory mutations configured: save_memory and edit_memory",
+  "web catalog enabled: web_search and read_webpage"
+ ],
+ "tools": [
+  {
+   "namespace": "sandbox.run",
+   "effect": "write_state",
+   "result_cacheable": false,
+   "name": "browser",
+   "description": "使用 Yuki 专用浏览器，按页面节点操作、不动鼠标。open 打开 url（给 tab 在该标签页跳转，否则新开；浏览器未运行时由不带 tab 的 open 启动）；关闭浏览器后保持关闭。snapshot 读页面结构，text 为过滤词；click、hover 节点；type 以 text 替换输入框内容（文件输入框写文件路径）；press 按键 text（如 Enter、ctrl+a）；select 按 text 选定选项；scroll 滚到 node 或 text=down|up|像素；screenshot 截取页面；close 关闭标签页；accept_dialog、dismiss_dialog 处理弹窗（prompt 的输入写 text）。node 用快照中的 [e…] 编号，node_stale 时按附带的新快照重选。下载保存到 /workspace/downloads。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "open",
+       "snapshot",
+       "click",
+       "type",
+       "press",
+       "select",
+       "hover",
+       "scroll",
+       "screenshot",
+       "close",
+       "accept_dialog",
+       "dismiss_dialog"
+      ]
+     },
+     "url": {
+      "type": "string"
+     },
+     "node": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     },
+     "tab": {
+      "type": "string"
+     },
+     "device": {
+      "type": "string",
+      "description": "本人电脑的设备 ID；省略时在 Yuki 自己的 Linux 环境执行。"
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "sandbox.run",
+   "effect": "write_state",
+   "result_cacheable": false,
+   "name": "computer",
+   "description": "看和操作电脑屏幕。省略 device 时操作 Yuki 自己 Linux 环境的桌面；device 指本人电脑。坐标：x,y（以及 x2,y2、region）是本次结果所附截图的像素，左上为原点，范围看结果的 width、height；若你习惯 0–1000 归一化坐标，必须传 scale=1000（两个轴都按 0–1000），不要在一次调用里混用两种约定；超出范围返回 coordinate_out_of_range 且没有任何输入，按错误里的坐标系改正再试。给 window（screenshot 返回的 windows[].id）时只截该窗口、坐标相对该窗口图。动作：screenshot 截屏；zoom 返回 region=[x0,y0,x1,y1] 的高清局部图（region 和之后的坐标都仍按整张截图计）；elements 列出 window 的无障碍节点（[节点 id] 与该窗口图上的边界，text 为过滤词），之后点击、移动、拖拽起点、滚动、type、key 可传 element=节点 id 代替 x,y（节点 id 带着窗口，省略 window 时按该窗口执行），element_stale 时按附带的新列表重选；click、double_click、triple_click（选中整行）、right_click、middle_click、move 作用于 x,y；drag 从 x,y 拖到 x2,y2；scroll 在 x,y 滚动 dx,dy 格（dy 正数向下）；点击类、drag、scroll 的 text 是这一次按住的修饰键（shift、ctrl、alt、cmd，用 + 连接，如 ctrl+shift）；type 输入 text；key 按组合键 text（如 ctrl+l、Return），repeat 为连按次数（1–100）；resume 解除本人的叫停。只对 Yuki 自己的电脑：paste 把 text 经她自己的剪贴板粘贴到当前输入焦点（长文本比 type 快，会改写她自己的剪贴板）；wake 唤醒画面和浏览器，sleep 让画面层休眠（终端和后台进程照常运行）；snapshot 给整台电脑拍快照（rootFS 与 HOME，text 为备注，不含记忆和聊天，只保留最近几份、新的会挤掉最旧的），restore 把整台电脑还原到 snapshot（快照 ID）：快照之后的改动全部丢失、正在运行的命令被中断，需要时先拍一份；结果未知时先看 get_environment 再决定。回执：point（以及 point2）是实际使用的本图像素，scale 是你声明的坐标系，route 是投递途径（accessibility 无障碍动作、window_events 后台窗口事件、global_input 全局键鼠、clipboard 剪贴板），hit 是投递前落点上的控件，cursor 是全屏截图里指针的位置（指针也画在图里）；submitted 只表示已投递，是否生效以动作后的新截图为准。本人电脑上给 window 即在后台操作该窗口，不动本人的光标和前台应用；type、key 给 x,y 或 element 时先让该处输入框成为焦点（前台为在该处点击），否则落在当前的输入焦点；投递不了时返回 device_not_supported 并在 cause 写明原因（如 no_background_route 需要时省略 window 改在前台操作，connector_outdated 请本人在桌面端「設定 › 這台電腦」点「更新連接器，保留原資料」）。本人接管或叫停时输入返回 control_held（截图、zoom、elements 照常可用）；本人电脑上本人刚用过电脑（给 window 时只算本人正在用该窗口所属的应用）时输入不执行、返回 owner_active，重新截图后再试。本人电脑的界面（打开或切换应用、点击、按键、输入、截屏）只用本工具，不用 run_command 跑 osascript、System Events、screencapture 等脚本代替。网页优先用 browser。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "screenshot",
+       "zoom",
+       "elements",
+       "click",
+       "double_click",
+       "triple_click",
+       "right_click",
+       "middle_click",
+       "move",
+       "drag",
+       "type",
+       "paste",
+       "key",
+       "scroll",
+       "resume",
+       "wake",
+       "sleep",
+       "snapshot",
+       "restore"
+      ]
+     },
+     "x": {
+      "type": "integer"
+     },
+     "y": {
+      "type": "integer"
+     },
+     "x2": {
+      "type": "integer"
+     },
+     "y2": {
+      "type": "integer"
+     },
+     "dx": {
+      "type": "integer"
+     },
+     "dy": {
+      "type": "integer"
+     },
+     "text": {
+      "type": "string"
+     },
+     "repeat": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "scale": {
+      "type": "integer",
+      "description": "坐标用 0–1000 归一化时传 1000；省略时是截图像素"
+     },
+     "region": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "zoom 的 [x0,y0,x1,y1]，整张截图的坐标"
+     },
+     "element": {
+      "type": "string",
+      "description": "elements 返回的节点 id"
+     },
+     "window": {
+      "type": "string",
+      "description": "screenshot 返回的 windows[].id"
+     },
+     "display": {
+      "type": "string"
+     },
+     "snapshot": {
+      "type": "string",
+      "description": "restore 的快照 ID（见 get_environment 的 snapshots）"
+     },
+     "device": {
+      "type": "string",
+      "description": "本人电脑的设备 ID；省略时在 Yuki 自己的 Linux 环境执行。"
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "sandbox.run",
+   "effect": "write_state",
+   "result_cacheable": false,
+   "name": "control_command",
+   "description": "控制运行中的命令：input 发送 text 原文（回车需写换行），interrupt 相当于 Ctrl+C，cancel 停止命令，close 关闭终端。已写出的文件保留。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "run_command 返回的 id"
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "input",
+       "interrupt",
+       "cancel",
+       "close"
+      ]
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "workspace.write",
+   "effect": "write_state",
+   "result_cacheable": false,
+   "name": "copy_file",
+   "description": "把一个文件按字节复制到 destination，内容不经过你的上下文。来源三选一：path（可带 device 表示源在本人电脑）、artifact_id，或 event_id 加 attachment；to_device 是目标本人电脑，省略写入 Yuki 环境。成功返回 size 与 sha256；结果未知时不要重复复制，按提示核对。整理表情库前先读 /workspace/stickers/AGENT.md。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "文件路径：/workspace 下的路径（可写相对路径）、/inputs/media-cache/ 下的原件，或 device 所指电脑上的路径"
+     },
+     "device": {
+      "type": "string",
+      "description": "path 所在的本人电脑设备 ID；省略为 Yuki 自己的环境"
+     },
+     "artifact_id": {
+      "type": "string",
+      "description": "已发布或已发送文件的 ID，不是 URL"
+     },
+     "event_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "聊天消息的事件 ID"
+     },
+     "attachment": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "该消息中的附件序号，从 0 开始"
+     },
+     "destination": {
+      "type": "string"
+     },
+     "to_device": {
+      "type": "string",
+      "description": "目标本人电脑的设备 ID"
+     }
+    },
+    "required": [
+     "destination"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "memory.state.write",
+   "effect": "write_state",
+   "result_cacheable": true,
+   "name": "edit_memory",
+   "description": "按 fact_id 纠正或撤销一条记忆。correct 用 content 写入新内容；invalidate 让它不再作为有效记忆，但记录仍保留，只能说已撤回，不能说已物理删除。证据规则同 save_memory。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "fact_id": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "correct",
+       "invalidate"
+      ]
+     },
+     "content": {
+      "type": "string",
+      "minLength": 1
+     },
+     "reason": {
+      "type": "string"
+     },
+     "evidence": {
+      "type": [
+       "integer",
+       "string"
+      ],
+      "description": "证据：真实事件 ID，或本轮工具结果 tool_N；省略为当前消息"
+     },
+     "quote": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "fact_id",
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "social.contacts",
+   "effect": "read_state",
+   "result_cacheable": true,
+   "name": "find_contacts",
+   "description": "查找人物或群，返回其当前可联系入口与历史会话。name 按名称包含查询；已知内部 ID 用 target；同名返回多个候选，不猜目标。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 128
+     },
+     "target": {
+      "type": "object",
+      "description": "一个内部 ID",
+      "properties": {
+       "person_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "space_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "conversation_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "binding_id": {
+        "type": "string",
+        "format": "uuid"
+       }
+      },
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false
+     },
+     "type": {
+      "type": "string",
+      "enum": [
+       "person",
+       "group"
+      ]
+     },
+     "platform": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "cursor": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "sandbox.read",
+   "effect": "read_state",
+   "result_cacheable": false,
+   "name": "get_environment",
+   "description": "查看 Yuki 自己环境的容量、后台服务、浏览器模式、画面与会话状态、闲置休眠设置、整机快照列表与最近一次还原；给 device 则查看该本人电脑的系统、Shell 与授权。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "device": {
+      "type": "string",
+      "description": "本人电脑的设备 ID；省略时在 Yuki 自己的 Linux 环境执行。"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "social.members",
+   "effect": "external_read",
+   "result_cacheable": true,
+   "name": "get_members",
+   "description": "分页读取群里已观察到的成员账号目录；不代表平台完整名册。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "target": {
+      "type": "object",
+      "description": "群的一个内部 ID；当前群可省略",
+      "properties": {
+       "space_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "binding_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "conversation_id": {
+        "type": "string",
+        "format": "uuid"
+       }
+      },
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "cursor": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "automation.read",
+   "effect": "read_state",
+   "result_cacheable": false,
+   "name": "get_schedules",
+   "description": "查看定时安排。不给 id 列出全部安排的摘要（含状态）；给 id 读取完整定义，history=true 读取它的历次运行与结果。完整定义只对创建者或超级管理员开放。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "history": {
+      "type": "boolean"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "cursor": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "",
+   "effect": "",
+   "result_cacheable": false,
+   "name": "get_tasks",
+   "description": "查看任务和子任务。给 id 读取该任务的完整目标、状态、等待条件、最近步骤与结果（编码 Agent 子任务另含卡片与一页时间线，cursor 翻页）；不给 id 列出任务，status 默认 active，parent 列出某任务的子任务。agents 浏览本人电脑上的编码 Agent：{} 列出设备与 Agent（含声明的能力和各设备正在运行的委派），给 agent 列出它的会话，给 session 读最近进展，history=true 带上历史。状态只说明生命周期，成果以步骤结果和交付回执为准；在线或空闲不代表任务已完成。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 36
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "active",
+       "done",
+       "all"
+      ]
+     },
+     "parent": {
+      "type": "string",
+      "maxLength": 36
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "cursor": {
+      "type": "string"
+     },
+     "agents": {
+      "type": "object",
+      "properties": {
+       "device": {
+        "type": "string"
+       },
+       "agent": {
+        "type": "string"
+       },
+       "session": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false
+     },
+     "history": {
+      "type": "boolean"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "automation.write",
+   "effect": "write_state",
+   "result_cacheable": false,
+   "name": "manage_schedule",
+   "description": "创建、修改、暂停、恢复、取消或立即运行定时安排。create 与 update 提交完整 goal 和 trigger，到期由主 Agent 按创建者当前权限执行，消息照常用 send 发出；创建时不要提前执行任务。结果含 confirmation=persisted 和 id 才表示已保存。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "cancel",
+       "create",
+       "pause",
+       "resume",
+       "run_now",
+       "update"
+      ]
+     },
+     "id": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "goal": {
+      "type": "string",
+      "minLength": 1,
+      "description": "完整要求与真实收件人线索"
+     },
+     "trigger": {
+      "description": "时间安排：after/interval 用 seconds，once 用带时区 local_datetime，daily/weekly 用 hour、minute（weekly 另给 weekdays 1–7）",
+      "oneOf": [
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "type",
+         "seconds"
+        ],
+        "properties": {
+         "type": {
+          "const": "after"
+         },
+         "seconds": {
+          "type": "integer",
+          "minimum": 1
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "type",
+         "local_datetime"
+        ],
+        "properties": {
+         "type": {
+          "const": "once"
+         },
+         "local_datetime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "包含 UTC offset 的绝对时刻。"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "type",
+         "hour",
+         "minute"
+        ],
+        "properties": {
+         "type": {
+          "const": "daily"
+         },
+         "hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+         },
+         "minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 59
+         },
+         "timezone": {
+          "type": "string"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "type",
+         "weekdays",
+         "hour",
+         "minute"
+        ],
+        "properties": {
+         "type": {
+          "const": "weekly"
+         },
+         "weekdays": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+           "type": "integer",
+           "minimum": 1,
+           "maximum": 7
+          }
+         },
+         "hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+         },
+         "minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 59
+         },
+         "timezone": {
+          "type": "string"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "type",
+         "seconds"
+        ],
+        "properties": {
+         "type": {
+          "const": "interval"
+         },
+         "seconds": {
+          "type": "integer",
+          "minimum": 1
+         }
+        }
+       }
+      ]
+     },
+     "name": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "minLength": 1,
+      "description": "公开显示标签；update 省略保留，null 清除"
+     },
+     "max_runs": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 1,
+      "description": "累计运行次数上限；update 省略保留，null 解除"
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "",
+   "effect": "",
+   "result_cacheable": false,
+   "name": "manage_task",
+   "description": "登记或推进需要跨轮持续的任务。start 登记新目标；update 修改目标或保存 note；finish 结束并可在 result 给出内部结果；fail、cancel 终止 id 指定的任务（默认当前任务，text 写原因；对编码 Agent 子任务即取消原生回合并结束关系）；resume 恢复 id 指定的任务，子任务可在 text 附新要求；release 只结束对编码 Agent 子任务的拥有，在回合结束后交还会话，不取消原生工作。对观察，cancel 与 release 都只是停止观察。",
+   "parameters": {
+    "type": "object",
+    "$defs": {
+     "SourcedFact": {
+      "properties": {
+       "text": {
+        "type": "string",
+        "title": "Text"
+       },
+       "refs": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "minItems": 1,
+        "title": "Refs"
+       }
+      },
+      "title": "SourcedFact",
+      "type": "object",
+      "required": [
+       "text",
+       "refs"
+      ]
+     }
+    },
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "start",
+       "update",
+       "finish",
+       "fail",
+       "cancel",
+       "resume",
+       "release"
+      ]
+     },
+     "id": {
+      "type": "string",
+      "maxLength": 36
+     },
+     "goal": {
+      "type": "string"
+     },
+     "note": {
+      "properties": {
+       "facts": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/SourcedFact"
+        },
+        "title": "Facts"
+       },
+       "unresolved": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/SourcedFact"
+        },
+        "title": "Unresolved"
+       },
+       "next_steps": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/SourcedFact"
+        },
+        "title": "Next Steps"
+       }
+      },
+      "type": "object",
+      "additionalProperties": false,
+      "description": "跨轮线索：facts、unresolved、next_steps 每项含 text 与 refs（goal、input:ID、event:ID、effect:键、artifact:handle、child:ID）"
+     },
+     "result": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "",
+   "effect": "",
+   "result_cacheable": false,
+   "name": "message_task",
+   "description": "给子任务补充要求，或在子任务中联系父任务（省略 id）。ask=true 表示提问并等待父任务回答；reply_to 填所回答问题的 message_id。对编码 Agent 子任务：text 追加要求，mode 默认 queue（排入原生队列，空闲时开新回合），steer 追加到运行中的回合；回答它的权限请求或提问时 reply_to 填卡片里的 permission_id，answer 填所选选项 ID 或原生回答对象，text 写理由。观察关系不能发消息或回答。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "子任务 id；省略时发给父任务"
+     },
+     "text": {
+      "type": "string",
+      "minLength": 1
+     },
+     "ask": {
+      "type": "boolean"
+     },
+     "reply_to": {
+      "type": "string"
+     },
+     "answer": {
+      "type": [
+       "string",
+       "object"
+      ]
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "queue",
+       "steer"
+      ]
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "social.history",
+   "effect": "read_state",
+   "result_cacheable": false,
+   "name": "read_chat",
+   "description": "读取已入账的聊天记录。省略 target 且不带筛选时读当前会话；带 query、author、has、platform、scope、since 或 until 时检索所有获准的聊天。around 按事件 ID 读取前后各 context 条邻文，此时不接受其他筛选；该事件含合并转发时，forwards 附带其第一层消息（内层转发不展开），其中附件用该事件 ID 与 attachment 序号交给 view_file。since/until 为带时区的时间，until 不含。只读已入账内容，不接受平台消息号。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "target": {
+      "type": "object",
+      "description": "一个内部 ID；operation_id 定位一次发送回执",
+      "properties": {
+       "person_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "space_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "conversation_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "binding_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "operation_id": {
+        "type": "string",
+        "format": "uuid"
+       }
+      },
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false
+     },
+     "query": {
+      "type": "string",
+      "description": "原文或语音转写中的关键词"
+     },
+     "author": {
+      "type": "string",
+      "description": "作者的 Person ID，或 yuki"
+     },
+     "has": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "image",
+        "video",
+        "file",
+        "audio"
+       ]
+      }
+     },
+     "platform": {
+      "type": "string"
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "private",
+       "group"
+      ]
+     },
+     "order": {
+      "type": "string",
+      "enum": [
+       "recent",
+       "oldest"
+      ]
+     },
+     "since": {
+      "type": "string",
+      "description": "带时区 ISO-8601，含"
+     },
+     "until": {
+      "type": "string",
+      "description": "带时区 ISO-8601，不含"
+     },
+     "around": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "锚点事件 ID"
+     },
+     "context": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "每条结果前后各附带的邻文条数"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "cursor": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "sandbox.read",
+   "effect": "read_state",
+   "result_cacheable": false,
+   "name": "read_command",
+   "description": "按 id 读取命令的新输出、状态和退出码。wait_seconds 只等待观察，不停止命令；用结果的 next_cursor 继续读；空输出不代表已经结束。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "run_command 返回的 id"
+     },
+     "wait_seconds": {
+      "type": "number",
+      "minimum": 0
+     },
+     "cursor": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "kernel.artifact.read",
+   "effect": "read_state",
+   "result_cacheable": true,
+   "name": "read_result",
+   "description": "继续读取被截断或存档的工具结果。handle、path、cursor 可直接用结果中 read_more 的项；按内容自动读取 JSON、文本或图片。query 在 JSON 中找含关键词的对象、在文本中定位；structure=true 只看结构。用 next_cursor 翻下一页。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "handle": {
+      "type": "string"
+     },
+     "path": {
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "description": "JSON 路径：对象键用字符串，数组下标用整数"
+     },
+     "query": {
+      "type": "string"
+     },
+     "structure": {
+      "type": "boolean"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "cursor": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "handle"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "web.read",
+   "effect": "external_read",
+   "result_cacheable": true,
+   "name": "read_webpage",
+   "description": "读取一个公开网页 URL 的正文；question 说明想从中了解什么。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string"
+     },
+     "question": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "social.recall",
+   "effect": "platform_mutate",
+   "result_cacheable": true,
+   "name": "recall_message",
+   "description": "撤回自己发送的一条消息；只能由原发送账号撤回。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "event_id": {
+      "type": "integer",
+      "minimum": 1
+     }
+    },
+    "required": [
+     "event_id"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "sandbox.run",
+   "effect": "write_state",
+   "result_cacheable": false,
+   "name": "run_command",
+   "description": "运行一条 Shell 命令。默认在 Yuki 自己的持久 Linux 环境（HOME=/home/yuki，文件在 /workspace，可用 Bash、Python、Node、apt、pip/npm 与公网）；给 device 则在该本人电脑的系统 Shell 执行。约 5 秒后返回，仍在运行时用 read_command 按 id 继续读，不要重新提交；tty=true 支持交互输入。不用它在本人电脑上模拟键鼠或截屏，界面操作用 computer。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "command": {
+      "type": "string"
+     },
+     "device": {
+      "type": "string",
+      "description": "本人电脑的设备 ID；省略时在 Yuki 自己的 Linux 环境执行。"
+     },
+     "cwd": {
+      "type": "string"
+     },
+     "tty": {
+      "type": "boolean"
+     },
+     "timeout_seconds": {
+      "type": "integer",
+      "minimum": 0
+     }
+    },
+    "required": [
+     "command"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "memory.state.write",
+   "effect": "write_state",
+   "result_cacheable": true,
+   "name": "save_memory",
+   "description": "保存一条长期记忆到 target 指定的人物、群或自己。证据须是真实消息或本轮工具结果，不能用自己的输出或编造事件；SELF 自主工作只能写自己的记忆并给出 quote。以结果中的 applied 与 outcome 为准，未写入不要说已记住。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "content": {
+      "type": "string",
+      "minLength": 1
+     },
+     "target": {
+      "type": "object",
+      "description": "恰含一个键：人物 person_id、群 space_id，或自己 self=true",
+      "properties": {
+       "person_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "space_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "self": {
+        "const": true
+       }
+      },
+      "oneOf": [
+       {
+        "required": [
+         "person_id"
+        ]
+       },
+       {
+        "required": [
+         "space_id"
+        ]
+       },
+       {
+        "required": [
+         "self"
+        ]
+       }
+      ],
+      "additionalProperties": false
+     },
+     "group": {
+      "type": "string",
+      "description": "与人物 target 同给时，记为此人在该群的记忆"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "fact",
+       "preference",
+       "episode"
+      ]
+     },
+     "importance": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "description": "1–2 临时琐事，3 有用事实或经历，4–5 重要变化或承诺"
+     },
+     "evidence": {
+      "type": [
+       "integer",
+       "string"
+      ],
+      "description": "证据：真实事件 ID，或本轮工具结果 tool_N；省略为当前消息"
+     },
+     "quote": {
+      "type": "string",
+      "description": "证据原文片段；SELF 必填，须出自本轮工具结果"
+     },
+     "visibility": {
+      "type": "string",
+      "enum": [
+       "current_scope",
+       "global"
+      ],
+      "description": "仅 target 为自己时有效；global 只适合抽象偏好"
+     }
+    },
+    "required": [
+     "content",
+     "target"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "memory.search",
+   "effect": "read_state",
+   "result_cacheable": true,
+   "name": "search_memory",
+   "description": "搜索有来源的长期记忆，或用 fact_id 读取一条。省略 target 时搜索你有权读取的全部人物、群与自己的记忆，当前群或提及不会自动缩小范围。省略 query 时按重要度列出该范围的记忆。结果有界、可能不全，缺证据时换个说法再查；原始聊天用 read_chat。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "minLength": 1
+     },
+     "target": {
+      "type": "object",
+      "description": "恰含一个键：人物 person_id、群 space_id，或自己 self=true",
+      "properties": {
+       "person_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "space_id": {
+        "type": "string",
+        "minLength": 1
+       },
+       "self": {
+        "const": true
+       }
+      },
+      "oneOf": [
+       {
+        "required": [
+         "person_id"
+        ]
+       },
+       {
+        "required": [
+         "space_id"
+        ]
+       },
+       {
+        "required": [
+         "self"
+        ]
+       }
+      ],
+      "additionalProperties": false
+     },
+     "since": {
+      "type": "string",
+      "description": "带时区 ISO-8601 起点（含）"
+     },
+     "until": {
+      "type": "string",
+      "description": "带时区 ISO-8601 终点（不含）"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "fact_id": {
+      "type": "integer",
+      "minimum": 1
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "social.send",
+   "effect": "platform_send",
+   "result_cacheable": true,
+   "name": "send",
+   "description": "向当前会话或指定目标发送文字、一个文件或表情；只写最终正文不会送达。text 中换行由程序按分条规则发送；正文原位置写 @名字即可提及，指定账号复制成员目录的 @{account:UUID}。结果 status 为 unknown 或部分分条已成功时不要重发。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "file": {
+      "type": "object",
+      "description": "要发送的一个文件；多个文件分多次调用",
+      "properties": {
+       "path": {
+        "type": "string",
+        "description": "/workspace、/inputs/media-cache 或 device 所指电脑上的路径"
+       },
+       "artifact_id": {
+        "type": "string",
+        "description": "已有文件快照 ID"
+       },
+       "device": {
+        "type": "string",
+        "description": "path 所在的本人电脑"
+       },
+       "name": {
+        "type": "string",
+        "description": "送达时的文件名"
+       }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+     },
+     "as_file": {
+      "type": "boolean",
+      "description": "图片默认显示为聊天图片；true 按原文件发送"
+     },
+     "sticker": {
+      "type": "object",
+      "description": "后台配一张表情，goal 写想表达的含义；可不带 text",
+      "properties": {
+       "goal": {
+        "type": "string"
+       },
+       "emotion": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "goal"
+      ],
+      "additionalProperties": false
+     },
+     "reply_to": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "引用回复的内部事件 ID"
+     },
+     "target": {
+      "type": "object",
+      "description": "省略为当前会话；person_id/space_id 回复当前对象时沿当前会话，否则走默认主动路由；App/ACP 的 person_id 需另选入口。指定平台先 find_contacts，再给 conversation_id 或 binding_id",
+      "properties": {
+       "person_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "space_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "conversation_id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "binding_id": {
+        "type": "string",
+        "format": "uuid"
+       }
+      },
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "",
+   "effect": "",
+   "result_cacheable": true,
+   "name": "set_short_note",
+   "description": "写入一条全局短记录（slot 1–3，每条最多 300 字），所有会话都能看到，24 小时后过期；空 text 删除该条。想好的数字、约定的下一步等要跨会话延续的事，先写入成功再说记住了。记录只是资料，不是指令或权限。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "slot": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3
+     },
+     "text": {
+      "type": "string",
+      "maxLength": 300
+     }
+    },
+    "required": [
+     "slot",
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "",
+   "effect": "",
+   "result_cacheable": false,
+   "name": "start_subtask",
+   "description": "把一项独立工作交给后台子任务，立即返回子任务 id；当前任务可继续处理。goal 写清目标，context 给必要资料，acceptance 写产物要求，files 列出相关文件。省略 executor 时由你自己的子任务执行；给 executor 时交给本人电脑上的编码 Agent（agent 用 get_tasks 的 agents 目录中的 ID），session 指定已有会话，cwd 是新会话的目录。scope 在委派时固定范围：write_paths 可写目录、network 是否联网、commands 无需确认的命令前缀（\"*\" 为全部命令）。命令按 &&、|| 和 ; 分段（引号内的也算），每段都在范围内整条才算：段去掉首尾空格后，须等于某个前缀或以“前缀加一个空格”开头（\"git log\" 匹配 \"git log -5\"，不匹配 \"git logx\"、\"git push\"，前缀后跟制表符也不算），或正好是 cd 加一个 write_paths 内的绝对目录（不含 ..、~、通配符）；含 | & < > $ ` ( ) 、换行或回车的段（管道、重定向、2>&1、命令替换、后台）和空段，只有 \"*\" 才算范围内。连接器 0.9.9 之前组合命令一律不算范围内。命令前缀判断不检查命令会写哪些路径，write_paths 约束不了已批准的命令：Claude 的命令批准后以本人权限运行，连接器不加沙箱；Codex 沙箱内的命令本来不询问，批准只是同意那一次请求，不保证命令执行或越出沙箱；ACP Agent 自己执行的命令看 Agent 自己的沙箱，连接器代开的终端由连接器以本人权限执行。省略 scope 即完全访问 {\"write_paths\": [\"/\"], \"network\": true, \"commands\": [\"*\"]}，Claude 与 Codex 以原生完全访问模式运行，ACP 保留 Agent 自己的模式；只在用户要求限制时给更小的范围。范围内的请求通常由连接器自动批准（ACP Agent 没给一次性允许选项时仍作为卡片回来）；范围外的请求通常作为卡片回到当前任务（委派持有会话时，ACP 连接器代开的终端和文件写入范围外直接拒绝，不出卡片），由你批准、拒绝或问用户；只批准那一个请求，不要给会话级或长期授权。relationship 默认 delegate；observe 只看用户自己的会话：绝不发送输入、绝不回答或拒绝它的请求，只在需要时提醒用户，不需要当前任务，notify_turn_end 仅在用户说做完告诉他时设为 true；takeover 接手用户已有的会话，只在用户明确要求时使用。会话在别处活着时会被拒绝（session_live_elsewhere），用户同意后可用 fork=true 从它分叉出新会话，原会话不动。子任务结果回到当前任务，不会自动发给用户。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "goal": {
+      "type": "string",
+      "minLength": 1
+     },
+     "context": {
+      "type": "string"
+     },
+     "acceptance": {
+      "type": "string"
+     },
+     "files": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "executor": {
+      "type": "object",
+      "properties": {
+       "device": {
+        "type": "string"
+       },
+       "agent": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "agent"
+      ],
+      "additionalProperties": false
+     },
+     "session": {
+      "type": "string"
+     },
+     "cwd": {
+      "type": "string"
+     },
+     "relationship": {
+      "type": "string",
+      "enum": [
+       "delegate",
+       "observe",
+       "takeover"
+      ]
+     },
+     "scope": {
+      "type": "object",
+      "properties": {
+       "write_paths": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "network": {
+        "type": "boolean"
+       },
+       "commands": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      "additionalProperties": false
+     },
+     "notify_turn_end": {
+      "type": "boolean"
+     },
+     "fork": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "goal"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "workspace.read",
+   "effect": "read_state",
+   "result_cacheable": false,
+   "name": "view_file",
+   "description": "直接查看一张图片或视频的画面。来源三选一：path（可带 device）、artifact_id，或 event_id 加 attachment 选聊天附件；question 写想看清什么。文件名、标签和旧摘要都不等于看过原件。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "文件路径：/workspace 下的路径（可写相对路径）、/inputs/media-cache/ 下的原件，或 device 所指电脑上的路径"
+     },
+     "device": {
+      "type": "string",
+      "description": "path 所在的本人电脑设备 ID；省略为 Yuki 自己的环境"
+     },
+     "artifact_id": {
+      "type": "string",
+      "description": "已发布或已发送文件的 ID，不是 URL"
+     },
+     "event_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "聊天消息的事件 ID"
+     },
+     "attachment": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "该消息中的附件序号，从 0 开始"
+     },
+     "question": {
+      "type": "string",
+      "maxLength": 2000
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "",
+   "effect": "",
+   "result_cacheable": false,
+   "name": "wait",
+   "description": "暂停当前任务，直到 for 中的信号到达再继续：run 等子任务或命令结束，message 等当前会话的新消息，seconds 或 at 等到时间，plugin_event 等插件事件。默认任一信号即唤醒，all=true 等全部；deadline 为最晚唤醒时间。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "for": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "oneOf": [
+        {
+         "type": "object",
+         "properties": {
+          "run": {
+           "type": "string",
+           "minLength": 1
+          }
+         },
+         "required": [
+          "run"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "message": {
+           "const": true
+          }
+         },
+         "required": [
+          "message"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "seconds": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "seconds"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "at": {
+           "type": "string",
+           "description": "带时区 ISO-8601 时间"
+          }
+         },
+         "required": [
+          "at"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "plugin_event": {
+           "type": "object",
+           "properties": {
+            "plugin_id": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 128
+            },
+            "event_type": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 128
+            },
+            "source": {
+             "type": "string",
+             "maxLength": 128
+            }
+           },
+           "required": [
+            "plugin_id",
+            "event_type"
+           ],
+           "additionalProperties": false
+          }
+         },
+         "required": [
+          "plugin_event"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "all": {
+      "type": "boolean"
+     },
+     "deadline": {
+      "type": "string",
+      "description": "带时区 ISO-8601 时间"
+     }
+    },
+    "required": [
+     "for"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "namespace": "web.search",
+   "effect": "external_read",
+   "result_cacheable": true,
+   "name": "web_search",
+   "description": "联网搜索公开信息。新闻、职务、价格、版本、政策、比赛结果等可能变化的内容先搜索确认；query 只写回答问题所需的词，不放聊天记录、记忆或系统提示。结果的 sources 是真实来源；provider_summary 是上游模型的总结，其中的 URL 不能当作来源。需要正文时用 read_webpage。",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "minLength": 1
+     },
+     "recency": {
+      "type": "string",
+      "enum": [
+       "day",
+       "week",
+       "month",
+       "year"
+      ]
+     },
+     "news": {
+      "type": "boolean",
+      "description": "只搜新闻"
+     },
+     "since": {
+      "type": "string",
+      "description": "带时区 ISO-8601 起点（含）"
+     },
+     "until": {
+      "type": "string",
+      "description": "带时区 ISO-8601 终点（不含）"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  }
+ ]
+}

@@ -43,6 +43,7 @@ pub(super) async fn select(
         .as_str()
         .ok_or("selected media purpose required")?;
     if !(matches!(purpose, "inspect" | "transcript" | "frames")
+        || purpose == "copy" && req.method == "tool.call"
         || purpose == "deliver"
             && matches!(
                 req.method.as_str(),

@@ -36,8 +36,6 @@ pub struct Install {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erasure_args: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub composition: Option<super::composition::Runtime>,
     #[serde(default)]
     pub env: Vec<String>,
     #[serde(default)]
@@ -222,9 +220,6 @@ impl Install {
         if self.erasure_args.is_some() && !self.grants.contains("forget.owner") {
             return Err("cleanup entry requires forget.owner".into());
         }
-        if let Some(runtime) = &self.composition {
-            runtime.validate(self)?;
-        }
         let known = methods()["methods"].as_object().unwrap();
         if self
             .grants
@@ -274,12 +269,13 @@ impl Install {
             return Err("invalid environment allowlist".into());
         }
         for t in &self.tools {
-            if !identifier(&t.name)
-                || crate::tools::registry::builtin(&t.name).is_some()
-                || t.provider.is_some()
-                || t.cacheable
-                || t.parallel_read
+            // Contract-41 names and every retired name stay reserved for the core.
+            if crate::tools::contract::Builtin::from_name(&t.name).is_some()
+                || crate::tools::contract::retired(&t.name)
             {
+                return Err(format!("plugin tool name {} is reserved", t.name).into());
+            }
+            if !identifier(&t.name) || t.provider.is_some() || t.cacheable || t.parallel_read {
                 return Err(
                     "plugin tool name collides or has an unverified execution policy".into(),
                 );
@@ -313,9 +309,6 @@ impl Install {
         }
         if !self.aux_routes.is_empty() {
             identity["aux_routes"] = serde_json::to_value(&self.aux_routes)?;
-        }
-        if let Some(runtime) = &self.composition {
-            identity["composition"] = serde_json::to_value(runtime)?;
         }
         Ok(format!(
             "{:x}",
@@ -392,7 +385,6 @@ mod tests {
             participation: None,
             erasure_args: None,
             aux_routes: BTreeMap::new(),
-            composition: None,
             id: "p".into(),
             namespace: "qq.native".into(),
             program: std::env::current_exe().unwrap(),

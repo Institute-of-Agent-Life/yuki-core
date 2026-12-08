@@ -1,4 +1,4 @@
--- Reader 64. Layered memory P1/P2.1, mapped by meaning from upstream 0162, 0163 and 0165. The sets
+-- Reader 67. Layered memory P1/P2.1, mapped by meaning from upstream 0162, 0163 and 0165. The sets
 -- and index rows are derived views keyed by fact number: dropping them loses no fact, and they
 -- rebuild from the facts. A finished Dream run moves the watermark of audiences without a row.
 CREATE TABLE memory_resident_sets(

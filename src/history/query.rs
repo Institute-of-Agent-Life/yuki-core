@@ -80,8 +80,25 @@ pub(crate) struct Scope {
     pub(crate) entries: Vec<String>,
     pub(crate) subject: String,
 }
+/// The conversation of a SELF turn: an operator-registered SELF origin with no parent run and no
+/// human source.
+pub(crate) async fn self_home(conn: &mut SqliteConnection, exec: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT o.conversation FROM executions x JOIN main_origins o ON o.ref=x.origin WHERE x.id=? AND x.source IS NULL AND o.kind='self' AND o.parent IS NULL")
+        .bind(exec)
+        .fetch_optional(conn)
+        .await?)
+}
 pub(crate) async fn scope(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Result<Scope> {
     effects::authorize(conn, exec, actor, false).await?;
+    // A SELF turn reads as Yuki herself, in the one conversation it was registered for; no person
+    // is its subject.
+    if let Some(home) = self_home(conn, exec).await? {
+        return Ok(Scope {
+            entries: vec![home.clone()],
+            home,
+            subject: String::new(),
+        });
+    }
     let home=sqlx::query("WITH RECURSIVE lineage(id) AS(SELECT ? UNION SELECT o.parent FROM lineage l JOIN executions x ON x.id=l.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
       SELECT e.raw_actor,e.entry_id,x.id FROM lineage l JOIN executions x ON x.id=l.id JOIN events e ON e.id=x.source")
       .bind(exec).fetch_optional(&mut *conn).await?.ok_or("no delegated human history sources")?;
@@ -560,46 +577,4 @@ pub async fn scrub(conn: &mut SqliteConnection, event: i64) -> Result<()> {
     sqlx::query("UPDATE history_anchor_rows SET projection=NULL WHERE execution IN(SELECT id FROM executions WHERE source=?1 OR id IN(SELECT execution FROM main_dependencies WHERE event=?1))")
         .bind(event).execute(conn).await?;
     Ok(())
-}
-
-pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"properties":{
-        "kind":{"enum":["recent","search","around"]},"text":{"type":"string","maxLength":512},"mode":{"enum":["all","any","phrase"]},
-        "entries":{"type":"array","items":{"type":"string"},"maxItems":128},"exclude":{"type":"array","items":{"type":"string"},"maxItems":32},
-        "limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"integer"},"anchor":{"type":"integer"},
-        "source_event":{"type":"integer"},"anchor_operation":{"type":"string"},"order":{"enum":["recent","oldest"]},
-        "author":{"type":"string"},"start_ms":{"type":"integer"},"end_ms":{"type":"integer"},"attachment":{"type":"string"}}})
-}
-/// Pair only a still-readable original result. Every source whose body enters a paid continuation
-/// becomes a dependency of that execution, so later erasure also scrubs the model transcript.
-pub async fn material(
-    conn: &mut SqliteConnection,
-    exec: &str,
-    actor: &str,
-    key: &str,
-) -> Result<Value> {
-    let s = scope(conn, exec, actor).await?;
-    let args: String =
-        sqlx::query_scalar("SELECT query FROM history_anchors WHERE execution=? AND operation=?")
-            .bind(exec)
-            .bind(key)
-            .fetch_one(&mut *conn)
-            .await?;
-    let result = replay(conn, exec, key, &args, &s)
-        .await?
-        .ok_or("missing history anchor")?;
-    for row in result["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| r["status"] == "visible")
-    {
-        let item = row["id"].as_i64().ok_or("missing original item")?;
-        sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event)
-          SELECT ?1,h.source_event FROM history_items h WHERE h.id=?2 AND h.source_event IS NOT NULL
-          UNION SELECT ?1,x.source FROM history_items h JOIN social_outbound o ON o.id=h.outbound JOIN executions x ON x.id=o.namespace WHERE h.id=?2 AND x.source IS NOT NULL
-          UNION SELECT ?1,d.event FROM history_items h JOIN social_outbound o ON o.id=h.outbound JOIN main_dependencies d ON d.execution=o.namespace WHERE h.id=?2")
-          .bind(exec).bind(item).execute(&mut *conn).await?;
-    }
-    Ok(json!({"namespace":exec,"id":key,"state":"confirmed","result":result}))
 }

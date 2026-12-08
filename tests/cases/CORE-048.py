@@ -386,14 +386,14 @@ def work_profile(ctx):
         with owner.svc.running(environment=env):
             event = owner.human("Accept a Work and retain its paid profile")
             first, answer = owner.wire(original)
-            reply(answer, calls=[call("profile-accept", "task_control", {"action": "accept", "goal": "original Work profile"})])
+            reply(answer, calls=[call("profile-accept", "manage_task", {"action": "start", "goal": "original Work profile"})])
             _, answer = owner.wire(original)
             view = owner.op("profiles", "read")
             update = body(view, "new-work-profile")
             update["document"]["profiles"]["primary"]["base_url"] = changed.url.removesuffix("/chat/completions")
             update["api_keys"] = {"PROFILE_FIXTURE_KEY": "work-rotated-key"}
             owner.op("profiles", "apply", json.dumps(update))
-            reply(answer, calls=[call("profile-child", "subagent_start", {"goal": "child follows original Work profile"})])
+            reply(answer, calls=[call("profile-child", "start_subtask", {"goal": "child follows original Work profile"})])
             a, qa = owner.wire(original)
             b, qb = owner.wire(original)
             if any(message.get("tool_call_id") == "profile-child" for message in a["messages"]):
@@ -404,14 +404,14 @@ def work_profile(ctx):
             ctx.equal("new child of original Work hydrates original credential binding", child["model"], first["model"])
             ctx.check("original Work child never uses new model endpoint", changed.wires.empty())
             child_id = json.loads(next(message["content"] for message in reversed(parent["messages"])
-                                       if message.get("tool_call_id") == "profile-child"))["result"]["child_id"]
+                                       if message.get("tool_call_id") == "profile-child"))["child_id"]
             reply(child_answer, "Original private child result")
             owner.until(lambda: owner.rows("SELECT id FROM work_nodes WHERE parent IS NOT NULL AND status='completed'"))
-            reply(parent_answer, calls=[call("profile-read-child", "task_control", {"action": "get", "work_id": child_id})])
+            reply(parent_answer, calls=[call("profile-read-child", "get_tasks", {"id": child_id})])
             observed, parent_answer = owner.wire(original)
             ctx.equal("Work observes child mail with its original model", observed["model"], first["model"])
             ctx.check("original private result is consumed before settlement", "Original private child result" in str(observed["messages"][-1]))
-            reply(parent_answer, calls=[call("profile-complete", "task_control", {"action": "complete", "result": "Original Work complete"})])
+            reply(parent_answer, calls=[call("profile-complete", "manage_task", {"action": "finish", "result": "Original Work complete"})])
             owner.finished(event)
             contracts = owner.rows("SELECT profile_contract,count(*) FROM activations GROUP BY profile_contract")
             ctx.equal("Work and child share original immutable profile contract", len(contracts), 1)
@@ -510,7 +510,7 @@ def run(ctx):
             conflicting = copy.deepcopy(update)
             conflicting["document"]["profiles"]["primary"]["model"] = "conflicting-replay"
             http("/admin/v1/models/apply", payload=conflicting, expected=409)
-            reply(old_answer, calls=[call("original-get", "get", {"target": "x"})])
+            reply(old_answer, calls=[call("original-get", "set_short_note", {"slot": 1, "text": "x"})])
             continued, answer = owner.wire(original)
             ctx.equal("already paid chain retains old endpoint and model", continued["model"], "before")
             reply(answer, "Original chain completed")

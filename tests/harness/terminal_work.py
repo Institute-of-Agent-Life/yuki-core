@@ -32,8 +32,8 @@ class Peer:
         )
         return r.get("result")
 
-    def answer(self, f, result):
-        self.post({"id": f["id"], "reply": {"ok": True, "data": result}})
+    def answer(self, f, result, **envelope):
+        self.post({"id": f["id"], "reply": {"ok": True, "data": result, **envelope}})
 
 
 def exercise(ctx, sdk, profile="ci"):
@@ -51,12 +51,13 @@ def exercise(ctx, sdk, profile="ci"):
             + '\ngrants=["tool.call","terminal.work","forget.owner"]\n'
         )
         if name == "manager":
-            for tool, required in [
-                ("terminal_exec", ["command"]),
-                ("terminal_read", ["run_id"]),
-                ("terminal_control", ["run_id", "action"]),
+            # A Manager's terminal_read takes the cursor a result returned, as an integer.
+            for tool, required, optional in [
+                ("terminal_exec", ["command"], ""),
+                ("terminal_read", ["run_id"], ',cursor={type="integer"}'),
+                ("terminal_control", ["run_id", "action"], ""),
             ]:
-                props = ",".join(k + '={type="string"}' for k in required)
+                props = ",".join(k + '={type="string"}' for k in required) + optional
                 cfg += (
                     f'[[plugins.tools]]\nname="{tool}"\ndescription="Original {tool}"\ncacheable=false\nparallel_read=false\ncode_direct=false\nschema={{type="object",required='
                     + json.dumps(required)
@@ -83,8 +84,8 @@ def exercise(ctx, sdk, profile="ci"):
             calls=[
                 call(
                     "accept",
-                    "task_control",
-                    {"action": "accept", "goal": "run the original job"},
+                    "manage_task",
+                    {"action": "start", "goal": "run the original job"},
                 )
             ],
         )
@@ -96,7 +97,7 @@ def exercise(ctx, sdk, profile="ci"):
                 if m.get("tool_call_id") == "accept"
             )
         )
-        return value["result"]["work_id"], q
+        return value["work_id"], q
 
     def edit(stmt, *args):
         with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db:
@@ -111,9 +112,10 @@ def exercise(ctx, sdk, profile="ci"):
             ev = o.human("start own shell")
             _, q = o.wire(model)
             w, q = accepted(q)
+            # The model calls contract 41's command tools; the Manager still receives terminal_*.
             reply(
                 q,
-                calls=[call("start", "terminal_exec", {"command": "bounded fixture"})],
+                calls=[call("start", "run_command", {"command": "bounded fixture"})],
             )
             launch = take()
             h = launch["params"]["handle"]
@@ -150,23 +152,30 @@ def exercise(ctx, sdk, profile="ci"):
                 p.rpc("terminal.scope", lp)["mode"],
                 "reconcile",
             )
-            p.answer(launch, {"run_id": receipt["run_id"], "pending": True})
-            _, q = o.wire(model)
+            p.answer(launch, {"run_id": receipt["run_id"], "pending": True, "next_cursor": 0})
+            started, q = o.wire(model)
+            shown = json.loads(next(m["content"] for m in started["messages"] if m.get("tool_call_id") == "start"))
+            ctx.equal("the model reads the launch as A1 projects a command",
+                      shown, {"id": receipt["run_id"], "status": "running", "next_cursor": "0"})
             ctx.equal(
                 "generic status discloses no confirmed Manager payload",
                 p.rpc("tool.status", lp),
                 {"handle": h, "state": "confirmed", "result": None},
             )
             for name, args, mode in [
-                ("terminal_read", {"run_id": receipt["run_id"]}, "read"),
+                ("read_command", {"id": shown["id"], "cursor": shown["next_cursor"]}, "read"),
                 (
-                    "terminal_control",
-                    {"run_id": receipt["run_id"], "action": "input"},
+                    "control_command",
+                    {"id": shown["id"], "action": "input"},
                     "input",
                 ),
             ]:
                 reply(q, calls=[call("step-" + mode, name, args)])
                 f = take()
+                if mode == "read":
+                    ctx.equal("read_command reaches the Manager with the run and cursor the model was shown",
+                              {k: f["params"]["arguments"].get(k) for k in ("run_id", "cursor")},
+                              {"run_id": receipt["run_id"], "cursor": 0})
                 scope = p.rpc("terminal.scope", {"handle": f["params"]["handle"]})
                 ctx.equal(
                     "read or input targets only the original run",
@@ -181,11 +190,16 @@ def exercise(ctx, sdk, profile="ci"):
                 p.rpc(
                     "terminal.bind", {**receipt, "handle": f["params"]["handle"]}, False
                 )
-                p.answer(f, {"pending": True})
-                _, q = o.wire(model)
+                # The success envelope may carry an empty error; it is still the data inside.
+                p.answer(f, {"pending": True}, error="")
+                stepped, q = o.wire(model)
+                ctx.equal("the model reads " + name + " under an empty-error envelope as A1 projects a command",
+                          json.loads(next(m["content"] for m in stepped["messages"]
+                                          if m.get("tool_call_id") == "step-" + mode)),
+                          {"status": "running"})
             reply(
                 q,
-                calls=[call("observe", "terminal_read", {"run_id": receipt["run_id"]})],
+                calls=[call("observe", "read_command", {"id": shown["id"]})],
             )
             observation = take()
             oh = observation["params"]["handle"]
@@ -221,7 +235,7 @@ def exercise(ctx, sdk, profile="ci"):
             other, q = accepted(q)
             ctx.check("distinct Work accepted from new real ingress", other != w)
             reply(
-                q, calls=[call("guess", "terminal_read", {"run_id": receipt["run_id"]})]
+                q, calls=[call("guess", "read_command", {"id": receipt["run_id"]})]
             )
             wire, q = o.wire(model)
             ctx.check(
@@ -239,7 +253,7 @@ def exercise(ctx, sdk, profile="ci"):
             )
             reply(
                 q,
-                calls=[call("second", "terminal_exec", {"command": "second fixture"})],
+                calls=[call("second", "run_command", {"command": "second fixture"})],
             )
             second = take()
             h2 = second["params"]["handle"]

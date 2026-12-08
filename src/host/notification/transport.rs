@@ -56,7 +56,7 @@ pub(crate) async fn qq_route(
     db: &mut SqliteConnection,
     execution: &str,
 ) -> Result<Option<crate::social::send::Route>> {
-    let Some((origin, entry, receiver)) = binding(db, execution).await? else {
+    let Some((_, entry, receiver)) = binding(db, execution).await? else {
         return Ok(None);
     };
     let row = sqlx::query(
@@ -85,9 +85,6 @@ pub(crate) async fn qq_route(
     };
     Ok(Some(crate::social::send::Route {
         entry,
-        person: row
-            .get::<Option<String>, _>("original_person")
-            .unwrap_or(origin),
         stage: receiver,
         target,
         private_stage: row.get("actor_stage"),
@@ -128,6 +125,7 @@ pub(crate) async fn serve(
                                 &store,
                                 exec,
                                 actor,
+                                operation,
                                 row.get("payload"),
                             )
                             .await?;

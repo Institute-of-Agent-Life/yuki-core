@@ -7,14 +7,38 @@ use chrono::DateTime;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
+/// One condition a wait ends on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Term {
+    /// A run this Work owns finishes.
+    Run(String),
+    /// A new message arrives in this conversation.
+    Message,
+    /// So many seconds pass.
+    After(f64),
+    /// A zoned instant arrives.
+    At(String),
+    PluginEvent {
+        plugin: String,
+        event_type: String,
+        source: Option<String>,
+    },
+}
+/// A wait: its terms, whether all must hold, and an optional deadline.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub terms: Vec<Term>,
+    pub all: bool,
+    pub deadline: Option<String>,
+}
+
 pub fn clock() -> Result<i64> {
     super::tree::tick()
 }
-fn instant(v: &Value) -> Result<i64> {
-    Ok(
-        DateTime::parse_from_rfc3339(v.as_str().ok_or("timezone-qualified instant required")?)?
-            .timestamp_millis(),
-    )
+fn instant(v: &str) -> Result<i64> {
+    Ok(DateTime::parse_from_rfc3339(v)
+        .map_err(|_| "timezone-qualified instant required")?
+        .timestamp_millis())
 }
 
 async fn terms(conn: &mut SqliteConnection, id: &str) -> Result<Vec<Value>> {
@@ -32,41 +56,21 @@ pub async fn status(conn: &mut SqliteConnection, s: &Scope, work: &str) -> Resul
         json!({"work_id":work,"wait_id":id,"state":row.try_get::<String,_>("state")?,"mode":row.try_get::<String,_>("mode")?,"deadline_ms":row.try_get::<Option<i64>,_>("deadline")?,"wake_execution":row.try_get::<Option<String>,_>("wake_execution")?,"conditions":terms(conn,&id).await?}),
     )
 }
-pub async fn cancel(conn: &mut SqliteConnection, s: &Scope, work: &str) -> Result<Value> {
-    tree::authorize(conn, s, work).await?;
-    sqlx::query(
-        "UPDATE work_waits SET state='cancelled' WHERE work=? AND state IN('proposed','armed')",
-    )
-    .bind(work)
-    .execute(&mut *conn)
-    .await?;
-    status(conn, s, work).await
-}
 pub async fn propose(
     conn: &mut SqliteConnection,
     s: &Scope,
     exec: &str,
     op: &str,
-    args: &Value,
+    proposal: &Proposal,
 ) -> Result<Value> {
     let work = s.work.as_deref().ok_or("wait requires the current Work")?;
     tree::authorize(conn, s, work).await?;
-    let conditions = match (args["conditions"].as_array(), args["run_id"].as_str()) {
-        (Some(items), None) => items.clone(),
-        (None, Some(run)) => vec![json!({"kind":"owned_run","run_id":run})],
-        _ => return Err("provide exactly one original condition group".into()),
-    };
-    if conditions.is_empty() {
+    if proposal.terms.is_empty() {
         return Err("wait conditions required".into());
     }
-    let mode = args["wait_mode"].as_str().unwrap_or("any");
-    if !matches!(mode, "any" | "all") {
-        return Err("invalid wait mode".into());
-    }
+    let mode = if proposal.all { "all" } else { "any" };
     let now = clock()?;
-    let deadline = (!args["deadline_at"].is_null())
-        .then(|| instant(&args["deadline_at"]))
-        .transpose()?;
+    let deadline = proposal.deadline.as_deref().map(instant).transpose()?;
     let (logical,since,generation):(String,i64,i64)=sqlx::query_as("SELECT i.logical,m.event,t.window FROM model_tool_intents i JOIN work_request_marks m ON m.logical=i.logical JOIN main_turns t ON t.execution=i.execution WHERE i.execution=? AND i.operation_id=?").bind(exec).bind(op).fetch_one(&mut *conn).await?;
     let id = new_id(conn).await?;
     sqlx::query("INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,deadline,state,wake_execution) VALUES(?,?,?,?,?,?,?,?,?,?,'proposed',NULL)")
@@ -82,64 +86,45 @@ pub async fn propose(
         .bind(deadline)
         .execute(&mut *conn)
         .await?;
-    for (ord, term) in conditions.iter().enumerate() {
-        let kind = term["kind"]
-            .as_str()
-            .ok_or("wait condition kind required")?;
-        let external_source = if kind == "plugin_event" && !term["external_source"].is_null() {
-            Some(
-                term["external_source"]
-                    .as_str()
-                    .filter(|v| v.chars().count() <= 128)
-                    .ok_or("invalid plugin external-source filter")?,
-            )
-        } else {
-            None
-        };
-        let (target, detail, due) = match kind {
-            "time_due" => {
-                let due = match (term.get("after_seconds"), term.get("at")) {
-                    (Some(value), None) => {
-                        let millis = value.as_f64().ok_or("numeric interval required")? * 1000.0;
-                        if !millis.is_finite() || millis.abs() >= i64::MAX as f64 {
-                            return Err("time interval overflow".into());
-                        }
-                        now.checked_add(millis.ceil() as i64)
-                            .ok_or("deadline overflow")?
-                    }
-                    (None, Some(value)) => instant(value)?,
-                    _ => return Err("exactly one time_due bound required".into()),
-                };
-                (None, None, Some(due))
-            }
-            "conversation" => {
-                if term.as_object().is_none_or(|o| o.len() != 1) {
-                    return Err(
-                        "conversation condition takes no identity or subject filters".into(),
-                    );
+    for (ord, term) in proposal.terms.iter().enumerate() {
+        // The stored kinds are the durable names earlier waits were written with.
+        let (kind, target, detail, due, external_source) = match term {
+            Term::After(seconds) => {
+                let millis = seconds * 1000.0;
+                if !millis.is_finite() || millis.abs() >= i64::MAX as f64 {
+                    return Err("time interval overflow".into());
                 }
-                (None, None, None)
+                let due = now
+                    .checked_add(millis.ceil() as i64)
+                    .ok_or("deadline overflow")?;
+                ("time_due", None, None, Some(due), None)
             }
-            "owned_run" => {
-                let key = term["run_id"]
-                    .as_str()
-                    .filter(|v| !v.is_empty())
-                    .ok_or("owned run required")?;
+            Term::At(at) => ("time_due", None, None, Some(instant(at)?), None),
+            Term::Message => ("conversation", None, None, None, None),
+            Term::Run(key) => {
+                if key.is_empty() {
+                    return Err("owned run required".into());
+                }
                 let known:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w WHERE w.parent=?1 AND (w.id=?2 OR EXISTS(SELECT 1 FROM work_runs r WHERE r.work=w.id AND r.execution=?2)))").bind(work).bind(key).fetch_one(&mut *conn).await?;
                 if !known {
                     return Err("run is not owned by this Work".into());
                 }
-                (Some(key), None, None)
+                ("owned_run", Some(key.as_str()), None, None, None)
             }
-            "plugin_event" => {
-                let plugin = term["plugin_id"]
-                    .as_str()
-                    .filter(|v| !v.is_empty())
-                    .ok_or("plugin ID required")?;
-                let event_type = term["event_type"]
-                    .as_str()
-                    .filter(|v| !v.is_empty())
-                    .ok_or("plugin event type required")?;
+            Term::PluginEvent {
+                plugin,
+                event_type,
+                source,
+            } => {
+                if plugin.is_empty() {
+                    return Err("plugin ID required".into());
+                }
+                if event_type.is_empty() {
+                    return Err("plugin event type required".into());
+                }
+                if source.as_ref().is_some_and(|v| v.chars().count() > 128) {
+                    return Err("invalid plugin external-source filter".into());
+                }
                 let eligible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_installations i WHERE i.plugin=?1 AND i.enabled AND (
                     EXISTS(SELECT 1 FROM json_each(i.grants) WHERE value='gateway.inbound') OR
                     EXISTS(SELECT 1 FROM host_notification_policies p JOIN notification_target_scope target ON target.plugin=p.plugin
@@ -148,9 +133,14 @@ pub async fn propose(
                 if !eligible {
                     return Err("event producer not installed for this original scope".into());
                 }
-                (Some(plugin), Some(event_type), None)
+                (
+                    "plugin_event",
+                    Some(plugin.as_str()),
+                    Some(event_type.as_str()),
+                    None,
+                    source.as_deref(),
+                )
             }
-            _ => return Err("unsupported wait condition kind".into()),
         };
         sqlx::query(
             "INSERT INTO work_wait_terms(wait,ordinal,kind,target,detail,due,external_source) VALUES(?,?,?,?,?,?,?)",

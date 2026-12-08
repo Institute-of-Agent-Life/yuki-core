@@ -6,6 +6,7 @@ import json
 import os
 import uuid
 from tests.harness.compact import Owner, call, reply
+from tests.harness import outcome
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer as QQ
 from tests.harness.cargo_target import cargo_binary
@@ -49,20 +50,19 @@ def run(ctx):
         with owner.svc.running(environment=environment):
             event=owner.human('Read the observed member directory',group=space)
             wire,q=owner.wire(model)
-            declaration=json.loads((ctx.root/'fixtures/social/v4-members.json').read_text(encoding='utf-8'))['declarations'][0]
-            ctx.equal('normal Main retains original group directory declaration',next(t['function'] for t in wire['tools'] if t['function']['name']=='get_group_members'),declaration)
+            ctx.equal('normal Main declares get_members as contract 41 pins it',next(t['function'] for t in wire['tools'] if t['function']['name']=='get_members'),outcome.declaration('get_members'))
             snapshots=[]
             def invoke(args,accepted=True):
                 nonlocal q
-                key=str(uuid.uuid4());reply(q,calls=[call(key,'get_group_members',args)])
+                key=str(uuid.uuid4());reply(q,calls=[call(key,'get_members',args)])
                 wire,q=owner.wire(model)
-                receipt=json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')==key))
+                receipt=outcome.receipt(json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')==key)))
                 ctx.equal('member result is paired with its original model call',receipt['state'],'confirmed' if accepted else 'failed')
                 snapshots.append({'args':args,'receipt':receipt})
                 ctx.write('observed-members-progress.json',{'calls':snapshots,'bindings':owner.rows('SELECT * FROM contact_space_bindings'),'observed':owner.rows('SELECT * FROM observed_space_bindings')})
                 return receipt['result']
             page=invoke({'limit':1});binding=page['binding_id'];items=page['items']
-            while page['next_cursor']:
+            while page.get('next_cursor'):
                 page=invoke({'limit':1,'cursor':page['next_cursor']});items+=page['items']
             expected=sorted([owner.user['account'],second['account'],peer['account'],unknown])
             ctx.equal('keyset pages preserve every observed account exactly once',[item['account_id'] for item in items],expected)
@@ -72,17 +72,17 @@ def run(ctx):
             ctx.equal('later empty card clears previous name and ignores late old input',by_id[second['account']]['display_name'],'nick-card-cleared')
             ctx.equal('directory returns actual group card',by_id[peer['account']]['display_name'],'Bob card')
             ctx.check('opaque account references keep original account IDs',all(item['reference']=='@{account:'+item['account_id']+'}' for item in items))
-            full=invoke({'binding_id':binding,'limit':100})
+            full=invoke({'target':{'binding_id':binding},'limit':100})
             ctx.equal('offline and send-paused directory remains observed',full['coverage'],'observed')
             ctx.equal('explicit original binding keeps the same members',full['items'],items)
             transferred=owner.op('account','transfer',second['assignment'],200000,200001,'--person',stranger)
-            current=invoke({'binding_id':binding,'limit':100})
+            current=invoke({'target':{'binding_id':binding},'limit':100})
             account=next(item for item in current['items'] if item['account_id']==second['account'])
             ctx.equal('directory reports the current stage without reattributing old sources',[account['assignment_id'],account['person_id']],[transferred['assignment'],stranger])
             ctx.check('new account owner does not grant their unrelated group membership',hidden['account'] not in [item['account_id'] for item in current['items']])
             invoke({'cursor':'bad-cursor'},False)
-            invoke({'target_id':str(uuid.uuid4())},False)
-            missing=invoke({'binding_id':str(uuid.uuid4())})
+            invoke({'target':{'space_id':str(uuid.uuid4())}},False)
+            missing=invoke({'target':{'binding_id':str(uuid.uuid4())}})
             ctx.equal('unavailable original binding is not silently replaced',missing['error'],'space_entry_unavailable')
             ctx.equal('group directory performs no social sends',owner.rows('SELECT count(*) FROM social_outbound'),[(0,)])
             execution=owner.rows('SELECT id FROM executions WHERE source=?',event)[0][0]
@@ -91,9 +91,9 @@ def run(ctx):
             owner.op('privacy','forget','member-bob-erasure',bob)
         with owner.svc.running(environment=environment):
             fresh=owner.human('Read current observed directory after restart',group=space)
-            _,q=owner.wire(model);reply(q,calls=[call('after-erasure','get_group_members',{})])
+            _,q=owner.wire(model);reply(q,calls=[call('after-erasure','get_members',{})])
             wire,q=owner.wire(model)
-            result=json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')=='after-erasure'))
+            result=outcome.receipt(json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')=='after-erasure')))
             ctx.equal('fresh original directory call succeeds after restart',result['state'],'confirmed')
             ctx.check('erased membership evidence does not reappear',peer['account'] not in [item['account_id'] for item in result['result']['items']])
             ctx.equal('no platform roster fallback after erasure',owner.rows('SELECT count(*) FROM social_outbound'),[(0,)])

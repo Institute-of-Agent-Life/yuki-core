@@ -257,7 +257,7 @@ pub async fn apply(conn: &mut SqliteConnection, c: &Change) -> Result<Value> {
             ok,
         } => {
             effects::authorize(conn, exec, actor, true).await?;
-            sqlx::query("UPDATE operations SET state=?,result=? WHERE namespace=? AND operation_id=? AND target='web_search' AND state='intent'").bind(if *ok{"confirmed"}else if value["status"]=="unknown"{"unknown"}else{"failed"}).bind(value.to_string()).bind(exec).bind(op).execute(conn).await?;
+            sqlx::query("UPDATE operations SET state=?,result=? WHERE namespace=? AND operation_id=? AND target IN('web_search','read_webpage') AND state='intent'").bind(if *ok{"confirmed"}else if value["status"]=="unknown"{"unknown"}else{"failed"}).bind(value.to_string()).bind(exec).bind(op).execute(conn).await?;
             Ok(Value::Null)
         }
     }

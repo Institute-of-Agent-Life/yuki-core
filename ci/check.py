@@ -54,7 +54,10 @@ def clean_environment():
                # K16: every cache, temporary and output directory stays in the host's controlled root.
                "CARGO_TARGET_DIR", "UV_CACHE_DIR", "PIP_CACHE_DIR", "NPM_CONFIG_CACHE", "TMPDIR",
                "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "YUKI_E2E_OUTPUT",
-               "YUKI_V4_HOST", "YUKI_V4_POLICY_PATH", "YUKI_V4_ROOTS_PATH", "YUKI_V4_LEASE"}
+               "YUKI_V4_HOST", "YUKI_V4_POLICY_PATH", "YUKI_V4_ROOTS_PATH", "YUKI_V4_LEASE",
+               # A run from a snapshot, as in the Mac's linux-aarch64 container, has no checkout of the
+               # workspace to find it from: its container names it, for {workspace} in evidence.
+               "YUKI_V4_WORKSPACE"}
     result = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     # K16 (taskbook §5.4): CI never reuses incremental state, which roughly doubles a target, and
     # builds one crate at a time, whatever the caller set.
@@ -724,11 +727,13 @@ def run_card(args, prepared=None):
     sys.path.insert(0, str(ROOT / "ci/v4"))
     import budget
 
-    # The evidence is committed to a public repository: its paths name {workspace} and {home}.
+    # The evidence is committed to a public repository: its paths name {workspace} and {home}, and never the
+    # lease's token, which names a linux-aarch64 run's directory.
+    token = os.environ.get("YUKI_V4_LEASE")
     manifest = {
         "format_version": 1, "card": args.card, "status": "failed", "exit_code": 1,
-        "command": ["python", "ci/check.py", args.card, "--out", budget.portable(str(args.out))],
-        "worker_command": [budget.portable(part) for part in command], "platform": platform.platform(),
+        "command": ["python", "ci/check.py", args.card, "--out", budget.public(str(args.out), token)],
+        "worker_command": [budget.public(part, token) for part in command], "platform": platform.platform(),
         "tools": {"python": platform.python_version(), "sqlite": sqlite3.sqlite_version},
         "dependency_lock": "ci/checks.json", "network": "python-loopback-only",
         "cost": {"physical_provider_calls": 0, "paid_calls": 0, "source": "offline harness"},
@@ -783,7 +788,8 @@ def run_card(args, prepared=None):
             raise RuntimeError(result["failure"] or "worker failed")
         if not result["assertions"]:
             raise RuntimeError("empty case")
-        here = budget.platform_name()
+        from assertions import platform_of
+        here = platform_of(manifest)  # the registry's key: Linux by its architecture
         required, scope = required_assertions(args.card, here)
         missing = unanswered(required, result["assertions"])
         manifest["required_assertions"] = {"registry": "ci/assertions.json", "platform": here, "scope": scope,
@@ -818,12 +824,12 @@ def run_card(args, prepared=None):
 
 
 def required_assertions(card, platform_name):
-    """What ci/assertions.json requires of card's case on platform_name ("linux", "macos" or "windows"),
-    as {name: count}, and where it came from: the assertions that platform's verified runs of card
-    passed, each as often as the fewest of them passed it, or, with no verified run on that platform,
-    what the runs of every platform passed ("platform" or "every platform"). They live apart from the
-    case, so an edit that drops an assertion, or a repeat of one, cannot drop it from what the card
-    must answer for; a case may add assertions freely."""
+    """What ci/assertions.json requires of card's case on platform_name ("linux-x86_64", "linux-aarch64",
+    "macos" or "windows"), as {name: count}, and where it came from: the assertions that platform's
+    verified runs of card passed, each as often as the fewest of them passed it, or, with no verified
+    run on that platform, what the runs of every platform passed ("platform" or "every platform"). They
+    live apart from the case, so an edit that drops an assertion, or a repeat of one, cannot drop it
+    from what the card must answer for; a case may add assertions freely."""
     registry = json.loads((ROOT / "ci/assertions.json").read_text(encoding="utf-8"))
     if registry.get("format_version") != 2:
         raise RuntimeError("ci/assertions.json must be format 2, counted per platform")
@@ -976,6 +982,10 @@ class Footprint:
                                "core_target and cargo_home are walked at the same moments, and an entry that "
                                "cannot be read fails the stage",
                 "keep": [budget.portable(path) for path in self.keep],
+                # In the arm64 container the target and the cargo home are each a tmpfs, whose bytes the host
+                # total holds through the slot holder, which asks the container for them (budget.py contain).
+                "core_target_backing": "memory (tmpfs)" if budget.mount_type(self.target) == "tmpfs" else "disk",
+                "cargo_home_backing": "memory (tmpfs)" if budget.mount_type(self.home) == "tmpfs" else "disk",
                 "environment": self.environment, "passes": self.passes,
                 "calibration": "pending: ci/v4/budget-policy.json takes measured numbers only once CORE-061, "
                                "EXT-072, EXT-073 and DESK-001 have all measured"}
@@ -1156,11 +1166,16 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
     finds the binaries this run built or reused through rust-build.json, named in YUKI_RUST_BUILD."""
     import budget
 
+    if spec.get("builds"):
+        # The switch to this platform, by this card's stage or by an earlier holder of the slot, may have
+        # emptied its cargo downloads: what the offline cache cannot give is fetched before anything
+        # builds offline, inside the stage, so a cold download is measured like a build.
+        budget.fetch_crates(ROOT, rust_environment())
     if spec.get("consumer_matrix"):
         from compat_matrix import prepare as consumer_inputs
 
         manifest["network"] = "fixed-public-inputs-then-python-loopback-only"
-        manifest["consumer_inputs"] = consumer_inputs(ROOT)
+        manifest["consumer_inputs"] = {name: budget.portable(path) for name, path in consumer_inputs(ROOT).items()}
     if spec.get("rust") and prepared is not None:
         # The suite creates this in memory from a successful card in THIS job, which it reuses only
         # under this card's own build key and only while its binaries are still the ones it built.

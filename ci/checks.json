@@ -65,14 +65,6 @@
       "rust": true,
       "capabilities": ["original-human-promotion", "scene-bound-self", "original-send-feedback", "original-native-mentions", "confirmed-self-reply", "conditional-reply-promotion", "original-main-self-report", "confirmed-delivery-origin", "conditional-context-promotion", "generation-bound-self", "exclusive-self-scene", "original-self-send-time", "versioned-self-support"]
     },
-    "CORE-034": {
-      "case": "tests/cases/CORE-034.py",
-      "artifact": "nested-boundary.json",
-      "timeout_seconds": 420,
-      "builds": true,
-      "rust": true,
-      "capabilities": ["original-code-child-identities", "shared-tool-budget", "source-bound-vm-checkpoints"]
-    },
     "CORE-001": {
       "case": "tests/cases/CORE-001.py",
       "artifact": "harness-selftest.json",
@@ -391,6 +383,14 @@
       "timeout_seconds": 600,
       "builds": false,
       "capabilities": ["upstream-0171-lock", "retired-oracle-rejection", "pending-provider-recordings", "compare-coverage-check"]
+    },
+    "CORE-063": {
+      "case": "tests/cases/CORE-063.py",
+      "artifact": "tool-contract-41.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["pinned-contract-41-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
     },
     "CORE-068": {
       "case": "tests/cases/CORE-068.py",

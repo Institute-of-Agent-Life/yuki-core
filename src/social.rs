@@ -175,6 +175,16 @@ pub(crate) async fn record_recall(
 pub(crate) async fn write(store: &Store, c: Change) -> Result<Value> {
     store.write(Mutation::Social(Box::new(c))).await
 }
+/// The original receiver is not connected and nothing of the send has been dispatched: it waits for
+/// the receiver under its original key.
+#[derive(Debug)]
+pub struct Offline;
+impl std::fmt::Display for Offline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("original receiver offline before dispatch")
+    }
+}
+impl std::error::Error for Offline {}
 pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str) -> Result<Value> {
     loop {
         let session = {
@@ -197,8 +207,7 @@ pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str
                 }
             }
             let route = destination::select(&mut tx, exec, actor, id).await?.0;
-            hub.session(&route.stage)
-                .ok_or("original receiver offline before dispatch")?
+            hub.session(&route.stage).ok_or(Offline)?
         };
         let next = write(
             store,

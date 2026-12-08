@@ -24,7 +24,8 @@ fn public_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
     (s[0] & 0xe000) == 0x2000 && !(s[0] == 0x2001 && (s[1] == 0xdb8 || s[1] <= 0x01ff))
 }
-fn public(raw: &str) -> Option<(String, String)> {
+/// A public http(s) URL without credentials, private or loopback hosts, and its host.
+pub(crate) fn public(raw: &str) -> Option<(String, String)> {
     let mut url = reqwest::Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -56,6 +57,8 @@ fn public(raw: &str) -> Option<(String, String)> {
 }
 struct Proof {
     sources: Vec<Value>,
+    /// Pages the provider proved it opened; a search hit or a citation is not a read.
+    opened: BTreeSet<String>,
     seen: BTreeSet<String>,
     limit: usize,
     partial: bool,
@@ -68,7 +71,8 @@ impl Proof {
             && self.seen.insert(url.clone())
         {
             let id = format!("{:x}", Sha256::digest(url.as_bytes()));
-            self.sources.push(json!({"source_id":format!("native-{}",&id[..16]),"url":url,"domain":domain,"title":node["title"].as_str().unwrap_or(""),"snippet":""}));
+            // A provider gives no snippet here; an empty one is left out, as upstream drops empty fields.
+            self.sources.push(json!({"source_id":format!("native-{}",&id[..16]),"url":url,"domain":domain,"title":node["title"].as_str().unwrap_or("")}));
         }
     }
     fn responses(&mut self, v: &Value) {
@@ -83,8 +87,11 @@ impl Proof {
                 for source in i["action"]["sources"].as_array().into_iter().flatten() {
                     self.add(source, "url")
                 }
-                if i["action"]["type"] == "open_page" {
-                    self.add(&i["action"], "url")
+                if matches!(i["action"]["type"].as_str(), Some("open_page" | "find")) {
+                    self.add(&i["action"], "url");
+                    if let Some((url, _)) = i["action"]["url"].as_str().and_then(public) {
+                        self.opened.insert(url);
+                    }
                 }
             } else if i["type"] == "message" {
                 for part in i["content"]
@@ -161,11 +168,45 @@ impl Proof {
         }
     }
 }
+/// The text a provider answered with: for read_webpage, what it read from the page.
+fn answer_text(p: Protocol, raw: &Value) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    if p.is_messages() {
+        for block in raw["content"].as_array().into_iter().flatten() {
+            if block["type"] == "text" {
+                out.extend(block["text"].as_str());
+            }
+        }
+    } else if p.is_gemini() {
+        for part in raw["candidates"][0]["content"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            out.extend(part["text"].as_str());
+        }
+    } else {
+        for item in raw["output"].as_array().into_iter().flatten() {
+            for part in item["content"].as_array().into_iter().flatten() {
+                if item["type"] == "message" && part["type"] == "output_text" {
+                    out.extend(part["text"].as_str());
+                }
+            }
+        }
+    }
+    out.concat()
+}
 pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
     let mut proof = Proof {
         sources: vec![],
+        opened: BTreeSet::new(),
         seen: BTreeSet::new(),
-        limit: request.max_results,
+        // A page read keeps every proven source until the asked URL is picked out below.
+        limit: if request.url.is_some() {
+            usize::MAX
+        } else {
+            request.max_results
+        },
         partial: request.start_date.is_some()
             || request.end_date.is_some()
             || request.time_range.is_some(),
@@ -177,6 +218,28 @@ pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
         proof.gemini(raw)
     } else {
         proof.responses(raw)
+    }
+    if let Some(asked) = &request.url {
+        // read_webpage extracts the page it was asked for (upstream provider.extract): only
+        // that URL, proven read, with the text read from it, is complete.
+        let asked = public(asked).map(|(url, _)| url);
+        let page: Vec<Value> = proof
+            .sources
+            .into_iter()
+            .filter(|s| asked.is_some() && s["url"].as_str() == asked.as_deref())
+            .collect();
+        let text = answer_text(p, raw);
+        let read =
+            asked.as_ref().is_some_and(|u| proof.opened.contains(u)) && !text.trim().is_empty();
+        let status = if page.is_empty() {
+            "no_page_evidence"
+        } else if proof.partial || !read {
+            "partial"
+        } else {
+            "complete"
+        };
+        return json!({"provider":"native_search_bridge","url":asked,"question":request.query,"status":status,
+            "partial_failure":status != "complete","content":read.then_some(text),"sources":page,"native_events":proof.events});
     }
     let no_sources = proof.sources.is_empty();
     json!({"provider":"native_search_bridge","query":request.query,"status":if no_sources{"no_search_evidence"}else if proof.partial{"partial"}else{"complete"},"partial_failure":proof.partial||no_sources,"sources":proof.sources,"native_events":proof.events})

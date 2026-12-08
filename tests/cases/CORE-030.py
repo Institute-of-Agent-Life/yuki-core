@@ -184,8 +184,8 @@ def run(ctx):
                 calls=[
                     call(
                         "accept",
-                        "task_control",
-                        {"action": "accept", "goal": "answer B's original Work"},
+                        "manage_task",
+                        {"action": "start", "goal": "answer B's original Work"},
                     )
                 ],
             )
@@ -200,11 +200,11 @@ def run(ctx):
                     for m in msg["messages"]
                     if m.get("tool_call_id") == "accept"
                 )
-            )["result"]["work_id"]
+            )["work_id"]
             reply(
                 q,
                 calls=[
-                    call("derived", "read_memory", {"view": "fact", "fact_id": fid})
+                    call("derived", "search_memory", {"fact_id": fid})
                 ],
             )
             paid, q = selected(

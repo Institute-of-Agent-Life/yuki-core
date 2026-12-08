@@ -360,7 +360,7 @@ def run(ctx):
             ctx.check(
                 "Main offers the real bound history tool",
                 any(
-                    t["function"]["name"] == "history_query"
+                    t["function"]["name"] == "read_chat"
                     for t in json.loads(raw)["tools"]
                 ),
             )
@@ -368,8 +368,8 @@ def run(ctx):
                 "type": "function",
                 "id": "history-call",
                 "function": {
-                    "name": "history_query",
-                    "arguments": json.dumps({"kind": "search", "text": "雪山"}),
+                    "name": "read_chat",
+                    "arguments": json.dumps({"query": "雪山"}),
                 },
             }
             reply.put(
@@ -393,7 +393,7 @@ def run(ctx):
             receipt = json.loads(json.loads(paid)["messages"][-1]["content"])
             ctx.equal(
                 "model actual tool result is an original authorized row",
-                receipt["result"]["items"][0]["source_event"],
+                receipt["events"][0]["event_id"],
                 original,
             )
             reply.put(

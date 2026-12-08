@@ -22,13 +22,24 @@ pub(super) async fn open(
     if !terminal(&r.name) {
         return Ok(());
     }
-    domain::active(db, &r.plugin, generation, "terminal.work").await?;
-    if ["work_id", "execution", "device_id", "env", "request_id"]
+    if ["work_id", "execution", "env", "request_id"]
         .iter()
         .any(|k| r.args.get(k).is_some())
     {
         return Err("server terminal scope is supplied by the Host".into());
     }
+    if let Some(device) = r.args.get("device_id") {
+        // A command on the requester's own computer runs through the connection this plugin
+        // holds to it, never in a server Work; the device's owner is checked at dispatch.
+        let device = device.as_str().ok_or("device_id must be a string")?;
+        if r.name != "terminal_exec"
+            || !crate::host::personal::connector::live(db, &r.plugin, device).await?
+        {
+            return Err("the plugin holds no open connection to this computer".into());
+        }
+        return Ok(());
+    }
+    domain::active(db, &r.plugin, generation, "terminal.work").await?;
     let w = work(db, &r.execution).await?;
     let deployment: String = sqlx::query_scalar(
         "SELECT json_extract(value,'$.deployment') FROM core_meta WHERE key='plugin-approval:'||?",

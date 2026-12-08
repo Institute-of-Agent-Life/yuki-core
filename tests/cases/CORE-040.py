@@ -65,11 +65,8 @@ def run(ctx):
         current["material"],
         original["original"]["material"],
     )
-    ctx.equal(
-        "the physical system/runtime prefix matches the original",
-        current["prefix"],
-        original["original"]["prefix"],
-    )
+    # Contract 41 rewrote the tool guidance in Main's program, so the v4 system/runtime prefix
+    # is retired as an oracle; the artifact keeps the current prefix digest.
     diff = differences(original["original"], current)
     ctx.check(
         "effective Chat options match both original applications",
@@ -108,6 +105,7 @@ def run(ctx):
         "physical_requests": 8,
         "send_fault_detected": True,
         "group_material": current["material"],
+        "system_prefix_sha256": current["prefix"],
         "declarations": diff,
         "model_visible_send_shape_equal": send_fields(result)
         == original["original_send_shape"],

@@ -157,7 +157,9 @@ pub(super) async fn inspect(
     for (event, entry, author, version, quote) in originals {
         match memory::evidence::event_proof(db, event, &quote).await {
             Ok(proof)
-                if proof.entry == entry && proof.author == author && proof.version == version => {}
+                if proof.entry == entry
+                    && proof.author.as_deref() == Some(author.as_str())
+                    && proof.version == version => {}
             Err(e)
                 if e.downcast_ref::<sqlx::Error>()
                     .is_some_and(|e| !matches!(e, sqlx::Error::RowNotFound))

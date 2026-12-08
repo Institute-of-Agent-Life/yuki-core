@@ -59,8 +59,8 @@ async fn gate(conn: &mut SqliteConnection, r: &Request, id: &str, generation: &s
     }
     if r.method == "tool.call" {
         let frozen:String=sqlx::query_scalar("SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?").bind(&r.execution).fetch_one(&mut *conn).await?;
-        let manifest: crate::tools::registry::Manifest = serde_json::from_str(&frozen)?;
-        let tool = manifest.0.get(&r.name).ok_or("unknown original tool")?;
+        let manifest = crate::tools::registry::frozen(&frozen)?;
+        let tool = manifest.get(&r.name).ok_or("unknown original tool")?;
         if tool
             .provider
             .as_ref()
@@ -140,6 +140,30 @@ pub async fn status(
         json!({"handle":h,"state":row.try_get::<String,_>("state")?,"result":row.try_get::<Option<String>,_>("result")?.as_deref().map(serde_json::from_str::<Value>).transpose()?}),
     )
 }
+/// The operation a Host call settles. A model call keeps its own name and arguments; the
+/// Manager method and its arguments live on the host_calls row. Any other call is its own.
+async fn identity(conn: &mut SqliteConnection, r: &Request) -> Result<(String, String)> {
+    let stored: Option<(String, String)> = sqlx::query_as(
+        "SELECT target,payload FROM operations WHERE namespace=? AND operation_id=?",
+    )
+    .bind(&r.execution)
+    .bind(&r.operation)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((target, payload)) = stored
+        && crate::tools::contract::Builtin::from_name(&target).is_some()
+    {
+        let runs = match crate::tools::lower::stored(&target, &payload) {
+            Ok(crate::tools::lower::Request::Sandbox(method, _)) => method.rpc() == r.name,
+            _ => false,
+        };
+        if !runs {
+            return Err("original operation conflicts with new content".into());
+        }
+        return Ok((target, payload));
+    }
+    Ok((r.name.clone(), r.args.to_string()))
+}
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
         Change::Open(r) => {
@@ -152,10 +176,10 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             gate(conn, r, &r.plugin, &generation).await?;
             let who = actor(conn, &r.execution).await?;
             let selected = super::selected_processor::selected(r);
-            let payload = if selected {
-                super::selected_processor::original_payload(conn, r).await?
+            let (target, payload) = if selected {
+                super::selected_processor::original_call(conn, r).await?
             } else {
-                r.args.to_string()
+                identity(conn, r).await?
             };
             effects::apply(
                 conn,
@@ -164,7 +188,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                     id: r.operation.clone(),
                     actor: who.clone(),
                     action: effects::Operation::External,
-                    target: r.name.clone(),
+                    target,
                     payload,
                     parent: r.parent.clone(),
                     ordinal: r.ordinal,
@@ -209,7 +233,6 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             };
             if r.method == "tool.call" {
                 super::terminal_work::open(conn, r, &handle, &generation).await?;
-                super::composition::open(conn, r, &handle).await?;
                 super::media::retain_inputs(conn, r, &handle).await?;
                 sqlx::query("INSERT OR IGNORE INTO host_media_profiles VALUES(?,?)")
                     .bind(&handle)
@@ -302,26 +325,23 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             }
             if method == "tool.call" {
                 super::external_search::before_dispatch(conn, handle, plugin, generation).await?;
+                // The Manager reads or writes a computer only while it is still the requester's.
+                super::devices::recheck(conn, &exec, &serde_json::from_str(row.try_get("args")?)?)
+                    .await?;
             }
             super::terminal_work::check(conn, handle, plugin, generation).await?;
             super::selected_processor::check(conn, handle).await?;
-            let resume=sqlx::query("UPDATE code_resume_attempts SET state='dispatched' WHERE handle=? AND generation=? AND state='queued'").bind(handle).bind(generation).execute(&mut *conn).await?.rows_affected()==1;
-            if resume {
-                domain::active(conn, plugin, generation, "composition.execute").await?;
-                effects::authorize(conn, &exec, &who, true).await?;
-            } else {
-                let permit = effects::apply(
-                    conn,
-                    &effects::Action::Dispatch {
-                        execution: exec,
-                        id: row.try_get("operation")?,
-                        actor: who,
-                    },
-                )
-                .await?;
-                if permit["dispatch_now"] != true {
-                    return Err("operation already crossed dispatch boundary".into());
-                }
+            let permit = effects::apply(
+                conn,
+                &effects::Action::Dispatch {
+                    execution: exec,
+                    id: row.try_get("operation")?,
+                    actor: who,
+                },
+            )
+            .await?;
+            if permit["dispatch_now"] != true {
+                return Err("operation already crossed dispatch boundary".into());
             }
             sqlx::query("UPDATE host_calls SET state='dispatched' WHERE handle=?")
                 .bind(handle)
@@ -357,6 +377,14 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                     .await
                     .is_ok()
                 && super::selected_processor::check(conn, handle).await.is_ok()
+                && (method != "tool.call"
+                    || super::devices::recheck(
+                        conn,
+                        &exec,
+                        &serde_json::from_str(row.try_get("args")?)?,
+                    )
+                    .await
+                    .is_ok())
                 && effects::authorize(conn, &exec, &who, true).await.is_ok()
                 && !source::execution_erased(conn, &exec, None).await?;
             let valid = !*error
@@ -413,9 +441,6 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 return Ok(json!({"handle":handle,"state":"unknown","observed_state":state}));
             }
             let mut data = data;
-            if publish && valid {
-                super::composition::finished(conn, handle, &mut data).await?;
-            }
             if state == "confirmed" && publish {
                 super::media::project(conn, handle, &exec, &who, &method, &mut data).await?;
             }

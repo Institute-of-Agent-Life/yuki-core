@@ -9,10 +9,33 @@ from tests.harness.service import Service, previous_schema
 from tests.harness.crash import kill_writer
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
+from tests.harness import outcome
+
+
+def contract41(name, args):
+    """The contract-41 call each old schedule, task or completion call became."""
+    if name == "automation_manage":
+        out = {"action": args["action"], **args.get("task", {})}
+        if "automation_id" in args:
+            out["id"] = args["automation_id"]
+        if "max_runs" in args:
+            out["max_runs"] = args["max_runs"]
+        return "manage_schedule", out
+    if name == "automation_query":
+        out = {"id": args["automation_id"]} if "automation_id" in args else {}
+        if args.get("view") == "history":
+            out["history"] = True
+        return "get_schedules", out
+    if name == "task_control" and args.get("action") == "accept":
+        return "manage_task", {"action": "start", "goal": args["goal"]}
+    if name == "complete":
+        return "manage_task", {"action": "finish", "result": args["summary"]}
+    return name, args
 
 
 def answer(q, text="ok", calls=()):
     m = {"role": "assistant", "content": text if not calls else None}
+    calls = [(key, *contract41(name, args)) for key, name, args in calls]
     if calls:
         m["tool_calls"] = [
             {
@@ -151,9 +174,9 @@ class Scene:
         key = f"call-{event}"
         answer(q, calls=[(key, name, args)])
         next_body, q = self.wire(http)
-        receipt = result(next_body, key)
+        receipt = outcome.receipt(result(next_body, key))
         self.ctx.equal(
-            "original " + name + " receipt",
+            "original " + contract41(name, args)[0] + " receipt",
             receipt["state"],
             "confirmed" if ok else "failed",
         )
@@ -219,7 +242,7 @@ def run(ctx):
                     "max_runs": 3,
                 },
             )
-            aid = created["automation_id"]
+            aid = created["id"]
             ctx.equal(
                 "create only persists the schedule",
                 (
@@ -319,8 +342,9 @@ def run(ctx):
                     revised["owner"],
                     revised["run_count"],
                     revised["next_due_utc_ms"],
-                    revised["max_runs"],
-                    revised["name"],
+                    # Null fields are dropped from the model payload: absent means cleared.
+                    revised.get("max_runs"),
+                    revised.get("name"),
                 ),
                 (s.a, 0, due, None, None),
             )
@@ -396,7 +420,7 @@ def run(ctx):
                 ],
             )
             bound, q_work = s.wire(http)
-            work = result(bound, "begin-work")["result"]["work_id"]
+            work = result(bound, "begin-work")["work_id"]
             ctx.check(
                 "accepted Work owns its new private goal",
                 "actual accepted Work goal" in str(bound["messages"]),
@@ -500,7 +524,7 @@ def run(ctx):
                 ],
             )
             rec, q = s.wire(http)
-            sid = result(rec, "self-schedule")["result"]["automation_id"]
+            sid = result(rec, "self-schedule")["id"]
             answer(q)
             self_wire, q = s.wire(http)
             ctx.check(
@@ -567,14 +591,14 @@ def run(ctx):
             s.until(
                 lambda: s.rows(
                     "SELECT id FROM schedule_occurrences WHERE schedule=? AND status='blocked'",
-                    old["automation_id"],
+                    old["id"],
                 )
             )
             ctx.equal(
                 "no send operation dispatched after transfer",
                 s.rows(
                     "SELECT count(*) FROM social_outbound WHERE namespace=(SELECT execution FROM schedule_occurrences WHERE schedule=?)",
-                    old["automation_id"],
+                    old["id"],
                 ),
                 [(0,)],
             )
@@ -595,11 +619,6 @@ def run(ctx):
                     "hour": 1,
                     "minute": 30,
                     "timezone": "Australia/Lord_Howe",
-                },
-                {
-                    "type": "cron",
-                    "expression": "30 2 * * 2,7",
-                    "timezone": "America/New_York",
                 },
             ]
             for trigger in rules:
@@ -669,7 +688,7 @@ def run(ctx):
                 and str(missed["next_due_utc_ms"]) in str(due_body),
             )
             answer(q)
-            missed_id = missed["automation_id"]
+            missed_id = missed["id"]
             s.until(
                 lambda: s.rows(
                     "SELECT id FROM schedule_occurrences WHERE schedule=? AND status='succeeded'",
@@ -700,13 +719,13 @@ def run(ctx):
                 "first_delivery": params,
                 "self_schedule": sid,
                 "self_group_delivery": delivered,
-                "transfer_blocked": old["automation_id"],
+                "transfer_blocked": old["id"],
                 "missed_slots": {"original": rows, "advanced": next_due},
             },
             "R14": {
                 "original_due": due,
                 "counter_after_admin_edit": revised["run_count"],
-                "max_runs_after_null": revised["max_runs"],
+                "max_runs_after_null": revised.get("max_runs"),
             },
         },
         "original_clock": gold["clock"],

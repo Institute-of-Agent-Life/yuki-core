@@ -25,7 +25,8 @@ pub struct Proof {
     pub kind: &'static str,
     pub key: String,
     pub version: String,
-    pub author: String,
+    /// None only for a SELF turn's tool result: Yuki herself, no person, produced it.
+    pub author: Option<String>,
     pub entry: String,
     pub event: Option<i64>,
     pub execution: Option<String>,
@@ -89,7 +90,7 @@ pub async fn event_proof(conn: &mut SqliteConnection, id: i64, quote: &str) -> R
         kind: "event",
         key: id.to_string(),
         version: scope::hash(&source),
-        author: row.try_get("raw_actor")?,
+        author: Some(row.try_get("raw_actor")?),
         entry: row.try_get("entry_id")?,
         event: Some(id),
         execution: None,
@@ -103,10 +104,15 @@ pub(crate) async fn execution_scope(
     r: &Reader,
     execution: &str,
     actor: &str,
-) -> Result<crate::history::query::Scope> {
+) -> Result<(Option<String>, String)> {
     if !r.archived_evidence {
         effects::authorize(conn, execution, actor, false).await?;
-        return crate::history::query::scope(conn, execution, actor).await;
+        // A SELF turn's results are cited only under that SELF origin, and no person wrote them.
+        if let Some(home) = crate::history::query::self_home(conn, execution).await? {
+            return Ok((None, home));
+        }
+        let origin = crate::history::query::scope(conn, execution, actor).await?;
+        return Ok((Some(origin.subject), origin.home));
     }
     let (subject, entry): (String, String) = sqlx::query_as(
         "SELECT actor,entry FROM maintenance_execution_access WHERE execution=? AND entry=?",
@@ -118,11 +124,7 @@ pub(crate) async fn execution_scope(
     if !r.admits_entry(&entry) {
         return Err("original evidence unavailable".into());
     }
-    Ok(crate::history::query::Scope {
-        subject,
-        home: entry.clone(),
-        entries: vec![entry],
-    })
+    Ok((Some(subject), entry))
 }
 
 pub async fn resolve(
@@ -144,28 +146,35 @@ pub async fn resolve(
             operation,
             quote,
         } => {
-            let origin = execution_scope(conn, r, execution, actor).await?;
-            let raw:String=sqlx::query_scalar("SELECT result FROM operations WHERE namespace=? AND operation_id=? AND state='confirmed' AND result IS NOT NULL").bind(execution).bind(operation).fetch_one(&mut *conn).await?;
+            let (author, home) = execution_scope(conn, r, execution, actor).await?;
+            let raw: String = if author.is_some() {
+                sqlx::query_scalar("SELECT result FROM operations WHERE namespace=? AND operation_id=? AND state='confirmed' AND result IS NOT NULL").bind(execution).bind(operation).fetch_one(&mut *conn).await?
+            } else {
+                // A SELF turn cites the result as the model was shown it; erasing a source scrubs
+                // that copy too.
+                sqlx::query_scalar("SELECT i.paired_receipt FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE i.execution=? AND i.operation_id=? AND o.state='confirmed' AND i.paired_receipt IS NOT NULL").bind(execution).bind(operation).fetch_one(&mut *conn).await?
+            };
             (
                 "tool",
                 json!([execution, operation]).to_string(),
                 serde_json::from_str(&raw)?,
-                origin.subject,
-                origin.home,
+                author,
+                home,
                 None,
                 Some(execution.clone()),
                 quote,
             )
         }
         Source::Run { execution, quote } => {
-            let origin = execution_scope(conn, r, execution, actor).await?;
+            let (author, home) = execution_scope(conn, r, execution, actor).await?;
             let raw:String=sqlx::query_scalar("SELECT t.result FROM main_turns t JOIN executions x ON x.id=t.execution WHERE t.execution=? AND x.state='completed' AND t.result IS NOT NULL").bind(execution).fetch_one(&mut *conn).await?;
             (
                 "run",
                 execution.clone(),
                 serde_json::from_str(&raw)?,
-                origin.subject,
-                origin.home,
+                // Only a person's turn is cited whole; a SELF turn cites its tool results.
+                Some(author.ok_or("original evidence unavailable")?),
+                home,
                 None,
                 Some(execution.clone()),
                 quote,

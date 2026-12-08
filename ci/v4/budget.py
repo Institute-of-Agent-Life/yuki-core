@@ -7,6 +7,9 @@ python ci/v4/budget.py observe [--host mac]   # one complete observation of this
 python ci/v4/budget.py env [--host mac]       # the controlled environment, as JSON
 python ci/v4/budget.py precheck --planned-bytes N --out FILE [--host mac]
                                               # refuse a stage whose known output would cross H
+python3 ci/v4/budget.py contain OBSERVER [--tmpfs NAME=PATH]... [--downloads NAME=FROM] -- COMMAND...
+                                              # in the arm64 container: run COMMAND, answering for
+                                              # each tmpfs (ci/windows.py)
 """
 
 import argparse
@@ -16,6 +19,7 @@ import errno
 import inspect
 import json
 import os
+import platform
 import re
 import select
 import shutil
@@ -41,7 +45,7 @@ class Busy(Exception):
 
 
 class ForeignSlot(Exception):
-    """The host's env root names another slot than this lock's: this lock does not guard it."""
+    """An env root of the host names another slot than this lock's: this lock does not guard it."""
 
 
 class Refused(Exception):
@@ -87,6 +91,13 @@ def portable(text, workspace=None):
     return text
 
 
+def public(text, token=None, workspace=None):
+    """text as evidence that may be published shows it: written portably (under workspace, when the caller
+    serves one other than this checkout's), and token, a lease's, which names a run's directory, masked."""
+    text = portable(text, workspace)
+    return text.replace(token, "<token>") if token else text
+
+
 def view(text, views):
     """A roots.json path as this platform reaches it: unchanged when it is written for this platform,
     else rewritten through the longest matching prefix of views."""
@@ -98,14 +109,15 @@ def view(text, views):
     return text
 
 
-def host(roots, name=None, workspace=None):
+def host(roots, name=None, workspace=None, platform=None):
     """One host's entry with placeholders expanded and every path as this platform reaches it.
-    name defaults to this machine's host. measured lists each platform's controlled root and
-    transfer directory once, as text: a root only another platform can read is "wsl://DISTRO/path".
-    With the repositories' build output they make the host's K16 total."""
+    name defaults to this machine's host, and platform to this machine's platform there; a runner
+    that holds the slot for a platform it starts in a container names it. measured lists each
+    platform's controlled root and transfer directory once, as text: a root only another platform
+    can read is "wsl://DISTRO/path". With the repositories' build output they make the host's K16 total."""
     name = name or current_host()
     entry = roots["hosts"][name]
-    key = platform_key(entry)
+    key = platform or platform_key(entry)
     views = entry["platforms"][key].get("views", {})
 
     def place(text):
@@ -131,6 +143,7 @@ def host(roots, name=None, workspace=None):
                 measured.append(root)
     return {
         "name": name,
+        "workspace": None if workspace is None else str(workspace),  # given: what evidence writes as {workspace}
         "platforms": {p: {k: (expand(v, workspace) if k in ("controlled_root", "env_root", "transfer") else v)
                           for k, v in spec.items()} for p, spec in entry["platforms"].items()},
         "controlled_root": place(entry["platforms"][key]["controlled_root"]),
@@ -162,8 +175,11 @@ def platform_name():
 
 
 def platform_key(entry):
-    """This machine's platform within a host entry, or the entry's first one when it is described remotely."""
-    return platform_name() if platform_name() in entry["platforms"] else next(iter(entry["platforms"]))
+    """This machine's platform within a host entry: its architecture's own where the host names one (the
+    Mac's linux-aarch64, which runs in Docker), else its system's, else the entry's first one when it is
+    described remotely."""
+    names = (platform_name() + "-" + platform.machine(), platform_name())
+    return next((key for key in names if key in entry["platforms"]), next(iter(entry["platforms"])))
 
 
 def current_host():
@@ -478,6 +494,7 @@ GENERATION = re.compile(r"lease\.(\d+)")
 LEGACY = "lease.json"  # the single lease before generations; read once, as generation 0
 SLOT = "slot-id"  # in a lock directory its slot's identity; in an env root, the slot that may empty it
 SLOT_ID = re.compile(rb"[0-9a-f]{32}")
+SLOT_LABEL = "yuki-v41.slot"  # on each container a holder starts in Docker, the identity of the slot it holds
 HELD = []  # the leases this process holds, newest last; execute() starts children in the newest
 
 
@@ -513,8 +530,11 @@ class Lease:
         self.held = False
         self.lost = None
         self.recovery = None
+        self.slot = None  # the slot's identity, once bind() has read it
+        self.containers = None  # what acquire() found of earlier holders' containers, on a host with Docker
         self._stages = []
         self._groups = {}  # POSIX stage child's pgid: its leader's process start, until it is reaped
+        self._containers = []  # the hostnames of the containers it starts, which inherit its slot from there
         self.accepted_gaps = (policy.get("reclaim") or {}).get("accepted_gaps")
         self._job = None
         self._keeper = None
@@ -545,26 +565,56 @@ class Lease:
         return publish(target, content, self.token)
 
     def bind(self):
-        """Refuse this lock unless it is the slot that guards the host's env root. A checkout outside
-        the workspace expands {workspace} elsewhere and finds a lock of its own there, while the env
-        root under {home} is the one every checkout shares; so the env root names the one slot that
-        may empty it, and an env root that names none is bound here to this lock's slot. A refused
-        lock is never made. A slot may guard several env roots, one for each platform."""
+        """Refuse this lock unless it is the slot that guards every env root of the host this side reaches,
+        each platform's. A checkout outside the workspace, or a second clone, expands {workspace} elsewhere
+        and finds a lock of its own there, while the env roots under {home} are the ones every checkout
+        shares; so each env root names the one slot that may empty it, and one that names another slot
+        refuses this lock whichever platform it holds for: one host, one slot. The env roots that name none
+        are bound here to this lock's slot together, each made without links first, in one order whichever
+        platform holds, so of two locks binding at once the one that loses the first root binds nothing. A
+        refused lock is never made, and binds nothing. Every root is then read again, before any generation
+        is taken: each must be reached without links and name this lock's slot, so a root another lock bound
+        after the first reading refuses this one. A root only a WSL distribution reaches is left to a holder
+        there."""
         if self.host is None:
             return
-        named, own = Path(self.host["env_root"]) / SLOT, self.directory / SLOT
-        if slot_identity(named) is None:
+        own = self.directory / SLOT
+        reached = {str(self.host["env_root"])} | {spec["env_root"] for spec in (self.host.get("inactive") or {}).values()
+                                                   if not spec["env_root"].startswith(WSL)}
+        tops = [Path(top) for top in sorted(reached)]
+        slot = slot_identity(own)
+
+        def foreign(path, bound):
+            return ForeignSlot(
+                f"{path} binds its env root to slot {(bound or b'none').decode()}, but {own} holds "
+                f"{slot.decode() if slot else 'no slot identity'}: this lock does not guard the host's env roots. "
+                "A checkout outside the workspace, or another clone, finds a lock of its own there; run from the "
+                f"one whose lock binds them. Only if {self.directory} is that slot: stop every holder of both, "
+                f"then remove {path}.")
+        seen = {}
+        for top in tops:
+            if os.path.lexists(top):
+                real_dir(top)
+            seen[top] = slot_identity(top / SLOT)
+            if seen[top] is not None and seen[top] != slot:
+                raise foreign(top / SLOT, seen[top])
+        unbound = [top for top in tops if seen[top] is None]
+        for top in unbound:
+            make_real_dir(top)
+        if unbound:
             make_real_dir(self.directory)
             publish(own, uuid.uuid4().hex.encode(), self.token)
-            make_real_dir(named.parent)
-            publish(named, slot_identity(own), self.token)
-        bound, slot = slot_identity(named), slot_identity(own)
-        if bound != slot:
-            raise ForeignSlot(
-                f"{named} binds this env root to slot {(bound or b'none').decode()}, but {own} holds "
-                f"{slot.decode() if slot else 'no slot identity'}: this lock does not guard the env root. "
-                "A checkout outside the workspace finds a lock of its own there; run from one inside it. "
-                f"Only if {self.directory} is the env root's slot: stop every holder of both, then remove {named}.")
+            slot = slot_identity(own)
+        for top in unbound:
+            publish(top / SLOT, slot, self.token)
+            if slot_identity(top / SLOT) != slot:  # another lock bound it meanwhile
+                raise foreign(top / SLOT, slot_identity(top / SLOT))
+        for top in tops:
+            real_dir(top)
+            bound = slot_identity(top / SLOT)
+            if not slot or bound != slot:
+                raise foreign(top / SLOT, bound)
+        self.slot = slot.decode()
 
     def _generations(self):
         names = os.listdir(self.directory)
@@ -684,9 +734,17 @@ class Lease:
         self.held = True
         HELD.append(self)
         self._write_beat()
+        try:
+            self.containers = self._clear_containers()
+        except Busy as left:  # it may still write in the slot's roots: nothing is emptied, built or recovered
+            self.record("refused", reason=str(left))
+            self.release()
+            raise Busy(f"{left}; this holder emptied nothing and left the slot, for a later one to try again") from None
         self.recovery = self._recover()
         self._prune()
-        self.record("acquired", recovered=bool(self.recovery))
+        self._make_roots()
+        self.record("acquired", recovered=bool(self.recovery),
+                    **({"containers": self.containers} if self.containers else {}))
         self._beat_thread = threading.Thread(target=self._heartbeat, daemon=True)
         self._beat_thread.start()
         return self.recovery
@@ -695,27 +753,36 @@ class Lease:
         """Make this platform the host's active one before a stage builds (stage(switch=...), once it
         has measured the host): empty what the host's other platforms can regenerate, their shared
         targets, end-to-end output and temporaries, the downloads in their cargo home (never its
-        configuration), and their run directories. Taking the slot alone empties nothing. No
+        configuration), their package caches, and their run directories. Taking the slot alone empties nothing. No
         generation of theirs runs: acquire() waits while one has not ended, and a Windows holder's
         children end with its job. Nothing is emptied on a platform any of whose targets meets a
         protected root or distribution, a toolchain, the archive or this platform's own roots, or
-        once the slot is lost; a root reached through a link is skipped. A root inside a WSL
-        distribution is emptied by a run there, which goes on only while the lock shows this
-        generation and token as the current holder, and only under that platform's roots.
-        Returns, for each other platform, what was removed and what was skipped."""
+        once the slot is lost; a root reached through a link is skipped. A root this side reaches is
+        emptied only when its env root still names this lock's slot, as bind() required of it: two
+        checkouts expand {workspace} to two locks but share the env roots under {home}. Each entry
+        goes only as it was seen, and only while the slot is still held (remove_seen). A root inside a
+        WSL distribution is emptied by a run there, which goes on only while the lock shows this
+        generation and token as the current holder, and only under that platform's roots; this side
+        cannot read its slot-id, and its lock, unlike the Mac's, names no {workspace}.
+        Returns, for each other platform, how many entries were removed, how many of them in each
+        directory (emptied), and what was skipped."""
         results = {}
         for platform, spec in ((self.host or {}).get("inactive") or {}).items():
             home = f"{spec['env_root']}/{self.names['CARGO_HOME']}"
             directories = [f"{spec['env_root']}/{self.names[name]}" for name in REGENERABLE]
             directories += [f"{home}/{name}" for name in CARGO_DOWNLOADS]
+            directories += [f"{spec['env_root']}/{self.names[name]}" for name in PACKAGE_CACHES]
+            directories.append(f"{spec['env_root']}/{COMPAT_CACHE}")
             directories.append(f"{spec['controlled_root']}/runs")
-            removed, skipped = 0, {}
+            removed, skipped, emptied = 0, {}, {}
             met = [(text, kept) for text in directories for kept in self.host.get("kept", []) if overlaps(text, kept)]
             if met:
                 skipped = {text: "the targets meet " + met[0][1] + ", which a switch never empties"
                            for text in directories}
             elif not self.still_held():
                 skipped = {text: "the build slot was lost" for text in directories}
+            elif why := self._containers_unknown(platform):
+                skipped = {text: why for text in directories}
             elif spec["env_root"].startswith(WSL) or spec["controlled_root"].startswith(WSL):
                 by_distribution, roots = {}, {}
                 for key in ("env_root", "controlled_root"):  # the roots, as the distribution names them
@@ -738,7 +805,10 @@ class Lease:
                     for path, outcome in report.items():
                         if "skipped" in outcome:
                             skipped[f"{WSL}{distribution}{path}"] = outcome["skipped"]
+                        emptied[f"{WSL}{distribution}{path}"] = outcome.get("removed", 0)
                         removed += outcome.get("removed", 0)
+            elif why := self._unbound(spec["env_root"]):
+                skipped = {text: why for text in directories}
             else:
                 for text in directories:
                     if not self.still_held():
@@ -747,13 +817,71 @@ class Lease:
                     try:
                         if os.path.lexists(text) and (os.path.islink(text) or not os.path.isdir(text)):
                             raise OSError("not a real directory")
-                        removed += empty(text)
+                        emptied[text] = self._empty_seen(text)
+                        removed += emptied[text]
                     except OSError as error:
                         skipped[text] = str(error)
-            results[platform] = {"removed": removed, "skipped": skipped}
+                    if not self.still_held():
+                        skipped[text] = "the build slot was lost partway"
+            # Stage records carry it, and they are evidence: its paths are written portably, and the token a WSL
+            # run's command line carries into its error is masked.
+            served = (self.host or {}).get("workspace")
+            results[platform] = {"removed": removed,
+                                 "emptied": {public(k, self.token, served): n for k, n in emptied.items()},
+                                 "skipped": {public(k, self.token, served): public(v, self.token, served)
+                                             for k, v in skipped.items()}}
         if results:
             self.record("reclaimed_inactive", platforms=results)
         return results
+
+    def _clear_containers(self):
+        """Stop and remove every container an earlier holder of this slot started, before this holder
+        deletes anything (end_containers). Returns {"removed": names} once Docker lists none left, and
+        {"error": why} when Docker does not answer its first listing, and then no root of a platform in Docker
+        is emptied (_containers_unknown); None on a host none of whose platforms is in Docker. Raises Busy while
+        Docker still lists one, or stops answering once it listed one: acquire() then leaves the slot."""
+        if not any(spec.get("docker") for spec in ((self.host or {}).get("platforms") or {}).values()):
+            return None
+        try:
+            if not self.slot:
+                raise OSError("the lock holds no slot identity")
+            return {"removed": end_containers(self.slot)}
+        except (OSError, RuntimeError) as error:
+            return {"error": portable(str(error))}
+
+    def _containers_unknown(self, platform):
+        """Why platform's roots may not be emptied now, or None: it runs in Docker, and Docker could not
+        say that no container of this slot is left to write there."""
+        spec = ((self.host or {}).get("platforms") or {}).get(platform) or {}
+        if spec.get("docker") and "error" in (self.containers or {}):
+            return "Docker could not say that no container of this slot still writes there: " + self.containers["error"]
+        return None
+
+    def _unbound(self, env_root):
+        """Why env_root is not this slot's to empty, or None: its slot-id must name this lock's slot."""
+        try:
+            named, own = slot_identity(Path(env_root) / SLOT), slot_identity(self.directory / SLOT)
+        except ForeignSlot as error:
+            return str(error)
+        if named is None:
+            return f"{env_root} names no slot: no holder of this one ever bound it"
+        if named != own:
+            return f"{env_root} names another slot, {named.decode()}, not this lock's {(own or b'none').decode()}"
+        return None
+
+    def _empty_seen(self, directory):
+        """Empty directory as empty() does, but each entry only as entries() saw it, and each deletion only
+        while this holder still holds the slot (remove_seen). Returns how many of its entries went."""
+        if not os.path.lexists(directory):
+            return 0
+        real_dir(directory)
+        removed = 0
+        for name in sorted(os.listdir(directory)):
+            if not self.still_held():
+                break
+            path = Path(directory) / name
+            removed += remove_seen(path, entries(path), self.still_held)
+        return removed
 
     def _recover(self):
         """Close what each earlier generation of this side left once its holder and process group are
@@ -782,6 +910,8 @@ class Lease:
                                     "and reach its paths")
             elif holder["roots"] != self.roots():
                 entry["refused"] = "it recorded other roots than this holder's"
+            elif why := self._containers_unknown((self.host or {}).get("platform")):
+                entry["temporary_refused"] = why  # stays pending; a later holder tries again
             else:
                 try:
                     runs = Path(holder["roots"]["controlled_root"]) / "runs"
@@ -799,6 +929,23 @@ class Lease:
             exclusive(self.directory / f"lease.{n}.recovered", json.dumps(entry).encode())
             self.record("recovered", **entry)
         return results or None
+
+    def _make_roots(self):
+        """Make, empty, each registered root of the host that this side reaches and that does not exist yet,
+        as a platform that never ran leaves it, so the host can be measured. Each is made as make_real_dir()
+        makes it, never through a link; one that cannot be made, behind a link or without permission, stays
+        missing and the observation fails on it, as on one that exists but is a link or not a directory."""
+        made, refused = [], {}
+        for top in (self.host or {}).get("measured", []):
+            if top.startswith(WSL) or os.path.lexists(top):
+                continue
+            try:
+                make_real_dir(top)
+                made.append(top)
+            except OSError as error:
+                refused[top] = str(error)
+        if made or refused:
+            self.record("made roots", made=made, refused=refused)
 
     def _prune(self):
         """Delete ended generations below this holder's predecessor, the format before generations
@@ -820,7 +967,8 @@ class Lease:
             if not self.held:
                 return False
             write_json(self.directory / f"lease.{self.generation}.beat",
-                       {"heartbeat": time.time(), "open_stages": list(self._stages), "groups": sorted(self._groups)})
+                       {"heartbeat": time.time(), "open_stages": list(self._stages), "groups": sorted(self._groups),
+                        "containers": list(self._containers)})
             return True
 
     def _heartbeat(self):
@@ -848,6 +996,15 @@ class Lease:
     def open_stage(self, name):
         self._stages.append(name)
         self._write_beat()
+
+    def vouch(self, hostname):
+        """Name, before it starts, a container this holder starts with hostname: a child there inherits the
+        slot (Inherited), though it cannot see this holder's processes. The container runs as a stage child's
+        child, so the generation stays live while it does."""
+        with self._writing:
+            self._containers.append(hostname)
+        if not self._write_beat():
+            raise Busy("the build slot ended before its container was named")
 
     def close_stage(self, name):
         if name in self._stages:
@@ -1268,8 +1425,8 @@ class Inherited(Lease):
     def _unguarded(self):
         """Why the generation this child inherited does not guard its roots now, or None: it must be
         the current generation, live and neither released nor recovered, carry this child's token, be
-        held on this machine and platform, record this child's roots, and the env root must name
-        this lock's slot."""
+        held on this machine and platform or have named this machine as a container it started, record
+        this child's roots, and the env root must name this lock's slot."""
         n = self.current()
         if n != self.generation:
             return f"generation {n} is current, not {self.generation}"
@@ -1278,20 +1435,15 @@ class Inherited(Lease):
         _, holder, _ = self._generation(n)
         if not holder or holder.get("token") != self.token:
             return f"generation {n} carries another token"
-        if not self._same_side(holder):
+        vouched = (self._beat(n, holder) or {}).get("containers", [])  # a container the holder started
+        if not self._same_side(holder) and socket.gethostname() not in vouched:
             return f"generation {n} is held on {holder.get('machine')}'s {holder.get('platform')}, not here"
         verdict, why = self.judge(n)
         if verdict != "live":
             return f"generation {n} is {verdict}: {why}"
         if holder.get("roots") != self.roots():
             return f"generation {n} recorded other roots than this child's"
-        try:
-            named, own = slot_identity(Path(self.host["env_root"]) / SLOT), slot_identity(self.directory / SLOT)
-        except ForeignSlot as error:
-            return str(error)
-        if named is None or named != own:
-            return "the env root does not name this lock's slot"
-        return None
+        return self._unbound(self.host["env_root"])
 
     def still_held(self):
         if not self.lost:
@@ -1306,6 +1458,10 @@ class Inherited(Lease):
 
     def _write_beat(self):
         return True
+
+    def record(self, event, **extra):
+        """Nothing: a child that inherited the slot never writes the lock, which a container mounts
+        read-only. What it reclaimed is in its stage's record; the lock's log is its holder's."""
 
     def release(self):
         pass
@@ -1357,6 +1513,11 @@ def empty(directory, keep=()):
 
 REGENERABLE = ("CARGO_TARGET_DIR", "YUKI_E2E_OUTPUT", "TMPDIR")
 CARGO_DOWNLOADS = ("registry", "git")  # what cargo downloads into its home; its configuration stays
+# What each package manager downloads, and the public inputs compat_matrix downloads (by digest): all fetched again
+# on the platform's next run.
+PACKAGE_CACHES = ("UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache", "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE",
+                  "PLAYWRIGHT_BROWSERS_PATH")
+COMPAT_CACHE = "cache/compat"
 
 
 def comparable(text):
@@ -1486,7 +1647,9 @@ def writable(path, bits):
 def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None, save=None,
           switch=None):
     """Run one stage between exact observations: before it, while it works, after it and after
-    cleanup. The in-flight sampler starts only once the work has, and the stage needs a sample whose
+    cleanup. measure returns the host's bytes, or a dict of them under "bytes" with the parts it names,
+    which the observation keeps: tmpfs_bytes, the memory-backed cargo target already in "bytes".
+    The in-flight sampler starts only once the work has, and the stage needs a sample whose
     span overlaps the work's; one too short for that records the sample as missing. Spans are
     seconds on the stage's own high-resolution monotonic clock: the wall clock of Python 3.12 on
     Windows ticks every 15.6 ms, too coarse to order a sample against short work. Any observation
@@ -1513,11 +1676,13 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
     def observe(label):
         start = time.perf_counter()
         try:
-            value = int(measure())
+            got = measure()
+            parts = dict(got) if isinstance(got, dict) else {"bytes": got}
+            value = int(parts.pop("bytes"))
         except Exception as error:  # a failed measurement is recorded, never read as zero
             record["problems"].append(f"missing {label}: {error}")
             return None
-        record["observations"].append({"at": label, "bytes": value, "time": now(), "start": start,
+        record["observations"].append({"at": label, "bytes": value, **parts, "time": now(), "start": start,
                                        "end": time.perf_counter()})
         return value
 
@@ -1621,6 +1786,12 @@ def validate(record, policy):
     if not isinstance(observations, list) or not all(
             isinstance(o, dict) and type(o.get("bytes")) is int and o["bytes"] >= 0 for o in observations):
         return ["observations are missing or malformed"]
+    if not all(type(o.get("tmpfs_bytes", 0)) is int and 0 <= o.get("tmpfs_bytes", 0) <= o["bytes"]
+               for o in observations):  # the memory-backed part is held in the observation's bytes
+        return ["an observation's tmpfs_bytes is malformed or more than its bytes"]
+    if not all(isinstance(o.get("tmpfs", {}), dict) and all(type(v) is int and v >= 0 for v in o.get("tmpfs", {}).values())
+               and sum(o.get("tmpfs", {}).values()) == o.get("tmpfs_bytes", 0) for o in observations if "tmpfs" in o):
+        return ["an observation's tmpfs mounts do not add up to its tmpfs_bytes"]
 
     def at(*labels):
         return [o["bytes"] for o in observations if o.get("at") in labels]
@@ -1664,12 +1835,66 @@ def opening(record):
     return None
 
 
-def fetch_crates(cwd, env):
+def docker(*args, check=True, timeout=120):
+    """One docker command on this host; its output as text. Raises RuntimeError when it fails or does not
+    answer within timeout seconds, OSError when there is no docker program."""
+    try:
+        done = subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"docker {args[0]} did not answer within {timeout} seconds") from None
+    if check and done.returncode:
+        raise RuntimeError(f"docker {args[0]} failed: {done.stderr.strip()[:300]}")
+    return done.stdout
+
+
+def slot_containers(slot):
+    """The names of the containers, running or not, that holders of slot started, by the label each carries."""
+    return docker("ps", "--all", "--filter", f"label={SLOT_LABEL}={slot}", "--format", "{{.Names}}").split()
+
+
+def end_containers(slot, only=None):
+    """Stop and remove every container that holders of slot started, and wait until Docker lists none: one can
+    outlive its docker run, which removes it (--rm) only once it exits, and until then it writes into its
+    platform's roots. Each carries the slot's identity (SLOT_LABEL), so another project's container, or another
+    slot's, is never touched. A holder asks before it deletes anything (Lease.acquire), and a run before it packs
+    or deletes what its containers wrote (ci/windows.py). only, when given, names the containers one run started:
+    a run that lost the slot removes those alone, since the slot's others are its new holder's. Returns the names
+    removed. Raises OSError or RuntimeError when Docker does not answer the first listing. Once it has listed one,
+    raises Busy naming it until a listing shows it gone: docker rm --force, or a listing after it, may fail or not
+    answer while the container still writes."""
+    def listed():
+        return [name for name in slot_containers(slot) if only is None or name in only]
+    found = listed()
+    if not found:
+        return found
+    left, why = found, "docker rm --force did not remove them"
+    try:
+        docker("rm", "--force", *found, check=False)  # one already being removed fails; the listing decides
+    except (OSError, RuntimeError) as error:
+        why = str(error)
+    for _ in range(20):
+        try:
+            left = listed()
+        except (OSError, RuntimeError) as error:
+            why = f"Docker did not answer whether they are gone: {error}"
+            break
+        if not left:
+            return found
+        time.sleep(0.5)
+    raise Busy(f"Docker listed the slot's containers {', '.join(left)}, and does not say they are gone ({why}): they "
+               "may still write in its roots")
+
+
+def fetch_crates(cwd, env, wrap=list):
     """Before an offline build, fetch what the cargo cache cannot give offline: a platform switch empties
-    the downloads of a platform while another builds. Only the runners call it."""
-    if execute([*FETCH, "--offline"], cwd=cwd, env=env).returncode:
+    the downloads of a platform while another builds. ci/check.py calls it before every card that
+    builds, whoever took the slot; the runners (ci/suite.py --k16, ci/windows.py) call it before a
+    suite, and ci/windows.py before a card for each lock its prefetches() names. wrap gives the
+    command a container runs it in."""
+    if execute(wrap([*FETCH, "--offline"]), cwd=cwd, env=env).returncode:
         online = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
-        execute(list(FETCH), cwd=cwd, env=online, check=True)
+        execute(wrap(list(FETCH)), cwd=cwd, env=online, check=True)
 
 
 FETCH = ("cargo", "fetch", "--locked")
@@ -2061,13 +2286,27 @@ def empty_in_wsl(cfg, distribution, paths, lock, generation, token, roots):
     return json.loads(done.stdout.decode("utf-8").strip().splitlines()[-1])
 
 
+OBSERVER = "YUKI_V4_OBSERVER"  # in a container, where its holder answers for the host it cannot see
+# A question's suffix and its answer's, by who answers: the slot holder outside, for the host a container cannot
+# see (HOST), or the container, for its cargo target in a tmpfs, which no walk outside reaches (MEMORY).
+HOST, MEMORY = (".ask", ".answer"), (".memory-ask", ".memory-answer")
+UNANSWERED = {HOST: "the slot holder did not observe the host",
+              MEMORY: "the container did not measure its memory-backed mounts"}
+CARGO_SEED = "/yuki-v41/cargo-home"  # in the arm64 container: the bind-mounted cargo downloads, read-only
+SEED_SKIPS = ("registry/src", "git/checkouts")  # what cargo unpacks again from the downloads it keeps
+CARGO_LINKED = ("registry/cache", "registry/index")  # the downloads cargo only reads offline
+
+
 def observe_host(cfg):
     """One complete observation of the host: each controlled root and transfer directory in
     cfg["measured"], reached once from this side, plus every ignored, untracked and linked-worktree
     path of its repositories. Tracked source and .git are not build output. A root that cannot be
     reached without links, a registered repository git cannot read, a directory git cannot open or
     any unreadable entry fails the observation; nothing is counted as zero, and a repository is
-    left out only by leaving it out of repos."""
+    left out only by leaving it out of repos. In a container its slot holder started, the host is
+    the one outside, which the holder observes on request (OBSERVER)."""
+    if os.environ.get(OBSERVER) and cfg["name"] == current_host():
+        return ask(Path(os.environ[OBSERVER]))["bytes"]
     paths, elsewhere = [], {}
     for top in cfg["measured"]:
         if top.startswith(WSL):
@@ -2095,6 +2334,187 @@ def observe_host(cfg):
     if unreadable:
         raise OSError(f"{len(unreadable)} entries could not be read, first {unreadable[0]}")
     return max(sum(t["logical"] for t in totals), sum(t["allocated"] for t in totals))
+
+
+def ask(directory, kind=HOST, timeout=1800, gone=None):
+    """Bytes measured on the other side of a container's walls: a question of kind (HOST or MEMORY) left in
+    directory, answered with {"bytes": N}, and for MEMORY each mount's bytes under "mounts", or with why they
+    could not be measured, which this raises. gone, when given, says whether anyone is left to answer, asked
+    each second without an answer: once no one is, the answer is that nothing is held, since a container's
+    tmpfs ends with it."""
+    asked = directory / (uuid.uuid4().hex + kind[0])
+    answer = asked.with_suffix(kind[1])
+    exclusive(asked, b"")
+    deadline = checked = time.monotonic()
+    deadline += timeout
+    try:
+        while not answer.exists():
+            if gone and time.monotonic() - checked >= 1:
+                checked = time.monotonic()
+                if gone():
+                    return {"bytes": 0, "mounts": {}}
+            if time.monotonic() > deadline:
+                raise OSError(f"{UNANSWERED[kind]} within {timeout} seconds")
+            time.sleep(0.1)
+        value = json.loads(answer.read_bytes())
+    finally:
+        asked.unlink(missing_ok=True)
+        answer.unlink(missing_ok=True)
+    if "error" in value:
+        raise OSError(value["error"])
+    return value
+
+
+def answer_observations(directory, measure, stop, kind=HOST):
+    """The answering side of ask(): until stop is set, answer each question of kind in directory with one
+    measurement, written whole. measure returns bytes, or a dict of them under "bytes" with its parts."""
+    while not stop.wait(0.1):
+        for asked in sorted(directory.glob("*" + kind[0])):
+            answer = asked.with_suffix(kind[1])
+            if answer.exists():
+                continue
+            try:
+                got = measure()
+                value = dict(got, bytes=int(got["bytes"])) if isinstance(got, dict) else {"bytes": int(got)}
+            except Exception as error:  # the asker fails its measurement, never counts it as zero
+                value = {"error": portable(str(error))}
+            if asked.exists():  # an asker that gave up takes no answer
+                write_json(answer, value)
+
+
+def mount_type(path, table=Path("/proc/self/mounts")):
+    """The type of the filesystem path lies on, by the deepest mount point at or above it in Linux's mount
+    table, a later mount on the same point hiding an earlier one; None where there is no such table."""
+    try:
+        lines = Path(table).read_bytes().splitlines()
+    except FileNotFoundError:
+        return None
+    wanted, found = os.fsencode(os.path.abspath(path)), (b"", None)
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        point = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), fields[1])  # the table's escapes
+        if (wanted == point or wanted.startswith(point.rstrip(b"/") + b"/")) and len(point) >= len(found[0]):
+            found = (point, fields[2].decode("utf-8", errors="replace"))
+    return found[1]
+
+
+def memory_backed(target):
+    """The bytes a tmpfs at target holds: the most of its files' logical and allocated bytes and of the
+    blocks the filesystem says are used, which also holds a file deleted while still open. An entry that
+    cannot be read fails the measurement."""
+    total = walk([target])
+    if total["unreadable"]:
+        raise OSError(f"{len(total['unreadable'])} entries could not be read, first {total['unreadable'][0]}")
+    used = os.statvfs(target)
+    return max(total["logical"], total["allocated"], (used.f_blocks - used.f_bfree) * used.f_frsize)
+
+
+def cgroup_memory(folder=Path("/sys/fs/cgroup")):
+    """This container's memory as its cgroup counts it, tmpfs pages and page cache included: the peak since
+    it started, its limit, and how many processes the kernel killed for it; or why it cannot be read."""
+    try:
+        events = dict(line.split() for line in (folder / "memory.events").read_text().splitlines())
+        return {"peak": int((folder / "memory.peak").read_text()),
+                "max": (folder / "memory.max").read_text().strip(), "oom_kill": int(events["oom_kill"])}
+    except (OSError, ValueError, KeyError) as error:
+        return {"error": portable(str(error))}
+
+
+def link_downloads(source, target):
+    """Make target, a tmpfs's cargo home, reach the downloads in the cargo home at source, which the container
+    mounts read-only: each folder in CARGO_LINKED becomes a link to source's, since cargo only reads it offline
+    (ci-arm64/f/cargo-readonly-downloads-evidence.txt), so those bytes are counted once, on disk. Everything else
+    is copied (links as links), but for what cargo unpacks again from the downloads (SEED_SKIPS) and the state it
+    keeps at the top of its home (dot-files), which it makes again. target itself, a tmpfs's root that root owns,
+    keeps its own mode and times. Returns the paths linked and the files copied, relative to target."""
+    source, target, done = Path(source), Path(target), {"linked": [], "copied": []}
+
+    def place(entry, inside):
+        if inside in SEED_SKIPS or (entry.parent == source and entry.name.startswith(".")):
+            return
+        if inside in CARGO_LINKED:
+            os.symlink(entry, target / inside)
+            done["linked"].append(inside)
+        elif entry.is_symlink():
+            os.symlink(os.readlink(entry), target / inside)
+            done["copied"].append(inside)
+        elif entry.is_dir():
+            (target / inside).mkdir()
+            shutil.copystat(entry, target / inside)
+            for child in sorted(entry.iterdir()):
+                place(child, inside + "/" + child.name)
+        else:
+            shutil.copy2(entry, target / inside, follow_symlinks=False)
+            done["copied"].append(inside)
+    for entry in sorted(source.iterdir()):
+        place(entry, entry.name)
+    return done
+
+
+def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/self/mounts")):
+    """In a linux-aarch64 container: run command and, until it exits, answer each MEMORY question its slot
+    holder leaves in observer with the bytes of each tmpfs in memory ({name: path}), which no walk outside the
+    container reaches; a container without one answers that it holds nothing. Each tmpfs named in downloads
+    ({name: source}) is first made to reach the cargo downloads at source (link_downloads()). Returns the
+    command's exit code, and leaves <hostname>.memory.json in observer: that code, each mount's most bytes, as
+    answered and as sampled every half second, what each tmpfs linked and copied, and the container's memory
+    (cgroup_memory). A path that is not a tmpfs
+    runs nothing: the holder already walks it on disk, and answering too would count it twice."""
+    memory = {name: Path(path) for name, path in (memory or {}).items()}
+    downloads = {name: Path(path) for name, path in (downloads or {}).items()}
+    refused = [name for name, path in memory.items() if mount_type(path, mounts) != "tmpfs"]
+    refused += [name for name in downloads if name not in memory]
+    if refused:
+        print(f"budget.py contain: {', '.join(refused)} is not a tmpfs, so nothing runs", file=sys.stderr)
+        return 2
+    peaks = {name: {"answered_peak": 0, "sampled_peak": 0} for name in memory}
+
+    def measure():
+        parts = {name: memory_backed(path) for name, path in memory.items()}
+        for name, held in parts.items():
+            peaks[name]["answered_peak"] = max(peaks[name]["answered_peak"], held)
+        return {"bytes": sum(parts.values()), "mounts": parts}
+
+    def sample():  # the used blocks only, which a walk between two answers could miss
+        while not stop.wait(0.5):
+            for name, path in memory.items():
+                with contextlib.suppress(OSError):
+                    used = os.statvfs(path)
+                    peaks[name]["sampled_peak"] = max(peaks[name]["sampled_peak"],
+                                                      (used.f_blocks - used.f_bfree) * used.f_frsize)
+    stop = threading.Event()
+    threads = [threading.Thread(target=answer_observations, args=(Path(observer), measure, stop, MEMORY),
+                                daemon=True), threading.Thread(target=sample, daemon=True)]
+    for thread in threads:
+        thread.start()
+    forwarded, reached = {}, {}
+    try:
+        try:
+            for name, source in downloads.items():
+                reached[name] = link_downloads(source, memory[name])
+        except OSError as error:  # the command needs what it was to find there
+            reached["error"] = portable(str(error))
+            print(f"budget.py contain: the downloads are out of reach, so nothing runs: {reached['error']}",
+                  file=sys.stderr)
+            code = 2
+        else:
+            child = subprocess.Popen(command)
+            if threading.current_thread() is threading.main_thread():  # docker stop, or Ctrl-C through docker run
+                for number in (signal.SIGINT, signal.SIGTERM):
+                    forwarded[number] = signal.signal(number, lambda number, frame: child.send_signal(number))
+            code = child.wait()
+    finally:
+        for number, handler in forwarded.items():
+            signal.signal(number, handler)
+        stop.set()
+        for thread in threads:
+            thread.join()
+    code = code if code >= 0 else 128 - code
+    write_json(Path(observer) / (socket.gethostname() + ".memory.json"),
+               {"exit_code": code, "mounts": peaks, "downloads": reached, "cgroup": cgroup_memory()})
+    return code
 
 
 def precheck(cfg, planned_bytes, policy, out=None, measure=None):
@@ -2132,6 +2552,18 @@ def precheck(cfg, planned_bytes, policy, out=None, measure=None):
 
 
 def main():
+    if sys.argv[1:2] == ["contain"]:
+        parser = argparse.ArgumentParser(prog="budget.py contain", description=contain.__doc__)
+        parser.add_argument("observer", type=Path)
+        parser.add_argument("--tmpfs", action="append", default=[], metavar="NAME=PATH")
+        parser.add_argument("--downloads", action="append", default=[], metavar="NAME=FROM")
+        at = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+        args, command = parser.parse_args(sys.argv[2:at]), sys.argv[at + 1:]
+        if not command:
+            parser.error("contain needs a command after --")
+        pairs = {option: dict(item.split("=", 1) for item in getattr(args, option))
+                 for option in ("tmpfs", "downloads")}
+        return contain(args.observer, command, memory=pairs["tmpfs"], downloads=pairs["downloads"])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["observe", "env", "precheck"])
     parser.add_argument("--host")

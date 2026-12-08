@@ -12,8 +12,8 @@
       "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
       "status": "verified",
       "upstream": "memory_resident_sets: one row per owner, ordered fact IDs, source dream|owner (SELF only owner), considered_through_fact_id, revision, selected_at; unique (owner_kind, coalesce(person,''), coalesce(space,''))",
-      "rust": "0064 memory_resident_sets: owner_kind space|self only (0164 at the pin removed person rows and narrowed the CHECK; persons have profiles, CORE-069), fact numbers as a JSON array of at most 10, the same source CHECK, considered_through by fact number, revision, UTC selected_at",
-      "mapped_by": "meaning; the upstream numbering (Alembic) and the Rust reader numbering (64) never join"
+      "rust": "0067 memory_resident_sets: owner_kind space|self only (0164 at the pin removed person rows and narrowed the CHECK; persons have profiles, CORE-069), fact numbers as a JSON array of at most 10, the same source CHECK, considered_through by fact number, revision, UTC selected_at",
+      "mapped_by": "meaning; the upstream numbering (Alembic) and the Rust reader numbering (67) never join"
     },
     {
       "version": "0163",
@@ -21,7 +21,7 @@
       "blob_sha": "394d925b6ad7e7e52680ed35447882633584bd9b",
       "status": "verified",
       "upstream": "memory_facts.title, nullable without default; only episodes use it; no backfill in the migration",
-      "rust": "0064 memory_facts.title, nullable without default (SQLite adds it without rewriting rows); a forgotten fact's title is cleared by the erase_memory_title trigger, so forgotten content never returns through a title"
+      "rust": "0067 memory_facts.title, nullable without default (SQLite adds it without rewriting rows); a forgotten fact's title is cleared by the erase_memory_title trigger, so forgotten content never returns through a title"
     },
     {
       "version": "0165",
@@ -29,7 +29,7 @@
       "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
       "status": "verified",
       "upstream": "memory_episode_indexes: one row per audience (private person root or space), recent_fact_ids_json, memorable_json (fact_id, since, source), month_counts_json, through_fact_id, locked, revision, as_of; two partial unique indexes; ix_memory_facts_supersedes_id; drops memory_facts.last_injected_at",
-      "rust": "0064 memory_episode_indexes keyed by (owner_kind, owner_id), the same lists by fact number; the private row goes with a forgotten person (forget_episode_index trigger, the Rust analog of the upstream ON DELETE CASCADE, since Rust never deletes a person row); the supersedes lookup is served by the existing UNIQUE memory_attributions.supersedes and memory_equivalences primary key; last_injected_at never existed in Rust, nothing to drop"
+      "rust": "0067 memory_episode_indexes keyed by (owner_kind, owner_id), the same lists by fact number; the private row goes with a forgotten person (forget_episode_index trigger, the Rust analog of the upstream ON DELETE CASCADE, since Rust never deletes a person row); the supersedes lookup is served by the existing UNIQUE memory_attributions.supersedes and memory_equivalences primary key; last_injected_at never existed in Rust, nothing to drop"
     }
   ],
   "pulls": [

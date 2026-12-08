@@ -8,6 +8,7 @@ from contextlib import closing
 from tests.harness.native_only_search import exercise as native_only_search
 from tests.harness.service import Service
 from tests.peers.chat.recorder import Recorder
+from tests.harness import outcome
 
 ACTOR = "00000000-0000-4000-8000-000000000024"
 SENTINEL = "PRIVATE main conversation do not disclose"
@@ -339,9 +340,9 @@ def normal_main(ctx):
                 == 1,
             )
             declared = next(t for t in msg["tools"] if t["function"]["name"] == "web_search")
-            oracle = json.loads((ctx.root / "fixtures/oracle/v4/native-group-contract.json").read_bytes())
-            ctx.equal("configured bridge presents the original E13 search tool",
-                      sha(pack(declared)), oracle["original"]["tools"]["web_search"])
+            # Contract 41 replaced the E13 declaration; the bridge presents the one it pins.
+            ctx.equal("configured bridge declares web_search as contract 41 pins it",
+                      declared["function"], outcome.declaration("web_search"))
             calls = [
                 {"id": call_id, "type": "function", "function": {
                     "name": "web_search", "arguments": json.dumps(arguments),
@@ -380,14 +381,14 @@ def normal_main(ctx):
                 if m.get("tool_call_id") == "override"
             ))
             ctx.check("model override refused without a native search attempt",
-                      refused["state"] == "failed" and native.wires.empty())
+                      outcome.state(refused) == "failed" and native.wires.empty())
             ctx.write("search-tool-policy.json", {
                 "original_tool_sha256": sha(pack(declared)), "declared": declared,
                 "provider_request": body, "max_results": 3, "refused_override": refused,
             })
             ctx.equal(
                 "paid Main continues on the native search receipt",
-                (receipt["state"], receipt["result"]["sources"][0]["url"]),
+                (outcome.state(receipt), receipt["sources"][0]["url"]),
                 ("confirmed", URL),
             )
             answer.put(
@@ -421,7 +422,7 @@ def normal_main(ctx):
                 charges["reserved_requests"],
                 3,
             )
-            return {"sources": receipt["result"]["sources"], "root_usage": charges}
+            return {"sources": receipt["sources"], "root_usage": charges}
 
 
 def budget_and_erasure(ctx):

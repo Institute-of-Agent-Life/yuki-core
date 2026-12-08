@@ -128,12 +128,13 @@ def run(ctx):
         with live.svc.running():
             source=live.human('original live history content')
             original,answer=live.wire(http)
-            declaration=next(t['function'] for t in original['tools'] if t['function']['name']=='query_chat_history')
-            ctx.equal('Main publishes the exact original history declaration',declaration,fixture['declaration'])
-            reply(answer,calls=[call('history-original','query_chat_history',{'view':'recent'})])
+            from tests.harness import outcome
+            declaration=next(t['function'] for t in original['tools'] if t['function']['name']=='read_chat')
+            ctx.equal('Main declares read_chat as contract 41 pins it',declaration,outcome.declaration('read_chat'))
+            reply(answer,calls=[call('history-original','read_chat',{})])
             continued,answer=live.wire(http)
             pairs=[r for r in continued['messages'] if r['role']=='tool']
-            material=json.loads(pairs[-1]['content'])['result']
+            material=json.loads(pairs[-1]['content'])
             ctx.equal('physical paid continuation retains original provider call ID',pairs[-1]['tool_call_id'],'history-original')
             ctx.equal('Main pairs canonical original event identity',material['events'][0]['event_id'],source)
             ctx.equal('Main pairs original source material',material['events'][0]['content'],'original live history content')

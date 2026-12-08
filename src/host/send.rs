@@ -95,7 +95,21 @@ impl Hub {
         if !grants.iter().any(|g| g == "gateway.send") {
             return Err(Refused("gateway_send_not_granted").into());
         }
-        let mut message: Value = serde_json::from_str(row.try_get("payload")?)?;
+        let call = crate::social::content::Message::delivered(
+            &mut tx,
+            exec,
+            operation,
+            row.try_get("payload")?,
+        )
+        .await?;
+        // The gateway plugin keeps the message shape its protocol was frozen with.
+        let mut message = json!({"text":call.text});
+        if let Some(event) = call.reply_to {
+            message["reply_to_event_id"] = json!(event);
+        }
+        if let Some(name) = call.name() {
+            message["name"] = json!(name);
+        }
         let reply = match message.get("reply_to_event_id").filter(|v| !v.is_null()) {
             Some(event) => Some(
                 original_reply(
@@ -114,27 +128,30 @@ impl Hub {
             .map(serde_json::from_str::<(String, String, String)>)
             .transpose()?
             .map(|(_, _, native)| native);
-        if let Some(value) = message.get("target").filter(|v| !v.is_null()) {
-            use crate::social::content::Target;
-            let valid = match serde_json::from_value::<Target>(value.clone())? {
-                Target::Canonical(v) => v.matches(&mut tx, row.get("entry_id")).await?,
-                Target::Legacy(v) => match (group.as_deref(), v.kind.as_str()) {
-                    (None, "person") => row.get::<Option<&str>, _>("recipient") == Some(&v.id),
-                    (Some(space), "space") => {
-                        space == v.id || native_group.as_deref() == Some(&v.id)
-                    }
-                    _ => false,
-                },
-            };
-            if !valid {
-                return Err(Refused("target_entry_mismatch").into());
+        use crate::social::content::{Canonical, Stored, stored_target};
+        let valid = match stored_target(call.target.as_ref())? {
+            None => true,
+            Some(Stored::Target(target)) => {
+                Canonical::resolve(&mut tx, target)
+                    .await?
+                    .matches(&mut tx, row.get("entry_id"))
+                    .await?
             }
+            Some(Stored::Canonical(target)) => target.matches(&mut tx, row.get("entry_id")).await?,
+            Some(Stored::Legacy { kind, id }) => match (group.as_deref(), kind.as_str()) {
+                (None, "person") => row.get::<Option<&str>, _>("recipient") == Some(&id),
+                (Some(space), "space") => space == id || native_group.as_deref() == Some(&id),
+                _ => false,
+            },
+        };
+        if !valid {
+            return Err(Refused("target_entry_mismatch").into());
         }
         // File/media references belong to their owning handle subsystem, not the plugin filesystem.
-        if !message["file"].is_null() || !message["emoji"].is_null() {
+        if call.sticker.is_some() {
             return Err(Refused("gateway_media_unsupported").into());
         }
-        let selected = if let Some(id) = message["artifact_id"].as_str() {
+        let selected = if let Some(id) = call.artifact().map(String::as_str) {
             if !grants.iter().any(|g| g == "media.open") {
                 return Err(Refused("gateway_media_read_not_granted").into());
             }
@@ -146,9 +163,11 @@ impl Hub {
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Refused("gateway_artifact_unavailable"))?;
-            if message["attachment_kind"] != kind {
+            message["artifact_id"] = json!(id);
+            if !call.kind_authorized(&kind) {
                 return Err(Refused("gateway_attachment_kind_mismatch").into());
             }
+            message["attachment_kind"] = json!(call.kind(&kind));
             let selected = json!({"artifact_id":id,"version":digest});
             if message["name"].is_null() {
                 message["name"] = json!(filename);

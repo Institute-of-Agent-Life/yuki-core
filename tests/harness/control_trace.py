@@ -201,16 +201,18 @@ def value_source_trace(ctx, wire, http, owner, folder, env, token):
     with owner.svc.running(environment=env):
         original = owner.human("read the previous local value")
         _, answer = owner.wire(http)
-        reply(answer, calls=[call("read-value", "get", {"target": "trace-value"})])
-        request, answer = owner.wire(http)
-        ctx.check("the next model request carries the earlier value", marker in json.dumps(request))
+        execution, = owner.rows("SELECT id FROM executions WHERE source=?", original)[0]
+        # Contract 41 left the model no get; the turn reads the earlier value as its own
+        # operation through the operator, and the value's source binds that operation.
+        owner.op("effect", "intent", execution, "read-value", owner.actor, "get", "trace-value", "{}")
+        read = owner.op("effect", "local", execution, "read-value", owner.actor)
+        ctx.check("the turn's own operation reads the earlier value", marker in json.dumps(read))
         answer.put(({
             "choices": [{"message": {"role": "assistant", "content": "read complete"},
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10},
         }, 0))
         owner.finished(original)
-        execution, = owner.rows("SELECT id FROM executions WHERE source=?", original)[0]
         path = f"/admin/v1/traces/turn/{execution}?content=true"
         status, before = wire(owner.svc.address, path, token)
         ctx.equal("Admin reads the original cross-turn trace", status, 200)
@@ -241,11 +243,11 @@ def run(ctx, wire):
             event=owner.human('a public trace source')
             body,answer=owner.wire(http)
             execution=owner.rows('SELECT id FROM executions WHERE source=?',event)[0][0]
-            reply(answer,calls=[call('trace-accept','task_control',{'action':'accept','goal':'retain trace continuation'})])
+            reply(answer,calls=[call('trace-accept','manage_task',{'action':'start','goal':'retain trace continuation'})])
             body,answer=owner.wire(http)
             continuation=owner.human('follow-up trace input')
             owner.until(lambda:owner.rows('SELECT event FROM main_inputs WHERE execution=? AND event=?',execution,continuation))
-            answer.put(({'choices':[{'message':{'role':'assistant','content':None,'tool_calls':[call('trace-get','get',{'target':json.dumps({'api_key':'PRIVATE-TRACE-ENCODED','nested':{'secret':'PRIVATE-TRACE-NESTED'}})})]},'finish_reason':'tool_calls'}],
+            answer.put(({'choices':[{'message':{'role':'assistant','content':None,'tool_calls':[call('trace-get','read_chat',{'query':json.dumps({'api_key':'PRIVATE-TRACE-ENCODED','nested':{'secret':'PRIVATE-TRACE-NESTED'}})})]},'finish_reason':'tool_calls'}],
                 'provider_state':{'signature':'PRIVATE-TRACE-SIGNATURE','encrypted_content':'PRIVATE-TRACE-ENCRYPTED','thoughtSignature':'PRIVATE-TRACE-THOUGHT','api_key':'PRIVATE-TRACE-KEY','authorization':'PRIVATE-TRACE-AUTH','code':'PRIVATE-TRACE-PAIR','nested':[{'token':'PRIVATE-TRACE-TOKEN'}],'attachment_url':'https://fixture.invalid/download?token=SIGNED-URL'}},0))
             body,answer=owner.wire(http)
             ctx.check('follow-up input remains on original trace execution','follow-up trace input' in str(body['messages']))

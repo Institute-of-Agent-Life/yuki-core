@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from tests.harness.compact import Owner, call, reply, sha, approx
 from tests.harness.crash import kill_writer
 from tests.peers.chat.recorder import Recorder
+from tests.harness import outcome
 
 
 def round_case(ctx, state):
@@ -28,7 +29,7 @@ def round_case(ctx, state):
             )
             original, q = o.wire(http)
             calls = [
-                call("prior-read", "get", {"target": "fixture"}),
+                call("prior-read", "read_chat", {"query": "fixture"}),
                 call(
                     "original-send", "send", {"text": "one original delivery " + state}
                 ),
@@ -48,7 +49,7 @@ def round_case(ctx, state):
                 and all(r[2] for r in paired)
                 and len(http.deliveries) == 1,
             )
-            ctx.equal("original send state", json.loads(paired[1][2])["state"], state)
+            ctx.equal("original send state", outcome.state(json.loads(paired[1][2])), state)
             ctx.equal(
                 "no maintenance or next normal request at first kill",
                 o.rows("SELECT count(*) FROM model_attempts"),
@@ -91,11 +92,32 @@ def round_case(ctx, state):
         with o.svc.running():
             normal, q = o.wire(http)
             content = json.dumps(normal, ensure_ascii=False)
+            # Contract 41 keeps effect keys out of the model payload, so each carried call must
+            # still sit on its original key in the store and show that key's exact receipt.
+            carried = {
+                m["tool_call_id"]: m["content"]
+                for m in normal["messages"]
+                if m["role"] == "tool"
+            }
             ctx.check(
-                "next normal wire contains own checkpoint, initial goal and full original effect keys",
+                "next normal wire carries own checkpoint, initial goal and each call under its original effect key",
                 "stored private checkpoint " + state in content
                 and "current original requirement " + state in content
-                and all(r[1] in content for r in paired),
+                and o.rows(
+                    "SELECT i.call_id,i.operation_id,i.paired_receipt FROM model_tool_intents i WHERE i.execution=? ORDER BY i.ordinal",
+                    source[0],
+                )
+                == paired
+                and all(carried.get(r[0]) == r[2] for r in paired)
+                and all(
+                    o.rows(
+                        "SELECT count(*) FROM operations WHERE namespace=? AND operation_id=?",
+                        source[0],
+                        r[1],
+                    )
+                    == [(1,)]
+                    for r in paired
+                ),
             )
             ctx.equal(
                 "next Chat wire retains call IDs, original arguments and exact persisted receipt text",
@@ -161,9 +183,10 @@ def native_handoff(ctx):
             o.finished(seed)
             current = o.human("THIS ACTIVATION IS PRIVATE")
             ordinary, q = o.wire(http)
-            args = {"target": "original lookup " + "原" * 14_000}
+            # Contract 41 retired get; a chat search carries the same oversized arguments.
+            args = {"query": "original lookup " + "原" * 14_000}
             signed = {
-                "functionCall": {"name": "get", "args": args, "id": "native-original"},
+                "functionCall": {"name": "read_chat", "args": args, "id": "native-original"},
                 "thoughtSignature": "only-original-physical-chain",
             }
             q.put(
@@ -239,7 +262,7 @@ def native_handoff(ctx):
                     json.loads(c["arguments"]),
                     c["result"],
                 ),
-                ("native-original", row[0], "get", args, row[1]),
+                ("native-original", row[0], "read_chat", args, row[1]),
             )
             ctx.equal(
                 "new native business chain contains no transplanted functionResponse",
@@ -280,8 +303,8 @@ def public_handoff(ctx, reject):
             o.finished(seed)
             current = o.human("private present input")
             _, q = o.wire(http)
-            args = {"target": "expensive paired private input " + "重" * 14_000}
-            reply(q, calls=[call("h07-original", "get", args)])
+            args = {"query": "expensive paired private input " + "重" * 14_000}
+            reply(q, calls=[call("h07-original", "read_chat", args)])
             public, q = o.wire(http)
             ctx.check(
                 "eligible P precedes private E",
@@ -371,7 +394,8 @@ def actual_partial(ctx):
                 if m.get("tool_call_id") == "partial"
             )
             fields = json.loads(receipt)
-            parts = fields["result"]["deliveries"]
+            # An unknown send hands the model its failure shape with the delivery rows beside it.
+            parts = fields["deliveries"]
             ctx.equal(
                 "partial native delivery keeps original confirmed/unknown/unattempted boundaries",
                 [(r["state"], r["locator"]) for r in parts],
@@ -396,7 +420,7 @@ def actual_partial(ctx):
             reply(q, "observed")
             o.finished(event)
             ctx.write("partial-native-next.json", normal)
-            return {"next": sha(normal), "operation": fields["id"], "parts": parts}
+            return {"next": sha(normal), "operation": outcome.operation(o, "partial"), "parts": parts}
 
 
 def faults(ctx):
@@ -416,10 +440,10 @@ def faults(ctx):
                 if kind == "hard":
                     ctx.check("hard-cut fixture admits the full original declaration",approx(original) < hard_capacity)
                 args = {
-                    "target": "needed unobserved result "
+                    "query": "needed unobserved result "
                     + ("重" * hard_capacity if kind == "hard" else "private")
                 }
-                reply(q, calls=[call("source-call", "get", args)])
+                reply(q, calls=[call("source-call", "read_chat", args)])
                 if kind == "hard":
                     o.until(
                         lambda: o.rows(
@@ -441,7 +465,7 @@ def faults(ctx):
                         [(0,)],
                     )
                     ctx.equal("hard failure retains exactly the first real purchase",o.rows("SELECT count(*) FROM model_attempts"),[(1,)])
-                    records[kind] = {"diagnostic":"model_request_capacity","initial_input_units":approx(original),"hard_capacity":hard_capacity,"required_call_argument_characters":len(args["target"]),"physical_attempts":1}
+                    records[kind] = {"diagnostic":"model_request_capacity","initial_input_units":approx(original),"hard_capacity":hard_capacity,"required_call_argument_characters":len(args["query"]),"physical_attempts":1}
                     continue
                 private, q = o.wire(http)
                 ctx.check(
@@ -527,10 +551,10 @@ def work_scope(ctx):
                 calls=[
                     call(
                         "accept",
-                        "task_control",
-                        {"action": "accept", "goal": "EXPLICIT PRIVATE WORK GOAL"},
+                        "manage_task",
+                        {"action": "start", "goal": "EXPLICIT PRIVATE WORK GOAL"},
                     ),
-                    call("original", "get", {"target": "thing"}),
+                    call("original", "read_chat", {"query": "thing"}),
                 ],
             )
             private, q = o.wire(http)
@@ -556,12 +580,10 @@ def work_scope(ctx):
                 [(wid, "published")],
             )
             # This normal response observes the previous pair, then proposes a real Work wait.
-            wait_args = {
-                "action": "wait",
-                "wait_mode": "any",
-                "conditions": [{"kind": "conversation"}],
-            }
-            reply(q, calls=[call("wait", "task_control", wait_args)])
+            # A root task waiting on the next message alone is waiting for its user (need_input);
+            # the far timer keeps this an armed wait that any next message wakes.
+            wait_args = {"for": [{"message": True}, {"seconds": 86400}]}
+            reply(q, calls=[call("wait", "wait", wait_args)])
             o.until(lambda: o.rows("SELECT id FROM work_waits WHERE state='armed'"))
             next_event = o.human("wake the original Work")
             resumed, q = o.wire(http)
@@ -571,7 +593,7 @@ def work_scope(ctx):
                 and "EXPLICIT PRIVATE WORK GOAL" in str(resumed)
                 and "work_unobserved_tool_round" not in str(resumed),
             )
-            reply(q, calls=[call("close", "complete", {"summary": "done"})])
+            reply(q, calls=[call("close", "manage_task", {"action": "finish", "result": "done"})])
             o.until(
                 lambda: o.rows(
                     "SELECT id FROM work_nodes WHERE id=? AND status='completed'", wid
