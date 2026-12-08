@@ -277,6 +277,31 @@ def walk(ctx, evidence):
         }
 
 
+def main_head(ctx):
+    """The head of a chained Main passes the rule every hop passes: a structured request whose schema mode the
+    head does not declare is the request's local error (oracle executor L588-618), held before anything is sent."""
+    schema = {"type": "object", "required": ["n"], "properties": {"n": {"type": "integer"}}}
+    with Recorder() as head, Recorder() as backup:
+        owner = profile_owner(ctx, "fallback-main-head", head, {
+            "head": (base(head), "head-model"),
+            "backup": (base(backup), "backup-model", {"capabilities": ["tools", "structured_output"]}),
+        }, {"chat_agent": ["backup"]})
+        with owner.svc.running():
+            entry = owner.op("entry", "private", owner.user["assignment"], owner.bot["assignment"])["entry"]
+            owner.op("main", "register", "plugin", "head-source", entry)
+            exec_id = owner.op("main", "trigger", "head-source", "structured", json.dumps(
+                {"text": "structured head", "structured": {"mode": "json_schema", "schema": schema}}))["execution"]
+            held = poll(lambda: owner.rows("SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t "
+                                           "ON t.execution=x.id WHERE x.id=?", exec_id),
+                        [("held", "model_capability_unavailable")])
+            sent = arrival(head, 2) or arrival(backup, 1)
+            if sent:
+                sent[1].put((QUOTA, 0, 429))
+            ctx.write("main-head-refusal.json", {"held": held, "sent": sent is not None})
+            ctx.equal("a chained Main head that does not declare the request's schema mode holds it locally, unsent",
+                      (held, sent is None), ([("held", "model_capability_unavailable")], True))
+
+
 def gemini_text(text):
     return {"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [{"text": text}]}}]}
 
@@ -1051,6 +1076,7 @@ def source_review(ctx):
 def run(ctx):
     evidence, wire = {}, {}
     walk(ctx, evidence)
+    main_head(ctx)
     worked(ctx, wire)
     continuation(ctx, evidence)
     owner_limit(ctx, evidence)
