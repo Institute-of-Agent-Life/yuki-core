@@ -25,20 +25,28 @@ container of the image ci/v4/docker's recipe makes, removed when it ends, with i
 the source read-only; every byte it writes lands in the platform's env root here, bind-mounted at its
 own path, so K16 measures it. The lease names each container before it starts, so a card inside
 inherits the slot, and the driver measures the Mac for it. Each stage records Docker's disk before
-and after.
+and after. Another repository's card also gets the tools the image does not carry (uv, Node and npm),
+from the archives roots.json pins, unpacked into the run's directory and mounted read-only.
 """
 
 import argparse
+import contextlib
+import hashlib
 import io
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import threading
+import time
+import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 from pathlib import Path
@@ -100,6 +108,12 @@ def prefetches(spec):
 
 
 RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inventory.py")  # drive()'s imports
+# In an arm64 container: the run's tools folder, read-only. A fixed path, since the run's own names its lease,
+# which a card refuses to hand its children on their PATH.
+TOOLS_AT = "/yuki-v41/tools"
+# Each tool's download: the longest one connect or read may block, the deadline for all of it, its read size, and
+# the most redirects it follows.
+TOOL_WAIT, TOOL_SECONDS, TOOL_BLOCK, TOOL_HOPS = 30, 600, 1 << 16, 5
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
 # "--distribution" is not an option, and wsl.exe runs the whole line in the default distribution.
@@ -164,10 +178,10 @@ def image_problems(info, platform):
 
 
 def accepted_image(sealed, recipe):
-    """The ID of the image the recipe's tag names, once docker image inspect shows it is for the
-    platform, declares no volume and is the one image.py made from this recipe and accepted: a failed
-    acceptance leaves the tag, and docker tag can point it at any image. Raises ValueError naming what
-    is wrong."""
+    """The image the recipe's tag names, as docker image inspect describes it, once that shows it is
+    for the platform, declares no volume and is the one image.py made from this recipe and accepted: a
+    failed acceptance leaves the tag, and docker tag can point it at any image. Raises ValueError naming
+    what is wrong."""
     tag = image_tag(recipe)
     try:
         info = json.loads(docker("image", "inspect", tag))[0]
@@ -182,7 +196,159 @@ def accepted_image(sealed, recipe):
         problems.append("it is not the image ci/v4/docker/image.py made from this recipe and accepted")
     if problems:
         raise ValueError(f"{tag} cannot run a card: " + "; ".join(problems))
-    return info["Id"]
+    return info
+
+
+def tool_pins(tools):
+    """tools (a platform's docker.tools in roots.json), each checked: a name and bin folder that stay in the
+    tools' folder, and its archive's SHA-256, length and regular files' unpacked bytes pinned. Raises
+    ValueError at the first that is not."""
+    for name, tool in tools.items():
+        if not re.fullmatch(r"[a-z0-9-]+", name) or tool["bin"].startswith("/") or ".." in tool["bin"].split("/"):
+            raise ValueError(f"the tool {name} would unpack or run outside the tools' folder")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(tool.get("sha256"))) or not all(
+                type(tool.get(key)) is int and tool[key] > 0 for key in ("bytes", "unpacked")):
+            raise ValueError(f"roots.json pins no SHA-256, length and unpacked bytes for the tool {name}")
+    return tools
+
+
+class Unfollowed(urllib.request.HTTPRedirectHandler):
+    """Hands each redirect back as it came, its body unread, for fetch() to follow."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        return fp
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def fetch(address, blocks, stop):
+    """Puts on blocks each block of address's body, then None, or else the error that stopped it. Each redirect is
+    followed only to an HTTPS address, at most TOOL_HOPS of them, its own body closed unread. It runs in a thread
+    of its own, so that download() waits on whatever blocks here, a name lookup, a connection, headers or a read,
+    no longer than its deadline. Once stop is set it ends at its next step; a connection or a read waits at most
+    TOOL_WAIT. It writes no file."""
+    def put(item):
+        while not stop.is_set():
+            with contextlib.suppress(queue.Full):
+                blocks.put(item, timeout=0.1)
+                return True
+        return False
+    try:
+        opener = urllib.request.build_opener(Unfollowed)
+        for _ in range(TOOL_HOPS + 1):
+            if stop.is_set():
+                return
+            if urllib.parse.urlsplit(address).scheme != "https":
+                raise RuntimeError(f"{address} is not an HTTPS address: it is not fetched")
+            with opener.open(address, timeout=TOOL_WAIT) as response:
+                if response.status in (301, 302, 303, 307, 308):  # closed unread as the with ends
+                    if not response.headers.get("Location"):
+                        raise RuntimeError(f"{address} redirects to no address")
+                    address = urllib.parse.urljoin(address, response.headers["Location"])
+                    continue
+                while block := response.read1(TOOL_BLOCK):
+                    if not put(block):
+                        return
+                put(None)
+                return
+        raise RuntimeError(f"{address} is more than {TOOL_HOPS} redirects away")
+    except Exception as error:
+        put(error)
+
+
+def download(name, tool, path):
+    """path, made here and open at its start, holding tool's archive once its bytes are the length and
+    SHA-256 roots.json pins: fetched over HTTPS alone, each redirect included, within TOOL_SECONDS of
+    the first request, whatever blocks, and never written past that length. Whatever stops it short
+    closes and removes the file."""
+    deadline = time.monotonic() + TOOL_SECONDS
+    blocks, stop = queue.Queue(maxsize=8), threading.Event()
+    handle = open(path, "x+b")  # nothing was there, a link included
+    try:
+        threading.Thread(target=fetch, args=(tool["archive"], blocks, stop), daemon=True).start()
+        hashed, written = hashlib.sha256(), 0
+        while True:
+            left = deadline - time.monotonic()
+            try:
+                if left <= 0:
+                    raise queue.Empty
+                block = blocks.get(timeout=left)
+            except queue.Empty:
+                raise RuntimeError(f"the {name} archive {tool['archive']} was not fetched within "
+                                   f"{TOOL_SECONDS} seconds") from None
+            if isinstance(block, Exception):
+                raise RuntimeError(f"the {name} archive {tool['archive']} was not fetched: {block}") from block
+            if block is None:
+                break
+            if written + len(block) > tool["bytes"]:
+                raise RuntimeError(f"the {name} archive {tool['archive']} runs past the {tool['bytes']} bytes "
+                                   "roots.json pins")
+            written += len(block)
+            hashed.update(block)
+            handle.write(block)
+        if (written, hashed.hexdigest()) != (tool["bytes"], tool["sha256"]):
+            raise RuntimeError(f"the {name} archive {tool['archive']} has {written} bytes with the SHA-256 "
+                               f"{hashed.hexdigest()}, not the {tool['bytes']} with the {tool['sha256']} roots.json "
+                               "pins: nothing of it is unpacked or run")
+        handle.seek(0)
+        return handle
+    except BaseException:
+        handle.close()
+        path.unlink(missing_ok=True)
+        raise
+    finally:
+        stop.set()
+
+
+def allocation_unit(path):
+    """The allocation unit of the volume at path, by which K16 counts a file; 4096 where the platform cannot say
+    (native Windows' Python has no statvfs), which only its unit tests reach."""
+    return os.statvfs(path).f_frsize if hasattr(os, "statvfs") else 4096
+
+
+def allocated(size, unit):
+    """What a file of size bytes takes on a volume that allocates whole units of unit bytes, as K16 counts it."""
+    return -(-size // unit) * unit
+
+
+def fetch_tools(tools, into, unit, room):
+    """Each archive of tools (as tool_pins() passed them) downloaded into into and verified, and only once
+    every one is, and every name still holds the very file its download wrote, every archive's member table
+    read: each archive's regular files must be the bytes roots.json pins, and all of them, each rounded up to
+    unit, the volume's allocation unit, must fit in room(), what H leaves them as they unpack. Only then is each
+    unpacked from the file it verified into into/<name>, a folder made here; the archives go once all are
+    unpacked. Nothing is opened, let alone run, from an archive that is not the one pinned. Returns the
+    folders a container puts first on its PATH, as it sees into at TOOLS_AT."""
+    budget.make_real_dir(into)
+    with contextlib.ExitStack() as held:
+        archives = {name: held.enter_context(download(name, tool, into / (name + ".download")))
+                    for name, tool in tools.items()}
+        for name, archive in archives.items():
+            try:
+                kept = os.path.samestat(os.lstat(into / (name + ".download")), os.fstat(archive.fileno()))
+            except FileNotFoundError:
+                kept = False
+            if not kept:  # the file it verified would be held open with no name K16 can count: closed as this raises
+                raise RuntimeError(f"the {name} archive's file was replaced after its download was verified: "
+                                   "nothing of it is unpacked")
+        bundles = {name: held.enter_context(tarfile.open(fileobj=archive)) for name, archive in archives.items()}
+        files = {name: [member.size for member in bundle.getmembers() if member.isreg()]
+                 for name, bundle in bundles.items()}
+        for name, sizes in files.items():
+            if sum(sizes) != tools[name]["unpacked"]:  # the precheck counted the pin
+                raise RuntimeError(f"the {name} archive unpacks {sum(sizes)} bytes of files, not the "
+                                   f"{tools[name]['unpacked']} roots.json pins: nothing of the tools is unpacked")
+        taken = sum(allocated(size, unit) for sizes in files.values() for size in sizes)
+        left = room()
+        if taken > left:
+            raise RuntimeError(f"the tools' files take {taken} bytes in whole {unit}-byte units, more than the {left} "
+                               "H leaves them now: nothing of them is unpacked")
+        for name, bundle in bundles.items():
+            (into / name).mkdir()  # anything there already, a link included, is refused
+            bundle.extractall(into / name, filter="data")  # nothing outside into/<name>, no device or owner
+    for name in tools:
+        (into / (name + ".download")).unlink()
+    return [f"{TOOLS_AT}/{name}/{tool['bin']}" for name, tool in tools.items()]
 
 
 def masked(argv, token):
@@ -236,6 +402,11 @@ def snapshot_sha256(files):
     return digest(json.dumps(files, sort_keys=True).encode())
 
 
+def source_record(source):
+    """The bytes of .yuki-source.json, the record of source, a source identity, that take_checkout() writes."""
+    return json.dumps(source, ensure_ascii=False).encode()
+
+
 def take_checkout(S, checkout):
     """On this Mac, once the run holds the slot: write into checkout, in the run's own directory, each file of the
     source identity the launch fixed in S["source"], read once from the launcher's checkout and written only when
@@ -244,14 +415,17 @@ def take_checkout(S, checkout):
     read here fix it. Raises ValueError naming what changed when the checkout no longer is what the identity says:
     the files git lists (source.listed()) or its commit, branch or dirtiness (source.head()), before any file is
     read; else the first file that is no longer a regular file, opened without following a link or waiting for a
-    FIFO's writer, or whose bytes differ; and when the files written are not the snapshot whose SHA-256 the launch
-    announced (S["zip_sha256"]), which the card is told."""
+    FIFO's writer, or whose bytes differ; before it writes a file whose length is not the one the launch fixed for it
+    in S["sizes"], which the precheck counted; and when the files written are not the snapshot whose SHA-256 the
+    launch announced (S["zip_sha256"]), which the card is told."""
     taken = {}  # {path: sha256} of each file written but the record
 
     def write(name, data):
         path = checkout / name
         if not path.resolve().is_relative_to(checkout.resolve()):
             raise ValueError("snapshot path escapes the run directory")
+        if len(data) != S["sizes"].get(name):  # never a byte the precheck did not count
+            raise ValueError(f"{name} has {len(data)} bytes, not the {S['sizes'].get(name)} the launch fixed")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         taken[name] = digest(data)
@@ -284,7 +458,7 @@ def take_checkout(S, checkout):
             write(TOOLS + "/" + name, data)
     if snapshot_sha256(taken) != S["zip_sha256"]:
         raise ValueError("the files the run took are not the snapshot its launch announced")
-    (checkout / ".yuki-source.json").write_bytes(json.dumps(fixed, ensure_ascii=False).encode())
+    (checkout / ".yuki-source.json").write_bytes(source_record(fixed))
 
 
 def drive(S, roots, policy, measure=None):
@@ -295,11 +469,12 @@ def drive(S, roots, policy, measure=None):
     cfg = budget.host(roots, S["host"], workspace=S.get("workspace"), platform=S["platform"])
     spec = roots["hosts"][S["host"]]["platforms"][S["platform"]]
     sealed = spec.get("docker")  # the platform runs in Docker on this host, which holds the slot for it
+    kind = repository(S["card"])
+    tools = (sealed or {}).get("tools") if kind is not REPOS["CORE"] else None  # yuki-core's cards run none
     root = cfg["controlled_root"]
     env_root = cfg["env_root"]
     transfer = cfg["platforms"][S["platform"]]["transfer"]
     evidence = {"out": transfer / (S["run_id"] + "-out.zip"), "k16": transfer / (S["run_id"] + "-k16.json")}
-    kind = repository(S["card"])
     lease = budget.Lease(cfg["lock"], kind["slot"] + ":" + S["card"], policy, cfg)
     on_disk = measure or (lambda: budget.observe_host(cfg))
     result, started, disk, memory_left = {}, [], {}, {}
@@ -407,16 +582,38 @@ def drive(S, roots, policy, measure=None):
             if sealed:
                 # The switch has run and no container has started: the host now plus the growth an arm64 suite
                 # was measured to add must stay within H, or the run is refused before anything starts. A card,
-                # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it.
-                growth = sealed.get("suite_growth", {}).get("bytes")
+                # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it,
+                # unless the roots plan the card's own (docker.card_growth): another repository's card builds far
+                # less than the suite. Either plan is raised to what is known now the run will add: the files
+                # take_checkout() writes, and each tool's archive beside its unpacked files, all on the host at once
+                # before the card starts.
+                own = (sealed.get("card_growth") or {}).get(S["card"]) if S["mode"] == "card" else None
+                growth = (own or sealed.get("suite_growth") or {}).get("bytes")
                 if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
                     raise RuntimeError("the roots give this platform no planned growth (docker.suite_growth), "
                                        "so a run cannot be checked against H and does not start")
+                # K16 counts a file by what the volume allocates for it, whole units, so each file here rounds up
+                # the same way; a tool's files as a whole, until fetch_tools() reads its archive's member table. Each
+                # file of the checkout counts at the length the launch fixed for it (S["sizes"]), and take_checkout()
+                # writes none at another length; its record counts as it will be written.
+                unit = allocation_unit(root)
+                taken = sum(allocated(size, unit) for size in [*S["sizes"].values(), len(source_record(S["source"]))])
+                pins = tool_pins(tools or {})
+                archives = sum(allocated(tool["bytes"], unit) for tool in pins.values())
+                fetched = archives + sum(allocated(tool["unpacked"], unit) for tool in pins.values())
                 try:
-                    result["precheck"] = budget.precheck(cfg, growth, policy, measure=on_disk)
+                    checked = budget.precheck(cfg, max(growth, taken + fetched), policy, measure=on_disk)
                 except budget.Refused as refused:
-                    result["precheck"] = refused.record
-                    raise
+                    checked = refused.record
+                result["precheck"] = dict(checked, planned_from={"roots": growth, "snapshot": taken,
+                                                                 "tools": fetched})
+                if checked["status"] != "pass":
+                    raise budget.Refused(result["precheck"])
+                # What the tools' unpacked files may take, each rounded up, once fetch_tools() reads their sizes:
+                # what H leaves then, measured again with the checkout and archives on disk, or what the precheck's
+                # arithmetic leaves, whichever is less. The host may grow meanwhile, by the precheck's own record.
+                counted = checked["pre_stage"] + taken + archives
+                room = lambda: policy["hard_limit_bytes"] - max(int(on_disk()), counted)  # noqa: E731
             budget.make_real_dir(checkout)
             if S.get("source"):  # this Mac's: the checkout as the run started, read now that the run holds the slot
                 take_checkout(S, checkout)
@@ -447,6 +644,10 @@ def drive(S, roots, policy, measure=None):
                 prepend += [str(Path(profile["cargo_home"]) / "bin"), profile["mingw_bin"]]
             if not sealed:
                 env["PATH"] = os.pathsep.join(prepend + [env.get("PATH", "")])
+            elif tools:  # in the run's directory, which K16 measures and the cleanup removes
+                if not S.get("image_path"):
+                    raise RuntimeError("the image names no PATH for the tools to go before")
+                env["PATH"] = ":".join(fetch_tools(tools, run / "tools", unit, room) + [S["image_path"]])
             problems = budget.check_env(env, policy, root, env_root)
             if problems:
                 raise RuntimeError("; ".join(problems))
@@ -459,9 +660,10 @@ def drive(S, roots, policy, measure=None):
                 """The docker run line for one command: removed when it ends, named and with the hostname
                 the lease names before it starts, labelled with the slot so the slot's next holder finds it
                 should it outlive this one, its own filesystem read-only, never pulling or logging to
-                Docker's disk, the source read-only, and only the env root writable. Each bind mount has
-                its path here, so every path the run names is the same on both sides. A card's container
-                keeps sealed["tmpfs"] in memory; a fetch container writes the downloads to the env root."""
+                Docker's disk, the source and the tools read-only, and only the env root writable. Each bind
+                mount has its path here, so every path the run names is the same on both sides; the tools
+                also have TOOLS_AT. A card's container keeps sealed["tmpfs"] in memory; a fetch container
+                writes the downloads to the env root."""
                 name = "yuki-v41-" + S["card"].lower() + "-" + uuid.uuid4().hex
                 lease.vouch(name)
                 started.append(name)
@@ -488,11 +690,17 @@ def drive(S, roots, policy, measure=None):
                     line += ["--tmpfs", f"{path}:rw,exec,nosuid,size={caps[name]},mode=1777"]
                 if "CARGO_HOME" in held:
                     line += ["--mount", f"type=bind,source={held['CARGO_HOME']},target={budget.CARGO_SEED},readonly"]
-                for path, writable in [(env_root, True), (checkout, False), (cfg["lock"], False),
-                                       (S["roots_path"], False), (S["policy_path"], False)]:
+                binds = [(env_root, True), (checkout, False), (cfg["lock"], False), (S["roots_path"], False),
+                         (S["policy_path"], False)]
+                # The source and the tools lie in the writable env root: each is mounted read-only at its own
+                # path too, and Docker lays the deeper mount over the env root's.
+                binds += [(run / "tools", False)] if tools else []
+                for path, writable in binds:
                     if "," in str(path):
                         raise ValueError(f"docker cannot bind-mount {budget.portable(str(path))}")
                     line += ["--mount", f"type=bind,source={path},target={path}" + ("" if writable else ",readonly")]
+                if tools:
+                    line += ["--mount", f"type=bind,source={run / 'tools'},target={TOOLS_AT},readonly"]
                 for key, value in sorted(env.items()):
                     line += ["--env", f"{key}={value}"]
                 contain = [python, str(checkout / S["runner"] / "ci/v4/budget.py"), "contain", str(run / "observer")]
@@ -763,10 +971,14 @@ def main():
                   "runner": RUNNER if foreign else "",
                   **{f"{name}_path": f"{here}/{run_id}-{name}.json" for name in sent},
                   **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
-        if args.linux_arm64:
-            values.update(image=image, workspace=str(budget.inventory.workspace()), source=source, repo=str(repo),
-                          core=str(CORE), runner_zip=here + "/" + runner_zip,
-                          runner_sha256=digest((local / runner_zip).read_bytes()))
+        if args.linux_arm64:  # with the image's own PATH, which a card's tools go before
+            configured = dict(e.partition("=")[::2] for e in (image.get("Config") or {}).get("Env") or [])
+            # The length of each file take_checkout() writes, which the driver's precheck counts before it writes any.
+            sizes = dict({name: os.lstat(repo / name).st_size for name in source["files"]},
+                         **{name: len(data) for name, data in added.items()})
+            values.update(image=image["Id"], image_path=configured.get("PATH"), workspace=str(budget.inventory.workspace()),
+                          source=source, repo=str(repo), core=str(CORE), runner_zip=here + "/" + runner_zip,
+                          runner_sha256=digest((local / runner_zip).read_bytes()), sizes=sizes)
         (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
         if args.linux:
             # systemd needs a moment after the distribution boots, and systemd-run --wait --pipe needs
