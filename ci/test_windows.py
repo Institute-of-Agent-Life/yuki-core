@@ -32,10 +32,18 @@ def roots(base):
     return {'format': 1, 'hosts': {'mac': {
         'platforms': {'macos': {'controlled_root': str(base / 'mac'), 'env_root': str(base / 'yk41')},
                       'linux-aarch64': {'controlled_root': str(base / 'arm64'), 'transfer': str(base / 'transfer'),
-                                        'docker': {'platform': 'linux/arm64', 'memory': '5g',
-                                                   'raw': str(base / 'Docker.raw')}}},
+                                        'docker': {'platform': 'linux/arm64', 'memory': '6g',
+                                                   'raw': str(base / 'Docker.raw'), 'tmpfs': MEMORY}}},
         'repos': {}, 'protected': [], 'toolchains': [], 'archive': str(base / 'archive'),
         'lock': str(base / 'lock'), 'scan': []}}}
+
+
+# What a card's container keeps in memory, by controlled variable, and each tmpfs's size cap.
+MEMORY = {'CARGO_TARGET_DIR': '3g', 'TMPDIR': '1280m', 'CARGO_HOME': '768m'}
+
+
+def size(text):
+    return int(text[:-1]) << {'m': 20, 'g': 30}[text[-1]]
 
 
 def snapshot(path, cards):
@@ -251,53 +259,89 @@ class Arm64Runner(unittest.TestCase):
             self.assertTrue(Path(path) == env_root or env_root in Path(path).parents, path)
         self.assertEqual(events[-1], ('release',))
 
-    def test_a_card_s_cargo_target_is_an_exec_tmpfs_in_its_container(self):
-        # Docker Desktop's bind mount keeps whole seconds of an mtime set inside the container, so cargo's dep-info
-        # stamps land before what a build script wrote that second, and the next cargo call rebuilds
-        # (ci-arm64/f/virtiofs-mtime-evidence.txt). The target lives in memory, where the test binaries run from.
+    def test_a_card_s_container_keeps_its_target_temporaries_and_cargo_home_in_exec_tmpfs(self):
+        # Docker Desktop's bind mount (fakeowner, over virtiofs) keeps whole seconds of an mtime set in the
+        # container, lets a second process take a lock the first holds, and refuses chmod on a bound socket
+        # (ci-arm64/f/bindmount-probe-all-paths.json): cargo's stamps and locks, an owner's socket and the cases'
+        # own locks need a filesystem that keeps them. Each tmpfs is exec, since tests and build scripts run from
+        # them. CARGO_HOME starts as a copy of the downloads the fetch containers left on the bind mount.
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
-            _, started, outcome = drive(base)
-        argv = started[-1][0]
-        target, _, options = value(argv, '--tmpfs').partition(':')
+            _, started, outcome = drive(base, cards={'CORE-001': {'rust': True}})
         self.assertEqual(outcome, 0)
-        self.assertEqual(target, str(base / 'arm64' / POLICY['controlled_env']['CARGO_TARGET_DIR']))
-        self.assertLessEqual({'rw', 'exec', 'nosuid', 'size=3g'}, set(options.split(',')))
-        self.assertNotIn('noexec', options.split(','))
-        self.assertNotIn(target, [m['target'] for m in mounts(argv)], 'nothing else is mounted on the target')
+        controlled = {name: str(base / 'arm64' / POLICY['controlled_env'][name]) for name in MEMORY}
+        fetch, card = started[0][0], started[-1][0]
+        tmpfs = {}
+        for at, option in enumerate(card):
+            if option == '--tmpfs':
+                path, _, options = card[at + 1].partition(':')
+                tmpfs[path] = options.split(',')
+        self.assertEqual(sorted(tmpfs), sorted(controlled.values()))
+        for name, path in controlled.items():
+            self.assertLessEqual({'rw', 'exec', 'nosuid', 'size=' + MEMORY[name]}, set(tmpfs[path]), name)
+            self.assertNotIn('noexec', tmpfs[path])
+        self.assertNotIn(controlled['CARGO_TARGET_DIR'], [m['target'] for m in mounts(card)])
+        seed = [m for m in mounts(card) if m['target'] == budget.CARGO_SEED]
+        self.assertEqual([(m['source'], 'readonly' in m) for m in seed], [(controlled['CARGO_HOME'], True)],
+                         'the bind-mounted downloads reach the container read-only, beside its CARGO_HOME')
+        command = card[card.index('contain'):card.index('--')]
+        self.assertEqual(sorted(command[i + 1] for i, a in enumerate(command) if a == '--tmpfs'),
+                         sorted(f'{name}={path}' for name, path in controlled.items()))
+        self.assertEqual([command[i + 1] for i, a in enumerate(command) if a == '--seed'],
+                         [f'CARGO_HOME={budget.CARGO_SEED}'])
+        # A fetch container writes the downloads to the bind mount, one cargo at a time, and holds no tmpfs.
+        self.assertNotIn('--tmpfs', fetch)
+        fetching = fetch[fetch.index('contain'):fetch.index('--')]
+        self.assertNotIn('--tmpfs', fetching)
+        self.assertEqual(value(fetch, '--memory'), '6g')
 
-    def test_the_stage_counts_the_tmpfs_target_and_fails_once_it_takes_the_host_over_h(self):
-        # The target's bytes sit in the container's memory, which no walk on the Mac reaches: the container
-        # answers for them at each of the holder's observations, and the stage judges the sum against H and W.
+    def test_the_mac_keeps_its_arm64_cards_in_memory_under_6g_with_measured_caps(self):
+        docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']
+        self.assertEqual(docker['memory'], '6g', 'the ceiling: the Docker VM has 7.65 GiB')
+        self.assertEqual(sorted(docker['tmpfs']), ['CARGO_HOME', 'CARGO_TARGET_DIR', 'TMPDIR'])
+        self.assertEqual(docker['tmpfs']['CARGO_TARGET_DIR'], '3g')
+        for name in ('TMPDIR', 'CARGO_HOME'):  # each the most measured, times 1.25, rounded up to 256 MiB
+            self.assertLessEqual(size(docker['tmpfs'][name]), 2 << 30, name)
+            self.assertEqual(size(docker['tmpfs'][name]) % (256 << 20), 0, name)
+
+    def test_the_stage_counts_each_tmpfs_and_fails_once_together_they_take_the_host_over_h(self):
+        # The tmpfs bytes sit in the container's memory, which no walk on the Mac reaches: the container answers
+        # for each mount at each of the holder's observations, and the stage judges their sum with the disk.
         quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
-        h = POLICY['hard_limit_bytes']
-        for held, status in [(5 << 20, 'pass'), (h - 999, 'fail')]:
-            def execute(command, held=held, **options):
-                if '--tmpfs' in command:  # the card's container, its target holding held bytes
+        half = POLICY['hard_limit_bytes'] // 2
+        for target, temporaries, status in [(5 << 20, 3 << 20, 'pass'), (half, half, 'fail')]:
+            def execute(command, held={'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries}, **options):
+                if '--tmpfs' in command:  # the card's container
                     observer = Path(next(a.split('=', 1)[1] for a in command if a.startswith('YUKI_V4_OBSERVER=')))
                     asked, stop = threading.Event(), threading.Event()
 
-                    def size():
+                    def measure():
                         asked.set()
-                        return held
+                        return {'bytes': sum(held.values()), 'mounts': dict(held, CARGO_HOME=0)}
                     server = threading.Thread(target=budget.answer_observations,
-                                              args=(observer, size, stop, budget.MEMORY), daemon=True)
+                                              args=(observer, measure, stop, budget.MEMORY), daemon=True)
                     server.start()
                     asked.wait(10)
-                    time.sleep(0.2)  # the holder samples again while the target still holds them
+                    threading.Event().wait(0.2)  # the holder samples again while the mounts still hold them
                     stop.set()
                     server.join()
                 return subprocess.CompletedProcess(command, 0, b'', b'')
 
-            with self.subTest(held=held), TemporaryDirectory() as tmp:
+            with self.subTest(status=status), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 _, _, outcome = drive(base, execute=execute, measure=lambda: 1000, policy=quick)
                 record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
-            counted = [o for o in record['observations'] if o.get('tmpfs_bytes')]
+            held = {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries, 'CARGO_HOME': 0}
+            counted = [o for o in record['observations'] if o['tmpfs_bytes']]
             self.assertTrue(counted, record['observations'])
-            self.assertTrue(all(o['tmpfs_bytes'] == held and o['bytes'] == 1000 + held for o in counted), counted)
-            self.assertTrue(all(o.get('tmpfs_bytes') == 0 for o in record['observations'] if o not in counted))
-            self.assertEqual((record['status'], record['over_h'], outcome), (status, status == 'fail', int(status == 'fail')))
+            self.assertTrue(all(o['tmpfs'] == held and o['tmpfs_bytes'] == target + temporaries
+                                and o['bytes'] == 1000 + target + temporaries for o in counted), counted)
+            self.assertTrue(all(set(o['tmpfs']) == set(held) and not any(o['tmpfs'].values())
+                                for o in record['observations'] if o not in counted))
+            self.assertEqual((record['status'], record['over_h'], outcome),
+                             (status, status == 'fail', int(status == 'fail')))
+            self.assertEqual(record['validation'], [])
 
     def test_a_run_starts_nothing_while_docker_cannot_say_no_container_of_the_slot_is_left(self):
         with TemporaryDirectory() as tmp:

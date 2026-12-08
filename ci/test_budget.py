@@ -498,43 +498,52 @@ def sun_path(platform):
     return 104 if platform == 'macos' else 108
 
 
-class TmpfsTarget(unittest.TestCase):
-    """In the arm64 container the cargo target is a tmpfs, whose bytes only the container sees: budget.py contain runs
-    the card's command there, and meanwhile answers the holder, at each of its observations, with the target's bytes."""
+class MemoryMounts(unittest.TestCase):
+    """In the arm64 container the cargo target, the temporaries and the cargo home are each a tmpfs, whose bytes
+    only the container sees: budget.py contain runs the card's command there, and meanwhile answers the holder, at
+    each of its observations, with each mount's bytes."""
 
     @staticmethod
-    def mounts(folder, target, kind):
-        """A mount table, as /proc/self/mounts lists it, with target mounted as kind."""
+    def table(folder, kinds):
+        """A mount table, as /proc/self/mounts lists it, with each path mounted as its kind."""
         table = Path(folder) / 'mounts'
-        table.write_text(f'{kind} {target} {kind} rw,nosuid,nodev,relatime 0 0\n', encoding='utf-8')
+        table.write_text(''.join(f'{kind} {path} {kind} rw,nosuid,nodev,relatime 0 0\n' for path, kind in kinds.items()),
+                         encoding='utf-8')
         return table
 
-    def test_a_target_that_is_not_a_tmpfs_runs_nothing(self):
-        # On the bind mount the holder already walks the target: answering for it too would count it twice.
+    def test_a_mount_that_is_not_a_tmpfs_runs_nothing(self):
+        # On the bind mount the holder already walks it: answering for it too would count it twice.
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
-            target, observer, ran = base / 'target', base / 'observer', base / 'ran'
-            target.mkdir()
-            observer.mkdir()
+            target, temporaries, observer, ran = base / 'target', base / 'tmp', base / 'observer', base / 'ran'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
             with patch('sys.stderr'):
-                code = budget.contain(target, observer, [sys.executable, '-c', f'open({str(ran)!r}, "w")'],
-                                      mounts=self.mounts(tmp, target, 'virtiofs'))
+                code = budget.contain(observer, [sys.executable, '-c', f'open({str(ran)!r}, "w")'],
+                                      memory={'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                      mounts=self.table(tmp, {target: 'tmpfs', temporaries: 'fakeowner'}))
             self.assertNotEqual(code, 0)
             self.assertFalse(ran.exists())
 
-    def test_the_command_runs_while_the_holder_is_told_the_target_s_bytes(self):
+    def test_the_command_runs_while_the_holder_is_told_each_mount_s_bytes(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
-            target, observer, go = base / 'target', base / 'observer', base / 'go'
-            target.mkdir()
-            observer.mkdir()
+            target, home, seed = base / 'target', base / 'cargo-home', base / 'seed'
+            observer, go = base / 'observer', base / 'go'
+            for folder in (target, home, observer, seed / 'registry/cache/index', seed / 'registry/src/index/a-1'):
+                folder.mkdir(parents=True)
             (target / 'deps.bin').write_bytes(b'x' * 8192)
+            (seed / 'registry/cache/index/a-1.crate').write_bytes(b'c' * 4096)
+            (seed / 'registry/src/index/a-1/lib.rs').write_bytes(b'unpacked again from the .crate')
+            (seed / 'config.toml').write_bytes(b'')
             child = [sys.executable, '-c', 'import os, time\n'
                      f'while not os.path.exists({str(go)!r}): time.sleep(0.02)\nraise SystemExit(3)']
             result = {}
 
             def run():
-                result['code'] = budget.contain(target, observer, child, mounts=self.mounts(tmp, target, 'tmpfs'))
+                result['code'] = budget.contain(observer, child, memory={'CARGO_TARGET_DIR': target, 'CARGO_HOME': home},
+                                                seeds={'CARGO_HOME': seed},
+                                                mounts=self.table(tmp, {target: 'tmpfs', home: 'tmpfs'}))
             runner = threading.Thread(target=run)
             runner.start()
             try:
@@ -542,14 +551,45 @@ class TmpfsTarget(unittest.TestCase):
             finally:
                 go.write_text('')
                 runner.join()
-            self.assertGreaterEqual(told, 8192)
+            self.assertEqual(sorted(told['mounts']), ['CARGO_HOME', 'CARGO_TARGET_DIR'])
+            self.assertGreaterEqual(told['mounts']['CARGO_TARGET_DIR'], 8192)
+            self.assertGreaterEqual(told['mounts']['CARGO_HOME'], 4096)
+            self.assertEqual(told['bytes'], sum(told['mounts'].values()))
             self.assertEqual(result['code'], 3, 'the command\'s own exit code')
+            # The seed is the downloads and the configuration; cargo unpacks the sources again from the .crate.
+            self.assertTrue((home / 'registry/cache/index/a-1.crate').is_file())
+            self.assertTrue((home / 'config.toml').is_file())
+            self.assertFalse((home / 'registry/src').exists())
             left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
             self.assertEqual(left['exit_code'], 3)
+            self.assertEqual(sorted(left['mounts']), ['CARGO_HOME', 'CARGO_TARGET_DIR'])
+            self.assertTrue(all({'answered_peak', 'sampled_peak'} <= set(m) for m in left['mounts'].values()))
+            self.assertGreaterEqual(left['seeded']['CARGO_HOME']['bytes'], 4096)
             self.assertIn('cgroup', left)  # the container's memory peak, or why it could not be read
-            # Once the container is gone its tmpfs is too: a question nobody can answer counts its bytes as gone.
-            self.assertEqual(budget.ask(observer, budget.MEMORY, timeout=30, gone=lambda: True), 0)
+            # Once the container is gone its tmpfs is too: a question nobody can answer counts nothing.
+            self.assertEqual(budget.ask(observer, budget.MEMORY, timeout=30, gone=lambda: True),
+                             {'bytes': 0, 'mounts': {}})
             self.assertEqual(sorted(p.name for p in observer.iterdir()), [socket.gethostname() + '.memory.json'])
+
+    def test_a_container_without_memory_mounts_answers_that_it_holds_none(self):
+        with TemporaryDirectory() as tmp:
+            observer, go = Path(tmp), Path(tmp) / 'go'
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            runner = threading.Thread(target=budget.contain, args=(observer, child))
+            runner.start()
+            try:
+                told = budget.ask(observer, budget.MEMORY, timeout=30)
+            finally:
+                go.write_text('')
+                runner.join()
+            self.assertEqual(told, {'bytes': 0, 'mounts': {}})
+
+    def test_a_record_whose_mounts_do_not_add_up_to_its_tmpfs_bytes_is_not_evidence(self):
+        observation = {'at': 'pre_stage', 'bytes': 300, 'tmpfs_bytes': 200, 'tmpfs': {'TMPDIR': 150, 'CARGO_HOME': 0},
+                       'start': 0, 'end': 1}
+        record = {'observations': [observation], 'pre_stage': 300, 'post_stage': 300, 'post_cleanup': 300,
+                  'peak_observed': 300, 'over_h': False, 'status': 'pass', 'problems': [], 'work': {'start': 0, 'end': 1}}
+        self.assertIn('tmpfs', ' '.join(budget.validate(record, POLICY)))
 
 
 class Sockets(unittest.TestCase):
