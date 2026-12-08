@@ -2,7 +2,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
-import hashlib, json, os, struct, subprocess, sys, time, uuid, zlib
+import hashlib, json, os, sqlite3, struct, subprocess, sys, time, uuid, zlib
 from pathlib import Path
 from tests.harness import outcome
 from tests.harness.compact import Owner, call as plain_call, reply
@@ -173,11 +173,40 @@ def gateway_delivery(ctx, sdk, paper):
             for arguments, reason in [
                 ({"emoji": {"goal": "greet"}}, "gateway_media_unsupported"),
                 ({**args, "artifact_id": "unread-version"}, "gateway_artifact_unavailable"),
-                # Contract 41 sends a file as its stored kind or as a file, so no call can name a
-                # mismatched kind; gateway_attachment_kind_mismatch is unreachable.
                 ({"text":"outside reply", "reply_to_event_id":999_999_999}, "gateway_reply_unavailable"),
             ]:
                 q = refused_media_send(ctx, owner, model, q, execution, arguments, reason)
+            # A contract-41 call sends a file as its stored kind or as a file, but a send v63 paid
+            # for names the kind its binding was authorized as. Such a send is still an intent
+            # when the store upgrades: here it waits behind a send whose plan is paused (and then
+            # refused, so it delivers nothing), and is stored as v63 stored it, naming the file an
+            # image.
+            reason = "gateway_attachment_kind_mismatch"
+            (peer / "pause-route-plan").touch()
+            (peer / "tamper-plan").touch()
+            reply(q, calls=[call("before-v63", "send", args), call(reason, "send", args)])
+            owner.until(lambda: (peer / "route-plan-waiting.json").is_file())
+            v63 = {"target": None, "text": "", "emoji": None, "artifact_id": created["artifact_id"],
+                   "attachment_kind": "image", "name": "paper.bin", "reply_to_event_id": None}
+            with closing(sqlite3.connect(owner.svc.data / "core.sqlite")) as db:
+                db.execute("UPDATE operations SET payload=? WHERE namespace=? AND state='intent' AND operation_id="
+                           "(SELECT operation_id FROM model_tool_intents WHERE execution=? AND call_id=?)",
+                           (json.dumps(v63), execution, execution, reason))
+                db.commit()
+            (peer / "pause-route-plan").unlink()
+            wire, q = owner.wire(model)
+            (peer / "tamper-plan").unlink()
+            receipt = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == reason))
+            ctx.write("refused-" + reason + ".json", receipt)
+            ctx.equal(f"{reason} returns to the requesting Main", (outcome.state(receipt), receipt["error"]),
+                      ("failed", reason))
+            ctx.equal(f"{reason} does not plan or dispatch any part",
+                      owner.rows("SELECT count(*) FROM host_calls WHERE execution=? AND operation=? AND method IN"
+                                 " ('gateway.plan_send','gateway.dispatch_part')", execution,
+                                 outcome.effect(owner, execution, reason)), [(0,)])
+            ctx.equal(f"{reason} can be read by original operation",
+                      outcome.payload(owner.op("effect", "read", execution, outcome.effect(owner, execution, reason), owner.actor)),
+                      receipt)
             (peer / "tamper-plan").touch()
             reply(q, calls=[call("wrong-version", "send", args)])
             wire, q = owner.wire(model)

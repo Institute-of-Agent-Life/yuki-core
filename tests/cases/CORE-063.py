@@ -881,9 +881,11 @@ def reader63(ctx, source, name):
         for namespace, operation, payload in db.execute(
                 "SELECT namespace,operation_id,payload FROM operations WHERE target='send' AND state='intent'").fetchall():
             old = json.loads(payload)
+            artifact = (old.get("file") or {}).get("artifact_id")
             # v63 wrote every field of its send, null where unused.
-            v63 = {"target": None, "text": old["text"], "emoji": None, "artifact_id": None,
-                   "attachment_kind": None, "name": None, "reply_to_event_id": None}
+            v63 = {"target": None, "text": old.get("text", ""), "emoji": None, "artifact_id": artifact,
+                   "attachment_kind": ("file" if old.get("as_file") else "image") if artifact else None,
+                   "name": None, "reply_to_event_id": None}
             db.execute("UPDATE operations SET payload=? WHERE namespace=? AND operation_id=?",
                        (json.dumps(v63, ensure_ascii=False), namespace, operation))
         db.commit()
@@ -893,12 +895,68 @@ def reader63(ctx, source, name):
     return svc
 
 
+V63_WIRE = "tests/fixtures/CORE-063/v63-paid-tools.json"
+
+
+def v63_paid(ctx, data, event, picture):
+    """Turn the turn paid before the upgrade into the request v63 paid: its old tool table on the
+    wire and in the frozen manifest, each send in v63's send schema, a v63 `put` stored as v63
+    stored it, and a profile that still enabled Code, pinned under the hash of its own bytes."""
+    v63_tools = json.loads((ctx.root / V63_WIRE).read_text(encoding="utf-8"))
+    with closing(sqlite3.connect(data / "core.sqlite")) as db:
+        execution = db.execute("SELECT id FROM executions WHERE source=?", (event,)).fetchone()[0]
+        intents = dict(db.execute("SELECT call_id,operation_id FROM model_tool_intents WHERE execution=?", (execution,)).fetchall())
+        logical = db.execute("SELECT logical FROM model_tool_intents WHERE call_id='v63-first' AND execution=?", (execution,)).fetchone()[0]
+        for request, body in db.execute("SELECT id,request_json FROM model_requests WHERE activation=?", ("main:" + execution,)).fetchall():
+            body = json.loads(body)
+            body["tools"], body["tool_choice"] = v63_tools, "auto"
+            db.execute("UPDATE model_requests SET request_json=? WHERE id=?", (json.dumps(body, ensure_ascii=False), request))
+        bare = {t["function"]["name"]: {"name": t["function"]["name"], "description": t["function"]["description"],
+                                        "schema": t["function"]["parameters"], "parallel_read": False, "cacheable": False,
+                                        "code_direct": False} for t in v63_tools}
+        db.execute("INSERT INTO tool_manifests VALUES('v63-paid',?)", (json.dumps(bare, ensure_ascii=False),))
+        db.execute("UPDATE execution_tool_views SET revision='v63-paid',code_projection=1 WHERE execution=?", (execution,))
+        # v63 kept a put in `action` and its data key in `target`.
+        db.execute("UPDATE operations SET action='put',target='tea-key',payload=?,state='intent',result=NULL"
+                   " WHERE namespace=? AND operation_id=?",
+                   (json.dumps({"target": "tea-key", "value": "乌龙"}, ensure_ascii=False), execution, intents["v63-put"]))
+        # v63 authorized the picture's binding as an image; the paid call names it as a file.
+        kind = json.loads(db.execute("SELECT payload FROM operations WHERE namespace=? AND operation_id=?",
+                                     (execution, intents["v63-kind"])).fetchone()[0])
+        kind.update(artifact_id=picture, attachment_kind="file")
+        db.execute("UPDATE operations SET payload=? WHERE namespace=? AND operation_id=?",
+                   (json.dumps(kind, ensure_ascii=False), execution, intents["v63-kind"]))
+        payloads = dict(db.execute("SELECT i.call_id,o.payload FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution"
+                                   " AND o.operation_id=i.operation_id WHERE i.logical=?", (logical,)).fetchall())
+        attempt, raw = db.execute("SELECT id,response FROM model_attempts WHERE logical=? ORDER BY ordinal DESC LIMIT 1", (logical,)).fetchone()
+        raw = json.loads(raw)
+        for tool_call in raw["choices"][0]["message"]["tool_calls"]:
+            paid = {k: v for k, v in json.loads(payloads[tool_call["id"]]).items() if v is not None}
+            tool_call["function"]["arguments"] = json.dumps(paid, ensure_ascii=False)
+        db.execute("UPDATE model_attempts SET response=? WHERE id=?", (json.dumps(raw, ensure_ascii=False), attempt))
+        contract = db.execute("SELECT value FROM core_meta WHERE key=?", ("model-profile-execution:" + execution,)).fetchone()[0]
+        profile = json.loads(db.execute("SELECT value FROM core_meta WHERE key=?", ("model-profile-contract:" + contract,)).fetchone()[0])
+        stored = json.dumps({**profile, "code_projection": True, "code_tool": "execute_code"}, separators=(",", ":"))
+        pinned = "chat-v1:" + hashlib.sha256(stored.encode()).hexdigest()
+        db.execute("INSERT INTO core_meta(key,value) VALUES(?,?)", ("model-profile-contract:" + pinned, stored))
+        db.execute("UPDATE core_meta SET value=? WHERE key=?", (pinned, "model-profile-execution:" + execution))
+        db.execute("UPDATE activations SET profile_contract=? WHERE execution=?", (pinned, execution))
+        db.commit()
+        violations = db.execute("PRAGMA foreign_key_check").fetchall()
+    ctx.equal("the v63 paid request fixture has no foreign key violation", violations, [])
+    return execution, {t["function"]["name"] for t in v63_tools}
+
+
 def v63_pending_send(ctx):
-    """A paid turn whose first send is in flight and whose second is still an intent when the owner
-    is killed; in a reader-63 store the second goes out once, after the upgrade, and never again."""
+    """A turn v63 paid for, with its old tool table and old send parameters, upgrades with its
+    first send in flight, a second still an intent, a third naming another kind than its binding,
+    a retired put, and a profile that enabled Code. Main starts before QQ: the second waits for QQ
+    and goes out once, the third fails, the put never runs, Main is never held, and the next paid
+    request declares contract 41's tools."""
     owner = Owner(ctx, "v63-paid", 63)
     first_text, pending_text = "升级前正在发出的消息", "升级前已付、尚未发出的消息"
     env = {**os.environ, "CORE063_QQ": "v63-fixture"}
+    contract41 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-41.json").read_text(encoding="utf-8"))["tools"]}
     with Recorder() as model:
         owner.config(model, binding=False)
         with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
@@ -908,12 +966,18 @@ def v63_pending_send(ctx):
         server = subprocess.Popen([*owner.svc.checked_argv(), "run"], stdout=subprocess.PIPE, text=True, env=env)
         try:
             owner.svc.address = json.loads(server.stdout.readline())["listen"]
+            (owner.svc.data / "media-inputs" / "tea.png").write_bytes(PNG)
             qq = Peer(owner.svc.address, "100", "v63-fixture")
             owner.until(lambda: owner.op("qq", "status", "100")["online"])
             event = owner.human("请连发两句", group=GROUP)
             _, answer = owner.wire(model)
+            execution = owner.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
+            picture = owner.op("social", "bind-media", execution, owner.actor, "v63-picture", "image", "tea.png",
+                               "tea.png")["artifact_id"]
             reply(answer, calls=[call("v63-first", "send", {"text": first_text}),
-                                 call("v63-pending", "send", {"text": pending_text})])
+                                 call("v63-pending", "send", {"text": pending_text}),
+                                 call("v63-kind", "send", {"file": {"artifact_id": picture}}),
+                                 call("v63-put", "put", {"target": "tea-key", "value": "乌龙"})])
             held = qq.receive()
             ctx.check("the first paid send is in flight when the owner stops",
                       first_text in json.dumps(held["params"], ensure_ascii=False))
@@ -928,15 +992,26 @@ def v63_pending_send(ctx):
         upgraded = object.__new__(Owner)
         upgraded.ctx, upgraded.actor, upgraded.user, upgraded.bot, upgraded.seq = ctx, owner.actor, owner.user, owner.bot, owner.seq
         upgraded.svc = reader63(ctx, owner.svc.data, "v63-upgraded")
-        # A pending send needs its original receiver online; the turn waits until QQ is back.
-        with closing(sqlite3.connect(upgraded.svc.data / "core.sqlite")) as db:
-            db.execute("UPDATE main_turns SET ready_after=? WHERE execution IN(SELECT id FROM executions WHERE source=?)",
-                       (int(time.time() * 1000) + 8000, event))
-            db.commit()
+        execution, v63_names = v63_paid(ctx, upgraded.svc.data, event, picture)
         ctx.check("the upgrade starts from reader 63", upgraded.svc.command("migrate")["schema_version"] > 63)
         deliveries = []
         for start in ("first", "second"):
             with upgraded.svc.running(environment=env):
+                if start == "first":
+                    # Main comes back before QQ, with nothing delaying it.
+                    started = int(time.time() * 1000)
+                    upgraded.until(lambda: upgraded.rows("SELECT ready_after FROM main_turns WHERE execution=?", execution)[0][0] > started
+                                   or upgraded.rows("SELECT diagnostic FROM main_turns WHERE execution=? AND diagnostic IS NOT NULL", execution))
+                    time.sleep(1.5)
+                    ctx.write("v63-before-qq.json", {
+                        "turns": upgraded.rows("SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id WHERE x.id=?", execution),
+                        "operations": upgraded.rows("SELECT operation_id,action,target,state FROM operations WHERE namespace=?", execution)})
+                    ctx.equal("a pending v63 send whose receiver is offline waits for it, and Main is not held",
+                              [(state in ("pending", "running"), diagnostic) for state, diagnostic in
+                               upgraded.rows("SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id WHERE x.id=?", execution)],
+                              [(True, None)])
+                    ctx.equal("the waiting send keeps its original key, undispatched",
+                              upgraded.rows("SELECT state FROM operations WHERE operation_id=?", operations["v63-pending"]), [("intent",)])
                 qq = Peer(upgraded.svc.address, "100", "v63-fixture")
                 upgraded.until(lambda: upgraded.op("qq", "status", "100")["online"])
                 if start == "first":
@@ -950,7 +1025,31 @@ def v63_pending_send(ctx):
                     packet = qq.receive()
                     deliveries.append(packet["params"])
                     qq.send({"status": "ok", "retcode": 0, "data": {"message_id": 6390}, "echo": packet["echo"]})
-                    _, answer = upgraded.wire(model)
+
+                    def held():
+                        return upgraded.rows("SELECT diagnostic FROM main_turns WHERE execution=? AND diagnostic IS NOT NULL", execution)
+                    upgraded.until(lambda: not model.wires.empty() or held())
+                    ctx.equal("Main is never held while the paid v63 calls settle", held(), [])
+                    wire, answer = upgraded.wire(model)
+                    paired, _ = results(wire, {"v63-kind", "v63-put"})
+                    ctx.write("v63-next-request.json", {"tools": wire_names(wire), "paired": paired})
+                    ctx.equal("a v63 send naming another kind than its binding fails and returns to Main",
+                              (paired["v63-kind"].get("ok"), paired["v63-kind"].get("error")), (False, "gateway_attachment_kind_mismatch"))
+                    ctx.equal("a paid v63 put is refused as retired and returns to Main",
+                              (paired["v63-put"].get("ok"), paired["v63-put"].get("error")), (False, "tool_contract_retired"))
+                    ctx.equal("the retired put never wrote its value",
+                              upgraded.rows("SELECT count(*) FROM local_effect_values WHERE target='tea-key'")
+                              + upgraded.rows("SELECT count(*) FROM internal_values WHERE target='tea-key'"), [(0,), (0,)])
+                    names = wire_names(wire)
+                    ctx.check("the next paid request declares only contract 41's tools", bool(names) and set(names) <= set(contract41))
+                    ctx.equal("the next paid request declares no name only v63 had",
+                              sorted(set(names) & (v63_names - set(contract41))), [])
+                    ctx.equal("the next paid request declares contract 41's send, not v63's",
+                              wire_tools(wire)["send"]["parameters"], contract41["send"]["parameters"])
+                    ctx.equal("the turn goes on under a frozen contract-41 manifest",
+                              [json.loads(b)["contract"] for (b,) in upgraded.rows(
+                                  "SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?", execution)],
+                              [41])
                     reply(answer, "")
                     upgraded.finished(event)
                 ctx.check("no send goes out again on the " + start + " start", quiet(qq, 1.0))
