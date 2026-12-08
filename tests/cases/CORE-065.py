@@ -808,6 +808,24 @@ def classes(ctx, wire):
         op("model", "dispatch", "rate-input", "rate-input:1", name="the input-counted rate-limit retry dispatches")
         ctx.equal("that retry reuses its logical reservation",
                   op("model", "usage", input_root, name="the input-counted retry root reports its usage")["attempts"], 2)
+        # The raw receipt is evidence beside the normalized usage: output, reasoning, a total or a cost reported in
+        # either one forbids the retry, and input alone in both keeps it.
+        dispatched("rate-raw", safe=True)
+        receipt = refuse("rate-raw", 429, {"error": {"type": "rate_limit_exceeded"},
+                                           "usage": {"completion_tokens": 3, "total_tokens": 8}})
+        ctx.equal("a rate limit whose raw receipt reports output earns no retry, though its normalized usage is null",
+                  (receipt.get("refusal"), receipt["retry_proof"]), ("rate_limited", False))
+        op("model", "dispatch", "rate-raw", "rate-raw:1", ok=False,
+           name="a second attempt after a raw receipt that reported output is refused")
+        ctx.equal("nor is that refusal recorded as unbilled",
+                  svc_rows(svc, "SELECT attempt FROM model_usage_unbilled WHERE attempt='rate-raw:0'"), [])
+        dispatched("rate-raw-input", safe=True)
+        receipt = refuse("rate-raw-input", 429, {"error": {"type": "rate_limit_exceeded"},
+                                                 "usage": {"prompt_tokens": 5,
+                                                           "prompt_tokens_details": {"cached_tokens": 2}}},
+                         json.dumps({"input": 5}))
+        ctx.equal("a raw receipt that reports input only keeps the one retry",
+                  (receipt.get("refusal"), receipt["retry_proof"]), ("rate_limited", True))
         dispatched("quota-old", safe=True)
         refuse("quota-old", 429, QUOTA, json.dumps({"output": 0, "total": 0}))
         dispatched("rate-old", safe=True)
