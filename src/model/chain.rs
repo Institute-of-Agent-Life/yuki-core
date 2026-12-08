@@ -262,10 +262,63 @@ pub(crate) struct Caller<'a> {
 
 pub(crate) fn finished(_: &Config, _: &mut Value) {}
 
-/// The first hop after `after` that can carry the request: valid for the purpose, declaring
-/// what the request needs, and able to hold the body it builds from the request with its own
-/// encoder and limits. A hop passed over is neither reserved nor sent (oracle executor:
-/// capability and capacity refusals skip the hop).
+/// Why a hop does not take a request. Past the head a refusal skips the hop; at the head it is
+/// the request's local error, and nothing is reserved or sent (oracle executor).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Refusal {
+    Unreachable,
+    Capability,
+    Capacity,
+}
+
+impl Refusal {
+    pub(crate) fn diagnostic(self) -> &'static str {
+        match self {
+            Self::Unreachable => "model_route_unreachable",
+            Self::Capability => "model_capability_unavailable",
+            Self::Capacity => "model_request_capacity",
+        }
+    }
+}
+
+/// The one rule every dispatch of a chained route passes, the head included: the hop declares
+/// what the logical request asks of it, and the body it sends fits the hop's own input limit.
+/// `cfg` is the hop's profile; a body that carries provider state has no logical request.
+pub(crate) fn admit(
+    cfg: &Config,
+    ask: Option<&Ask>,
+    body: &Value,
+) -> std::result::Result<(), Refusal> {
+    if ask.is_some_and(|ask| !ask.admits(cfg)) {
+        return Err(Refusal::Capability);
+    }
+    let sending = ask.map_or_else(|| Cow::Borrowed(cfg), |ask| Cow::Owned(ask.hop(cfg)));
+    let output = u64::try_from(sending.max_output).map_err(|_| Refusal::Capacity)?;
+    let limit = input_budget(sending.max_input_tokens, sending.context_window, output);
+    if limit.is_some_and(|limit| estimate(&sending, body) > limit) {
+        return Err(Refusal::Capacity);
+    }
+    Ok(())
+}
+
+/// Hop `index`'s profile and the body it sends for the logical request, if it admits it.
+fn build(
+    head: &Config,
+    index: usize,
+    ask: &Ask,
+    finish: fn(&Config, &mut Value),
+) -> std::result::Result<(Config, Value), Refusal> {
+    let cfg = hop(head, index).map_err(|_| Refusal::Unreachable)?;
+    let sending = ask.hop(&cfg);
+    // An encoder that cannot express the request is a capability the hop lacks.
+    let mut body = ask.encode(&sending).map_err(|_| Refusal::Capability)?;
+    finish(&sending, &mut body);
+    admit(&cfg, Some(ask), &body)?;
+    Ok((sending, body))
+}
+
+/// The first hop after `after` that admits the request. A hop passed over is neither reserved
+/// nor sent (oracle executor: capability and capacity refusals skip the hop).
 pub(crate) fn next(
     head: &Config,
     after: usize,
@@ -273,25 +326,9 @@ pub(crate) fn next(
     finish: fn(&Config, &mut Value),
 ) -> Result<Option<(Hop, Config)>> {
     for index in after + 1..=fallbacks(head).len() {
-        let Ok(cfg) = hop(head, index) else {
+        let Ok((cfg, body)) = build(head, index, ask, finish) else {
             continue;
         };
-        if !ask.admits(&cfg) {
-            continue;
-        }
-        let cfg = ask.hop(&cfg);
-        let Ok(mut body) = ask.encode(&cfg) else {
-            continue;
-        };
-        finish(&cfg, &mut body);
-        let limit = input_budget(
-            cfg.max_input_tokens,
-            cfg.context_window,
-            u64::try_from(cfg.max_output)?,
-        );
-        if limit.is_some_and(|limit| estimate(&cfg, &body) > limit) {
-            continue;
-        }
         let mut hop = route(head, index)?;
         hop.request = Some(body.to_string());
         hop.output = Some(cfg.max_output);
@@ -300,24 +337,20 @@ pub(crate) fn next(
     Ok(None)
 }
 
-/// Why a hop does not take a request.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Refusal {
-    Unreachable,
-    Capability,
-    Capacity,
-}
-
-/// The first hop of a request that may walk its chain, with the body it sends.
+/// The head's body for a logical request, under the rule every later hop passes. A route
+/// without fallbacks sends its head as it did before the chain, unjudged.
 pub(crate) fn first(
     head: &Config,
     ask: &Ask,
     finish: fn(&Config, &mut Value),
 ) -> Result<std::result::Result<(Value, Config), Refusal>> {
-    let cfg = ask.hop(head);
-    let mut body = ask.encode(&cfg)?;
-    finish(&cfg, &mut body);
-    Ok(Ok((body, cfg)))
+    if !chained(head) {
+        let cfg = ask.hop(head);
+        let mut body = ask.encode(&cfg)?;
+        finish(&cfg, &mut body);
+        return Ok(Ok((body, cfg)));
+    }
+    Ok(build(head, 0, ask, finish).map(|(cfg, body)| (body, cfg)))
 }
 
 /// The logical request a reservation keeps for its fallbacks: none when the route has none,
@@ -573,7 +606,10 @@ mod tests {
         let (body, cfg) = first(&roomy, &ask("x".into(), None), finished)
             .unwrap()
             .unwrap();
-        assert_eq!((body["model"].as_str(), cfg.model.as_str()), (Some("head-model"), "head-model"));
+        assert_eq!(
+            (body["model"].as_str(), cfg.model.as_str()),
+            (Some("head-model"), "head-model")
+        );
         // A route without fallbacks sends its head as it did before the chain.
         let alone = head(json!([]), Some(50), vec![]);
         let (body, _) = first(&alone, &ask(long(), None), finished)

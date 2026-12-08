@@ -40,16 +40,15 @@ impl Ask {
     /// tools, native search, image input, and an encoding for each audio MIME type.
     pub(crate) fn admits(&self, cfg: &Config) -> bool {
         let declared = |capability: &str| {
-            cfg.profile_binding.as_ref().is_some_and(|binding| {
-                binding.profile["capabilities"]
-                    .as_array()
-                    .is_some_and(|caps| caps.iter().any(|cap| cap == capability))
-            })
+            cfg.profile_binding
+                .as_ref()
+                .is_some_and(|binding| binding.declares(capability))
         };
         let mode = match self.task.as_ref().map(|task| &task.mode) {
             Some(Mode::FunctionTool) => declared("tools"),
             Some(Mode::JsonSchema) => declared("structured_output"),
-            // Messages has no plain JSON format (messages::request).
+            // Any other hop is asked in the prompt alone (Protocol::request); Messages has no
+            // plain JSON format (messages::request).
             Some(Mode::TextJson) => !cfg.protocol.is_messages(),
             None => true,
         };

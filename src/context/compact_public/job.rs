@@ -295,12 +295,27 @@ pub async fn consider(
     let static_program: String = view.try_get("static_program")?;
     let mut leading = vec![json!({"role":"system","content":static_program})];
     leading.extend(checkpoint_messages);
-    let cut = if usable && !opaque && !structured {
-        scan(&wire::base(shape, body), &leading, &items, focus, limit)?
+    // Whether Main needs P is judged with the limits of the hop it is sent to; P's own prefix
+    // with those of the hop P is sent to.
+    let chosen = if usable && !opaque && !structured {
+        let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
+        let mut frame = chat::frame(None, manifest.declarations(code));
+        frame["stream"] = json!(false);
+        if crate::model::chain::chained(cfg) {
+            public_request(cfg, &frame, &leading, &items, focus)?
+        } else {
+            scan(&wire::base(shape, body), &leading, &items, focus, limit)?
+                .map(|cut| -> Result<_> {
+                    let ask = public_ask(cfg, &frame, &leading, &items[..cut], focus);
+                    let body = ask.encode(&ask.hop(cfg))?;
+                    Ok((cut, ask, body))
+                })
+                .transpose()?
+        }
     } else {
         None
     };
-    let Some(cut) = cut else {
+    let Some((cut, ask, raw)) = chosen else {
         if manual.is_some() {
             finish_manual(conn, exec, "no_legal_public_prefix").await?;
             return Ok(Some(Value::Null));
@@ -342,19 +357,7 @@ pub async fn consider(
     let id = new_id(conn).await?;
     let logical = format!("compact:{id}");
     let activation = format!("P:{id}");
-    let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
-    let mut compact_messages = leading;
-    compact_messages.extend_from_slice(&items[..cut]);
-    compact_messages.push(json!({"role":"user","content":if focus.is_empty(){INSTRUCTION.into()}else{format!("{INSTRUCTION}\n整理重点：{focus}")}}));
-    let mut layout = json!({"messages":compact_messages,"stream":false});
-    chat::configure(&mut layout, None, manifest.declarations(code));
-    let ask = Ask {
-        layout,
-        task: None,
-        native: cfg.native_web_search,
-        media: vec![],
-    };
-    let raw = ask.encode(&ask.hop(cfg))?.to_string();
+    let raw = raw.to_string();
     let ask = crate::model::chain::keep(cfg, &ask)?;
     // The public compaction belongs to the chain it compacts; publishing it starts the next.
     let chain = attempt::main_chain(conn, exec).await?;
@@ -419,8 +422,10 @@ fn public_ask(cfg: &Config, frame: &Value, leading: &[Value], items: &[Value], f
     }
 }
 
-/// How many public items P covers, its logical request, and the body its first hop sends.
-#[cfg_attr(not(test), allow(dead_code))]
+/// How many public items P covers on a chained route, its logical request, and the body its
+/// first hop sends. P carries no provider state, so its first hop is the head: the prefix is
+/// counted with the head's encoder and limit as the oracle counts it, then the head admits the
+/// exact body by the rule every hop passes, a shorter prefix at a time.
 fn public_request(
     cfg: &Config,
     frame: &Value,
@@ -428,12 +433,26 @@ fn public_request(
     items: &[Value],
     focus: &str,
 ) -> Result<Option<(usize, Ask, Value)>> {
-    if items.is_empty() {
+    let whole = public_ask(cfg, frame, leading, items, focus);
+    let sending = whole.hop(cfg);
+    let base = wire::base(&sending, &whole.encode(&sending)?);
+    let limit = input_budget(
+        sending.max_input_tokens,
+        sending.context_window,
+        u64::try_from(sending.max_output)?,
+    );
+    let Some(mut cut) = scan(&base, leading, items, focus, limit)? else {
         return Ok(None);
+    };
+    while cut > 0 {
+        let ask = public_ask(cfg, frame, leading, &items[..cut], focus);
+        match crate::model::chain::first(cfg, &ask, crate::model::chain::finished)? {
+            Ok((body, _)) => return Ok(Some((cut, ask, body))),
+            Err(crate::model::chain::Refusal::Capacity) => cut -= 1,
+            Err(_) => return Ok(None),
+        }
     }
-    let ask = public_ask(cfg, frame, leading, items, focus);
-    let body = ask.encode(&ask.hop(cfg))?;
-    Ok(Some((items.len(), ask, body)))
+    Ok(None)
 }
 async fn head_and_items(
     conn: &mut SqliteConnection,

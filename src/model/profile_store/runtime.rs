@@ -19,6 +19,14 @@ pub(crate) struct Binding {
     pub fallbacks: Vec<Config>,
 }
 
+impl Binding {
+    pub(crate) fn declares(&self, capability: &str) -> bool {
+        self.profile["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == capability))
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Credentials {
     pub key: Option<String>,

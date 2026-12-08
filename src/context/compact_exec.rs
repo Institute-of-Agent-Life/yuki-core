@@ -112,9 +112,9 @@ pub async fn recover(
     .await?;
     Ok(Some(json!({"compact_committed":true})))
 }
-/// `target` is the hop the request goes to: the one holding its provider state, or the head.
-/// The body is in its protocol and must fit its limits. `main` is the logical Main request, kept
-/// when the request may walk its chain; E then keeps its own.
+/// `target` is the hop the Main request goes to: `continuation`, the one holding its provider
+/// state, or the head. The body is in its protocol and must fit its limits. E's own request is
+/// sent wherever its own body may go (`own`).
 #[allow(clippy::too_many_arguments)]
 pub async fn consider(
     conn: &mut SqliteConnection,
@@ -125,7 +125,6 @@ pub async fn consider(
     body: &Value,
     structured: bool,
     continuation: Option<i64>,
-    main: Option<&Ask>,
 ) -> Result<Option<Value>> {
     let limit = input_budget(
         target.max_input_tokens,
@@ -189,7 +188,19 @@ pub async fn consider(
         .iter()
         .map(|m| objects::text(target.protocol, "user", m))
         .collect();
-    let Some(plan) = plan::select(
+    let chained = crate::model::chain::chained(cfg);
+    let frame = if chained {
+        let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
+        let mut frame = crate::model::chat::frame(None, manifest.declarations(code));
+        frame["stream"] = json!(false);
+        frame
+    } else {
+        Value::Null
+    };
+    let index = usize::try_from(continuation.unwrap_or(0))?;
+    // On a chained route each candidate is admitted, by the hop it would go to, on the body that
+    // hop sends; a route without fallbacks counts it against the one hop it has.
+    let Some((plan, own)) = plan::select(
         target,
         body,
         &initial,
@@ -200,6 +211,8 @@ pub async fn consider(
         previous_marker.as_ref(),
         &instruction,
         limit,
+        if chained { None } else { limit },
+        |request| own(cfg, (index, target), request, &frame),
     )?
     else {
         return fallback();
@@ -226,23 +239,14 @@ pub async fn consider(
     let id = new_id(conn).await?;
     let logical = format!("private-compact:{id}");
     let activation = format!("E:{id}");
-    // E carries the provider state of the request it compacts, so it goes to the same hop,
-    // and is built from that request in the hop's own protocol. Without such state it keeps its
-    // own logical request, and walks the chain as the Main request would.
-    let raw = plan.request.to_string();
-    let output = target.max_output;
-    let ask = match (continuation, main) {
-        (None, Some(main)) => match crate::model::ask::turns(target.protocol, &plan.request) {
-            Some(turns) => {
-                let mut ask = main.clone();
-                ask.layout["messages"] = json!(turns);
-                ask.task = None;
-                crate::model::chain::keep(cfg, &ask)?
-            }
-            None => None,
-        },
-        _ => None,
-    };
+    let raw = own.body.to_string();
+    let output = own.output;
+    let ask = own
+        .ask
+        .as_ref()
+        .map(|ask| crate::model::chain::keep(cfg, ask))
+        .transpose()?
+        .flatten();
     // The private compaction belongs to the chain it compacts; publishing it starts the next.
     let chain = attempt::main_chain(conn, exec).await?;
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
@@ -259,7 +263,7 @@ pub async fn consider(
             kind: Some(attempt::RequestKind::ExecutionCompact),
             chain: Some(chain),
             task: Some(attempt::main_task(cfg)),
-            continuation,
+            continuation: own.continuation,
             ask,
         }),
     )
@@ -281,28 +285,52 @@ pub(super) struct Own {
     pub body: Value,
 }
 
-/// E follows the hop the Main request it compacts continues on.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Where E's own request goes, decided from the request itself (`request`, in the protocol of
+/// `target`, the hop Main is sent to). One that still carries provider state belongs to the hop
+/// holding it; any other is its own logical request, which walks the chain from the head. None
+/// when the hop it goes to does not admit it.
 fn own(cfg: &Config, target: (usize, &Config), request: &Value, frame: &Value) -> Option<Own> {
-    let continuation = (target.0 > 0).then_some(i64::try_from(target.0).ok()?);
-    let ask = match continuation {
-        None => crate::model::ask::turns(target.1.protocol, request).map(|turns| {
-            let mut layout = frame.clone();
-            layout["messages"] = json!(turns);
-            Ask {
-                layout,
-                task: None,
-                native: cfg.native_web_search,
-                media: vec![],
-            }
-        }),
-        Some(_) => None,
+    use crate::model::chain;
+    if !chain::chained(cfg) {
+        return Some(Own {
+            continuation: None,
+            ask: None,
+            output: target.1.max_output,
+            body: request.clone(),
+        });
+    }
+    let Some(turns) = crate::model::ask::turns(target.1.protocol, request) else {
+        chain::admit(target.1, None, request).ok()?;
+        return Some(Own {
+            continuation: match target.0 {
+                0 => None,
+                hop => Some(i64::try_from(hop).ok()?),
+            },
+            ask: None,
+            output: target.1.max_output,
+            body: request.clone(),
+        });
+    };
+    let mut layout = frame.clone();
+    layout["messages"] = json!(turns);
+    let ask = Ask {
+        layout,
+        task: None,
+        native: cfg.native_web_search,
+        media: vec![],
+    };
+    // The head sends the request as built when Main was the head's; otherwise its own body.
+    let body = if target.0 == 0 {
+        chain::admit(cfg, Some(&ask), request).ok()?;
+        request.clone()
+    } else {
+        chain::first(cfg, &ask, chain::finished).ok()?.ok()?.0
     };
     Some(Own {
-        continuation,
-        ask,
-        output: target.1.max_output,
-        body: request.clone(),
+        continuation: None,
+        ask: Some(ask),
+        output: cfg.max_output,
+        body,
     })
 }
 
@@ -388,9 +416,12 @@ mod tests {
 
     #[test]
     fn a_compaction_without_the_state_it_compacts_walks_from_the_head() {
-        let head: Config =
-            serde_json::from_value(profile("head", "chat", vec![profile("backup", "gemini", vec![])]))
-                .unwrap();
+        let head: Config = serde_json::from_value(profile(
+            "head",
+            "chat",
+            vec![profile("backup", "gemini", vec![])],
+        ))
+        .unwrap();
         let backup = crate::model::chain::carried(&head, 1).unwrap();
         let mut frame = crate::model::chat::frame(None, vec![]);
         frame["stream"] = json!(false);

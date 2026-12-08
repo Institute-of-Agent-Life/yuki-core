@@ -27,7 +27,12 @@ pub(super) struct Sources<'a> {
 }
 /// Cost each complete source round and its portable replacement once. A tool
 /// batch contributes exactly one boundary even when a provider flattens its blocks.
-pub(super) fn select(
+/// `limit` is the hop Main is sent to: what Main keeps must fit it. `reach` bounds the count of
+/// a candidate request any hop E may go to could take, so a longer one is never built; `accept`
+/// takes each candidate built, longest first, and answers what it is sent as if the hop it goes
+/// to admits it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn select<T>(
     cfg: &Config,
     body: &Value,
     initial: &[Value],
@@ -35,7 +40,9 @@ pub(super) fn select(
     previous: Option<&Value>,
     instruction: &str,
     limit: Option<u64>,
-) -> Result<Option<Plan>> {
+    reach: Option<u64>,
+    mut accept: impl FnMut(&Value) -> Option<T>,
+) -> Result<Option<(Plan, T)>> {
     let history = sources.rounds;
     let p = cfg.protocol;
     let original = objects::parts(p, body)?;
@@ -137,7 +144,7 @@ pub(super) fn select(
     }
     for index in (0..atoms.len()).rev() {
         let end = atoms[index].end;
-        if !fits(counts[end].join(ins_cost)) {
+        if reach.is_some_and(|l| counts[end].join(ins_cost).tokens() > l) {
             continue;
         }
         let retain_from = (index + 1).min(keep);
@@ -164,13 +171,19 @@ pub(super) fn select(
         if p.is_messages() {
             crate::model::messages::cache_last(&mut request)?;
         }
-        return Ok(Some(Plan {
-            base,
-            original,
-            retained,
-            request,
-            covered: end,
-        }));
+        let Some(sent) = accept(&request) else {
+            continue;
+        };
+        return Ok(Some((
+            Plan {
+                base,
+                original,
+                retained,
+                request,
+                covered: end,
+            },
+            sent,
+        )));
     }
     Ok(None)
 }

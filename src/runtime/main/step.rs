@@ -315,6 +315,13 @@ pub async fn prepare(
     };
     let target = &shape.1;
     let continuation = continuation.map(i64::try_from).transpose()?;
+    // The hop Main is sent to admits it by the rule every hop passes. A body it cannot hold is
+    // E's to compact, or held below when it cannot.
+    if chain::chained(cfg)
+        && let Err(chain::Refusal::Capability) = chain::admit(target, main.as_ref(), &body)
+    {
+        return hold(conn, exec, chain::Refusal::Capability.diagnostic()).await;
+    }
     match crate::context::compact_exec::consider(
         conn,
         cfg,
@@ -324,7 +331,6 @@ pub async fn prepare(
         &body,
         structured,
         continuation,
-        main.as_ref(),
     )
     .await
     {

@@ -144,7 +144,8 @@ async fn request(
             .await?,
         );
     }
-    // Every hop builds its body from this logical request; the head's is built the same way.
+    // Every hop builds its body from this logical request and admits it by the same rule; a head
+    // that does not is the call's local error, before anything is reserved.
     let (body, ask) = match jev {
         Some(body) => (body, None),
         None => {
@@ -155,7 +156,10 @@ async fn request(
                 native: profile.native_web_search && task.is_none(),
                 media,
             };
-            (ask.encode(&ask.hop(profile))?, Some(ask))
+            let (body, _) =
+                crate::model::chain::first(profile, &ask, crate::model::chain::finished)?
+                    .map_err(crate::model::chain::Refusal::diagnostic)?;
+            (body, Some(ask))
         }
     };
     let ask = ask

@@ -187,15 +187,21 @@ pub async fn tick(
     let input = json!({"events":selected.iter().map(source::Event::payload).collect::<Vec<_>>(),"conversation_context":nearby});
     let mut layout = json!({"stream":false,"messages":[{"role":"system","content":GOLD["instruction"]},{"role":"user","content":input.to_string()}]});
     chat::configure(&mut layout, Some(&task), vec![]);
-    // Every hop builds its body from this logical request; the head's is built the same way.
+    // Every hop builds its body from this logical request and admits it by the same rule; a head
+    // that does not is the batch's local error, before anything is reserved.
     let ask = crate::model::ask::Ask {
         layout,
         task: Some(task.clone()),
         native: false,
         media: vec![],
     };
-    let mut wire = ask.encode(&ask.hop(profile))?;
-    temperature(profile, &mut wire);
+    let wire = match crate::model::chain::first(profile, &ask, temperature)? {
+        Ok((wire, _)) => wire,
+        Err(refusal) => {
+            hold(conn, &batch, refusal.diagnostic()).await?;
+            return Ok(Value::Null);
+        }
+    };
     let ask = crate::model::chain::keep(profile, &ask)?;
     let raw = wire.to_string();
     execution::root(
