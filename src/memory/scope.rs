@@ -10,6 +10,9 @@ pub struct Reader {
     pub actor: String,
     pub admin: bool,
     pub delegated: bool,
+    /// A SELF turn: Yuki herself in the one conversation the operator registered it for. It reads
+    /// and writes only SELF memory and cites only its own tool results.
+    pub myself: bool,
 }
 impl Reader {
     pub async fn at(
@@ -20,6 +23,28 @@ impl Reader {
         write: bool,
     ) -> Result<Self> {
         effects::authorize(conn, exec, actor, write).await?;
+        if let Some(home) = query::self_home(conn, exec).await? {
+            if admin_requested {
+                return Err(
+                    "explicit memory administration requires the original administrator".into(),
+                );
+            }
+            return Ok(Self {
+                archived_evidence: false,
+                write_subject: None,
+                base: query::Scope {
+                    entries: vec![home.clone()],
+                    home,
+                    subject: actor.into(),
+                },
+                // No person stands behind a SELF turn, so no person's memory is its own.
+                root: String::new(),
+                actor: actor.into(),
+                admin: false,
+                delegated: false,
+                myself: true,
+            });
+        }
         let base = query::scope(conn, exec, actor).await?;
         let (root,admin):(String,bool)=sqlx::query_as("SELECT r.id,r.admin FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE p.id=? AND p.enabled AND r.enabled").bind(&base.subject).fetch_one(&mut *conn).await?;
         let delegated: bool =
@@ -40,6 +65,7 @@ impl Reader {
             actor: actor.into(),
             admin: admin_requested,
             delegated,
+            myself: false,
         })
     }
     pub fn admits_entry(&self, entry: &str) -> bool {

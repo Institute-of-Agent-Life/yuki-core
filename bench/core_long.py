@@ -102,8 +102,8 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                 calls=[
                     call(
                         "accept",
-                        "task_control",
-                        {"action": "accept", "goal": "continue original work"},
+                        "manage_task",
+                        {"action": "start", "goal": "continue original work"},
                     )
                 ],
             )
@@ -115,7 +115,7 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                     if m.get("tool_call_id") == "accept"
                 )
             )
-            work = accepted["result"]["work_id"]
+            work = accepted["work_id"]
             owner = o.rows("SELECT owner_execution FROM work_nodes WHERE id=?", work)[
                 0
             ][0]
@@ -133,8 +133,8 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                 calls=[
                     call(
                         "waiting",
-                        "task_control",
-                        {"action": "need_input", "reason": "city missing"},
+                        "wait",
+                        {"for": [{"message": True}]},
                     )
                 ],
             )
@@ -243,7 +243,7 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                     call(
                         "after-input-read",
                         "find_contacts",
-                        {"kind": "person", "subject_ref": "current_speaker"},
+                        {"target": {"person_id": o.actor}},
                     )
                 ],
             )
@@ -292,8 +292,8 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                         "result",
                         "send",
                         {
-                            "artifact_id": artifact["artifact_id"],
-                            "attachment_kind": "file",
+                            "file": {"artifact_id": artifact["artifact_id"]},
+                            "as_file": True,
                             "text": "Taipei result from original Work",
                         },
                     )
@@ -378,8 +378,8 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                 calls=[
                     call(
                         "complete",
-                        "task_control",
-                        {"action": "complete", "result": "original task finished"},
+                        "manage_task",
+                        {"action": "finish", "result": "original task finished"},
                     )
                 ],
             )

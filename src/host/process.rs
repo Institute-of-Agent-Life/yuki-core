@@ -442,8 +442,6 @@ pub async fn launch(
                             super::maintenance::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
                         } else if method.starts_with("participation.") {
                             super::participation::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
-                        } else if super::composition::handles(&method) {
-                            super::composition::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
                         } else {
                             let digest = if method == "gateway.read_mentions" {
                                 let handle = msg["params"]["handle"].as_str();

@@ -12,6 +12,8 @@ class Recorder:
         self.wires = queue.Queue()
         self.deliveries = []
         self.before_binding_reply = None
+        # A case may answer a binding call itself: binding_reply(call) returns the body.
+        self.binding_reply = None
         self.header_shapes = []
         recorder = self
 
@@ -36,7 +38,9 @@ class Recorder:
                     if recorder.before_binding_reply is not None:
                         recorder.before_binding_reply(call)
                     body, missing = (
-                        {
+                        recorder.binding_reply(call)
+                        if recorder.binding_reply is not None
+                        else {
                             "accepted": call["operation"],
                             "sequence": len(recorder.deliveries),
                         },

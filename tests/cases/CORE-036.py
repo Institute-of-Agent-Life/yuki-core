@@ -410,8 +410,8 @@ def run(ctx):
                 calls=[
                     call(
                         "accept-work",
-                        "task_control",
-                        {"action": "accept", "goal": "original human Work"},
+                        "manage_task",
+                        {"action": "start", "goal": "original human Work"},
                     )
                 ],
             )
@@ -422,14 +422,16 @@ def run(ctx):
                     for m in body["messages"]
                     if m.get("tool_call_id") == "accept-work"
                 )
-            )["result"]["work_id"]
+            )["work_id"]
             reply(
                 q,
                 calls=[
                     call(
                         "wait-human",
-                        "task_control",
-                        {"action": "wait", "conditions": [{"kind": "conversation"}]},
+                        # A root task waiting on the next message alone is waiting for its user
+                        # (need_input); the far timer keeps this an armed wait any input wakes.
+                        "wait",
+                        {"for": [{"message": True}, {"seconds": 86400}]},
                     )
                 ],
             )
@@ -455,8 +457,8 @@ def run(ctx):
                 calls=[
                     call(
                         "complete-work",
-                        "task_control",
-                        {"action": "complete", "result": "done"},
+                        "manage_task",
+                        {"action": "finish", "result": "done"},
                     )
                 ],
             )

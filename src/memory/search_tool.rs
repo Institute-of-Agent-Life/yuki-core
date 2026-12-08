@@ -1,20 +1,25 @@
 use super::{extract, retrieve, scope, tools::bind_sources};
 use crate::{Result, store::Store};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Target {
-    scope: String,
-    subject_ref: Option<String>,
-    display_name: Option<String>,
-    person_id: Option<String>,
-    space_name: Option<String>,
-    space_id: Option<String>,
+/// Whose memories a search reads: SELF, one person, or one group.
+#[derive(Default)]
+pub(crate) struct Target {
+    pub(crate) scope: String,
+    pub(crate) subject_ref: Option<String>,
+    pub(crate) display_name: Option<String>,
+    pub(crate) person_id: Option<String>,
+    pub(crate) space_name: Option<String>,
+    pub(crate) space_id: Option<String>,
 }
 impl Target {
+    pub(crate) fn scope(kind: &str) -> Self {
+        Self {
+            scope: kind.into(),
+            ..Self::default()
+        }
+    }
     pub(super) async fn select(
         &self,
         db: &mut SqliteConnection,
@@ -26,7 +31,7 @@ impl Target {
         let space = match (&self.space_id, &self.space_name) {
             (None, None) => None,
             (id, name) if id.is_some() != name.is_some() => {
-                let found:Vec<String> = sqlx::query_scalar("SELECT DISTINCT d.space FROM entries d JOIN json_each(?1) a ON a.value=d.id WHERE d.scope='group' AND (d.space=?2 OR (?3 IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.entry_id=d.id AND json_extract(e.envelope,'$.group_name')=?3 AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)))) ORDER BY d.space LIMIT 2").bind(&spaces).bind(id).bind(name).fetch_all(&mut *db).await?;
+                let found:Vec<String> = sqlx::query_scalar("SELECT DISTINCT d.space FROM entries d JOIN json_each(?1) a ON a.value=d.id WHERE d.scope='group' AND (d.space=?2 OR d.space=(SELECT space_key FROM contact_spaces WHERE id=lower(?2)) OR (?3 IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.entry_id=d.id AND json_extract(e.envelope,'$.group_name')=?3 AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)))) ORDER BY d.space LIMIT 2").bind(&spaces).bind(id).bind(name).fetch_all(&mut *db).await?;
                 let [one] = found.as_slice() else {
                     return Err("group selector absent or ambiguous within authorized scope".into());
                 };
@@ -90,16 +95,15 @@ impl Target {
         Ok(serde_json::to_string(&filtered)?)
     }
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    query: String,
-    target: Option<Target>,
-    limit: Option<usize>,
-    purpose: Option<String>,
-    start_at: Option<String>,
-    end_at: Option<String>,
-    temporal_constraint: Option<String>,
+/// One search_memory call; without a query it lists the memories the reader may see.
+pub(crate) struct Request {
+    pub(crate) query: Option<String>,
+    pub(crate) target: Option<Target>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) purpose: Option<String>,
+    pub(crate) start_at: Option<String>,
+    pub(crate) end_at: Option<String>,
+    pub(crate) temporal_constraint: Option<String>,
 }
 impl Request {
     fn query(&self, exec: &str, actor: &str, op: &str) -> Result<retrieve::Query> {
@@ -120,7 +124,7 @@ impl Request {
             execution: exec.into(),
             actor: actor.into(),
             operation: op.into(),
-            text: self.query.clone(),
+            text: self.query.clone().unwrap_or_default(),
             start: self.start_at.clone(),
             end: self.end_at.clone(),
             limit,
@@ -135,11 +139,15 @@ pub(crate) async fn perform(
     exec: &str,
     actor: &str,
     op: &str,
-    raw: &str,
+    a: &Request,
 ) -> Result<()> {
     let result = async {
-        let a: Request = serde_json::from_str(raw)?;
-        retrieve::scoped(store, &a.query(exec, actor, op)?, a.target.as_ref()).await
+        let q = a.query(exec, actor, op)?;
+        if a.query.is_some() {
+            retrieve::scoped(store, &q, a.target.as_ref()).await
+        } else {
+            retrieve::recent(store, &q, a.target.as_ref()).await
+        }
     }
     .await;
     crate::tools::settle(store, exec, actor, op, result).await
@@ -148,10 +156,9 @@ pub(crate) async fn confirm(
     db: &mut SqliteConnection,
     exec: &str,
     actor: &str,
-    args: &Value,
+    request: &Request,
     v: &Value,
 ) -> Result<Value> {
-    let request: Request = serde_json::from_value(args.clone())?;
     let reader = scope::Reader::at(db, exec, actor, false, false).await?;
     let ids = serde_json::to_string(&scope::visible(db, &reader, None, "", i64::MAX).await?)?;
     let selected = match request.target.as_ref() {
@@ -172,6 +179,6 @@ pub(crate) async fn confirm(
     let partial = v["partial_failure"] == true;
     let lexical = v["mode"] == "lexical-only";
     Ok(
-        json!({"memories":hits,"returned_count":hits.len(),"authorized":v["authorized"],"result_scope":if request.target.is_some(){"explicit_targets"}else{"authorized_maximum"},"semantic_status":if lexical{"not_configured"}else if partial{"degraded"}else{"ready"},"semantic_degraded":partial,"semantic_approximate":v["approximate"],"stale_count":v["stale_count"],"truncated":v["truncated"],"partial_failure":partial,"partial_reason":if lexical{Some("semantic_not_configured")}else if partial{Some("index_or_provider_degraded")}else{None},"exhaustive":!lexical&&!partial&&v["truncated"]==false,"effective_query":{"mode":"hybrid","purpose":request.purpose.as_deref().unwrap_or("recall"),"start_at":request.start_at,"end_at":request.end_at,"interval":"start_inclusive_end_exclusive"}}),
+        json!({"memories":hits,"returned_count":hits.len(),"authorized":v["authorized"],"result_scope":if request.target.is_some(){"explicit_targets"}else{"authorized_maximum"},"semantic_status":if lexical{"not_configured"}else if partial{"degraded"}else{"ready"},"semantic_degraded":partial,"semantic_approximate":v["approximate"],"stale_count":v["stale_count"],"truncated":v["truncated"],"partial_failure":partial,"partial_reason":if lexical{Some("semantic_not_configured")}else if partial{Some("index_or_provider_degraded")}else{None},"exhaustive":!lexical&&!partial&&v["truncated"]==false,"effective_query":{"mode":if request.query.is_some(){"hybrid"}else{"list"},"purpose":request.purpose.as_deref().unwrap_or("recall"),"start_at":request.start_at,"end_at":request.end_at,"interval":"start_inclusive_end_exclusive"}}),
     )
 }

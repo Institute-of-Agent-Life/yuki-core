@@ -8,6 +8,7 @@ import time
 from contextlib import closing
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
+from tests.harness import outcome
 from tests.peers.onebot.peer import Peer
 
 
@@ -19,8 +20,31 @@ def call(id, name, args):
     }
 
 
+TERMS = {"conversation": lambda c: {"message": True},
+         "time_due": lambda c: {"seconds": c["after_seconds"]},
+         "plugin_event": lambda c: {"plugin_event": {k: c[k] for k in ("plugin_id", "event_type", "source") if k in c}}}
+
+
 def task(id, action, **kwargs):
-    return call(id, "task_control", {"action": action, **kwargs})
+    """The contract-41 call each task_control action became."""
+    if action == "wait":
+        terms = [TERMS[c["kind"]](c) for c in kwargs.get("conditions", [])]
+        if "run_id" in kwargs:
+            terms.append({"run": kwargs["run_id"]})
+        args = {"for": terms}
+        if kwargs.get("wait_mode") == "all":
+            args["all"] = True
+        if "deadline_at" in kwargs:
+            args["deadline"] = kwargs["deadline_at"]
+        return call(id, "wait", args)
+    if action == "need_input":
+        # A root task waiting only for the next message is waiting for its user.
+        return call(id, "wait", {"for": [{"message": True}]})
+    out = {"action": {"accept": "start", "complete": "finish"}.get(action, action)}
+    for old, new in (("work_id", "id"), ("reason", "text")):
+        if old in kwargs:
+            out[new] = kwargs.pop(old)
+    return call(id, "manage_task", {**out, **kwargs})
 
 
 def answer(q, *calls, text=""):
@@ -40,13 +64,13 @@ def answer(q, *calls, text=""):
 
 
 def pair(body, id):
-    return json.loads(
+    return outcome.receipt(json.loads(
         next(
             m["content"]
             for m in reversed(body["messages"])
             if m.get("tool_call_id") == id
         )
-    )
+    ))
 
 
 def run(ctx):
@@ -542,7 +566,7 @@ def run(ctx):
             def branches(label):
                 _, root, owner, q = new_work(label)
                 answer(
-                    q, call(label, "subagent_start", {"goal": "private child " + label})
+                    q, call(label, "start_subtask", {"goal": "private child " + label})
                 )
                 first, q1 = wire()
                 second, q2 = wire()
@@ -565,8 +589,8 @@ def run(ctx):
                 cq,
                 call(
                     "late-question",
-                    "subagent_control",
-                    {"action": "message", "ask": True, "text": "after terminal"},
+                    "message_task",
+                    {"ask": True, "text": "after terminal"},
                 ),
             )
             got, cq = wire()
@@ -600,8 +624,8 @@ def run(ctx):
                 cq,
                 call(
                     "genuine-question",
-                    "subagent_control",
-                    {"action": "message", "ask": True, "text": "source R15?"},
+                    "message_task",
+                    {"ask": True, "text": "source R15?"},
                 ),
             )
             got, pq = wire()
@@ -629,10 +653,9 @@ def run(ctx):
                 pq,
                 call(
                     "private-answer",
-                    "subagent_control",
+                    "message_task",
                     {
-                        "action": "message",
-                        "child_id": child["child_id"],
+                        "id": child["child_id"],
                         "reply_to": str(message),
                         "text": "use R15",
                     },
@@ -678,8 +701,8 @@ def run(ctx):
                 cq,
                 call(
                     "question-paused",
-                    "subagent_control",
-                    {"action": "message", "ask": True, "text": "save until resume"},
+                    "message_task",
+                    {"ask": True, "text": "save until resume"},
                 ),
             )
             until(

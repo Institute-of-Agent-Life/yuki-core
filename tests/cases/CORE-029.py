@@ -9,6 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -367,10 +368,11 @@ def run(ctx):
                 for t in wire["tools"]
                 if t["function"]["name"] == "search_memory"
             )
+            # Contract 41 made query optional (fact_id reads one fact); Main declares what it pins.
             ctx.equal(
-                "normal Main exposes the original search schema",
-                definition["parameters"]["required"],
-                ["query"],
+                "normal Main declares search_memory as contract 41 pins it",
+                definition,
+                outcome.declaration("search_memory"),
             )
             reply(
                 response,
@@ -380,10 +382,7 @@ def run(ctx):
                         "search_memory",
                         {
                             "query": gold["query"],
-                            "target": {
-                                "scope": "person",
-                                "subject_ref": "current_speaker",
-                            },
+                            "target": {"person_id": o.actor},
                             "limit": 2,
                         },
                     )
@@ -397,10 +396,10 @@ def run(ctx):
                     if m.get("tool_call_id") == "recall"
                 )
             )
-            paid = receipt["result"]
+            paid = receipt
             ctx.check(
                 "actual Main result preserves original scope and facts",
-                receipt["state"] == "confirmed"
+                outcome.state(receipt) == "confirmed"
                 and paid["result_scope"] == "explicit_targets"
                 and len(paid["memories"]) == 2
                 and all(row["fact_id"] <= 6 for row in paid["memories"]),
@@ -413,7 +412,7 @@ def run(ctx):
                         "search_memory",
                         {
                             "query": gold["query"],
-                            "target": {"scope": "person", "person_id": stranger},
+                            "target": {"person_id": stranger},
                         },
                     )
                 ],
@@ -428,7 +427,7 @@ def run(ctx):
             )
             ctx.equal(
                 "unrelated explicit Person cannot fall back to global results",
-                refusal["state"],
+                outcome.state(refusal),
                 "failed",
             )
             reply(response, "done")

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -12,7 +13,7 @@ def run(ctx):
     o = Owner(ctx, "reply-author", 54)
     receipts = {}
     people = {o.actor: "1001"}
-    target = {"scope_type": "person_group", "subject_ref": "replied_message_author"}
+    space = None
 
     def send(tag, person=None, group="3001", refs=(), native=None, accepted=True, occurred=None):
         o.seq += 1
@@ -31,19 +32,19 @@ def run(ctx):
         reply(q, "NO_REPLY")
         o.finished(event)
 
-    def invoke(tag, args, expected="confirmed", name="memory_change"):
+    def invoke(tag, args, expected="confirmed", name="save_memory"):
         nonlocal q
         reply(q, calls=[call(tag, name, args)])
         wire, q = o.wire(model)
         value = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == tag))
         receipts[tag] = value
         ctx.write("reply-author-receipts.json", receipts)
-        ctx.equal(tag + " decision: " + str(value["result"].get("error", "")), value["state"], expected)
+        ctx.equal(tag + " decision: " + str(value.get("error", "")), outcome.state(value), expected)
         return value
 
-    def args(tag, **extra):
-        return dict(operation="create", target=target, new_content="喜欢摄影",
-            memory_key="reply:" + tag, category="hobby") | extra
+    def args(tag, person=None, **extra):
+        # v4's replied_message_author becomes the person_id of the author the message replies to.
+        return dict(content="喜欢摄影", target={"person_id": person or other_id}, group=space) | extra
 
     def snapshot(number):
         person, space, scope, authority, body = o.rows(
@@ -60,40 +61,27 @@ def run(ctx):
             o.op("person", "create", other_id)
             other = o.op("account", "open", "qq", "compact", "202", 1, "--person", other_id, "--start", 1)
             original = send("original", other, native="original")
+            space = outcome.space(o, original)
             _, q = o.wire(model)
             finish(original)
             own = send("own", native="own")
             _, q = o.wire(model)
-            created = invoke("origin", dict(args("origin"), target=dict(target, subject_ref="current_speaker")))
+            invoke("origin", args("origin", o.actor))
             finish(own)
-            for tag, locator in [("direct", "original"), ("self_reply", "own")]:
+            for tag, locator, author in [("direct", "original", other_id), ("self_reply", "own", o.actor)]:
                 event = send(tag, refs=[locator])
                 wire, q = o.wire(model)
-                declaration = next(t["function"] for t in wire["tools"] if t["function"]["name"] == "memory_change")
-                result = invoke(tag, args(tag))
-                ctx.check("public replied_message_author declared", "replied_message_author" in declaration["parameters"]["properties"]["target"]["properties"]["subject_ref"]["anyOf"][0]["enum"])
-                number = result["result"]["fact_id"]
+                result = invoke(tag, args(tag, author))
+                number = result["fact_id"]
                 want = {k:v for k,v in oracle[tag].items() if k not in ("ok", "reason")}
                 ctx.equal(tag + " matches fixed v4 attribution", snapshot(number), want)
                 if tag == "direct":
                     direct_number, direct_event, direct = number, event, result
-                    sibling = invoke("same-trigger-self", dict(args("same-trigger-self"), target=dict(target, subject_ref="current_speaker")))
-                    sibling_number = sibling["result"]["fact_id"]
+                    sibling = invoke("same-trigger-self", args("same-trigger-self", o.actor))
+                    sibling_number = sibling["fact_id"]
                     ctx.equal("same event evidence keeps each fact origin", o.rows("SELECT e.origin_execution IS NOT NULL FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE f.number IN(?,?) ORDER BY f.number", number, sibling_number), [(1,), (0,)])
                 finish(event)
-            event = send("self_reassign", refs=["own"])
-            _, q = o.wire(model)
-            invoke("read-self-origin", {"fact_id":created["result"]["fact_id"], "view":"fact"}, name="read_memory")
-            ctx.equal("v4 rejects self reassignment", oracle["self_reassigned"]["ok"], False)
-            invoke("self_reassign", dict(operation="reassign", target=target, fact_id=created["result"]["fact_id"], reason="misattributed_subject"), "failed")
-            finish(event)
-            event = send("reassign", refs=["original"])
-            _, q = o.wire(model)
-            invoke("read-origin", {"fact_id":created["result"]["fact_id"], "view":"fact"}, name="read_memory")
-            moved = invoke("reassign", dict(operation="reassign", target=target, fact_id=created["result"]["fact_id"], reason="misattributed_subject"))
-            ctx.equal("reassign matches fixed v4 attribution", snapshot(moved["result"]["fact_id"]),
-                {k:v for k,v in oracle["reassigned"].items() if k not in ("ok", "reason")})
-            finish(event)
+            # Contract 41 has no reassign, so v4's reassign transitions have no call left to make.
             event = send("future_target", refs=["future-target"])
             _, q = o.wire(model)
             late = send("late_target", other, native="future-target", accepted=False, occurred=1)
@@ -107,7 +95,7 @@ def run(ctx):
             _, q = o.wire(model)
             send("late_collision", native="stable-target", accepted=False, occurred=1)
             stable_result = invoke("future_collision", args("future_collision"))
-            ctx.equal("future native collision does not retarget a prior original", snapshot(stable_result["result"]["fact_id"])["subject"], "2002")
+            ctx.equal("future native collision does not retarget a prior original", snapshot(stable_result["fact_id"])["subject"], "2002")
             finish(event)
             foreign = send("foreign", other, group="3002", native="foreign")
             _, q = o.wire(model)
@@ -118,14 +106,14 @@ def run(ctx):
                 ("cross_scope", ["foreign"], "3001", {}),
                 ("private", ["original"], None, {}),
                 ("ambiguous_segments", ["original", "own"], "3001", {}),
-                ("foreign_evidence", ["original"], "3001", {"evidence_event_id":original}),
-                ("wrong_scope", ["original"], "3001", {"target":dict(target, scope_type="person")}),
-                ("internal_alias", ["original"], "3001", {"target":dict(target, subject_ref="reply_author")}),
+                ("foreign_evidence", ["original"], "3001", {"evidence":original}),
+                # Without the group, a person target is that person's own memory.
+                ("wrong_scope", ["original"], "3001", {"group":None}),
             ]:
                 event = send(tag, refs=refs, group=group)
                 _, q = o.wire(model)
                 before = o.rows("SELECT (SELECT count(*) FROM memory_facts),(SELECT count(*) FROM memory_evidence),(SELECT count(*) FROM memory_versions)")
-                invoke(tag, args(tag, **extras), "failed")
+                invoke(tag, {k: v for k, v in args(tag, **extras).items() if v is not None}, "failed")
                 ctx.equal(tag + " leaves no partial fact", o.rows("SELECT (SELECT count(*) FROM memory_facts),(SELECT count(*) FROM memory_evidence),(SELECT count(*) FROM memory_versions)"), before)
                 finish(event)
             o.op("person", "set-enabled", other_id, "false")
@@ -151,19 +139,20 @@ def run(ctx):
             finish(event)
         with o.svc.running():
             execution = o.rows("SELECT id FROM executions WHERE source=?", direct_event)[0][0]
-            ctx.equal("cold original result readable", o.op("effect", "read", execution, direct["id"], o.actor)["result"], direct["result"])
+            effect = outcome.effect(o, execution, "direct")
+            ctx.equal("cold original result readable", outcome.data(o.op("effect", "read", execution, effect, o.actor)["result"]), direct)
             ctx.equal("cold reference retained as dependency", o.rows("SELECT event FROM main_dependencies WHERE execution=? AND event=?", execution, original), [(original,)])
-            o.svc.command("operator", "effect", "read", execution, direct["id"], other_id, accepted=False)
+            o.svc.command("operator", "effect", "read", execution, effect, other_id, accepted=False)
             event = send("cold_consumer")
             _, q = o.wire(model)
-            consumed = invoke("cold-read", {"fact_id":direct_number, "view":"fact"}, name="read_memory")
+            invoke("cold-read", {"fact_id":direct_number}, name="search_memory")
             consumer = o.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
             ctx.equal("a later fact read retains the original reply dependency", o.rows("SELECT event FROM main_dependencies WHERE execution=? AND event=?", consumer, original), [(original,)])
             finish(event)
             o.op("privacy", "erase", "forget-reply-target", other_id, json.dumps([original]))
             ctx.equal("reference erasure clears derived body and assertion quote", o.rows("SELECT f.status,v.body,e.quote FROM memory_facts f JOIN memory_versions v ON v.fact=f.id JOIN memory_evidence e ON e.fact=f.id WHERE f.number=?", direct_number), [("erased", None, None)])
-            o.svc.command("operator", "effect", "read", consumer, consumed["id"], o.actor, accepted=False)
-            o.svc.command("operator", "memory", "read", consumer, o.actor, "--fact", direct["result"]["fact"], "--evidence", accepted=False)
+            o.svc.command("operator", "effect", "read", consumer, outcome.effect(o, consumer, "cold-read"), o.actor, accepted=False)
+            o.svc.command("operator", "memory", "read", consumer, o.actor, "--fact", direct["fact"], "--evidence", accepted=False)
             ctx.equal("execution-level erasure includes the same-trigger sibling", o.rows("SELECT status FROM memory_facts WHERE number=?", sibling_number), [("erased",)])
             event = send("erased", refs=["original"])
             _, q = o.wire(model)

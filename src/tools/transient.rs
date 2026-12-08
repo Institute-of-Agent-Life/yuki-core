@@ -1,6 +1,4 @@
 use crate::Result;
-use chrono::{DateTime, Datelike, SecondsFormat, Utc};
-use chrono_tz::Tz;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,27 +8,21 @@ pub fn now() -> Result<i64> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
     )?)
 }
-pub fn clock(seconds: i64, zone: &str) -> Result<Value> {
-    let zone: Tz = zone.parse()?;
-    let utc: DateTime<Utc> =
-        DateTime::from_timestamp(seconds, 0).ok_or("time outside supported range")?;
-    let local = utc.with_timezone(&zone);
-    Ok(
-        json!({"utc":utc.to_rfc3339_opts(SecondsFormat::Secs,true),"local":local.to_rfc3339_opts(SecondsFormat::Secs,false),"timezone":zone.name(),"date":local.date_naive().to_string(),"weekday":match local.weekday().num_days_from_monday(){0=>"Monday",1=>"Tuesday",2=>"Wednesday",3=>"Thursday",4=>"Friday",5=>"Saturday",_=>"Sunday"}}),
-    )
+/// One set_short_note call: a slot and the text it now holds.
+pub struct Note {
+    pub slot: i64,
+    pub text: String,
 }
 pub async fn update(
     conn: &mut SqliteConnection,
     exec: &str,
-    args: &Value,
+    note: &Note,
     now: i64,
 ) -> Result<Value> {
-    let slot = args["slot"]
-        .as_i64()
+    let slot = Some(note.slot)
         .filter(|s| (1..=3).contains(s))
         .ok_or("invalid short-state slot")?;
-    let text = args["text"]
-        .as_str()
+    let text = Some(note.text.as_str())
         .filter(|s| s.chars().count() <= 300)
         .ok_or("invalid short-state text")?
         .trim();
@@ -52,17 +44,4 @@ pub async fn live(conn: &mut SqliteConnection, exec: &str, now: i64) -> Result<V
         items.push(json!({"slot":row.try_get::<i64,_>("slot")?,"text":row.try_get::<String,_>("text")?,"revision":row.try_get::<i64,_>("revision")?,"expires_at":row.try_get::<i64,_>("expires")?}));
     }
     Ok(items)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_new_time_read_crosses_shanghai_midnight() {
-        let first = clock(1704038399, "Asia/Shanghai").unwrap();
-        let next = clock(1704038400, "Asia/Shanghai").unwrap();
-        assert_eq!(first["date"], "2023-12-31");
-        assert_eq!(next["date"], "2024-01-01");
-        assert_eq!(next["weekday"], "Monday");
-    }
 }

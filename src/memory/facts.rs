@@ -126,6 +126,10 @@ async fn verify_subject(conn: &mut SqliteConnection, r: &Reader, s: &Subject) ->
         if !scope::same_subject(conn, granted, s).await? {
             return Err("fact outside installed maintenance subject".into());
         }
+    } else if r.myself {
+        if s.kind != "self" {
+            return Err("a SELF turn writes only SELF memory".into());
+        }
     } else if !r.admin {
         let owner: Option<String> = sqlx::query_scalar(
             "SELECT coalesce(current_root,id) FROM persons WHERE id=? AND enabled",

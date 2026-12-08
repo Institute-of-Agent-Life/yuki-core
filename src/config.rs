@@ -79,14 +79,6 @@ impl Config {
                 main.bridge_search_limit = main.bridge_search.then_some(search.max_results);
             }
             main.validate()?;
-            if let Some(name) = &main.code_tool {
-                let available = config.plugins.iter().any(|p| {
-                    p.composition.as_ref().is_some_and(|c| &c.tool == name) && p.program.is_file()
-                });
-                if !available {
-                    return Err("selected Code runtime unavailable".into());
-                }
-            }
         }
         if let Some(extract) = &config.extraction {
             extract.validate()?;

@@ -176,7 +176,7 @@ def run(ctx):
                 + "{account:"
                 + account["account"]
                 + "}\nthird",
-                "emoji": {"goal": "cheer"},
+                "sticker": {"goal": "cheer"},
             }
             tool = {
                 "id": "T",
@@ -342,7 +342,7 @@ def run(ctx):
                 json.dumps(
                     {
                         "text": "safe正文<yuki-state>private tail",
-                        "emoji": {"goal": "unavailable"},
+                        "sticker": {"goal": "unavailable"},
                     }
                 ),
             )
@@ -369,7 +369,7 @@ def run(ctx):
                 actor,
                 "external",
                 "send",
-                json.dumps({"emoji": {"goal": "absent"}}),
+                json.dumps({"sticker": {"goal": "absent"}}),
             )
             op("social", "deliver", exec_id, "unavailable-image", actor, ok=False)
             op("privacy", "owner", "fixture-image", "true")
@@ -382,7 +382,7 @@ def run(ctx):
                 "external",
                 "send",
                 json.dumps(
-                    {"text": "crash before send", "emoji": {"goal": "original picture"}}
+                    {"text": "crash before send", "sticker": {"goal": "original picture"}}
                 ),
             )
             op(
@@ -406,8 +406,8 @@ def run(ctx):
                 json.dumps(
                     {
                         "text": "file caption",
-                        "artifact_id": "frozen-asset",
-                        "attachment_kind": "file",
+                        "file": {"artifact_id": "frozen-asset"},
+                        "as_file": True,
                     }
                 ),
             )
@@ -532,7 +532,7 @@ def run(ctx):
                 actor,
                 "external",
                 "send",
-                json.dumps({"emoji": {"goal": "wave"}}),
+                json.dumps({"sticker": {"goal": "wave"}}),
             )
         kill_writer(
             ctx,

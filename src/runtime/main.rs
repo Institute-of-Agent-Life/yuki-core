@@ -23,7 +23,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
-pub(crate) use transport::{dispatch_child, physical as physical_request};
+pub(crate) use transport::physical as physical_request;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,10 +58,6 @@ pub struct Config {
     pub bridge_search: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge_search_limit: Option<usize>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub code_projection: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_page_budget: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,15 +83,61 @@ pub struct Config {
     pub allow_remote: bool,
     pub key_env: Option<String>,
     pub binding_endpoint: Option<String>,
+    /// v63's switch for Code's projection. Code is retired: absent or false still loads, true is
+    /// refused so no one believes it still runs.
+    #[serde(default, skip_serializing)]
+    pub code_projection: Option<bool>,
+    /// The contract a profile read in v63's shape was pinned under; its bytes, not this
+    /// serialization, are what that contract hashes.
+    #[serde(skip)]
+    pub pinned_contract: Option<String>,
 }
 impl Config {
     pub fn contract(&self) -> String {
+        if let Some(pinned) = &self.pinned_contract {
+            return pinned.clone();
+        }
         format!(
             "chat-v1:{:x}",
             Sha256::digest(serde_json::to_vec(self).expect("profile serializes"))
         )
     }
+    /// A pinned profile as stored. Its bytes must hash to `contract`, whichever surface wrote
+    /// them. v63 also wrote Code's two settings; Code is retired, so they are read and dropped,
+    /// and the profile keeps the contract it was paid under.
+    pub fn stored(value: &str, contract: &str) -> Result<Self> {
+        if format!("chat-v1:{:x}", Sha256::digest(value.as_bytes())) != contract {
+            return Err("original_profile_unavailable".into());
+        }
+        if let Ok(cfg) = serde_json::from_str::<Self>(value)
+            && cfg.contract() == contract
+        {
+            return Ok(cfg);
+        }
+        let mut v63: serde_json::Map<String, Value> = serde_json::from_str(value)?;
+        let projection = v63.remove("code_projection");
+        let tool = v63.remove("code_tool");
+        if (projection.is_none() && tool.is_none())
+            || projection.is_some_and(|v| !v.is_boolean())
+            || tool.is_some_and(|v| !(v.is_string() || v.is_null()))
+        {
+            return Err("original_profile_unavailable".into());
+        }
+        let rest = Value::Object(v63);
+        let mut cfg: Self = serde_json::from_value(rest.clone())?;
+        // Only Code's two settings may set a v63 profile apart from contract 41's own shape.
+        if serde_json::to_value(&cfg)? != rest {
+            return Err("original_profile_unavailable".into());
+        }
+        cfg.pinned_contract = Some(contract.to_owned());
+        Ok(cfg)
+    }
     pub fn validate(&self) -> Result<()> {
+        if self.code_projection == Some(true) {
+            return Err(
+                "code_projection is retired with Code; remove it or set it to false".into(),
+            );
+        }
         if self.audio_processor.as_deref().is_some_and(|name| {
             name.is_empty() || name.len() > 128 || name.chars().any(char::is_whitespace)
         }) {
@@ -149,7 +191,7 @@ impl Config {
         }
         if self.tool_choice.as_deref().is_some_and(|v| {
             !matches!(v, "auto" | "none" | "required")
-                && crate::tools::registry::builtin(v).is_none()
+                && crate::tools::contract::Builtin::from_name(v).is_none()
         }) {
             return Err("unknown provider tool selection".into());
         }
@@ -273,6 +315,8 @@ pub enum Change {
         Option<std::collections::BTreeSet<i64>>,
     ),
     Hold(String, String),
+    /// A paid send waits for its receiver: the turn sleeps until then, never held.
+    Reconnect(String, i64),
 }
 pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -> Result<Value> {
     match action {
@@ -302,6 +346,14 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
             step::prepare(conn, cfg, exec, soul, policy, audio.as_ref()).await
         }
         Change::Hold(exec, reason) => step::hold(conn, exec, reason).await,
+        Change::Reconnect(exec, until) => {
+            sqlx::query("UPDATE main_turns SET ready_after=max(ready_after,?) WHERE execution=?")
+                .bind(until)
+                .bind(exec)
+                .execute(conn)
+                .await?;
+            Ok(Value::Null)
+        }
     }
 }
 async fn write(store: &Store, cfg: &Arc<Config>, change: Change) -> Result<Value> {
@@ -489,15 +541,13 @@ impl Runner {
                 if let Err(error) =
                     transport::run(&store, &cfg, &client, &data, &id, rx, &hub).await
                 {
-                    let reason = error
-                        .downcast_ref::<crate::host::composition::Unavailable>()
-                        .map(|e| e.0)
-                        .or_else(|| {
-                            error
-                                .is::<crate::social::model_receipt::SourceChanged>()
-                                .then_some(crate::social::model_receipt::CHANGED)
-                        })
-                        .unwrap_or("runner_failed");
+                    let reason = if error.is::<crate::tools::registry::Retired>() {
+                        "tool_contract_retired"
+                    } else if error.is::<crate::social::model_receipt::SourceChanged>() {
+                        crate::social::model_receipt::CHANGED
+                    } else {
+                        "runner_failed"
+                    };
                     let _ = write(&store, &cfg, Change::Hold(id.clone(), reason.into())).await;
                 }
                 id

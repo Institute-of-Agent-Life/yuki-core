@@ -150,16 +150,16 @@ def run(ctx):
                     {"thought": True, "text": "private thought"},
                     {
                         "functionCall": {
-                            "name": "get",
+                            "name": "set_short_note",
                             "id": "native-1",
-                            "args": {"target": "key"},
+                            "args": {"slot": 1, "text": "key"},
                         },
                         "thoughtSignature": "sig-one",
                     },
                     {
                         "functionCall": {
-                            "name": "complete",
-                            "args": {"summary": "failure"},
+                            "name": "run_command",
+                            "args": {"command": "failure"},
                         },
                         "thoughtSignature": "sig-two",
                     },
@@ -175,7 +175,7 @@ def run(ctx):
                 ctx.equal(
                     "responses retain names and omit absent native ID",
                     [(p["name"], p.get("id")) for p in got],
-                    [("get", "native-1"), ("complete", None)],
+                    [("set_short_note", "native-1"), ("run_command", None)],
                 )
                 ctx.check(
                     "typed tool errors and outputs remain distinct",

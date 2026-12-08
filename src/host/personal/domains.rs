@@ -24,6 +24,7 @@ async fn reader(conn: &mut SqliteConnection, w: &Principal) -> Result<Reader> {
         root: w.root.clone(),
         actor: w.request_person.clone(),
         delegated: false,
+        myself: false,
         admin: false,
     })
 }
@@ -273,9 +274,8 @@ pub async fn change_schedule(
         return Err("precondition_failed".into());
     }
     let event = work::action_event(conn, w, op, "client.automation").await?;
-    let changed =
-        crate::work::schedule::state_change(conn, id, action, credentials::now()? * 1000).await?;
-    if changed["changed"] != true {
+    let action = crate::work::schedule::Action::parse(action).ok_or("invalid_argument")?;
+    if !crate::work::schedule::state_change(conn, id, action, credentials::now()? * 1000).await? {
         return Err("precondition_failed".into());
     }
     let row = sqlx::query(&format!("{SCHEDULE} AND s.id=?2"))

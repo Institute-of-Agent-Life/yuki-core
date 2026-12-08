@@ -9,11 +9,12 @@ from contextlib import closing
 from tests.harness.service import Service, previous_schema
 from tests.harness.crash import kill_writer
 from tests.peers.chat.recorder import Recorder
+from tests.harness import outcome
 
 
-def call(id, name, **args):
+def call(call_id, name, **args):
     return {
-        "id": id,
+        "id": call_id,
         "type": "function",
         "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
     }
@@ -76,13 +77,13 @@ def run(ctx):
         return json.loads(raw), q
 
     def paired(body, id):
-        return json.loads(
+        return outcome.receipt(json.loads(
             next(
                 m["content"]
                 for m in reversed(body["messages"])
                 if m.get("tool_call_id") == id
             )
-        )
+        ))
 
     seq = 0
     actor = "00000000-0000-4000-8000-000000000016"
@@ -102,7 +103,16 @@ def run(ctx):
         return op("ingress", "record", json.dumps(frame), "--accept")["event"]
 
     def task(id, action, **args):
-        return call(id, "task_control", action=action, **args)
+        """The contract-41 call each task_control action became."""
+        if action == "get":
+            return call(id, "get_tasks", id=args["work_id"])
+        if action == "list":
+            return call(id, "get_tasks", **args)
+        out = {"action": {"accept": "start", "complete": "finish"}.get(action, action)}
+        for old, new in (("work_id", "id"), ("reason", "text"), ("context_note", "note")):
+            if old in args:
+                out[new] = args.pop(old)
+        return call(id, "manage_task", **out, **args)
 
     with svc.running():
         ctx.write("sqlite-build.json", op("database-info"))
@@ -199,14 +209,14 @@ def run(ctx):
             answer(
                 q,
                 task("read", "get", work_id=root),
-                task("derive", "derive", goal="not authorized"),
-                call("start", "subagent_start", goal="needs parent"),
-                call("put", "put", target="ordinary", value=3),
+                task("update", "update", goal="not authorized"),
+                call("start", "start_subtask", goal="needs parent"),
+                call("put", "set_short_note", slot=1, text="ordinary"),
             )
             got, q = wire()
             ctx.equal(
                 "neutral Work rights depend on action",
-                [paired(got, k)["state"] for k in ["read", "derive", "start", "put"]],
+                [paired(got, k)["state"] for k in ["read", "update", "start", "put"]],
                 ["confirmed", "failed", "failed", "confirmed"],
             )
             ctx.equal(
@@ -231,7 +241,7 @@ def run(ctx):
                 q,
                 call(
                     "child",
-                    "subagent_start",
+                    "start_subtask",
                     goal="private child",
                     context="child-only seed",
                 ),
@@ -275,8 +285,7 @@ def run(ctx):
                 child_q,
                 call(
                     "question",
-                    "subagent_control",
-                    action="message",
+                    "message_task",
                     ask=True,
                     text="which private source?",
                 ),
@@ -300,17 +309,15 @@ def run(ctx):
                 parent_q,
                 call(
                     "bad-reply",
-                    "subagent_control",
-                    action="message",
-                    child_id=child,
+                    "message_task",
+                    id=child,
                     reply_to="99999",
                     text="wrong",
                 ),
                 call(
                     "answer",
-                    "subagent_control",
-                    action="message",
-                    child_id=child,
+                    "message_task",
+                    id=child,
                     reply_to=str(question_id),
                     text="use private source R",
                 ),
@@ -434,7 +441,7 @@ def run(ctx):
             answer(q)
             until(lambda: len(peer.deliveries) == 2)
 
-            # A past terminal and later unknown attempt stay attached to their own runs.
+            # A1 refuses to resume a completed Work; continuing it needs a new task.
             human("revisit the completed original with fresh evidence")
             _, q = wire()
             answer(
@@ -446,56 +453,15 @@ def run(ctx):
                     reason="fresh evidence one",
                 ),
             )
-            a, qa = wire()
-            b, qb = wire()
-            if any(m.get("tool_call_id") == "resume-original" for m in a["messages"]):
-                resumed, a_q, neutral_q = b, qb, qa
-            else:
-                resumed, a_q, neutral_q = a, qa, qb
-            ctx.check(
-                "new business input continues a completed Work",
-                "fresh evidence one" in str(resumed["messages"]),
-            )
-            answer(neutral_q)
-            a_q.put((b'{"partial":', 12))
-            until(
-                lambda: rows(
-                    "SELECT p.id FROM model_attempts p JOIN model_requests r ON r.id=p.logical JOIN activations a ON a.id=r.activation JOIN work_runs w ON w.execution=a.execution JOIN executions x ON x.id=w.execution WHERE w.work=? AND p.state='unknown' AND x.state='held'",
-                    root,
-                )
-            )
-            human("continue after an unknown only because this is new input")
-            _, q = wire()
-            answer(
-                q,
-                task("new-input", "resume", work_id=root, reason="fresh evidence two"),
-            )
-            a, qa = wire()
-            b, qb = wire()
-            if any(m.get("tool_call_id") == "new-input" for m in a["messages"]):
-                resumed, a_q, neutral_q = b, qb, qa
-            else:
-                resumed, a_q, neutral_q = a, qa, qb
-            ctx.check(
-                "new run consumes only the new instruction",
-                "fresh evidence two" in str(resumed["messages"])
-                and "fresh evidence one" not in str(resumed["messages"]),
-            )
-            answer(a_q, text="")
-            answer(neutral_q, text="")
-            until(
-                lambda: rows(
-                    "SELECT id FROM work_nodes WHERE id=? AND status='completed' AND summary=''",
-                    root,
-                )
-            )
+            refused, q = wire()
             ctx.equal(
-                "old unknown attempt retained once",
-                rows("SELECT count(*) FROM model_attempts WHERE ever_unknown"),
-                [(1,)],
+                "resuming a completed Work is refused",
+                (paired(refused, "resume-original")["state"], paired(refused, "resume-original")["result"].get("error")),
+                ("failed", "resume_work_not_authorized"),
             )
+            answer(q)
             ctx.equal(
-                "old send not replayed on new business input", len(peer.deliveries), 2
+                "a refused resume sends nothing", len(peer.deliveries), 2
             )
 
             # The recipient accepts the original child call, then blocks its HTTP ACK.
@@ -504,7 +470,7 @@ def run(ctx):
             answer(q, task("late-accept", "accept", goal="cancel this branch"))
             current, q = wire()
             cancelled_root = paired(current, "late-accept")["result"]["work_id"]
-            answer(q, call("late-child", "subagent_start", goal="one late receipt"))
+            answer(q, call("late-child", "start_subtask", goal="one late receipt"))
             a, qa = wire()
             b, qb = wire()
             if any(m.get("tool_call_id") == "late-child" for m in a["messages"]):

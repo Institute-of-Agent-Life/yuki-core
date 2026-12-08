@@ -2,6 +2,7 @@
 import json
 import hashlib
 from tests.harness.compact import Owner
+from tests.harness import outcome
 from tests.peers.chat.recorder import Recorder
 
 PROTOCOLS=['chat','openai_responses','deepseek_responses','deepseek_responses_legacy','anthropic_messages','gemini']
@@ -34,7 +35,8 @@ def run(ctx):
         path='/v1/messages' if protocol=='anthropic_messages' else '/v1beta/models/fixture:generateContent' if protocol=='gemini' else '/v1/responses' if 'responses' in protocol else '/v1/chat/completions'
         with Recorder(path=path) as model:
             o.config(model,'protocol="'+protocol+'"\nroot_tool_calls=4\n')
-            calls=[('before','put',json.dumps({'target':'sequence','value':{'n':1}})),('bad-read','get','{"target":17}'),('bad-write','update_short_state','{"slot":0,"text":"must not write"}'),('absent','not_installed','{"grant":"admin"}'),('after','get','{"target":"sequence"}'),('clock','time_get_current','{}'),('send','send','{"text":"one original delivery"}'),('malformed','get','{')]
+            # Contract 41: a schedule write and the list that reads it back, around refused calls.
+            calls=[('before','manage_schedule',json.dumps({'action':'create','goal':'remind the sequence','trigger':{'type':'daily','hour':9,'minute':0}})),('bad-read','read_chat','{"limit":"many"}'),('bad-write','set_short_note','{"slot":0,"text":"must not write"}'),('absent','not_installed','{"grant":"admin"}'),('after','get_schedules','{}'),('contacts','find_contacts','{}'),('send','send','{"text":"one original delivery"}'),('malformed','read_chat','{')]
             original=answer(protocol,calls)
             with o.svc.running():
                 event=o.human('Continue independent original calls')
@@ -43,12 +45,14 @@ def run(ctx):
                 r=receipts(protocol,wire)
                 ctx.equal(protocol+' every original call ID is paired in order',[i for i,_ in r],[i for i,_,_ in calls])
                 result=dict(r)
-                ctx.equal(protocol+' independent effects confirm',[result[i]['state'] for i in ['before','after','clock','send']],['confirmed']*4)
-                ctx.equal(protocol+' bad calls are individually failed',[result[i]['state'] for i in ['bad-read','bad-write','absent','malformed']],['failed']*4)
+                ctx.equal(protocol+' independent effects confirm',[outcome.state(result[i]) for i in ['before','after','contacts','send']],['confirmed']*4)
+                ctx.equal(protocol+' bad calls are individually failed',[outcome.state(result[i]) for i in ['bad-read','bad-write','absent','malformed']],['failed']*4)
                 for i in ['bad-read','bad-write','absent','malformed']:
-                    ctx.equal(protocol+' rejected call has no dispatch '+i,result[i]['result']['executed'],False)
-                    ctx.equal(protocol+' original rejection category '+i,result[i]['result']['error'],'tool_not_declared' if i=='absent' else 'invalid_tool_arguments')
-                ctx.equal(protocol+' write barrier precedes later read',result['after']['result']['value']['value'],{'n':1})
+                    # The model is told only ok:false; the store keeps that nothing ran.
+                    stored=json.loads(o.rows("SELECT o.result FROM model_tool_intents t JOIN operations o ON o.namespace=t.execution AND o.operation_id=t.operation_id WHERE t.call_id=?",i)[0][0])
+                    ctx.equal(protocol+' rejected call has no dispatch '+i,(stored.get('executed'),stored.get('dispatched')),(False,False))
+                    ctx.equal(protocol+' contract 41 rejection code '+i,result[i]['error'],'undeclared_tool' if i=='absent' else 'tool_input_validation_failed')
+                ctx.equal(protocol+' write barrier precedes later read',[x['id'] for x in result['after'].get('schedules',[])],[result['before'].get('id')])
                 ctx.equal(protocol+' invalid mutation writes no short state',o.rows('SELECT count(*) FROM short_state'),[(0,)])
                 ctx.equal(protocol+' only four valid calls consume the business budget',o.rows('SELECT used_calls FROM root_tool_budgets'),[(4,)])
                 ctx.equal(protocol+' one physical external send',len(model.deliveries),1)
@@ -61,7 +65,7 @@ def run(ctx):
                 ctx.equal(protocol+' no new purchase on cold start',o.rows('SELECT count(*) FROM model_attempts'),[(2,)])
                 bad_event=o.human('Duplicate IDs cannot be paired')
                 _,q=o.wire(model)
-                duplicate=answer(protocol,[('duplicate','put','{"target":"must-not-exist","value":1}'),('duplicate','put','{"target":"must-not-exist","value":2}')])
+                duplicate=answer(protocol,[('duplicate','set_short_note','{"slot":1,"text":"must not exist"}'),('duplicate','set_short_note','{"slot":2,"text":"must not exist"}')])
                 q.put((duplicate,0))
                 o.until(lambda:o.rows("SELECT state FROM executions WHERE source=?",bad_event)==[('held',)])
                 ctx.equal(protocol+' duplicate IDs never commit any partial effect',o.rows('SELECT operation_id,state,result FROM operations ORDER BY rowid'),before)

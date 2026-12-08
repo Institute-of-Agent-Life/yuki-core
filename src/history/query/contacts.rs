@@ -1,73 +1,96 @@
 use super::scope;
-use crate::{Result, tools::registry::Tool};
-use serde::Deserialize;
+use crate::Result;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::sync::LazyLock;
-
-static DEFINITIONS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../fixtures/contacts/v4-declarations.json"
-    ))
-    .expect("original contact definitions")
-});
-pub(crate) fn declaration(name: &str) -> Option<Tool> {
-    let d = DEFINITIONS["tools"]
-        .as_array()?
-        .iter()
-        .find(|d| d["name"] == name)?;
-    Some(Tool {
-        name: name.into(),
-        description: d["description"].as_str()?.into(),
-        schema: d["parameters"].clone(),
-        parallel_read: true,
-        cacheable: false,
-        code_direct: false,
-        provider: None,
-    })
-}
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Source {
-    platform: Option<String>,
-    scope: Option<String>,
+pub(crate) struct Source {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scope: Option<String>,
 }
-#[derive(Deserialize)]
+impl Source {
+    pub(crate) fn selected(&self) -> bool {
+        self.platform.is_some() || self.scope.is_some()
+    }
+}
+/// A person or group search: one of an internal ID, a reference or a name.
+pub(crate) struct Contacts {
+    pub(crate) kind: String,
+    pub(crate) target_id: Option<String>,
+    pub(crate) subject_ref: Option<String>,
+    pub(crate) display_name: String,
+    pub(crate) source: Option<Source>,
+    pub(crate) limit: i64,
+    pub(crate) cursor: Option<String>,
+}
+/// A conversation search: at most one internal ID selects the conversations.
+#[derive(Default)]
+pub(crate) struct Conversations {
+    pub(crate) target: Option<Target>,
+    pub(crate) source: Option<Source>,
+    pub(crate) display_name: String,
+    pub(crate) limit: i64,
+    pub(crate) cursor: Option<String>,
+}
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Contacts {
-    kind: String,
-    target_id: Option<String>,
-    subject_ref: Option<String>,
-    #[serde(default)]
-    display_name: String,
-    source: Option<Source>,
-    #[serde(default = "limit")]
-    limit: i64,
-    cursor: Option<String>,
+pub(crate) struct Target {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) conversation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) person_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) space_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) binding_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) operation_id: Option<String>,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Conversations {
-    target: Option<Target>,
-    source: Option<Source>,
-    #[serde(default)]
-    display_name: String,
-    #[serde(default = "limit")]
-    limit: i64,
-    cursor: Option<String>,
+impl Target {
+    /// The one supplied selector, or an error when none or several are.
+    pub(crate) fn one(&self) -> Result<(&'static str, &str)> {
+        let supplied = [
+            ("conversation_id", &self.conversation_id),
+            ("person_id", &self.person_id),
+            ("space_id", &self.space_id),
+            ("binding_id", &self.binding_id),
+            ("operation_id", &self.operation_id),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.as_deref().map(|s| (k, s)))
+        .collect::<Vec<_>>();
+        let [one] = supplied.as_slice() else {
+            return Err("exactly one original conversation selector required".into());
+        };
+        Ok(*one)
+    }
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Target {
-    conversation_id: Option<String>,
-    person_id: Option<String>,
-    space_id: Option<String>,
-    binding_id: Option<String>,
-    operation_id: Option<String>,
+/// One conversation the reader may see, as the directory lists it.
+pub(crate) struct Conversation {
+    pub(crate) id: String,
+    pub(crate) scope: String,
+    pub(crate) person: Option<String>,
+    pub(crate) space: Option<String>,
+    pub(crate) binding: Option<String>,
+    pub(crate) presence: Option<String>,
+    pub(crate) thread: Option<String>,
+    pub(crate) platform: Option<String>,
+    pub(crate) display_name: String,
+    pub(crate) binding_status: Option<String>,
 }
-fn limit() -> i64 {
-    20
+impl Conversation {
+    pub(crate) fn private(&self) -> bool {
+        self.scope == "private"
+    }
+    fn value(&self) -> Value {
+        let private = self.private();
+        json!({"conversation_id":self.id,"kind":if private{"person"}else{"space"},"target_id":if private{&self.person}else{&self.space},"person_id":self.person,"space_id":self.space,"binding_id":self.binding,"entry_presence_id":self.presence,"thread_id":self.thread,"platform":self.platform,"scope":self.scope,"display_name":self.display_name,"binding_status":self.binding_status,"presence_status":null})
+    }
 }
+pub(crate) const PAGE: i64 = 20;
 fn bounds(limit: i64, cursor: Option<&str>, source: Option<&Source>) -> Result<()> {
     if limit < 1
         || limit == i64::MAX
@@ -92,27 +115,31 @@ pub(crate) fn uuid(v: &str) -> bool {
             }
         })
 }
-pub(crate) async fn read(
+/// find_contacts for people and groups, in the reader's scope.
+pub(crate) async fn find_contacts(
     db: &mut SqliteConnection,
     exec: &str,
     actor: &str,
-    name: &str,
-    args: &Value,
+    q: Contacts,
 ) -> Result<Value> {
     let s = scope(db, exec, actor).await?;
     let entries = serde_json::to_string(&s.entries)?;
-    if name == "find_contacts" {
-        contacts(
-            db,
-            exec,
-            &s.subject,
-            &entries,
-            serde_json::from_value(args.clone())?,
-        )
-        .await
-    } else {
-        conversations(db, &entries, serde_json::from_value(args.clone())?).await
-    }
+    contacts(db, exec, &s.subject, &entries, q).await
+}
+/// find_contacts by conversation or binding, as the model reads it.
+pub(crate) async fn find_conversations(
+    db: &mut SqliteConnection,
+    exec: &str,
+    actor: &str,
+    q: Conversations,
+) -> Result<Value> {
+    let s = scope(db, exec, actor).await?;
+    let entries = serde_json::to_string(&s.entries)?;
+    let (items, more) = conversations(db, &entries, q).await?;
+    let items: Vec<Value> = items.iter().map(Conversation::value).collect();
+    Ok(
+        json!({"next_cursor":if more{items.last().map(|r|r["conversation_id"].clone())}else{None},"has_more":more,"items":items}),
+    )
 }
 async fn referenced(
     db: &mut SqliteConnection,
@@ -233,28 +260,17 @@ async fn contacts(
         Ok(json!({"items":items,"has_more":more,"next_cursor":next}))
     }
 }
-async fn conversations(
+/// The conversations in `entries` that match, one page of them, and whether more follow.
+pub(crate) async fn conversations(
     db: &mut SqliteConnection,
     entries: &str,
     mut q: Conversations,
-) -> Result<Value> {
+) -> Result<(Vec<Conversation>, bool)> {
     bounds(q.limit, q.cursor.as_deref(), q.source.as_ref())?;
     q.cursor = q.cursor.map(|id| id.to_ascii_lowercase());
     let mut filter = ("all".to_string(), None);
-    if let Some(t) = q.target {
-        let supplied = [
-            ("conversation_id", t.conversation_id),
-            ("person_id", t.person_id),
-            ("space_id", t.space_id),
-            ("binding_id", t.binding_id),
-            ("operation_id", t.operation_id),
-        ]
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|s| (k, s)))
-        .collect::<Vec<_>>();
-        let [(key, value)] = supplied.as_slice() else {
-            return Err("exactly one original conversation selector required".into());
-        };
+    if let Some(t) = &q.target {
+        let (key, value) = t.one()?;
         if !uuid(value) {
             return Err("invalid original ID".into());
         }
@@ -273,13 +289,31 @@ async fn conversations(
         .fetch_all(db)
         .await?;
     let more = rows.len() > q.limit as usize;
-    let items:Vec<_>=rows.into_iter().take(q.limit as usize).map(|r|{
-      let private=r.get::<&str,_>("scope")=="private";
-      json!({"conversation_id":r.get::<String,_>("id"),"kind":if private{"person"}else{"space"},"target_id":if private{r.get::<Option<String>,_>("person")}else{r.get::<Option<String>,_>("space_id")},"person_id":r.get::<Option<String>,_>("person"),"space_id":r.get::<Option<String>,_>("space_id"),"binding_id":if private{r.get::<Option<String>,_>("actor_stage")}else{r.get::<Option<String>,_>("space_binding")},"entry_presence_id":r.get::<Option<String>,_>("bot_stage"),"thread_id":r.get::<Option<String>,_>("topic"),"platform":r.get::<Option<String>,_>("platform"),"scope":r.get::<String,_>("scope"),"display_name":r.get::<String,_>("display_name"),"binding_status":r.get::<Option<String>,_>("binding_status"),"presence_status":null})
-    }).collect();
-    Ok(
-        json!({"next_cursor":if more{items.last().map(|r|r["conversation_id"].clone())}else{None},"has_more":more,"items":items}),
-    )
+    let items = rows
+        .into_iter()
+        .take(q.limit as usize)
+        .map(|r| {
+            let scope: String = r.get("scope");
+            let private = scope == "private";
+            Conversation {
+                id: r.get("id"),
+                person: r.get("person"),
+                space: r.get("space_id"),
+                binding: if private {
+                    r.get("actor_stage")
+                } else {
+                    r.get("space_binding")
+                },
+                presence: r.get("bot_stage"),
+                thread: r.get("topic"),
+                platform: r.get("platform"),
+                display_name: r.get("display_name"),
+                binding_status: r.get("binding_status"),
+                scope,
+            }
+        })
+        .collect();
+    Ok((items, more))
 }
 
 pub(crate) async fn bind_sources(

@@ -597,10 +597,7 @@ pub(crate) async fn original(
             Err("original_profile_unavailable".into())
         };
     };
-    let mut cfg: Config = serde_json::from_str(&value)?;
-    if cfg.contract() != contract {
-        return Err("original_profile_unavailable".into());
-    }
+    let mut cfg = Config::stored(&value, &contract)?;
     if let Some(service) = &store.profile_files {
         hydrate(service, &mut cfg)?;
     }
