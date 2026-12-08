@@ -297,6 +297,20 @@ class Arm64Runner(unittest.TestCase):
         where = os.path.join('arm64', 'runs', '<token>')
         self.assertTrue(any(where in problem for problem in record['problems']), record['problems'])
 
+    def test_a_card_fetches_each_lock_it_builds_from_in_a_container_working_in_that_lock_s_folder(self):
+        # CORE-074's case builds the SDK crates from sdk/rust/Cargo.lock offline, and cargo fetches the lock beside
+        # the manifest of the folder it works in: each lock prefetches() names is fetched from its own folder.
+        for spec, folders in [({'rust': True}, ['']), ({'prefetch': 'sdk/rust/Cargo.lock'}, ['sdk/rust']),
+                              ({'rust': True, 'prefetch': 'sdk/rust/Cargo.lock'}, ['', 'sdk/rust']), ({}, [])]:
+            with self.subTest(spec=spec), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, started, outcome = drive(base, cards={'CORE-001': spec})
+                checkout = base / 'arm64' / 'runs' / TOKEN / 'src'
+                fetched = [value(argv, '--workdir') for argv, _ in started if 'fetch' in argv]
+                self.assertEqual(outcome, 0)
+                self.assertEqual(fetched, [str(checkout / folder) if folder else str(checkout) for folder in folders])
+                self.assertEqual(value(started[-1][0], '--workdir'), str(checkout), 'the card runs from the checkout')
+
     def test_a_failed_docker_command_leaves_the_record_no_value_of_its_environment(self):
         # The online crate fetch fails in its container. The K16 record, evidence that may be published,
         # says so without the lease's token or the home directory its docker run line carried.
