@@ -7,6 +7,9 @@ python ci/v4/budget.py observe [--host mac]   # one complete observation of this
 python ci/v4/budget.py env [--host mac]       # the controlled environment, as JSON
 python ci/v4/budget.py precheck --planned-bytes N --out FILE [--host mac]
                                               # refuse a stage whose known output would cross H
+python3 ci/v4/budget.py contain TARGET OBSERVER -- COMMAND...
+                                              # in the arm64 container: run COMMAND, answering for
+                                              # the tmpfs cargo target TARGET (ci/windows.py)
 """
 
 import argparse
@@ -1630,7 +1633,9 @@ def writable(path, bits):
 def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None, save=None,
           switch=None):
     """Run one stage between exact observations: before it, while it works, after it and after
-    cleanup. The in-flight sampler starts only once the work has, and the stage needs a sample whose
+    cleanup. measure returns the host's bytes, or a dict of them under "bytes" with the parts it names,
+    which the observation keeps: tmpfs_bytes, the memory-backed cargo target already in "bytes".
+    The in-flight sampler starts only once the work has, and the stage needs a sample whose
     span overlaps the work's; one too short for that records the sample as missing. Spans are
     seconds on the stage's own high-resolution monotonic clock: the wall clock of Python 3.12 on
     Windows ticks every 15.6 ms, too coarse to order a sample against short work. Any observation
@@ -1657,11 +1662,13 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
     def observe(label):
         start = time.perf_counter()
         try:
-            value = int(measure())
+            got = measure()
+            parts = dict(got) if isinstance(got, dict) else {"bytes": got}
+            value = int(parts.pop("bytes"))
         except Exception as error:  # a failed measurement is recorded, never read as zero
             record["problems"].append(f"missing {label}: {error}")
             return None
-        record["observations"].append({"at": label, "bytes": value, "time": now(), "start": start,
+        record["observations"].append({"at": label, "bytes": value, **parts, "time": now(), "start": start,
                                        "end": time.perf_counter()})
         return value
 
@@ -1765,6 +1772,9 @@ def validate(record, policy):
     if not isinstance(observations, list) or not all(
             isinstance(o, dict) and type(o.get("bytes")) is int and o["bytes"] >= 0 for o in observations):
         return ["observations are missing or malformed"]
+    if not all(type(o.get("tmpfs_bytes", 0)) is int and 0 <= o.get("tmpfs_bytes", 0) <= o["bytes"]
+               for o in observations):  # the memory-backed part is held in the observation's bytes
+        return ["an observation's tmpfs_bytes is malformed or more than its bytes"]
 
     def at(*labels):
         return [o["bytes"] for o in observations if o.get("at") in labels]
@@ -2260,7 +2270,11 @@ def empty_in_wsl(cfg, distribution, paths, lock, generation, token, roots):
 
 
 OBSERVER = "YUKI_V4_OBSERVER"  # in a container, where its holder answers for the host it cannot see
-ASKED, ANSWER = ".ask", ".answer"
+# A question's suffix and its answer's, by who answers: the slot holder outside, for the host a container cannot
+# see (HOST), or the container, for its cargo target in a tmpfs, which no walk outside reaches (MEMORY).
+HOST, MEMORY = (".ask", ".answer"), (".memory-ask", ".memory-answer")
+UNANSWERED = {HOST: "the slot holder did not observe the host",
+              MEMORY: "the container did not measure its memory-backed cargo target"}
 
 
 def observe_host(cfg):
@@ -2272,7 +2286,7 @@ def observe_host(cfg):
     left out only by leaving it out of repos. In a container its slot holder started, the host is
     the one outside, which the holder observes on request (OBSERVER)."""
     if os.environ.get(OBSERVER) and cfg["name"] == current_host():
-        return ask_holder(Path(os.environ[OBSERVER]))
+        return ask(Path(os.environ[OBSERVER]))
     paths, elsewhere = [], {}
     for top in cfg["measured"]:
         if top.startswith(WSL):
@@ -2302,40 +2316,126 @@ def observe_host(cfg):
     return max(sum(t["logical"] for t in totals), sum(t["allocated"] for t in totals))
 
 
-def ask_holder(directory, timeout=1800):
-    """One observation of the host by the slot holder that started this container: a question left in
-    directory, answered with the bytes or with why it could not measure, which this raises."""
-    asked = directory / (uuid.uuid4().hex + ASKED)
-    answer = asked.with_suffix(ANSWER)
+def ask(directory, kind=HOST, timeout=1800, gone=None):
+    """Bytes measured on the other side of a container's walls: a question of kind (HOST or MEMORY) left in
+    directory, answered with the bytes or with why they could not be measured, which this raises. gone, when
+    given, says whether anyone is left to answer, asked each second without an answer: once no one is, the
+    question has its answer, 0, since a container's tmpfs ends with it."""
+    asked = directory / (uuid.uuid4().hex + kind[0])
+    answer = asked.with_suffix(kind[1])
     exclusive(asked, b"")
-    deadline = time.monotonic() + timeout
-    while not answer.exists():
-        if time.monotonic() > deadline:
-            asked.unlink(missing_ok=True)
-            raise OSError(f"the slot holder did not observe the host within {timeout} seconds")
-        time.sleep(0.1)
-    value = json.loads(answer.read_bytes())
-    asked.unlink()
-    answer.unlink()
+    deadline = checked = time.monotonic()
+    deadline += timeout
+    try:
+        while not answer.exists():
+            if gone and time.monotonic() - checked >= 1:
+                checked = time.monotonic()
+                if gone():
+                    return 0
+            if time.monotonic() > deadline:
+                raise OSError(f"{UNANSWERED[kind]} within {timeout} seconds")
+            time.sleep(0.1)
+        value = json.loads(answer.read_bytes())
+    finally:
+        asked.unlink(missing_ok=True)
+        answer.unlink(missing_ok=True)
     if "error" in value:
         raise OSError(value["error"])
     return int(value["bytes"])
 
 
-def answer_observations(directory, measure, stop):
-    """The holder's side of ask_holder(): until stop is set, answer each question in directory with one
-    observation, written whole."""
+def answer_observations(directory, measure, stop, kind=HOST):
+    """The answering side of ask(): until stop is set, answer each question of kind in directory with one
+    measurement, written whole. measure returns bytes, or a dict of them under "bytes"."""
     while not stop.wait(0.1):
-        for asked in sorted(directory.glob("*" + ASKED)):
-            answer = asked.with_suffix(ANSWER)
+        for asked in sorted(directory.glob("*" + kind[0])):
+            answer = asked.with_suffix(kind[1])
             if answer.exists():
                 continue
             try:
-                value = {"bytes": int(measure())}
+                got = measure()
+                value = {"bytes": int(got["bytes"] if isinstance(got, dict) else got)}
             except Exception as error:  # the asker fails its measurement, never counts it as zero
                 value = {"error": portable(str(error))}
             if asked.exists():  # an asker that gave up takes no answer
                 write_json(answer, value)
+
+
+def mount_type(path, table=Path("/proc/self/mounts")):
+    """The type of the filesystem path lies on, by the deepest mount point at or above it in Linux's mount
+    table, a later mount on the same point hiding an earlier one; None where there is no such table."""
+    try:
+        lines = Path(table).read_bytes().splitlines()
+    except FileNotFoundError:
+        return None
+    wanted, found = os.fsencode(os.path.abspath(path)), (b"", None)
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        point = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), fields[1])  # the table's escapes
+        if (wanted == point or wanted.startswith(point.rstrip(b"/") + b"/")) and len(point) >= len(found[0]):
+            found = (point, fields[2].decode("utf-8", errors="replace"))
+    return found[1]
+
+
+def memory_backed(target):
+    """The bytes a tmpfs at target holds: the most of its files' logical and allocated bytes and of the
+    blocks the filesystem says are used, which also holds a file deleted while still open. An entry that
+    cannot be read fails the measurement."""
+    total = walk([target])
+    if total["unreadable"]:
+        raise OSError(f"{len(total['unreadable'])} entries could not be read, first {total['unreadable'][0]}")
+    used = os.statvfs(target)
+    return max(total["logical"], total["allocated"], (used.f_blocks - used.f_bfree) * used.f_frsize)
+
+
+def cgroup_memory(folder=Path("/sys/fs/cgroup")):
+    """This container's memory as its cgroup counts it, tmpfs pages and page cache included: the peak since
+    it started, its limit, and how many processes the kernel killed for it; or why it cannot be read."""
+    try:
+        events = dict(line.split() for line in (folder / "memory.events").read_text().splitlines())
+        return {"peak": int((folder / "memory.peak").read_text()),
+                "max": (folder / "memory.max").read_text().strip(), "oom_kill": int(events["oom_kill"])}
+    except (OSError, ValueError, KeyError) as error:
+        return {"error": portable(str(error))}
+
+
+def contain(target, observer, command, mounts=Path("/proc/self/mounts")):
+    """In a linux-aarch64 container: run command and, until it exits, answer each MEMORY question its slot
+    holder leaves in observer with the bytes of the cargo target, a tmpfs at target that no walk outside the
+    container reaches. Returns the command's exit code, and leaves <hostname>.memory.json in observer: that
+    code, the most bytes any answer gave, and the container's memory (cgroup_memory). A target that is not a
+    tmpfs runs nothing: the holder already walks it on disk, and answering too would count it twice."""
+    if mount_type(target, mounts) != "tmpfs":
+        print(f"budget.py contain: {portable(str(target))} is not a tmpfs, so nothing runs", file=sys.stderr)
+        return 2
+    peak = [0]
+
+    def measure():
+        held = memory_backed(target)
+        peak[0] = max(peak[0], held)
+        return held
+    stop = threading.Event()
+    answering = threading.Thread(target=answer_observations, args=(Path(observer), measure, stop, MEMORY),
+                                 daemon=True)
+    answering.start()
+    forwarded = {}
+    try:
+        child = subprocess.Popen(command)
+        if threading.current_thread() is threading.main_thread():  # docker stop, or Ctrl-C through docker run
+            for number in (signal.SIGINT, signal.SIGTERM):
+                forwarded[number] = signal.signal(number, lambda number, frame: child.send_signal(number))
+        code = child.wait()
+    finally:
+        for number, handler in forwarded.items():
+            signal.signal(number, handler)
+        stop.set()
+        answering.join()
+    code = code if code >= 0 else 128 - code
+    write_json(Path(observer) / (socket.gethostname() + ".memory.json"),
+               {"exit_code": code, "tmpfs_peak_answered": peak[0], "cgroup": cgroup_memory()})
+    return code
 
 
 def precheck(cfg, planned_bytes, policy, out=None, measure=None):
@@ -2373,6 +2473,16 @@ def precheck(cfg, planned_bytes, policy, out=None, measure=None):
 
 
 def main():
+    if sys.argv[1:2] == ["contain"]:
+        parser = argparse.ArgumentParser(prog="budget.py contain", description=contain.__doc__)
+        parser.add_argument("target", type=Path)
+        parser.add_argument("observer", type=Path)
+        parser.add_argument("command", nargs=argparse.REMAINDER)
+        args = parser.parse_args(sys.argv[2:])
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        if not command:
+            parser.error("contain needs a command after --")
+        return contain(args.target, args.observer, command)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["observe", "env", "precheck"])
     parser.add_argument("--host")
