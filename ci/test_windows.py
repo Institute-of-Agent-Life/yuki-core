@@ -249,7 +249,10 @@ class Arm64Runner(unittest.TestCase):
         self.assertEqual(value(argv, '--label'), 'yuki-v41.slot=' + SLOT, 'the next holder finds it by its slot')
         found = mounts(argv)
         self.assertTrue(found)
-        for mount in found:
+        for mount in found:  # each path the same on both sides, but the downloads a cargo home is copied from
+            if mount.get('target') == budget.CARGO_SEED:
+                self.assertIn('readonly', mount)
+                continue
             self.assertEqual((mount.get('type'), mount.get('source')), ('bind', mount.get('target')), mount)
         source = str(env_root / 'runs' / TOKEN / 'src')
         self.assertIn(source, [m['source'] for m in found if 'readonly' in m])
@@ -271,10 +274,10 @@ class Arm64Runner(unittest.TestCase):
         self.assertEqual(outcome, 0)
         controlled = {name: str(base / 'arm64' / POLICY['controlled_env'][name]) for name in MEMORY}
         fetch, card = started[0][0], started[-1][0]
-        tmpfs = {}
-        for at, option in enumerate(card):
+        tmpfs, docker = {}, card[:card.index('contain')]
+        for at, option in enumerate(docker):
             if option == '--tmpfs':
-                path, _, options = card[at + 1].partition(':')
+                path, _, options = docker[at + 1].partition(':')
                 tmpfs[path] = options.split(',')
         self.assertEqual(sorted(tmpfs), sorted(controlled.values()))
         for name, path in controlled.items():

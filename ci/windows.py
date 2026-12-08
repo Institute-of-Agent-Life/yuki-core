@@ -236,7 +236,7 @@ def drive(S, roots, policy, measure=None):
     kind = repository(S["card"])
     lease = budget.Lease(cfg["lock"], kind["slot"] + ":" + S["card"], policy, cfg)
     on_disk = measure or (lambda: budget.observe_host(cfg))
-    result, started, disk, memory = {}, [], {}, {}
+    result, started, disk, memory_left = {}, [], {}, {}
     docked = threading.Event()  # from a docker run's start until it returns: its container may hold a tmpfs
 
     def gone():  # no container this run started is left, nor its tmpfs; one may outlive a docker run that raised
@@ -246,24 +246,26 @@ def drive(S, roots, policy, measure=None):
             return False
 
     def observe():
-        """The host, and in Docker the cargo target that the running container holds in memory, which only
-        the container can measure: K16 counts it as it counts the target on disk."""
+        """The host, and in Docker what the running container holds in memory, each tmpfs apart, which only the
+        container can measure: K16 counts it as it counts the disk."""
         total = on_disk()
         if not sealed:
             return total
-        held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone) if docked.is_set() else 0
-        return {"bytes": total + held, "tmpfs_bytes": held}
+        held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone) if docked.is_set() else {}
+        parts = {name: 0 for name in sealed["tmpfs"]}
+        parts.update({name: int(bytes_) for name, bytes_ in held.get("mounts", {}).items()})
+        return {"bytes": total + sum(parts.values()), "tmpfs_bytes": sum(parts.values()), "tmpfs": parts}
 
     def docked_run(start):
-        """start() runs containers: until it returns, each one's memory-backed target is asked for, and once
-        it has, each one's memory record is kept, read before the cleanup removes the run directory."""
+        """start() runs containers: until it returns, each one's memory mounts are asked for, and once it has,
+        each one's memory record is kept, read before the cleanup removes the run directory."""
         docked.set()
         done = start()
         docked.clear()  # docker run --rm returns once its container is removed
         for name in started:
             left = run / "observer" / (name + ".memory.json")
-            if name not in memory and left.is_file():
-                memory[name] = json.loads(left.read_bytes())
+            if name not in memory_left and left.is_file():
+                memory_left[name] = json.loads(left.read_bytes())
         return done
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
@@ -308,28 +310,41 @@ def drive(S, roots, policy, measure=None):
             problems = budget.check_env(env, policy, root, env_root)
             if problems:
                 raise RuntimeError("; ".join(problems))
-            target = controlled["CARGO_TARGET_DIR"]
-            if sealed and ("," in target or ":" in target):
-                raise ValueError(f"docker cannot mount a tmpfs at {budget.portable(target)}")
+            memory = {name: controlled[name] for name in sealed["tmpfs"]} if sealed else {}
+            for path in memory.values():
+                if "," in path or ":" in path:
+                    raise ValueError(f"docker cannot mount a tmpfs at {budget.portable(path)}")
 
-            def container(command, workdir=checkout):
+            def container(command, workdir=checkout, card=True):
                 """The docker run line for one command: removed when it ends, named and with the hostname
                 the lease names before it starts, labelled with the slot so the slot's next holder finds it
                 should it outlive this one, its own filesystem read-only, never pulling or logging to
                 Docker's disk, the source read-only, and only the env root writable. Each bind mount has
-                its path here, so every path the run names is the same on both sides."""
+                its path here, so every path the run names is the same on both sides. A card's container
+                keeps sealed["tmpfs"] in memory; a fetch container writes the downloads to the env root."""
                 name = "yuki-v41-" + S["card"].lower() + "-" + uuid.uuid4().hex
                 lease.vouch(name)
                 started.append(name)
                 line = ["docker", "run", "--rm", "--init", "--read-only", "--pull=never", "--log-driver=none",
                         "--platform", sealed["platform"], "--memory", sealed["memory"], "--name", name,
                         "--hostname", name, "--label", f"{budget.SLOT_LABEL}={lease.slot}", "--workdir", str(workdir)]
-                # The cargo target is a tmpfs, never the bind mount: Docker Desktop's virtiofs keeps only whole
-                # seconds of an mtime set in the container, so cargo's dep-info stamps land before what a build
-                # script wrote in the same second, and every later cargo call rebuilds (ci-arm64 evidence,
-                # f/virtiofs-mtime-evidence.txt). Exec, since tests run from it; mode 1777 lets the image's user
-                # write it. Its bytes are memory, which budget.py contain answers for at each observation.
-                line += ["--tmpfs", f"{target}:rw,exec,nosuid,size=3g,mode=1777"]
+                # A card's target, temporaries and cargo home are each a tmpfs, never the bind mount. Docker
+                # Desktop's bind mount (fakeowner, over virtiofs) keeps only whole seconds of an mtime set in the
+                # container, so cargo's dep-info stamps land before what a build script wrote that second and
+                # every later cargo call rebuilds; it lets a second process take a lock the first holds, which
+                # cargo's package and build locks and the cases' own locks rely on; and it refuses chmod on a
+                # bound socket, which an owner makes (ci-arm64 evidence, f/virtiofs-mtime-evidence.txt and
+                # f/bindmount-probe-all-paths.json). Exec, since tests and build scripts run from them; mode 1777
+                # lets the image's user write them. Their bytes are memory, which budget.py contain answers for,
+                # each mount apart, at each observation. A fetch container runs one cargo at a time, the only
+                # one of the slot, so it writes the downloads to the bind mount, from which the cargo home of a
+                # card's container is copied (budget.seed()).
+                held = memory if card else {}
+                for path in dict.fromkeys(held.values()):
+                    name = next(n for n, p in held.items() if p == path)
+                    line += ["--tmpfs", f"{path}:rw,exec,nosuid,size={sealed['tmpfs'][name]},mode=1777"]
+                if "CARGO_HOME" in held:
+                    line += ["--mount", f"type=bind,source={held['CARGO_HOME']},target={budget.CARGO_SEED},readonly"]
                 for path, writable in [(env_root, True), (checkout, False), (cfg["lock"], False),
                                        (S["roots_path"], False), (S["policy_path"], False)]:
                     if "," in str(path):
@@ -337,8 +352,11 @@ def drive(S, roots, policy, measure=None):
                     line += ["--mount", f"type=bind,source={path},target={path}" + ("" if writable else ",readonly")]
                 for key, value in sorted(env.items()):
                     line += ["--env", f"{key}={value}"]
-                return [*line, S["image"], python, str(checkout / S["runner"] / "ci/v4/budget.py"), "contain",
-                        str(target), str(run / "observer"), "--", *command]
+                contain = [python, str(checkout / S["runner"] / "ci/v4/budget.py"), "contain", str(run / "observer")]
+                for name, path in held.items():
+                    contain += ["--tmpfs", f"{name}={path}"]
+                contain += ["--seed", f"CARGO_HOME={budget.CARGO_SEED}"] if "CARGO_HOME" in held else []
+                return [*line, S["image"], *contain, "--", *command]
 
             # The switch may have emptied this platform's cargo downloads while another one built: what
             # the offline cache cannot give is fetched before the run, which then builds offline. Cargo
@@ -367,7 +385,8 @@ def drive(S, roots, policy, measure=None):
                     for lock in locks:
                         try:
                             docked_run(lambda lock=lock: budget.fetch_crates(
-                                None, dict(os.environ), wrap=lambda line: container(line, checkout / Path(lock).parent)))
+                                None, dict(os.environ),
+                                wrap=lambda line: container(line, checkout / Path(lock).parent, card=False)))
                         except subprocess.CalledProcessError as error:  # the stage records its text
                             raise RuntimeError(f"{masked(error.cmd, lease.token)} exited {error.returncode}") from None
                     result["exit_code"] = docked_run(lambda: budget.execute(container(command))).returncode
@@ -437,11 +456,15 @@ def drive(S, roots, policy, measure=None):
             record["problems"] = [budget.public(problem, lease.token) for problem in record["problems"]]
             summary = out / "suite.json"  # binds the record to this run for the merge gate
             if sealed:  # Docker's own disk, which K16's host total does not hold, and each container's memory
-                tmpfs = [o.get("tmpfs_bytes", 0) for o in record["observations"]]
+                peaks = {name: max([o.get("tmpfs", {}).get(name, 0) for o in record["observations"]], default=None)
+                         for name in sealed["tmpfs"]}
+                total = [o.get("tmpfs_bytes", 0) for o in record["observations"]]
                 record["docker"] = dict(disk, image=S["image"], containers=started, after=docker_disk(sealed),
-                                        memory=memory, tmpfs_peak_observed=max(tmpfs) if tmpfs else None,
-                                        memory_backed="each container's CARGO_TARGET_DIR is a tmpfs: tmpfs_bytes, "
-                                                      "the part of an observation's bytes it held, counts against H")
+                                        memory=memory_left, tmpfs_peak_observed=max(total) if total else None,
+                                        tmpfs_peaks_observed=peaks, memory_limit=sealed["memory"],
+                                        memory_backed="each card container keeps " + ", ".join(sealed["tmpfs"])
+                                                      + " in a tmpfs: tmpfs_bytes, the part of an observation's "
+                                                      "bytes they held (tmpfs, each mount's), counts against H")
             record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
                           suite_sha256=digest(summary.read_bytes()) if summary.is_file() else result.get("suite_sha256"),
                           policy_sha256=S["policy_sha256"], roots_sha256=S["roots_sha256"],

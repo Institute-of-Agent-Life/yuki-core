@@ -7,9 +7,9 @@ python ci/v4/budget.py observe [--host mac]   # one complete observation of this
 python ci/v4/budget.py env [--host mac]       # the controlled environment, as JSON
 python ci/v4/budget.py precheck --planned-bytes N --out FILE [--host mac]
                                               # refuse a stage whose known output would cross H
-python3 ci/v4/budget.py contain TARGET OBSERVER -- COMMAND...
+python3 ci/v4/budget.py contain OBSERVER [--tmpfs NAME=PATH]... [--seed NAME=FROM] -- COMMAND...
                                               # in the arm64 container: run COMMAND, answering for
-                                              # the tmpfs cargo target TARGET (ci/windows.py)
+                                              # each tmpfs (ci/windows.py)
 """
 
 import argparse
@@ -1775,6 +1775,9 @@ def validate(record, policy):
     if not all(type(o.get("tmpfs_bytes", 0)) is int and 0 <= o.get("tmpfs_bytes", 0) <= o["bytes"]
                for o in observations):  # the memory-backed part is held in the observation's bytes
         return ["an observation's tmpfs_bytes is malformed or more than its bytes"]
+    if not all(isinstance(o.get("tmpfs", {}), dict) and all(type(v) is int and v >= 0 for v in o.get("tmpfs", {}).values())
+               and sum(o.get("tmpfs", {}).values()) == o.get("tmpfs_bytes", 0) for o in observations if "tmpfs" in o):
+        return ["an observation's tmpfs mounts do not add up to its tmpfs_bytes"]
 
     def at(*labels):
         return [o["bytes"] for o in observations if o.get("at") in labels]
@@ -2274,7 +2277,9 @@ OBSERVER = "YUKI_V4_OBSERVER"  # in a container, where its holder answers for th
 # see (HOST), or the container, for its cargo target in a tmpfs, which no walk outside reaches (MEMORY).
 HOST, MEMORY = (".ask", ".answer"), (".memory-ask", ".memory-answer")
 UNANSWERED = {HOST: "the slot holder did not observe the host",
-              MEMORY: "the container did not measure its memory-backed cargo target"}
+              MEMORY: "the container did not measure its memory-backed mounts"}
+CARGO_SEED = "/yuki-v41/cargo-home"  # in the arm64 container: the bind-mounted cargo downloads, read-only
+SEED_SKIPS = ("registry/src", "git/checkouts")  # what cargo unpacks again from the downloads it keeps
 
 
 def observe_host(cfg):
@@ -2286,7 +2291,7 @@ def observe_host(cfg):
     left out only by leaving it out of repos. In a container its slot holder started, the host is
     the one outside, which the holder observes on request (OBSERVER)."""
     if os.environ.get(OBSERVER) and cfg["name"] == current_host():
-        return ask(Path(os.environ[OBSERVER]))
+        return ask(Path(os.environ[OBSERVER]))["bytes"]
     paths, elsewhere = [], {}
     for top in cfg["measured"]:
         if top.startswith(WSL):
@@ -2318,9 +2323,10 @@ def observe_host(cfg):
 
 def ask(directory, kind=HOST, timeout=1800, gone=None):
     """Bytes measured on the other side of a container's walls: a question of kind (HOST or MEMORY) left in
-    directory, answered with the bytes or with why they could not be measured, which this raises. gone, when
-    given, says whether anyone is left to answer, asked each second without an answer: once no one is, the
-    question has its answer, 0, since a container's tmpfs ends with it."""
+    directory, answered with {"bytes": N}, and for MEMORY each mount's bytes under "mounts", or with why they
+    could not be measured, which this raises. gone, when given, says whether anyone is left to answer, asked
+    each second without an answer: once no one is, the answer is that nothing is held, since a container's
+    tmpfs ends with it."""
     asked = directory / (uuid.uuid4().hex + kind[0])
     answer = asked.with_suffix(kind[1])
     exclusive(asked, b"")
@@ -2331,7 +2337,7 @@ def ask(directory, kind=HOST, timeout=1800, gone=None):
             if gone and time.monotonic() - checked >= 1:
                 checked = time.monotonic()
                 if gone():
-                    return 0
+                    return {"bytes": 0, "mounts": {}}
             if time.monotonic() > deadline:
                 raise OSError(f"{UNANSWERED[kind]} within {timeout} seconds")
             time.sleep(0.1)
@@ -2341,12 +2347,12 @@ def ask(directory, kind=HOST, timeout=1800, gone=None):
         answer.unlink(missing_ok=True)
     if "error" in value:
         raise OSError(value["error"])
-    return int(value["bytes"])
+    return value
 
 
 def answer_observations(directory, measure, stop, kind=HOST):
     """The answering side of ask(): until stop is set, answer each question of kind in directory with one
-    measurement, written whole. measure returns bytes, or a dict of them under "bytes"."""
+    measurement, written whole. measure returns bytes, or a dict of them under "bytes" with its parts."""
     while not stop.wait(0.1):
         for asked in sorted(directory.glob("*" + kind[0])):
             answer = asked.with_suffix(kind[1])
@@ -2354,7 +2360,7 @@ def answer_observations(directory, measure, stop, kind=HOST):
                 continue
             try:
                 got = measure()
-                value = {"bytes": int(got["bytes"] if isinstance(got, dict) else got)}
+                value = dict(got, bytes=int(got["bytes"])) if isinstance(got, dict) else {"bytes": int(got)}
             except Exception as error:  # the asker fails its measurement, never counts it as zero
                 value = {"error": portable(str(error))}
             if asked.exists():  # an asker that gave up takes no answer
@@ -2401,88 +2407,105 @@ def cgroup_memory(folder=Path("/sys/fs/cgroup")):
         return {"error": portable(str(error))}
 
 
-def contain(target, observer, command, mounts=Path("/proc/self/mounts")):
+def seed(source, target):
+    """Copy what the cargo home at source holds into target, but for what cargo unpacks again from its
+    downloads (SEED_SKIPS); links are copied as links. target itself, a tmpfs's root that root owns, keeps
+    its own mode and times. Returns the bytes and files copied."""
+    source, target, copied = Path(source), Path(target), {"bytes": 0, "files": 0}
+
+    def skip(folder, names):
+        inside = Path(folder).relative_to(source).as_posix()
+        return [name for name in names if (name if inside == "." else inside + "/" + name) in SEED_SKIPS]
+
+    def copy(origin, destination):
+        shutil.copy2(origin, destination, follow_symlinks=False)
+        copied["bytes"] += os.lstat(destination).st_size
+        copied["files"] += 1
+    for entry in sorted(source.iterdir()):
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.copytree(entry, target / entry.name, symlinks=True, ignore=skip, copy_function=copy)
+        elif entry.is_symlink():
+            os.symlink(os.readlink(entry), target / entry.name)
+        else:
+            copy(entry, target / entry.name)
+    return copied
+
+
+def contain(observer, command, memory=None, seeds=None, mounts=Path("/proc/self/mounts")):
     """In a linux-aarch64 container: run command and, until it exits, answer each MEMORY question its slot
-    holder leaves in observer with the bytes of the cargo target, a tmpfs at target that no walk outside the
-    container reaches. Returns the command's exit code, and leaves <hostname>.memory.json in observer: that
-    code, the most bytes any answer gave, and the container's memory (cgroup_memory). A target that is not a
-    tmpfs runs nothing: the holder already walks it on disk, and answering too would count it twice."""
-    if mount_type(target, mounts) != "tmpfs":
-        print(f"budget.py contain: {portable(str(target))} is not a tmpfs, so nothing runs", file=sys.stderr)
+    holder leaves in observer with the bytes of each tmpfs in memory ({name: path}), which no walk outside the
+    container reaches; a container without one answers that it holds nothing. Each tmpfs named in seeds
+    ({name: source}) is first filled from source (seed()). Returns the command's exit code, and leaves
+    <hostname>.memory.json in observer: that code, each mount's most bytes, as answered and as sampled every
+    half second, what each seed copied, and the container's memory (cgroup_memory). A path that is not a tmpfs
+    runs nothing: the holder already walks it on disk, and answering too would count it twice."""
+    memory = {name: Path(path) for name, path in (memory or {}).items()}
+    seeds = {name: Path(path) for name, path in (seeds or {}).items()}
+    refused = [name for name, path in memory.items() if mount_type(path, mounts) != "tmpfs"]
+    refused += [name for name in seeds if name not in memory]
+    if refused:
+        print(f"budget.py contain: {', '.join(refused)} is not a tmpfs, so nothing runs", file=sys.stderr)
         return 2
-    peak = [0]
+    peaks = {name: {"answered_peak": 0, "sampled_peak": 0} for name in memory}
 
     def measure():
-        held = memory_backed(target)
-        peak[0] = max(peak[0], held)
-        return held
+        parts = {name: memory_backed(path) for name, path in memory.items()}
+        for name, held in parts.items():
+            peaks[name]["answered_peak"] = max(peaks[name]["answered_peak"], held)
+        return {"bytes": sum(parts.values()), "mounts": parts}
+
+    def sample():  # the used blocks only, which a walk between two answers could miss
+        while not stop.wait(0.5):
+            for name, path in memory.items():
+                with contextlib.suppress(OSError):
+                    used = os.statvfs(path)
+                    peaks[name]["sampled_peak"] = max(peaks[name]["sampled_peak"],
+                                                      (used.f_blocks - used.f_bfree) * used.f_frsize)
     stop = threading.Event()
-    answering = threading.Thread(target=answer_observations, args=(Path(observer), measure, stop, MEMORY),
-                                 daemon=True)
-    answering.start()
-    forwarded = {}
+    threads = [threading.Thread(target=answer_observations, args=(Path(observer), measure, stop, MEMORY),
+                                daemon=True), threading.Thread(target=sample, daemon=True)]
+    for thread in threads:
+        thread.start()
+    forwarded, seeded = {}, {}
     try:
-        child = subprocess.Popen(command)
-        if threading.current_thread() is threading.main_thread():  # docker stop, or Ctrl-C through docker run
-            for number in (signal.SIGINT, signal.SIGTERM):
-                forwarded[number] = signal.signal(number, lambda number, frame: child.send_signal(number))
-        code = child.wait()
+        try:
+            for name, source in seeds.items():
+                started = time.monotonic()
+                seeded[name] = dict(seed(source, memory[name]), seconds=round(time.monotonic() - started, 1))
+        except (OSError, shutil.Error) as error:  # the command needs what it was to find there
+            seeded["error"] = portable(str(error))
+            print(f"budget.py contain: the seed failed, so nothing runs: {seeded['error']}", file=sys.stderr)
+            code = 2
+        else:
+            child = subprocess.Popen(command)
+            if threading.current_thread() is threading.main_thread():  # docker stop, or Ctrl-C through docker run
+                for number in (signal.SIGINT, signal.SIGTERM):
+                    forwarded[number] = signal.signal(number, lambda number, frame: child.send_signal(number))
+            code = child.wait()
     finally:
         for number, handler in forwarded.items():
             signal.signal(number, handler)
         stop.set()
-        answering.join()
+        for thread in threads:
+            thread.join()
     code = code if code >= 0 else 128 - code
     write_json(Path(observer) / (socket.gethostname() + ".memory.json"),
-               {"exit_code": code, "tmpfs_peak_answered": peak[0], "cgroup": cgroup_memory()})
+               {"exit_code": code, "mounts": peaks, "seeded": seeded, "cgroup": cgroup_memory()})
     return code
-
-
-def precheck(cfg, planned_bytes, policy, out=None, measure=None):
-    """Refuse a stage that knows the logical size it is about to create before it creates anything:
-    when the host's total now plus planned_bytes exceeds H, or the total cannot be measured, raise
-    Refused with a failing stage record. The record, passing or failing, is written to out, else
-    added to the host's lease log. DESK-005's packaging calls this, through `budget.py precheck`,
-    with the sparseimage's size before electron-builder makes the dmg; the stage itself still runs
-    in the slot under stage(), which this does not replace."""
-    planned = int(planned_bytes)
-    if planned < 0:
-        raise ValueError("planned_bytes must not be negative")
-    h = policy["hard_limit_bytes"]
-    record = {"stage": cfg["name"] + ":precheck", "h_bytes": h, "warning_bytes": policy["warning_bytes"],
-              "started": now(), "planned_bytes": planned, "pre_stage": None, "problems": []}
-    try:
-        record["pre_stage"] = int((measure or (lambda: observe_host(cfg)))())
-    except Exception as error:  # a failed measurement is recorded, never read as zero
-        record["problems"].append(f"missing pre_stage: {error}")
-    if record["pre_stage"] is not None and record["pre_stage"] + planned > h:
-        record["problems"].append(f"over H with the planned output: {record['pre_stage']} + {planned} > {h}; "
-                                  "the stage did not run")
-    record["problems"] = [portable(problem) for problem in record["problems"]]
-    record["status"] = "fail" if record["problems"] else "pass"
-    record["finished"] = now()
-    if out is not None:
-        write_json(Path(out), record)
-    else:
-        make_real_dir(cfg["lock"])
-        with open(Path(cfg["lock"]) / "lease-log.jsonl", "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"at": now(), "event": "precheck", "platform": platform_name(), **record}) + "\n")
-    if record["problems"]:
-        raise Refused(record)
-    return record
 
 
 def main():
     if sys.argv[1:2] == ["contain"]:
         parser = argparse.ArgumentParser(prog="budget.py contain", description=contain.__doc__)
-        parser.add_argument("target", type=Path)
         parser.add_argument("observer", type=Path)
-        parser.add_argument("command", nargs=argparse.REMAINDER)
-        args = parser.parse_args(sys.argv[2:])
-        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        parser.add_argument("--tmpfs", action="append", default=[], metavar="NAME=PATH")
+        parser.add_argument("--seed", action="append", default=[], metavar="NAME=FROM")
+        at = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+        args, command = parser.parse_args(sys.argv[2:at]), sys.argv[at + 1:]
         if not command:
             parser.error("contain needs a command after --")
-        return contain(args.target, args.observer, command)
+        pairs = {option: dict(item.split("=", 1) for item in getattr(args, option)) for option in ("tmpfs", "seed")}
+        return contain(args.observer, command, memory=pairs["tmpfs"], seeds=pairs["seed"])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["observe", "env", "precheck"])
     parser.add_argument("--host")

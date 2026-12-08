@@ -979,9 +979,10 @@ class Footprint:
                                "core_target and cargo_home are walked at the same moments, and an entry that "
                                "cannot be read fails the stage",
                 "keep": [budget.portable(path) for path in self.keep],
-                # In the arm64 container the target is a tmpfs, whose bytes the host total holds through the
-                # slot holder, which asks the container for them (budget.py contain).
+                # In the arm64 container the target and the cargo home are each a tmpfs, whose bytes the host
+                # total holds through the slot holder, which asks the container for them (budget.py contain).
                 "core_target_backing": "memory (tmpfs)" if budget.mount_type(self.target) == "tmpfs" else "disk",
+                "cargo_home_backing": "memory (tmpfs)" if budget.mount_type(self.home) == "tmpfs" else "disk",
                 "environment": self.environment, "passes": self.passes,
                 "calibration": "pending: ci/v4/budget-policy.json takes measured numbers only once CORE-061, "
                                "EXT-072, EXT-073 and DESK-001 have all measured"}
