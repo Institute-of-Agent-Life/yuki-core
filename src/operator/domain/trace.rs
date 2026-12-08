@@ -16,8 +16,11 @@ fn redact(value: &Value, path: &str, paths: &mut Vec<String>, depth: usize, expo
             let kind = map.get("type").and_then(Value::as_str).unwrap_or("");
             let sensitive = ["encryptedcontent","signature","thoughtsignature","apikey","authorization","token","accesstoken","refreshtoken","password","secret","code","pairingcode","proof","cookie"].contains(&normalized.as_str())
                 || (["redacted_thinking","reasoning.encrypted"].contains(&kind) && key=="data");
-            let media = ["inlinedata","filedata","dataurl","imageurl"].contains(&normalized.as_str())
-                || (["image","input_image","input_audio"].contains(&kind) && ["source","url","data"].contains(&key.as_str()));
+            // A media object is masked whole, whatever its size: a Chat clip sits inside
+            // input_audio, whose own fields name no media type.
+            let media = ["inlinedata","filedata","dataurl","imageurl","inputaudio"].contains(&normalized.as_str())
+                || (["image","input_image","input_audio","document","input_file","file"].contains(&kind)
+                    && ["source","url","data","file"].contains(&key.as_str()));
             let value = if sensitive || media {
                 paths.push(here.clone());
                 // Opaque provider data retains a digest, credential material does not become a guessing oracle.
