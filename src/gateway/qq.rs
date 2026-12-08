@@ -1,4 +1,5 @@
 mod actions;
+pub use actions::NotEnqueued;
 mod activity;
 mod credentials;
 mod frame;
@@ -229,6 +230,19 @@ impl Hub {
             .as_ref()
             .map(|s| Shared::load(s, data))
             .transpose()?;
+        // A configured group is keyed by its number in the one spelling frames and routes use.
+        let mut configured = HashMap::new();
+        for (group, policy) in &config.groups {
+            let id = crate::ingress::group_recovery::number(&Value::String(group.clone()))
+                .ok_or("a configured QQ group must be its group number")?;
+            if configured.insert(id, *policy).is_some() {
+                return Err("a QQ group is configured twice".into());
+            }
+        }
+        let config = Config {
+            groups: configured,
+            ..config
+        };
         let receivers = bots.values().map(|bot| bot.stage.clone()).collect();
         let groups = config
             .groups
@@ -1009,7 +1023,9 @@ mod switch_tests {
             })
             .collect();
         for _ in 0..32 {
-            peer.receive().await.expect("the busy request reaches the peer");
+            peer.receive()
+                .await
+                .expect("the busy request reaches the peer");
         }
         let actor = "00000000-0000-4000-8000-000000000072";
         let refused = crate::social::deliver(&f.inner.store, &f.hub, "exec", "reply", actor).await;
@@ -1031,13 +1047,44 @@ mod switch_tests {
         }
         let hub = f.hub.clone();
         let store = f.inner.store.clone();
-        let sent =
-            tokio::spawn(async move { crate::social::deliver(&store, &hub, "exec", "reply", actor).await });
-        let frame = peer.receive().await.expect("the send leaves once the receiver is free");
+        let sent = tokio::spawn(async move {
+            crate::social::deliver(&store, &hub, "exec", "reply", actor).await
+        });
+        let frame = peer
+            .receive()
+            .await
+            .expect("the send leaves once the receiver is free");
         assert_eq!(frame["action"], "send_private_msg");
         peer.answer(&frame, json!({"message_id":7201})).await;
         let receipt = sent.await.unwrap().unwrap();
         assert_eq!(receipt["state"], "confirmed", "{receipt}");
+    }
+
+    /// r3 B9: a request bound to a connection the switch replaced is refused before its frame is
+    /// queued, and says so by its type, so a send can tell it from one that left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_for_a_replaced_connection_is_not_enqueued() {
+        let f = fixture().await;
+        let (_old, replaced) = online(&f, FIRST).await;
+        rotate(&f).await;
+        let _new = candidate(&f).await;
+        until("the switch registers", Duration::from_secs(5), || {
+            f.hub.session(STAGE).is_some_and(|s| s != replaced)
+        })
+        .await;
+        let refused = f
+            .hub
+            .request_bound(
+                STAGE,
+                "get_status",
+                json!({}),
+                Some((replaced, "social:replaced")),
+            )
+            .await;
+        assert!(
+            refused.is_err_and(|e| e.is::<NotEnqueued>()),
+            "a request for a replaced connection was not told apart as never enqueued"
+        );
     }
 
     /// B2: a candidate that never says who it is is refused by the deadline counted from its

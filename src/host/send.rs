@@ -317,8 +317,18 @@ impl Hub {
             let reply_matches = visible.next().and_then(|p| p.get("reply")) == reply.as_ref()
                 && visible.all(|p| p.get("reply").is_none());
             let preparations_match = super::preparation::validate(parts);
-            // An image planned alone leaves alone: no part of its plan may carry text.
-            let alone = selected.is_some()
+            // An image planned alone leaves alone: no part of its plan may carry text. A plan whose
+            // first part already exists was sent under the rules it was planned with, as main
+            // planned text beside a picture, and settles from its parts' receipts.
+            let sent: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM operations WHERE namespace=? AND operation_id=?)",
+            )
+            .bind(exec)
+            .bind(format!("{operation}:gateway:{ordinal}"))
+            .fetch_one(store.readers())
+            .await?;
+            let alone = !sent
+                && selected.is_some()
                 && message["attachment_kind"] == "image"
                 && message["text"].as_str().is_none_or(str::is_empty);
             let text_matches = super::gateway_text::validate(parts, message["text"].as_str())

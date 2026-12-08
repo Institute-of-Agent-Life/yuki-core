@@ -125,7 +125,7 @@ async fn members(inner: &Inner, peers: &Topology, group: &str) -> Result<Vec<Str
             }
             if id(&v["data"]["user_id"]).as_ref() != Some(bot)
                 || (member.contains_key("group_id")
-                    && id(&v["data"]["group_id"]).as_deref() != Some(group))
+                    && domain::number(&v["data"]["group_id"]).as_deref() != Some(group))
             {
                 return Err("membership response belongs to a different target".into());
             }
@@ -267,7 +267,7 @@ pub(super) async fn handle(
         return;
     }
     let (Some(group), Some(sender), Some(message), Some(occurred)) = (
-        id(&packet["group_id"]),
+        domain::number(&packet["group_id"]),
         id(&packet["user_id"]),
         id(&packet["message_id"]),
         packet["time"].as_i64().and_then(|n| n.checked_mul(1000)),

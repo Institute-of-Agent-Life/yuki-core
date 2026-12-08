@@ -146,6 +146,34 @@ pub async fn reconcile(conn: &mut SqliteConnection, cfg: &Config, id: i64, now: 
     Ok(())
 }
 
+/// The QQ group a group entry names, however it was spelled. An older bare value names a group of
+/// the namespace the configured QQ receivers share.
+pub(crate) async fn qq_group(
+    conn: &mut SqliteConnection,
+    entry: &str,
+) -> Result<Option<crate::ingress::group_recovery::Group>> {
+    let space: Option<String> =
+        sqlx::query_scalar("SELECT space FROM entries WHERE id=? AND scope='group'")
+            .bind(entry)
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten();
+    let Some(space) = space else {
+        return Ok(None);
+    };
+    let namespaces: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT a.namespace FROM participation_qq_receivers r JOIN assignments s ON s.id=r.stage
+         JOIN accounts a ON a.id=s.account_id AND a.platform='qq'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let namespace = match namespaces.as_slice() {
+        [namespace] => namespace.as_str(),
+        _ => "",
+    };
+    crate::ingress::group_recovery::Group::parse(&space, "qq", namespace)
+}
+
 /// The receiver a QQ group entry's route names now, by the rule replies use: the Bot a switch pinned,
 /// or the configured receiver of a group no switch pinned, while it is an active SELF. None while the
 /// group is closed or has no such receiver. Also the route's revision and the native group.
@@ -153,22 +181,11 @@ pub(crate) async fn group_receiver(
     conn: &mut SqliteConnection,
     entry: &str,
 ) -> Result<Option<(String, i64, i64)>> {
-    let space: Option<String> =
-        sqlx::query_scalar("SELECT space FROM entries WHERE id=? AND scope='group'")
-            .bind(entry)
-            .fetch_optional(&mut *conn)
-            .await?
-            .flatten();
-    let Some(Ok((platform, namespace, group))) =
-        space.map(|s| serde_json::from_str::<(String, String, String)>(&s))
-    else {
+    let Some(group) = qq_group(conn, entry).await? else {
         return Ok(None);
     };
-    if platform != "qq" {
-        return Ok(None);
-    }
     let Some((stage, revision, true)) =
-        crate::host::participation::qq_route(conn, &namespace, &group).await?
+        crate::host::participation::qq_route(conn, &group.namespace, &group.native).await?
     else {
         return Ok(None);
     };
@@ -181,7 +198,7 @@ pub(crate) async fn group_receiver(
     if !live {
         return Ok(None);
     }
-    Ok(Some((stage, revision, group.parse()?)))
+    Ok(Some((stage, revision, group.id()?)))
 }
 
 /// A scheduled SELF can use its own registered group receiver even without a human
@@ -196,10 +213,13 @@ pub async fn self_group_route(
         FROM family f JOIN executions x ON x.id=f.id JOIN schedule_occurrences so ON so.id=x.source_occurrence
         JOIN schedules s ON s.id=so.schedule JOIN main_origins own ON own.ref=s.owner AND own.kind='self'
         JOIN entries e ON e.id=s.entry AND e.scope='group' JOIN main_turns t ON t.execution=?1 JOIN main_windows m ON m.conversation=e.id
-        WHERE json_extract(e.space,'$[0]')='qq' LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
+        LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
     let Some(r) = row else { return Ok(None) };
     let pinned: Option<String> = r.try_get("self_receiver")?;
     let entry: String = r.try_get("entry")?;
+    if qq_group(conn, &entry).await?.is_none() {
+        return Ok(None);
+    }
     let current = group_receiver(conn, &entry).await?;
     let Some((stage, revision, target)) =
         current.filter(|(stage, _, _)| pinned.as_ref() == Some(stage))

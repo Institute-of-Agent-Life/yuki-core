@@ -62,6 +62,8 @@ pub enum Change {
     Next(String, String, String, Option<u64>, split::Limits),
     GatewayReply(String, u64, String, Value),
     Reply(String, String, i64, Option<Value>),
+    /// A part whose frame was never queued for its socket: execution, send, ordinal, child, session.
+    Unsent(String, String, i64, String, u64),
     Recall(String, String, String, i64, u64),
     GatewayRecall(String, u64, String, Value),
     RecallReply(String, String, String),
@@ -82,6 +84,17 @@ pub async fn apply(conn: &mut SqliteConnection, c: &Change) -> Result<Value> {
             send::settle(conn, &exec, &id, ordinal, Some(reply)).await
         }
         Change::Reply(exec, id, n, reply) => send::settle(conn, exec, id, *n, reply.as_ref()).await,
+        Change::Unsent(exec, id, n, child, session) => {
+            // Nothing of the part left the process: it is prepared again, by its own identity, for
+            // the next dispatch. Only a frame handed to the socket stays uncertain.
+            let reverted = sqlx::query("UPDATE social_parts SET state='prepared',session=NULL WHERE namespace=? AND operation_id=? AND ordinal=? AND child=? AND session=? AND state='dispatched'")
+                .bind(exec).bind(id).bind(n).bind(child).bind(*session as i64).execute(&mut *conn).await?.rows_affected() == 1;
+            if reverted {
+                sqlx::query("UPDATE operations SET state='intent' WHERE namespace=? AND operation_id=? AND state='dispatched'")
+                    .bind(exec).bind(child).execute(&mut *conn).await?;
+            }
+            Ok(json!({"prepared":reverted}))
+        }
         Change::Recall(exec, id, actor, n, session) => {
             let route = destination::select(conn, exec, actor, id).await?.0;
             let part=sqlx::query("SELECT d.locator,d.child,p.stage,p.entry,p.window,p.actor FROM social_parts d JOIN social_plans p USING(namespace,operation_id)
@@ -223,11 +236,10 @@ pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str
         if let Some(receipt) = next.get("receipt") {
             return Ok(receipt.clone());
         }
-        let echo = format!(
-            "social:{}",
-            next["child"].as_str().ok_or("missing child key")?
-        );
-        let result = hub
+        let child = next["child"].as_str().ok_or("missing child key")?;
+        let ordinal = next["ordinal"].as_i64().ok_or("missing ordinal")?;
+        let echo = format!("social:{child}");
+        let result = match hub
             .request_bound(
                 next["stage"].as_str().ok_or("missing stage")?,
                 next["action"].as_str().ok_or("missing action")?,
@@ -235,15 +247,22 @@ pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str
                 Some((session, &echo)),
             )
             .await
-            .ok();
+        {
+            Ok(reply) => Some(reply),
+            Err(error) if error.is::<crate::gateway::qq::NotEnqueued>() => {
+                write(
+                    store,
+                    Change::Unsent(exec.into(), id.into(), ordinal, child.into(), session),
+                )
+                .await?;
+                return Err(error);
+            }
+            // Handed to the socket: whether it arrived is unknown.
+            Err(_) => None,
+        };
         write(
             store,
-            Change::Reply(
-                exec.into(),
-                id.into(),
-                next["ordinal"].as_i64().ok_or("missing ordinal")?,
-                result,
-            ),
+            Change::Reply(exec.into(), id.into(), ordinal, result),
         )
         .await?;
     }

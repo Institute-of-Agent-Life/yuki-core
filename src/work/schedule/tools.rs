@@ -162,10 +162,12 @@ async fn create(
             .bind(&scope.principal)
             .fetch_one(&mut *conn)
             .await?;
-    let stage = if self_origin {
-        super::due::group_receiver(conn, &scope.entry)
+    // A QQ group whose receiver cannot be named is refused here, never left active without one.
+    let stage = if self_origin && super::due::qq_group(conn, &scope.entry).await?.is_some() {
+        let (stage, _, _) = super::due::group_receiver(conn, &scope.entry)
             .await?
-            .map(|(stage, _, _)| stage)
+            .ok_or("registered SELF group receiver unavailable")?;
+        Some(stage)
     } else {
         None
     };

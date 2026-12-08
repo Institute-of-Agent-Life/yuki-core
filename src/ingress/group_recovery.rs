@@ -54,6 +54,21 @@ pub async fn route(
     .await?)
 }
 
+/// A QQ group number in its one spelling: decimal, no sign, no leading zero. OneBot sends it as a
+/// JSON number; operators and older rows wrote it as text, sometimes with leading zeros.
+pub fn number(value: &Value) -> Option<String> {
+    let id = match value {
+        Value::Number(id) => id.as_u64()?,
+        Value::String(id)
+            if (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            id.parse().ok()?
+        }
+        _ => return None,
+    };
+    (id > 0 && i64::try_from(id).is_ok()).then(|| id.to_string())
+}
+
 /// One QQ group, however the space naming it was spelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
@@ -65,30 +80,108 @@ impl Group {
     /// The group a space names for a Bot receiving on `platform` and `namespace`. An address
     /// `["qq", namespace, id]` names its own group, its ID a string or an integer; OneBot's legacy
     /// bare ID, a JSON string or number or plain text, names the receiving Bot's group of that ID.
-    /// Anything else names no QQ group.
-    pub fn parse(space: &str, platform: &str, namespace: &str) -> Option<Self> {
-        let id = |value: &Value| match value {
-            Value::String(id) if !id.is_empty() => Some(id.clone()),
-            Value::Number(id) if id.is_u64() || id.is_i64() => Some(id.to_string()),
-            _ => None,
-        };
+    /// A space with no digit is a label, no QQ group, as before; one with digits that is not a
+    /// group number is refused.
+    pub fn parse(space: &str, platform: &str, namespace: &str) -> Result<Option<Self>> {
+        let id = |value: &Value| number(value).ok_or("invalid QQ group number");
         let (namespace, native) = match serde_json::from_str::<Value>(space) {
             Ok(Value::Array(address)) => match address.as_slice() {
                 [Value::String(qq), Value::String(namespace), native] if qq == "qq" => {
                     (namespace.clone(), id(native)?)
                 }
-                _ => return None,
+                [Value::String(qq), ..] if qq == "qq" => {
+                    return Err("invalid QQ group address".into());
+                }
+                _ => return Ok(None),
             },
-            _ if platform != "qq" => return None,
-            Ok(native @ (Value::String(_) | Value::Number(_))) => {
-                (namespace.to_owned(), id(&native)?)
-            }
-            Ok(_) => return None,
-            Err(_) if !space.is_empty() => (namespace.to_owned(), space.to_owned()),
-            Err(_) => return None,
+            _ if platform != "qq" => return Ok(None),
+            Ok(native @ Value::Number(_)) => (namespace.to_owned(), id(&native)?),
+            Ok(Value::String(text)) => return Self::text(&text, namespace),
+            Ok(_) => return Ok(None),
+            Err(_) => return Self::text(space, namespace),
         };
-        Some(Self { namespace, native })
+        Ok(Some(Self { namespace, native }))
     }
+
+    fn text(text: &str, namespace: &str) -> Result<Option<Self>> {
+        if !text.bytes().any(|b| b.is_ascii_digit()) {
+            return Ok(None);
+        }
+        let native = number(&Value::String(text.to_owned())).ok_or("invalid QQ group number")?;
+        Ok(Some(Self {
+            namespace: namespace.to_owned(),
+            native,
+        }))
+    }
+
+    /// The one spelling a group is stored and keyed by.
+    pub fn space(&self) -> String {
+        json!(["qq", self.namespace, self.native]).to_string()
+    }
+
+    /// The group ID OneBot sends to.
+    pub fn id(&self) -> Result<i64> {
+        Ok(self.native.parse()?)
+    }
+}
+
+/// The platform and namespace a Bot stage receives on.
+pub async fn receiver(
+    conn: &mut SqliteConnection,
+    stage: &str,
+) -> Result<Option<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT a.platform,a.namespace FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.id=?",
+    )
+    .bind(stage)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// The QQ group a space names, read the way the Bot `stage` receives it.
+pub async fn group(conn: &mut SqliteConnection, space: &str, stage: &str) -> Result<Option<Group>> {
+    match receiver(conn, stage).await? {
+        Some((platform, namespace)) => Group::parse(space, &platform, &namespace),
+        None => Ok(None),
+    }
+}
+
+/// The space admission stores and keys a frame by: a QQ group in its one spelling, any other space
+/// as it came. A space that names no valid QQ group number is refused here.
+pub async fn canonical(
+    conn: &mut SqliteConnection,
+    space: Option<&str>,
+    stage: &str,
+) -> Result<Option<String>> {
+    let Some(space) = space else {
+        return Ok(None);
+    };
+    Ok(Some(match group(conn, space, stage).await? {
+        Some(group) => group.space(),
+        None => space.to_owned(),
+    }))
+}
+
+/// Other spellings of `group` that rows stored before admission kept one spelling per group still
+/// carry. Every decimal spelling of a number contains its one spelling, which bounds the scan.
+pub async fn spellings(conn: &mut SqliteConnection, group: &Group) -> Result<Vec<String>> {
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT space FROM entries WHERE scope='group' AND space<>? AND instr(space,?)>0",
+    )
+    .bind(group.space())
+    .bind(&group.native)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(found
+        .into_iter()
+        .filter(|space| {
+            Group::parse(space, "qq", &group.namespace)
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(group)
+        })
+        .collect())
 }
 
 /// The one check every path makes, each in its own final transaction: whether the group a space
@@ -97,15 +190,11 @@ pub async fn closed(conn: &mut SqliteConnection, space: Option<&str>, stage: &st
     let Some(space) = space else {
         return Ok(false);
     };
-    let receiver: Option<(String, String)> = sqlx::query_as(
-        "SELECT a.platform,a.namespace FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.id=?",
-    )
-    .bind(stage)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(group) =
-        receiver.and_then(|(platform, namespace)| Group::parse(space, &platform, &namespace))
-    else {
+    let Some((platform, namespace)) = receiver(conn, stage).await? else {
+        return Ok(false);
+    };
+    // A space that names no valid group number names no group to be closed; admission refuses it.
+    let Ok(Some(group)) = Group::parse(space, &platform, &namespace) else {
         return Ok(false);
     };
     Ok(route(conn, &group.namespace, &group.native)
@@ -251,6 +340,36 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
     let after = route(conn, &s.namespace, &s.group).await?;
     sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
       VALUES(?,?,?,?,?,?,?,?,?)").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&actor_stage)
-      .bind(&person).bind(s.session).bind(serde_json::to_string(&r.before)?).bind(serde_json::to_string(&after)?).execute(conn).await?;
+      .bind(&person).bind(s.session).bind(serde_json::to_string(&r.before)?).bind(serde_json::to_string(&after)?).execute(&mut *conn).await?;
+    refuse_queued(
+        conn,
+        &Group {
+            namespace: s.namespace.clone(),
+            native: s.group.clone(),
+        },
+    )
+    .await?;
     Ok(json!("disabled"))
+}
+
+/// Commands of the group still waiting for their plugin are settled refused with the disable, so
+/// an enable right after it does not let them through.
+async fn refuse_queued(conn: &mut SqliteConnection, closed: &Group) -> Result<()> {
+    let queued: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT c.event,d.space,e.bot_stage FROM host_command_events c JOIN events e ON e.id=c.event
+         JOIN entries d ON d.id=e.entry_id WHERE c.state='queued' AND d.scope='group' AND d.space IS NOT NULL",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for (event, space, stage) in queued {
+        if group(conn, &space, &stage).await.ok().flatten().as_ref() == Some(closed) {
+            sqlx::query(
+                "UPDATE host_command_events SET state='refused' WHERE event=? AND state='queued'",
+            )
+            .bind(event)
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+    Ok(())
 }

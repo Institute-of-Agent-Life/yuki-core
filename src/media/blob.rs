@@ -154,6 +154,10 @@ impl Root {
     pub fn identity(&self) -> Result<(u64, u64)> {
         platform::identity(&self.0)
     }
+    /// Which file a path below this directory names now, opened without following a link.
+    pub fn file_identity(&self, relative: &str) -> Result<(u64, u64)> {
+        platform::identity(&self.file(relative)?)
+    }
     fn file(&self, relative: &str) -> Result<File> {
         let names = components(relative)?;
         let mut directory = self.0.try_clone()?;

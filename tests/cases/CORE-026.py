@@ -240,8 +240,10 @@ def run(ctx):
         edit(
             ax, a, "R3", corrected(fid, fresh, "accepted after re-reading"), admin=True
         )
+        # Admission keeps a QQ group under its one spelling, its bare value included.
         group_entry = rows(
-            "SELECT id FROM entries WHERE scope='group' AND space='700'"
+            "SELECT id FROM entries WHERE scope='group' AND space=?",
+            json.dumps(["qq", "memory", "700"], separators=(",", ":")),
         )[0][0]
         _, in_group = record(a, "700", "group visibility request")
         subjects = [

@@ -4,6 +4,16 @@ use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, time::Duration};
 use tokio::sync::oneshot;
 
+/// A request refused before its frame was queued for the socket: nothing of it left the process.
+#[derive(Debug)]
+pub struct NotEnqueued(&'static str);
+impl std::fmt::Display for NotEnqueued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for NotEnqueued {}
+
 impl Hub {
     pub fn reply_limits(&self) -> crate::social::split::Limits {
         self.0.as_ref().map(|inner| inner.reply).unwrap_or_default()
@@ -31,22 +41,24 @@ impl Hub {
         params: Value,
         binding: Option<(u64, &str)>,
     ) -> Result<Value> {
-        let inner = self.0.as_ref().ok_or("QQ not configured")?;
+        let inner = self.0.as_ref().ok_or(NotEnqueued("QQ not configured"))?;
         let (bot, _) = inner
             .bots
             .iter()
             .find(|(_, e)| e.stage == stage)
-            .ok_or("original receiver unavailable")?;
+            .ok_or(NotEnqueued("original receiver unavailable"))?;
         let reply = {
             let mut active = inner.active.lock().unwrap();
-            let peer = active.get_mut(bot).ok_or("original receiver offline")?;
+            let peer = active
+                .get_mut(bot)
+                .ok_or(NotEnqueued("original receiver offline"))?;
             peer.probes.retain(|_, tx| !tx.is_closed());
             if peer.probes.len() >= 32 {
-                return Err("receiver busy".into());
+                return Err(NotEnqueued("receiver busy").into());
             }
             let echo = if let Some((session, echo)) = binding {
                 if peer.session != session {
-                    return Err("original connection replaced".into());
+                    return Err(NotEnqueued("original connection replaced").into());
                 }
                 echo.to_owned()
             } else {
@@ -58,7 +70,8 @@ impl Hub {
             };
             let (tx, rx) = oneshot::channel();
             peer.tx
-                .try_send(json!({"action":action,"params":params,"echo":echo}).to_string())?;
+                .try_send(json!({"action":action,"params":params,"echo":echo}).to_string())
+                .map_err(|_| NotEnqueued("receiver queue unavailable"))?;
             peer.probes.insert(echo, tx);
             rx
         };

@@ -80,7 +80,8 @@ pub(crate) async fn confirmed_text(
     Ok(Some(json!({"ok":true,"data":data,"retryable":false,"mutation_committed":true,"provider_id":"core","tool_name":"send"}).to_string()))
 }
 
-/// Reconstruct a completed text batch or file with caption from every visible acknowledgement.
+/// Reconstruct a completed text batch, or a file with any number of caption lines, none included,
+/// from every visible acknowledgement.
 pub(crate) async fn confirmed_parts(
     db: &mut SqliteConnection,
     exec: &str,
@@ -110,7 +111,7 @@ pub(crate) async fn confirmed_parts(
     let Some(first) = rows.first() else {
         return Ok(None);
     };
-    if rows.len() < 2 || first.try_get::<i64, _>("planned")? != rows.len() as i64 {
+    if first.try_get::<i64, _>("planned")? != rows.len() as i64 {
         return Ok(None);
     }
     let entry: &str = first.try_get("entry")?;
@@ -124,6 +125,7 @@ pub(crate) async fn confirmed_parts(
     let target = json!({"kind":if first.try_get::<&str,_>("scope")?=="private"{"person"}else{"space"},"id":subject});
     let mut parts = Vec::with_capacity(rows.len());
     let mut events = Vec::with_capacity(rows.len());
+    let mut sent_file = false;
     let mut data = json!({"operation_id":op,"status":"succeeded","target":target,
         "event_id":null,"original_event_id":null,"original_conversation_id":null,"error_category":null,
         "planned_messages":rows.len(),"sent_messages":rows.len()});
@@ -177,6 +179,7 @@ pub(crate) async fn confirmed_parts(
                 child["size"] = data["size"].clone();
                 child["text_planned"] = json!(false);
                 child["delivered_text"] = json!("");
+                sent_file = true;
             }
             Some(body) if !uploaded => {
                 let Some([segment]) = body["message"].as_array().map(Vec::as_slice) else {
@@ -195,6 +198,10 @@ pub(crate) async fn confirmed_parts(
         }
         parts.push(child);
         events.push(event);
+    }
+    // One text message alone is confirmed_text's.
+    if parts.len() == 1 && !sent_file {
+        return Ok(None);
     }
     for event in events {
         sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")

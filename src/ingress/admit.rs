@@ -1,6 +1,7 @@
 use crate::{
     Result,
     identity::{assignment, entry, new_id},
+    ingress::group_recovery,
     store::{Mutation, Store},
 };
 use clap::Subcommand;
@@ -228,6 +229,7 @@ pub(crate) async fn from_gateway(
     frame: Frame,
     accept: bool,
 ) -> Result<(Value, bool)> {
+    let frame = canonical(conn, frame).await?;
     let prepared = facts(conn, &frame).await?;
     apply(
         conn,
@@ -250,9 +252,11 @@ pub(crate) async fn record_scoped(
     accept: bool,
     shared_image: Option<String>,
 ) -> Result<Value> {
-    let prepared = {
+    let (frame, prepared) = {
         let mut conn = store.readers().acquire().await?;
-        facts(&mut conn, &frame).await?
+        let frame = canonical(&mut conn, frame).await?;
+        let prepared = facts(&mut conn, &frame).await?;
+        (frame, prepared)
     };
     store
         .write(Mutation::Ingress(Box::new(Admission {
@@ -293,11 +297,26 @@ async fn entry_for(
     conn: &mut SqliteConnection,
     f: &Frame,
     verified: &Facts,
+    older: &[String],
 ) -> Result<Option<String>> {
     let Some(stage) = &verified.stage else {
         return Ok(None);
     };
     if let Some(space) = &f.space {
+        // A group's open entry under its one spelling, else one stored under an older spelling of
+        // the same group, so a group never gains a second entry by how it was spelled.
+        for space in std::iter::once(space).chain(older) {
+            let open: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM entries WHERE scope='group' AND space=? AND topic IS ? AND closed_at IS NULL",
+            )
+            .bind(space)
+            .bind(&f.topic)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if open.is_some() {
+                return Ok(open);
+            }
+        }
         let entry = entry::apply(
             conn,
             &entry::Action::Group {
@@ -331,28 +350,64 @@ async fn entry_for(
     .await?)
 }
 
-pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(Value, bool)> {
-    let f = &request.frame;
-    let verified = facts(conn, f).await?;
-    let scope = if let Some(image) = &request.shared_image {
-        serde_json::to_string(&(
-            "verified_group",
-            image,
-            f.space.as_ref().ok_or("shared key outside group")?,
-            &f.topic,
-        ))?
-    } else {
-        f.source_scope(verified.stage.as_deref())?
-    };
-    let existing = sqlx::query(
+/// The frame's group in the one spelling admission stores and keys it by.
+async fn canonical(conn: &mut SqliteConnection, mut frame: Frame) -> Result<Frame> {
+    frame.space = group_recovery::canonical(conn, frame.space.as_deref(), &frame.bot_stage).await?;
+    Ok(frame)
+}
+
+async fn stored(
+    conn: &mut SqliteConnection,
+    scope: &str,
+    source: &str,
+) -> Result<Option<sqlx::sqlite::SqliteRow>> {
+    Ok(sqlx::query(
         "SELECT e.id,e.envelope,e.actor_stage,e.raw_actor,
         EXISTS(SELECT 1 FROM entries WHERE id=e.entry_id AND closed_at IS NULL) AS open_entry, (EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) OR EXISTS(SELECT 1 FROM social_outbound WHERE echo_event=e.id AND body='{}')) AS erased
         FROM events e WHERE source_scope=? AND source_key=?",
     )
-    .bind(&scope)
-    .bind(&f.source)
+    .bind(scope)
+    .bind(source)
     .fetch_optional(&mut *conn)
-    .await?;
+    .await?)
+}
+
+pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(Value, bool)> {
+    let f = &request.frame;
+    let verified = facts(conn, f).await?;
+    let scope_of = |space: &Option<String>| -> Result<String> {
+        if let Some(image) = &request.shared_image {
+            Ok(serde_json::to_string(&(
+                "verified_group",
+                image,
+                space.as_ref().ok_or("shared key outside group")?,
+                &f.topic,
+            ))?)
+        } else {
+            Frame {
+                space: space.clone(),
+                ..f.clone()
+            }
+            .source_scope(verified.stage.as_deref())
+        }
+    };
+    let scope = scope_of(&f.space)?;
+    let mut existing = stored(conn, &scope, &f.source).await?;
+    // Rows stored before admission kept one spelling per group may name the group otherwise: the
+    // same native message is found under them, and so is the group's entry.
+    let older = match (&existing, &f.space) {
+        (None, Some(space)) => match group_recovery::group(conn, space, &f.bot_stage).await? {
+            Some(group) => group_recovery::spellings(conn, &group).await?,
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    for space in &older {
+        if existing.is_some() {
+            break;
+        }
+        existing = stored(conn, &scope_of(&Some(space.clone()))?, &f.source).await?;
+    }
     let (id, eligible, created) = if let Some(row) = existing {
         if row.try_get::<bool, _>("erased")? {
             return Ok((
@@ -362,6 +417,8 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         }
         let mut original: Frame = serde_json::from_str(row.try_get("envelope")?)?;
         original.observed = f.observed; // Arrival timestamps may differ on redelivery.
+        original.space =
+            group_recovery::canonical(conn, original.space.as_deref(), &original.bot_stage).await?;
         let shared_peer = request.shared_image.is_some() && original.bot_stage != f.bot_stage;
         if (shared_peer
             && (original.account != f.account
@@ -388,7 +445,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         } else {
             &verified
         };
-        let entry = entry_for(conn, f, facts).await?;
+        let entry = entry_for(conn, f, facts, &older).await?;
         let id:i64=sqlx::query_scalar("INSERT INTO events(source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,
             bot_stage,occurred_at,observed_at,envelope,mentions,observed_generation)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,

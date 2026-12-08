@@ -137,8 +137,12 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         (Some("notice"), _, Some("friend_recall")) => (Kind::Recall, false),
         _ => return Ok(()),
     };
+    // The group is keyed by its number in one spelling from here on: route, policy and frame.
     let group_id = if group {
-        Some(id(&packet["group_id"]).ok_or("missing native group")?)
+        Some(
+            crate::ingress::group_recovery::number(&packet["group_id"])
+                .ok_or("missing native group")?,
+        )
     } else {
         None
     };

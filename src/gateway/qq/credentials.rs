@@ -124,23 +124,37 @@ impl KeyFile {
         directory.map_err(|_| "QQ key file must be a regular file in the data directory".into())
     }
 
+    /// The key file's path in the data directory.
+    fn path(&self) -> String {
+        match &self.parent {
+            Some(parent) => format!("{parent}/{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     /// Replace the key file whole: a crash leaves the old key or the new one, never a mix. The new
     /// key goes through a file this switch alone creates, private from its first byte and named
     /// apart from the key file's own name, which is gone again whatever fails before the rename.
-    /// Once the rename has happened the new key is the file's; what is left to report is only
-    /// whether the directory entry reached the disk.
-    fn replace(&self, directory: &Root, secret: &str) -> Result<bool> {
+    /// Once the rename has happened the new key is the file's; what is left to report is whether
+    /// the directory entry reached the disk, and which file was committed.
+    fn replace(&self, directory: &Root, secret: &str) -> Result<(bool, (u64, u64))> {
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| "QQ key switch nonce unavailable")?;
         let staging = format!(".{:032x}.switch", u128::from_le_bytes(nonce));
         let file = directory.create(&staging)?;
-        let written =
-            Self::write(file, secret).and_then(|()| directory.rename(&staging, &self.name));
-        if let Err(error) = written {
-            let _ = directory.unlink(&staging);
-            return Err(error);
+        let written = Self::write(file, secret)
+            .and_then(|()| directory.file_identity(&staging))
+            .and_then(|committed| {
+                directory.rename(&staging, &self.name)?;
+                Ok(committed)
+            });
+        match written {
+            Ok(committed) => Ok((directory.sync().is_ok(), committed)),
+            Err(error) => {
+                let _ = directory.unlink(&staging);
+                Err(error)
+            }
         }
-        Ok(directory.sync().is_ok())
     }
 
     fn write(mut file: std::fs::File, secret: &str) -> Result<()> {
@@ -300,13 +314,19 @@ impl Credentials {
         if let Some(hook) = BEFORE_RENAME.take() {
             hook();
         }
-        let durable = match file.replace(&candidate.directory, &candidate.secret) {
-            Ok(durable) => durable,
+        let (durable, committed) = match file.replace(&candidate.directory, &candidate.secret) {
+            Ok(written) => written,
             Err(error) => {
                 slot.last = Some("key_file_unwritable");
                 return Err(error);
             }
         };
+        // The directory may be swapped between the check above and the rename. The Bot moves only
+        // to the key the data directory names now.
+        if self.data.file_identity(&file.path()).ok() != Some(committed) {
+            slot.last = Some("key_directory_changed");
+            return Err("QQ key directory changed during the switch".into());
+        }
         slot.current = candidate.key;
         slot.generation += 1;
         slot.last = Some("switched");
@@ -504,7 +524,11 @@ mod tests {
         BEFORE_RENAME.set(Some(Box::new(move || replace_directory(&swapped))));
         let promoted = credentials.promote("100", rotate);
         BEFORE_RENAME.set(None);
-        assert_eq!(visible(&data, file), FIRST, "the key the data directory names changed");
+        assert_eq!(
+            visible(&data, file),
+            FIRST,
+            "the key the data directory names changed"
+        );
         let status = credentials.status("100").unwrap();
         assert_eq!(
             (&status["generation"], &status["last_switch"]),
@@ -512,6 +536,9 @@ mod tests {
             "the Bot moved to a key the data directory does not name ({promoted:?})"
         );
         assert!(promoted.is_err());
-        assert!(matches!(credentials.admit("100", FIRST), Admission::Current(1)));
+        assert!(matches!(
+            credentials.admit("100", FIRST),
+            Admission::Current(1)
+        ));
     }
 }

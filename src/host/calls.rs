@@ -288,9 +288,17 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             )
             .await?;
             // The switch is read again where the command would leave. A group closed since the
-            // command was queued refuses it here, and the refusal outlives a reopening.
+            // command was queued refuses it here, and the refusal outlives a reopening: a disable
+            // that settled the command refused holds after an enable too.
+            let settled: bool = method == "command.invoke"
+                && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_command_events WHERE execution=? AND plugin=? AND 'command:'||event=? AND state='refused')")
+                    .bind(&exec)
+                    .bind(plugin)
+                    .bind(row.get::<&str, _>("operation"))
+                    .fetch_one(&mut *conn)
+                    .await?;
             if method == "command.invoke"
-                && crate::ingress::group_recovery::source_closed(conn, &exec).await?
+                && (settled || crate::ingress::group_recovery::source_closed(conn, &exec).await?)
             {
                 sqlx::query("UPDATE host_calls SET state='not_dispatched' WHERE handle=?")
                     .bind(handle)

@@ -24,6 +24,38 @@ pub(super) async fn refused(
     ) {
         return Err("invalid predispatch refusal".into());
     }
+    let refused = refuse(db, publication, ordinal, category).await?;
+    // The deliveries after one a closed group failed never start, since each waits for the one
+    // before it to be confirmed: they are refused by the same rule now. One already on the wire
+    // still waits for its own receipt.
+    let failed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=? AND ordinal=? AND state IN('failed','unknown'))",
+    )
+    .bind(publication)
+    .bind(ordinal)
+    .fetch_one(&mut *db)
+    .await?;
+    if category == "group_closed" && failed {
+        let later: Vec<i64> = sqlx::query_scalar(
+            "SELECT ordinal FROM notification_deliveries WHERE publication=? AND ordinal>? AND state='pending' ORDER BY ordinal",
+        )
+        .bind(publication)
+        .bind(ordinal)
+        .fetch_all(&mut *db)
+        .await?;
+        for later in later {
+            refuse(db, publication, later, category).await?;
+        }
+    }
+    Ok(refused)
+}
+
+async fn refuse(
+    db: &mut SqliteConnection,
+    publication: &str,
+    ordinal: i64,
+    category: &str,
+) -> Result<Value> {
     let row = sqlx::query("SELECT execution,operation,state FROM notification_deliveries WHERE publication=? AND ordinal=?")
         .bind(publication).bind(ordinal).fetch_one(&mut *db).await?;
     if row.get::<&str, _>("state") != "pending" {
@@ -193,7 +225,8 @@ mod tests {
     /// group closed, leaves nothing pending: the text, never dispatched, is refused the same way.
     #[tokio::test]
     async fn a_group_closed_before_a_publication_starts_leaves_none_of_its_deliveries_pending() {
-        let dir = std::env::temp_dir().join(format!("yuki-notification-retry-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("yuki-notification-retry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         crate::store::bootstrap(&dir).await.unwrap();
         let mut db = SqliteConnection::connect_with(

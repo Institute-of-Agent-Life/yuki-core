@@ -45,20 +45,20 @@ pub async fn route(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Resu
         return Err("private receiver changed".into());
     }
     let (target, revision) = if group {
-        let space: Vec<String> = serde_json::from_str(r.try_get("space")?)?;
-        if space.len() != 3
-            || space[0] != "qq"
-            || space[1] != r.try_get::<String, _>("namespace")?
-        {
-            return Err("invalid original QQ space".into());
-        }
-        let route = crate::ingress::group_recovery::route(conn, &space[1], &space[2]).await?;
+        // The group however its entry spelled it: its route and its OneBot target by its number.
+        let namespace: String = r.try_get("namespace")?;
+        let group =
+            crate::ingress::group_recovery::Group::parse(r.try_get("space")?, "qq", &namespace)?
+                .filter(|group| group.namespace == namespace)
+                .ok_or("invalid original QQ space")?;
+        let route =
+            crate::ingress::group_recovery::route(conn, &group.namespace, &group.native).await?;
         if route.as_ref().is_some_and(|(pin, _, enabled)| {
             !enabled || pin.as_ref().is_some_and(|pin| *pin != stage)
         }) {
             return Err("group route changed".into());
         }
-        (space[2].parse()?, route.map(|(_, rev, _)| rev))
+        (group.id()?, route.map(|(_, rev, _)| rev))
     } else {
         (r.try_get::<String, _>("human")?.parse()?, None)
     };
