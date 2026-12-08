@@ -666,10 +666,10 @@ class MemoryMounts(unittest.TestCase):
         self.assertEqual(first['bytes'], (8 << 20) + (300 << 20))
         self.assertEqual(then['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 0}, 'since the previous answer only')
 
-    def test_what_the_mounts_held_after_the_last_question_reaches_the_holder_before_the_container_ends(self):
+    def test_what_the_mounts_held_after_the_last_answer_is_in_the_record_the_container_leaves_as_it_ends(self):
         # A fetch container unpacks every crate at its end and exits before the holder asks again: suite-2's
-        # sampled 384 MB in CARGO_SOURCES while no answer told more than 16 MB. The container waits for that
-        # answer, so the tmpfs it takes with it reaches the H judgment.
+        # sampled 384 MB in CARGO_SOURCES while no answer told more than 16 MB. The container waits for no question:
+        # the record it leaves as it ends holds what an answer would have told, for the holder to judge.
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
             target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
@@ -695,15 +695,64 @@ class MemoryMounts(unittest.TestCase):
                         self.assertTrue(high.acquire(timeout=30))
                     used[temporaries] = 0
                     go.write_text('')  # the command ends before the holder asks again
-                    runner.join(timeout=2)
-                    lingered = runner.is_alive()
-                    told = budget.ask(observer, budget.MEMORY, timeout=30) if lingered else None
+                    runner.join(timeout=10)
+                    waited = runner.is_alive()
                 finally:
                     go.write_text('')
                     runner.join(timeout=90)
-            self.assertTrue(lingered, 'the container waits for the question that tells what it held last')
-            self.assertEqual(told['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 300 << 20})
-            self.assertFalse(runner.is_alive(), 'and ends once it was answered')
+            self.assertFalse(waited, 'the container ends with its command, waiting for no question')
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+            self.assertEqual(left['final'], {'bytes': (8 << 20) + (300 << 20),
+                                             'mounts': {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 300 << 20}})
+            self.assertEqual(left['exit_code'], 0)
+
+    def test_a_container_leaves_its_final_record_on_every_way_out_it_controls(self):
+        # The holder judges each container by the record it leaves, and a container that left none has its
+        # measurement incomplete: refused before its command, its downloads out of reach, or its command unable to
+        # start, it still says what its mounts hold.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, home, observer = base / 'target', base / 'cargo-home', base / 'observer'
+            for folder in (target, home, observer):
+                folder.mkdir()
+            (target / 'left.o').write_bytes(b'x' * 4096)
+            left = observer / (socket.gethostname() + '.memory.json')
+            empty = type('statvfs', (), {'f_frsize': 4096, 'f_blocks': 1, 'f_bfree': 1})()
+            ways = {'refused': ({'memory': {'CARGO_TARGET_DIR': target}, 'mounts': {target: 'fakeowner'}},
+                                [sys.executable, '-c', ''], 2),
+                    'downloads out of reach': ({'memory': {'CARGO_TARGET_DIR': target, 'CARGO_HOME': home},
+                                                'downloads': {'CARGO_HOME': base / 'no-downloads'},
+                                                'mounts': {target: 'tmpfs', home: 'tmpfs'}},
+                                               [sys.executable, '-c', ''], 2),
+                    'command missing': ({'memory': {'CARGO_TARGET_DIR': target}, 'mounts': {target: 'tmpfs'}},
+                                        [str(base / 'no-such-command')], FileNotFoundError)}
+            for label, (given, command, outcome) in ways.items():
+                with self.subTest(label), patch.object(budget.os, 'statvfs', lambda path: empty), patch('sys.stderr'):
+                    left.unlink(missing_ok=True)
+                    given = dict(given, mounts=self.table(tmp, given['mounts']))
+                    if isinstance(outcome, int):
+                        self.assertEqual(budget.contain(observer, command, **given), outcome)
+                    else:
+                        with self.assertRaises(outcome):
+                            budget.contain(observer, command, **given)
+                    final = json.loads(left.read_text(encoding='utf-8'))['final']
+                    self.assertEqual(final['bytes'], sum(final['mounts'].values()), final)
+                    if label != 'refused':  # a refused container ran nothing, so its mounts hold nothing it wrote
+                        self.assertGreaterEqual(final['mounts']['CARGO_TARGET_DIR'], 4096, final)
+
+    def test_an_answer_written_as_the_last_container_goes_is_still_read(self):
+        # The holder asks whether anyone is left to answer each second without an answer: an answer that arrived
+        # while it asked is what the container told, not the nothing a container that is gone holds.
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+
+            def gone():
+                for asked in directory.glob('*' + budget.MEMORY[0]):
+                    budget.write_json(asked.with_suffix(budget.MEMORY[1]), {'bytes': 37, 'mounts': {'T': 37}})
+                return True
+            told = budget.ask(directory, budget.MEMORY, timeout=30, gone=gone)
+            self.assertEqual(told, {'bytes': 37, 'mounts': {'T': 37}})
+            self.assertEqual(sorted(p.name for p in directory.iterdir()), [], 'the question and answer are gone')
 
     def test_a_container_without_memory_mounts_answers_that_it_holds_none(self):
         with TemporaryDirectory() as tmp:

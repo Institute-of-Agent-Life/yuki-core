@@ -151,8 +151,11 @@ def value(argv, option):
     return argv[argv.index(option) + 1]
 
 
+NOTHING_HELD = json.dumps({'exit_code': 0, 'final': {'bytes': 0, 'mounts': {}}})  # a container's record as it ends
+
+
 def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
-          mode='card', growth=GROWTH, staging=None):
+          mode='card', growth=GROWTH, staging=None, final=NOTHING_HELD):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -161,7 +164,8 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     run's own container until docker rm --force names it. Returns the events in order (each docker call with its
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
     what it raised. measure observes the host's disk, under policy. mode 'suite' runs the suite instead, with
-    growth as the suite's planned growth (None: none planned). With staging, the launcher stages the snapshot only
+    growth as the suite's planned growth (None: none planned). Each container that execute leaves no record of its
+    own leaves final as its record (None: none). With staging, the launcher stages the snapshot only
     once the run holds the slot: staging(transfer, events) plays it, from the run's first word that it does
     (r-held) on, with the snapshot set aside at r.zip.later; the run waits for it as long as this process runs."""
     events, started, leases, listed = [], [], [], []
@@ -221,6 +225,9 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             leases[0].lost = 'generation 1 took the slot'
             listed.append(SUCCESSOR)
         done = execute(command, **options) if execute else subprocess.CompletedProcess(command, 0, b'', b'')
+        left = Path(value(command, 'contain')) / (value(command, '--name') + '.memory.json')
+        if final is not None and not left.exists():
+            left.write_text(final, encoding='utf-8')
         if options.get('check') and done.returncode:
             raise subprocess.CalledProcessError(done.returncode, command)
         return done
@@ -543,6 +550,120 @@ class Arm64Runner(unittest.TestCase):
         self.assertEqual((record['peak_observed'], record['over_h'], record['status'], outcome),
                          (1000 + h, True, 'fail', 1))
         self.assertEqual(record['validation'], [])
+
+    def test_a_container_that_took_the_host_over_h_after_its_last_answer_fails_the_stage(self):
+        # Astra's reproduction (ci-headroom r1, B1): the disk held 512 MiB and the container's tmpfs, as it sampled
+        # it, 4 KiB more than H leaves, while no question came; the stage passed with a peak of 512 MiB. The record
+        # the container leaves as it ends reaches the H judgment.
+        h, disk = POLICY['hard_limit_bytes'], 512 << 20
+        held = h - disk + 4096
+        slow = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=3600))  # no question comes
+        real = os.statvfs
+
+        def execute(command, **options):  # the container, as budget.py contain runs in it
+            with TemporaryDirectory() as tmp:
+                target = Path(tmp).resolve() / 'target'
+                target.mkdir()
+                (target.parent / 'mounts').write_text(f'tmpfs {target} tmpfs rw 0 0\n', encoding='utf-8')
+
+                def statvfs(path):
+                    if Path(path) != target:
+                        return real(path)
+                    return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                                'f_bfree': ((1 << 40) - held) // 4096})()
+                with patch.object(budget.os, 'statvfs', statvfs), \
+                        patch.object(budget.socket, 'gethostname', return_value=value(command, '--name')):
+                    code = budget.contain(Path(value(command, 'contain')),
+                                          [sys.executable, '-c', 'import time; time.sleep(0.3)'],
+                                          memory={'CARGO_TARGET_DIR': target}, mounts=target.parent / 'mounts')
+            return subprocess.CompletedProcess(command, code, b'', b'')
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base, execute=execute, measure=lambda: disk, policy=slow, final=None)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(len(started), 1)
+        self.assertEqual((record['status'], record['over_h'], record['peak_observed'], outcome),
+                         ('fail', True, h + 4096, 1))
+        self.assertEqual(record['validation'], [])
+
+    def test_a_container_that_leaves_no_final_record_leaves_the_measurement_incomplete(self):
+        # What a container held after its last answer only its record tells: without one, or with one that cannot be
+        # read, K16 does not pass.
+        for label, final in [('none', None), ('unreadable', '{"final": {"bytes": 7'),
+                             ('no measurement', json.dumps({'exit_code': 0, 'final': {'error': 'unreadable entry'}}))]:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, started, outcome = drive(base, final=final)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            self.assertEqual(len(started), 1)
+            self.assertEqual((outcome, record['status']), (1, 'fail'))
+            name = value(started[0][0], '--name')
+            self.assertTrue(any('incomplete' in p and name in p for p in record['problems']), record['problems'])
+            self.assertEqual(record['validation'], [])
+
+    def test_a_tmpfs_answer_is_judged_with_the_larger_of_the_walks_at_either_end_of_the_time_it_covers(self):
+        # Astra (ci-headroom r1, B2): the mounts held 2,520 MiB at a sample while the disk held 560 MiB, which fell to
+        # 540 MiB by the walk before the holder's next question. Together they held 3,080 MiB, over H's 3,072 MiB;
+        # the answer judged with the walk before its own question alone made 3,060 MiB.
+        mib = 1 << 20
+        quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
+        answers = []
+
+        def execute(command, **options):
+            stop, told = threading.Event(), threading.Event()
+
+            def measure():  # held nothing at the first question; 2,520 MiB at a sample before the second
+                answers.append(0 if not answers else 2520 * mib)
+                told.set() if len(answers) > 1 else None
+                return {'bytes': answers[-1], 'mounts': {'CARGO_TARGET_DIR': answers[-1]}}
+            server = threading.Thread(target=budget.answer_observations,
+                                      args=(Path(value(command, 'contain')), measure, stop, budget.MEMORY), daemon=True)
+            server.start()
+            told.wait(30)
+            stop.set()
+            server.join()
+            return subprocess.CompletedProcess(command, 0, b'', b'')
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, _, outcome = drive(base, execute=execute, measure=lambda: (540 if answers else 560) * mib, policy=quick)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(answers[:2], [0, 2520 * mib])
+        judged = [o for o in record['observations'] if o['tmpfs_bytes'] == 2520 * mib]
+        self.assertEqual([o['bytes'] for o in judged][:1], [3080 * mib], record['observations'])
+        self.assertEqual((record['status'], record['over_h'], record['peak_observed'], outcome),
+                         ('fail', True, 3080 * mib, 1))
+        self.assertEqual(record['validation'], [])
+
+    def test_a_final_record_is_judged_with_the_larger_of_the_walks_before_and_right_after_its_container_ended(self):
+        # The record a container leaves as it ends covers what its mounts held since its last answer, here 2,520 MiB
+        # with no question asked. The disk is walked right after the container ends: the larger of that walk and the
+        # one before it ended, either way, 560 MiB, takes the host over H. Later walks find the disk empty.
+        mib = 1 << 20
+        slow = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=3600))
+        record_left = json.dumps({'exit_code': 0,
+                                  'final': {'bytes': 2520 * mib, 'mounts': {'CARGO_TARGET_DIR': 2520 * mib}}})
+        for before, closing in [(560, 540), (540, 560)]:
+            ended, walks = threading.Event(), []
+
+            def execute(command, **options):
+                ended.set()
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            def measure(before=before, closing=closing):
+                if not ended.is_set():
+                    return before * mib
+                walks.append(closing if not walks else 0)
+                return walks[-1] * mib
+
+            with self.subTest(before=before, closing=closing), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, _, outcome = drive(base, execute=execute, measure=measure, policy=slow, final=record_left)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((record['status'], record['over_h'], record['peak_observed'], outcome),
+                                 ('fail', True, 3080 * mib, 1))
+                self.assertEqual(record['validation'], [])
 
     def test_a_run_starts_nothing_while_docker_cannot_say_no_container_of_the_slot_is_left(self):
         with TemporaryDirectory() as tmp:
