@@ -444,4 +444,75 @@ mod receiver_tests {
             "a due schedule sent through a Bot the group no longer routes to it"
         );
     }
+
+    /// Two Bots of namespace `compact`; `a` is the configured receiver of group 700. The SELF origin
+    /// creates its schedule in the group entry `space`.
+    async fn self_schedule(space: &str) -> (Data, SqliteConnection, Result<Value>) {
+        let (data, mut conn) = database().await;
+        sqlx::query("INSERT INTO entries(id,scope,space) VALUES('group','group',?)")
+            .bind(space)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO accounts(id,platform,namespace,native) VALUES('bot-a','qq','compact','100'),('bot-b','qq','compact','101');
+             INSERT INTO assignments(id,account_id,kind,status,first_observed) VALUES('a','bot-a','self','active',0),('b','bot-b','self','active',0);
+             INSERT INTO participation_qq_receivers VALUES('a'),('b');
+             INSERT INTO participation_qq_groups VALUES('compact','700','a',1);
+             INSERT INTO main_origins(ref,kind,conversation) VALUES('self-origin','self','group');
+             INSERT INTO executions(id,origin,state) VALUES('creator','self-origin','running');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9",
+            "model":"fixture","name":"Yuki","merge_ms":1,"root_slots":1,"max_input_units":1000,"max_output":128}))
+        .unwrap();
+        let scope = Scope {
+            principal: "self-origin".into(),
+            entry: "group".into(),
+            work: None,
+            child: false,
+        };
+        let task = Task {
+            goal: Some("report".into()),
+            trigger: Some(Trigger::After { seconds: 60 }),
+            ..Default::default()
+        };
+        let created = create(&mut conn, &cfg, &scope, "creator", task, 1_700_000_000_000).await;
+        (data, conn, created)
+    }
+
+    /// r3 B4: a group an older version stored under its bare value names the same group: its SELF
+    /// schedule keeps the configured receiver.
+    #[tokio::test]
+    async fn a_self_schedule_in_a_group_stored_under_its_bare_value_keeps_its_receiver() {
+        let (_data, mut conn, created) = self_schedule("700").await;
+        created.expect("a SELF schedule in the bare group was refused");
+        let receiver: Option<String> = sqlx::query_scalar("SELECT self_receiver FROM schedules")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            receiver.as_deref(),
+            Some("a"),
+            "the schedule kept no receiver for the group stored under its bare value"
+        );
+    }
+
+    /// r3 B4: a QQ group with no receiver to name refuses the SELF schedule at creation; none is left
+    /// active without a receiver.
+    #[tokio::test]
+    async fn a_self_schedule_whose_receiver_cannot_be_resolved_is_refused() {
+        let (_data, mut conn, created) = self_schedule(r#"["qq","compact","799"]"#).await;
+        let left: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT status,self_receiver FROM schedules")
+                .fetch_all(&mut conn)
+                .await
+                .unwrap();
+        assert!(
+            created.is_err() && left.is_empty(),
+            "a SELF schedule with no receiver was created: {left:?}"
+        );
+    }
 }

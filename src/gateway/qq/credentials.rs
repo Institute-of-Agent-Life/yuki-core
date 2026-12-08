@@ -15,6 +15,12 @@ use std::{
 
 pub(super) type Key = [u8; 32];
 
+#[cfg(test)]
+thread_local! {
+    /// Runs once between a switch's directory check and its rename, where a test swaps the directory.
+    static BEFORE_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 /// A key file named relative to the data directory. Its directory is opened again from the data
 /// directory for each switch, one component at a time and never through a link, so a switch writes
 /// the file the data directory names then, not one in a directory replaced since startup.
@@ -290,6 +296,10 @@ impl Credentials {
             slot.last = Some("key_directory_changed");
             return Err("QQ key directory changed since the key was staged".into());
         }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_RENAME.take() {
+            hook();
+        }
         let durable = match file.replace(&candidate.directory, &candidate.secret) {
             Ok(durable) => durable,
             Err(error) => {
@@ -480,5 +490,28 @@ mod tests {
         );
         assert_eq!(visible(&data, file), FIRST);
         assert_eq!(visible(&data, "qq-keys-replaced/100.key"), FIRST);
+    }
+
+    /// r3 B10: the key directory swapped after the switch checked it and before its rename. The key
+    /// the data directory names did not change, so the Bot keeps its generation and the old key.
+    #[test]
+    fn a_key_directory_swapped_before_the_rename_keeps_the_old_generation() {
+        let file = "qq-keys/100.key";
+        let data = std::sync::Arc::new(data(file));
+        let credentials = load(&data, file);
+        let rotate = rotate(&credentials);
+        let swapped = data.clone();
+        BEFORE_RENAME.set(Some(Box::new(move || replace_directory(&swapped))));
+        let promoted = credentials.promote("100", rotate);
+        BEFORE_RENAME.set(None);
+        assert_eq!(visible(&data, file), FIRST, "the key the data directory names changed");
+        let status = credentials.status("100").unwrap();
+        assert_eq!(
+            (&status["generation"], &status["last_switch"]),
+            (&json!(1), &json!("key_directory_changed")),
+            "the Bot moved to a key the data directory does not name ({promoted:?})"
+        );
+        assert!(promoted.is_err());
+        assert!(matches!(credentials.admit("100", FIRST), Admission::Current(1)));
     }
 }

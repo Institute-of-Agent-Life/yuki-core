@@ -183,3 +183,52 @@ pub(crate) async fn retry(db: &mut SqliteConnection, id: i64, revision: i64) -> 
         json!({"resource_id":id.to_string(),"revision":revision+1,"effective_state":{"status":"pending"}}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    /// r3 B5: a notification of a picture and its text, refused at its first delivery because the
+    /// group closed, leaves nothing pending: the text, never dispatched, is refused the same way.
+    #[tokio::test]
+    async fn a_group_closed_before_a_publication_starts_leaves_none_of_its_deliveries_pending() {
+        let dir = std::env::temp_dir().join(format!("yuki-notification-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::bootstrap(&dir).await.unwrap();
+        let mut db = SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(dir.join("core.sqlite")),
+        )
+        .await
+        .unwrap();
+        // Only the rows the refusal reads; the publication's other references are not under test.
+        sqlx::raw_sql(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO executions(id,origin,state) VALUES('delivery','origin','running');
+             INSERT INTO notification_publications(id,plugin,event_key,revision,digest,event,event_type,entry,
+               receiver,window,origin,delivery_execution,resume_waiting_work)
+             VALUES('pub','relay','key','1','digest',1,'notice','entry','a',1,'origin','delivery',0);
+             INSERT INTO operations(namespace,operation_id,action,target,payload,state)
+             VALUES('delivery','picture','external','social.send','{}','intent'),
+                   ('delivery','text','external','social.send','{}','intent');
+             INSERT INTO notification_deliveries(publication,ordinal,execution,operation)
+             VALUES('pub',0,'delivery','picture'),('pub',1,'delivery','text');",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        refused(&mut db, "pub", 0, "group_closed").await.unwrap();
+        let states: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT ordinal,state FROM notification_deliveries WHERE publication='pub' ORDER BY ordinal",
+        )
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            states,
+            [(0, "failed".to_owned()), (1, "failed".to_owned())],
+            "a delivery after the refused picture was left pending"
+        );
+    }
+}

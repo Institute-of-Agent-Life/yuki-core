@@ -966,6 +966,80 @@ mod switch_tests {
         );
     }
 
+    /// A private message from person 200 to Bot 100 and its execution's send `reply`, not yet
+    /// dispatched.
+    async fn private_send(f: &Fixture) {
+        let mut db = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(f.data.join("core.sqlite")),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO persons(id) VALUES('00000000-0000-4000-8000-000000000072');
+             INSERT INTO accounts(id,platform,namespace,native) VALUES('switch-human','qq','switch','200');
+             INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed)
+             VALUES('switch-human-stage','switch-human','00000000-0000-4000-8000-000000000072','person','active',1);
+             INSERT INTO entries(id,scope,actor_stage,bot_stage) VALUES('switch-private','private','switch-human-stage','switch-stage');
+             INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+             VALUES(1,'scope','key','switch-private','switch-human','00000000-0000-4000-8000-000000000072','switch-human-stage',
+                    'switch-stage',1,'{\"kind\":\"message\",\"text\":\"hi\",\"reply_bot\":\"100\"}','[]');
+             INSERT INTO accepted_sources VALUES(1);
+             INSERT INTO executions(id,source,original_actor,state) VALUES('exec',1,'00000000-0000-4000-8000-000000000072','running');
+             INSERT INTO operations(namespace,operation_id,action,target,payload,state)
+             VALUES('exec','reply','external','send','{\"text\":\"hello\"}','intent');",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        db.close().await.unwrap();
+    }
+
+    /// r3 B9: a send refused before its frame was enqueued, here because the receiver is busy, leaves
+    /// nothing uncertain: its part goes back to prepared and sends once the receiver is free.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_that_never_left_the_process_is_not_unknown() {
+        let f = fixture().await;
+        private_send(&f).await;
+        let (mut peer, _) = online(&f, FIRST).await;
+        // 32 requests the peer takes and never answers keep the receiver busy.
+        let busy: Vec<_> = (0..32)
+            .map(|_| {
+                let hub = f.hub.clone();
+                tokio::spawn(async move { hub.request(STAGE, "get_status", json!({})).await })
+            })
+            .collect();
+        for _ in 0..32 {
+            peer.receive().await.expect("the busy request reaches the peer");
+        }
+        let actor = "00000000-0000-4000-8000-000000000072";
+        let refused = crate::social::deliver(&f.inner.store, &f.hub, "exec", "reply", actor).await;
+        let mut db = f.inner.store.readers().acquire().await.unwrap();
+        let (part, child): (String, String) = sqlx::query_as(
+            "SELECT p.state,o.state FROM social_parts p JOIN operations o ON o.namespace=p.namespace AND o.operation_id=p.child
+             WHERE p.namespace='exec' AND p.operation_id='reply'",
+        )
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+        assert_eq!(
+            (part.as_str(), child.as_str()),
+            ("prepared", "intent"),
+            "a send refused before it was enqueued was left {part}/{child} ({refused:?})"
+        );
+        for request in busy {
+            let _ = request.await;
+        }
+        let hub = f.hub.clone();
+        let store = f.inner.store.clone();
+        let sent =
+            tokio::spawn(async move { crate::social::deliver(&store, &hub, "exec", "reply", actor).await });
+        let frame = peer.receive().await.expect("the send leaves once the receiver is free");
+        assert_eq!(frame["action"], "send_private_msg");
+        peer.answer(&frame, json!({"message_id":7201})).await;
+        let receipt = sent.await.unwrap().unwrap();
+        assert_eq!(receipt["state"], "confirmed", "{receipt}");
+    }
+
     /// B2: a candidate that never says who it is is refused by the deadline counted from its
     /// admission, and the Bot stays where it was.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -992,3 +992,72 @@ async fn a_command_from_a_bare_group_value_is_refused_while_the_group_is_closed(
         "a command from the closed group's bare value was queued for the plugin"
     );
 }
+
+/// r3 B1: a command already open for the plugin when a superuser closes its group, then opens it again
+/// at once, is still refused where it would leave: the disable settled it.
+#[tokio::test]
+async fn a_command_open_before_a_disable_stays_refused_after_a_quick_enable() {
+    use crate::{
+        host::calls,
+        ingress::group_recovery::{self, Disable, Source},
+    };
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    let (request, generation) = queued_command(conn, r#"["qq","history","700"]"#).await;
+    let opened = calls::apply(conn, &calls::Change::Open(request))
+        .await
+        .unwrap();
+    // The human 1 is a superuser; Bot 2 receives the group.
+    sqlx::raw_sql(
+        "UPDATE persons SET admin=1;
+         INSERT INTO assignment_states(stage,at,status) VALUES('human',1,'active'),('self',1,'active');",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let source = Source {
+        namespace: "history".into(),
+        group: "700".into(),
+        bot: "2".into(),
+        stage: "self".into(),
+        sender: "1".into(),
+        native: "off".into(),
+        occurred: 5,
+        session: 1,
+    };
+    let disabled = group_recovery::disable(
+        conn,
+        &Disable {
+            source,
+            before: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled, json!("disabled"));
+    sqlx::query("UPDATE recovered_groups SET enabled=1,revision=revision+1")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let dispatched = calls::apply(
+        conn,
+        &calls::Change::Dispatch {
+            handle: opened["handle"].as_str().unwrap().to_owned(),
+            plugin: "game".into(),
+            generation,
+        },
+    )
+    .await;
+    let states: (String, String, String) = sqlx::query_as(
+        "SELECT c.state,o.state,e.state FROM host_calls c JOIN operations o ON o.namespace=c.execution
+         AND o.operation_id=c.operation JOIN host_command_events e ON e.event=2 WHERE c.operation='command:2'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        (states.0.as_str(), states.1.as_str(), states.2.as_str()),
+        ("not_dispatched", "intent", "refused"),
+        "a command queued before a disable reached the plugin after a quick enable ({dispatched:?})"
+    );
+}
