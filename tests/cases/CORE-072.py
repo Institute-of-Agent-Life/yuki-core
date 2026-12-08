@@ -2,20 +2,22 @@
 connection proves it is that Bot, and the old connection's late events are refused while its
 in-flight receipts still settle; official and OneBot IDs stay in their own namespaces; every image
 leaves as its own message with its own receipt; and a group switched off refuses plugin commands
-and new sends."""
+and new sends. The later sections turn each blocking finding of the first review into its own check."""
 
 import json
 import os
 import select
 import sqlite3
+import stat
 import struct
 import sys
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 
-from tests.harness import CaseFailure
-from tests.harness.compact import Owner
+from tests.harness import CaseFailure, outcome
+from tests.harness.compact import Owner, call, reply
+from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 BOT = "100"
@@ -29,6 +31,12 @@ KEYS = {
     "second": "core072-second-synthetic-key",
     "foreign": "core072-foreign-synthetic-key",
     "other": "core072-other-synthetic-key",
+    "third": "core072-third-synthetic-key",
+    "fourth": "core072-fourth-synthetic-key",
+    "other-file": "core072-other-file-synthetic-key",
+    "shared": "core072-shared-synthetic-key",
+    "k": "core072-k-synthetic-key",
+    "l": "core072-l-synthetic-key",
 }
 # The admin forms of the group switch; the short aliases stay outside the core (CORE-056).
 OFF, ON = "/ai admin group current disable", "/ai admin group current enable"
@@ -72,12 +80,25 @@ def layout(frames):
     return [[segment["type"] for segment in frame["params"]["message"]] for frame in frames]
 
 
+def steps(*parts):
+    """Run every part even when an earlier one fails, so a red run names each broken guard."""
+    failures = []
+    for part in parts:
+        try:
+            part()
+        except Exception as error:
+            failures.append(f"{part.__name__}: {type(error).__name__}: {error}")
+    if failures:
+        raise CaseFailure("; ".join(failures))
+
+
 class Scene:
     def __init__(self, ctx):
         self.ctx = ctx
         self.o = Owner(ctx, "core072", 66)
         self.data = self.o.svc.data
         self.mid = 7000
+        self.rpc = 100
         o = self.o
         with o.svc.running():
             self.other = o.op("account", "open", "qq", NAMESPACE, OTHER, 1, "--start", 1)
@@ -88,6 +109,12 @@ class Scene:
             self.official_bot = o.op("account", "open", "qq_official", APP, BOT, 1, "--start", 1)
             self.official_user = o.op("account", "open", "qq_official", APP, "200", 1,
                                       "--person", OFFICIAL_PERSON, "--start", 1)
+            # The notification targets: a QQ group and the actor's private chat with Bot 100.
+            self.notice_entry = o.op("entry", "group", space("qq", NAMESPACE, "705"))["entry"]
+            self.private_entry = o.op("entry", "private", o.user["assignment"], o.bot["assignment"])["entry"]
+            # A gateway plugin's own Bot and room, where official QQ's plugin gateway stands.
+            self.relay_bot = o.op("account", "open", "telegram", "relay", "bot-72", 1, "--start", 1)
+            o.op("account", "open", "telegram", "relay", "room-72", 1, "--person", o.actor, "--start", 1)
         (self.data / "qq-keys").mkdir()
         (self.data / "qq-keys/100.key").write_text(KEYS["first"] + "\n", encoding="utf-8")
         fixtures = self.data / "media-inputs/fixtures"
@@ -98,24 +125,41 @@ class Scene:
         (fixtures / "report.txt").write_bytes(b"synthetic report")
         self.plugin = ctx.working / "game-plugin"
         self.plugin.mkdir()
+        self.relay = ctx.working / "relay-plugin"
+        self.relay.mkdir()
         argv = [str(ctx.root / "tests/peers/host/peer.py"), str(self.plugin), str(ctx.root / "sdk/python")]
+        relay = [str(ctx.root / "tests/peers/host-media/peer.py"), str(self.relay), str(ctx.root / "sdk/python")]
+        targets = {self.notice_entry: o.bot["assignment"], self.private_entry: o.bot["assignment"]}
         self.base = (self.data / "yuki.toml").read_text(encoding="utf-8") + (
             "\n[media]\ngateway_transfer_directory=" + json.dumps(str(self.data / "media-transfer")) + "\n"
             + '\n[[plugins]]\nid="game"\nnamespace="game.fixture"\nprogram=' + json.dumps(sys.executable)
-            + "\nargs=" + json.dumps(argv) + '\ngrants=["command.invoke"]\ncommands=["/game"]\n')
+            + "\nargs=" + json.dumps(argv)
+            + '\ngrants=["command.invoke","notification.publish","forget.owner"]\ncommands=["/game"]\n'
+            + "[plugins.notifications]\nagent=false\n[plugins.notifications.targets]\n"
+            + "".join(json.dumps(entry) + "=" + json.dumps(stage) + "\n" for entry, stage in targets.items())
+            + '\n[[plugins]]\nid="relay"\nnamespace="relay"\nprogram=' + json.dumps(sys.executable)
+            + "\nargs=" + json.dumps(relay)
+            + '\ngrants=["media.open","gateway.inbound","gateway.send","forget.owner"]\nplatform="telegram"\nbot_stage='
+            + json.dumps(self.relay_bot["assignment"]) + "\n")
         self.env = {**os.environ, "CORE072_KEY": KEYS["env"], "CORE072_OTHER_KEY": KEYS["other"]}
         self.key = KEYS["env"]
 
-    def configure(self, source):
-        """The QQ section, with Bot 100's key from the environment or from the key file."""
+    def configure(self, source, other="env", model=None):
+        """The QQ section, with each Bot's key from the environment or from its key file, and Main
+        only when a section drives a model."""
         first = 'token_env="CORE072_KEY"' if source == "env" else 'token_file="qq-keys/100.key"'
+        second = 'token_env="CORE072_OTHER_KEY"' if other == "env" else 'token_file="qq-keys/101.key"'
         self.key = KEYS["env"] if source == "env" else (self.data / "qq-keys/100.key").read_text().strip()
+        main = "" if model is None else (
+            f"\n[main]\nendpoint={json.dumps(model.url)}\nmodel=\"fixture\"\nname=\"Yuki\"\nmax_output=256\n"
+            "root_slots=8\nmax_input_units=4000000\nmerge_ms=1\n")
+        groups = "".join(f'"{group}"="open"\n' for group in range(700, 710))
         (self.data / "yuki.toml").write_text(
-            self.base + f'\n[qq]\nnamespace="{NAMESPACE}"\ndesignated_ingress="{BOT}"\n'
-            '[qq.groups]\n"700"="open"\n"701"="open"\n"702"="open"\n'
+            self.base + main + f'\n[qq]\nnamespace="{NAMESPACE}"\ndesignated_ingress="{BOT}"\n'
+            f'[qq.groups]\n{groups}'
             f'[[qq.bots]]\nself_id="{BOT}"\nstage={json.dumps(self.o.bot["assignment"])}\n{first}\n'
-            f'[[qq.bots]]\nself_id="{OTHER}"\nstage={json.dumps(self.other["assignment"])}\n'
-            'token_env="CORE072_OTHER_KEY"\n', encoding="utf-8")
+            f'[[qq.bots]]\nself_id="{OTHER}"\nstage={json.dumps(self.other["assignment"])}\n{second}\n',
+            encoding="utf-8")
 
     def op(self, *args, name=None):
         return self.o.svc.command("operator", *map(str, args), name=name)
@@ -137,12 +181,17 @@ class Scene:
         self.until(lambda: self.status()["online"])
         return peer
 
-    def packet(self, text, *, group="700", user="200", private=False, nickname="Alice"):
-        self.mid += 1
+    def packet(self, text, *, group="700", user="200", private=False, nickname="Alice", mid=None, at=None):
+        """A OneBot message; mid repeats an earlier native message, at puts a Bot's @ first."""
+        if mid is None:
+            self.mid += 1
+        mid = self.mid if mid is None else mid
+        message = [{"type": "text", "data": {"text": text}}]
+        if at is not None:
+            message.insert(0, {"type": "at", "data": {"qq": at}})
         frame = {"post_type": "message", "self_id": int(BOT), "message_type": "private" if private else "group",
-                 "user_id": int(user), "message_id": self.mid, "time": 1_700_000_000 + self.mid,
-                 "sender": {"nickname": nickname, "card": nickname},
-                 "message": [{"type": "text", "data": {"text": text}}]}
+                 "user_id": int(user), "message_id": mid, "time": 1_700_000_000 + mid,
+                 "sender": {"nickname": nickname, "card": nickname}, "message": message}
         if not private:
             frame["group_id"] = int(group)
         return frame
@@ -150,6 +199,40 @@ class Scene:
     def event(self, mid):
         return self.rows("SELECT id FROM events WHERE source_key=? AND bot_stage=?", str(mid),
                          self.o.bot["assignment"])
+
+    def replied(self, peer):
+        """The text of the next group reply, acknowledged."""
+        frame = expect(peer, "send_group_msg")
+        ack(peer, frame, {"message_id": 9000 + self.mid})
+        return frame["params"]["message"]
+
+    def route(self, group):
+        return self.rows("SELECT stage,enabled FROM recovered_groups WHERE namespace=? AND native_group=?",
+                         NAMESPACE, group)
+
+    def invoked(self):
+        log = self.plugin / "observed.jsonl"
+        lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        return [x["params"]["arguments"]["text"] for x in lines
+                if x.get("kind") == "method" and x.get("method") == "command.invoke"]
+
+    def publish(self, key, target, text):
+        """A notification the game plugin publishes through its own connection; returns the call ID."""
+        self.rpc += 1
+        params = {"event_key": key, "event_type": "subscription_update", "external_source": "core072-feed",
+                  "target": target, "occurred_at": "2026-11-05T17:00:00+08:00", "summary": "update " + key,
+                  "payload": {"item": key, "revision": 1}, "text": text}
+        staged = self.plugin / f"rpc-{self.rpc}.new"
+        staged.write_text(json.dumps({"jsonrpc": "2.0", "id": self.rpc, "method": "notification.publish",
+                                      "params": params}), encoding="utf-8")
+        staged.replace(self.plugin / f"rpc-{self.rpc}.json")
+        return self.rpc
+
+    def replies(self, ids):
+        log = self.plugin / "observed.jsonl"
+        lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        found = {x["frame"]["id"]: x["frame"] for x in lines if x.get("kind") == "reply" and x["frame"].get("id") in ids}
+        return found if len(found) == len(ids) else None
 
     def trigger(self, peer, text, **where):
         """An accepted message through the gateway, and the execution that claims it."""
@@ -271,9 +354,16 @@ def images(s):
         ctx.equal("the picture's frozen version belongs to the image message alone",
                   s.rows("SELECT child FROM social_part_versions WHERE namespace=? AND child IN(?,?)", execution,
                          *children[:2]), [(children[1],)])
+        # Replay the whole logical batch, text and image then text, as a restart would.
         replay = s.deliver(execution, "text-image")
+        replay_after = s.deliver(execution, "text-after")
         ctx.equal("a replay after the unknown image returns the original receipt", replay["parts"], receipt["parts"])
-        ctx.check("a replay after the unknown image sends nothing again", quiet(peer))
+        ctx.equal("a replay of the text after the image returns its original receipt", replay_after["parts"],
+                  after["parts"])
+        ctx.check("a replay of the whole batch sends nothing again", quiet(peer))
+        ctx.equal("the replayed batch keeps its three children and adds no send",
+                  s.rows("SELECT count(*),count(DISTINCT child) FROM social_parts WHERE namespace=? "
+                         "AND operation_id IN('text-image','text-after')", execution), [(3, 3)])
 
         quoted, _ = send("quoted-image", {"text": "@Alice 看这个", "file": {"artifact_id": "pic-b"},
                                           "reply_to": event}, [{"message_id": 8104}, {"message_id": 8105}])
@@ -321,14 +411,21 @@ def images(s):
         ctx.equal("the group file's file_id stays on its original outbound record",
                   s.rows("SELECT file_id FROM social_outbound WHERE namespace=? AND child=?", execution,
                          group_receipt["parts"][0]["child"]), [("/core072-group-file",)])
+
+        # S1: a quote asked of a file and its caption, whose first part cannot carry it.
+        s.intent(execution, "file-quote", {"text": "文件说明", "file": {"artifact_id": "doc-g"}, "reply_to": event})
+        unquotable = s.refuse("a quote the first part cannot carry is refused", "social", "deliver", execution,
+                              "file-quote", o.actor)
+        ctx.equal("the refusal has its own kind", json.loads(unquotable)["error"], "reply_target_unquotable")
+        ctx.check("the refused quote sends nothing", quiet(peer))
     return {"text_image_text": {"layout": layout(wire), "parts": [p["state"] for p in receipt["parts"]]
                                 + [p["state"] for p in after["parts"]], "replay_sent": 0},
             "quote_and_mention": layout(quoted), "image_only": layout(alone), "lines_then_image": layout(lines),
             "own_name": named[0]["params"]["message"],
             "private_file": {"action": file["action"], "locator": private_receipt["parts"][0]["locator"]},
             "group_file": {"action": upload["action"], "file_id": "/core072-group-file"},
-            "gateway_plugin_platforms": {"status": "pending",
-                                         "reason": "gateway plugins plan their own parts over the frozen plugin wire"}}
+            "whole_batch_replay": {"children": 3, "sends_added": 0},
+            "file_caption_quote": json.loads(unquotable)["error"]}
 
 
 def disabled(s):
@@ -363,7 +460,7 @@ def disabled(s):
         ctx.equal("the refused switch leaves the group open", route(), [])
         peer.send(s.packet(OFF, user="200"))
         ctx.equal("the superuser's disable closes the group", replied(peer), "group control: disabled")
-        ctx.equal("the group's one switch is off on its original receiver", route(), [(o.bot["assignment"], 0)])
+        ctx.equal("the group's one switch is off and pins no Bot", route(), [(None, 0)])
         late = s.packet("/game again", user="201")
         peer.send(late)
         marker = s.packet("a private line after the switch", private=True)
@@ -383,7 +480,7 @@ def disabled(s):
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 700})
         ctx.equal("enable opens the group through recovery", replied(peer), "group recovery: enabled")
-        ctx.equal("the group's one switch is on again", route(), [(o.bot["assignment"], 1)])
+        ctx.equal("the group's one switch is on again and still pins no Bot", route(), [(None, 1)])
         peer.send(s.packet("/game resume", user="201"))
         s.until(lambda: invoked() == ["/game start", "/game resume"])
     return {"denied_member_switch": "group control: denied", "closed_by_superuser": True,
@@ -489,6 +586,391 @@ def credentials(s):
             "environment_key": "restart-only", "after_restart": {"credential": restarted["credential"]}}
 
 
+def switch(s, address, key, generation):
+    """A connection with a staged key that proves it is Bot 100; returns once the Bot has switched."""
+    peer = Peer(address, BOT, key)
+    login = peer.receive()
+    s.ctx.equal("a candidate is first asked who it is", login["action"], "get_login_info")
+    ack(peer, login, {"user_id": int(BOT), "nickname": "Yuki"})
+    s.until(lambda: s.status()["generation"] == generation)
+    return peer
+
+
+def keyfile(s):
+    """B3: a switch writes the key through a fresh private file of its own, leaves no copy of the key
+    when the write fails, and refuses a key file reached through a symlink."""
+    ctx, o = s.ctx, s.o
+    keys = s.data / "qq-keys"
+    s.configure("file")
+    decoy = keys / ".100.key.switch"
+    decoy.write_text("decoy\n", encoding="utf-8")
+    decoy.chmod(0o644)
+    (keys / "100.third").write_text(KEYS["third"] + "\n", encoding="utf-8")
+    (keys / "100.fourth").write_text(KEYS["fourth"] + "\n", encoding="utf-8")
+    os.symlink("100.fourth", keys / "100.link")
+    evidence = {}
+
+    def copies(key):
+        """The files beside the key file holding this key, apart from the one it was staged from."""
+        return sorted(p.name for p in keys.iterdir() if p.is_file() and not p.is_symlink()
+                      and p.name not in ("100.third", "100.fourth") and key.encode() in p.read_bytes())
+
+    with o.svc.running(environment=s.env), ExitStack() as stack:
+        address = o.svc.address
+        stack.callback(s.connect(s.key).close)
+
+        def private_file():
+            generation = s.status()["generation"]
+            s.op("qq", "rotate", BOT, "qq-keys/100.third")
+            stack.callback(switch(s, address, KEYS["third"], generation + 1).close)
+            mode = stat.S_IMODE((keys / "100.key").stat().st_mode)
+            evidence["mode"] = oct(mode)
+            ctx.equal("a switched key file is readable by its owner alone", mode, 0o600)
+            ctx.equal("a file already at the old temporary name is left as it was",
+                      decoy.read_text(encoding="utf-8") if decoy.exists() else None, "decoy\n")
+            ctx.equal("a switch leaves no copy of the key beside the key file", copies(KEYS["third"]), ["100.key"])
+
+        def unwritable():
+            before = s.status()
+            s.op("qq", "rotate", BOT, "qq-keys/100.fourth")
+            (keys / "100.key").rename(keys / "100.key.saved")
+            (keys / "100.key").mkdir()
+            (keys / "100.key/keep").write_text("x", encoding="utf-8")
+            try:
+                candidate = Peer(address, BOT, KEYS["fourth"])
+                stack.callback(candidate.close)
+                ack(candidate, candidate.receive(), {"user_id": int(BOT), "nickname": "Yuki"})
+                failed = s.until(lambda: (st := s.status())["last_switch"] == "key_file_unwritable" and st)
+                ctx.equal("an unwritable key file switches nothing", [failed["generation"], failed["staged"]],
+                          [before["generation"], False])
+                evidence["unwritable_copies"] = copies(KEYS["fourth"])
+                ctx.equal("a failed write leaves no copy of the key", evidence["unwritable_copies"], [])
+            finally:
+                (keys / "100.key/keep").unlink()
+                (keys / "100.key").rmdir()
+                (keys / "100.key.saved").rename(keys / "100.key")
+
+        def symlink():
+            s.refuse("a key file reached through a symlink is refused", "qq", "rotate", BOT, "qq-keys/100.link")
+            ctx.equal("the refused symlink stages nothing", s.status()["staged"], False)
+
+        steps(private_file, unwritable, symlink)
+    return {"switched_key_mode": evidence.get("mode"), "decoy_left_alone": True,
+            "copies_after_failed_write": evidence.get("unwritable_copies"), "symlink": "refused",
+            "parent_swap": {"status": "pending", "reason": "out of scope: the data directory belongs to the operator"}}
+
+
+def rotations(s):
+    """B4: a key staged or current for one Bot cannot be staged for another, and a rotate's timeout
+    clears only its own candidate (K, L, K)."""
+    ctx, o = s.ctx, s.o
+    keys = s.data / "qq-keys"
+    (keys / "101.key").write_text(KEYS["other-file"] + "\n", encoding="utf-8")
+    for name in ("shared", "k", "l"):
+        (keys / f"{name}.key").write_text(KEYS[name] + "\n", encoding="utf-8")
+    s.configure("file", other="file")
+    evidence = {}
+    with o.svc.running(environment=s.env), ExitStack() as stack:
+        address = o.svc.address
+        stack.callback(s.connect(s.key).close)
+
+        def across():
+            s.op("qq", "rotate", OTHER, "qq-keys/shared.key")
+            s.refuse("a key staged for one Bot cannot be staged for another", "qq", "rotate", BOT,
+                     "qq-keys/shared.key")
+            s.refuse("a key current for one Bot cannot be staged for another", "qq", "rotate", OTHER,
+                     "qq-keys/100.key")
+            ctx.equal("the refused stages leave Bot 100 without a candidate", s.status()["staged"], False)
+
+        def own_rotate():
+            generation = s.status()["generation"]
+            s.op("qq", "rotate", BOT, "qq-keys/k.key")
+            held = Peer(address, BOT, KEYS["k"])
+            stack.callback(held.close)
+            ctx.equal("the first K's connection is asked who it is", held.receive()["action"], "get_login_info")
+            s.op("qq", "rotate", BOT, "qq-keys/l.key")
+            s.op("qq", "rotate", BOT, "qq-keys/k.key")
+            ctx.equal("the first K's connection is closed when its identity times out", held.receive(), None)
+            after = s.status()
+            evidence["after_first_timeout"] = {k: after[k] for k in ("generation", "staged", "last_switch")}
+            ctx.equal("the first K's timeout leaves the third rotate staged", [after["generation"], after["staged"]],
+                      [generation, True])
+            stack.callback(switch(s, address, KEYS["k"], generation + 1).close)
+
+        steps(across, own_rotate)
+    return {"cross_bot_stage": "refused", "k_l_k": evidence.get("after_first_timeout")}
+
+
+def bare(s):
+    """B5: the same bare group value and topic from OneBot and an official Bot never share one entry."""
+    ctx, o = s.ctx, s.o
+
+    def frame(source, account, stage, text):
+        return json.dumps({"source": source, "native_id": source, "account": account, "bot_stage": stage,
+                           "space": "760", "topic": "core072-topic", "occurred": 1000, "observed": 1000,
+                           "kind": "message", "segments": [{"type": "text", "text": text}]}, ensure_ascii=False)
+
+    with o.svc.running():
+        s.op("ingress", "record", frame("5101", o.user["account"], o.bot["assignment"], "OneBot bare"),
+             name="a OneBot bare group still records")
+        s.refuse("an official Bot's bare group is refused", "ingress", "record",
+                 frame("5101", s.official_user["account"], s.official_bot["assignment"], "official bare"))
+    entries = s.rows("SELECT d.space,count(*) FROM events e JOIN entries d ON d.id=e.entry_id "
+                     "WHERE e.source_key='5101' AND d.topic='core072-topic' GROUP BY d.id")
+    ctx.equal("the bare value and topic hold one OneBot event and no official one", entries, [("760", 1)])
+    return {"onebot_bare": "recorded as before", "official_bare": "refused", "shared_entries": 0}
+
+
+def closed(s):
+    """B6: a closed group's command is refused by the operator's accepted record too, and a command queued
+    before the group closed is settled as refused instead of being sent."""
+    ctx, o = s.ctx, s.o
+    s.configure("env")
+    hold = s.plugin / "hold-command"
+    evidence = {}
+    with o.svc.running(environment=s.env), ExitStack() as stack:
+        peer = s.connect(s.key)
+        stack.callback(peer.close)
+        s.until(lambda: s.rows("SELECT plugin FROM host_installations WHERE plugin='game' AND online"))
+        start = len(s.invoked())
+
+        def queued():
+            hold.touch()
+            try:
+                peer.send(s.packet("/game slow", group="703", user="201"))
+                s.until(lambda: s.invoked()[start:] == ["/game slow"])
+                second = s.packet("/game second", group="703", user="201")
+                peer.send(second)
+                event = s.until(lambda: s.event(second["message_id"]))[0][0]
+                s.until(lambda: s.rows("SELECT state FROM host_command_events WHERE event=?", event) == [("queued",)])
+                peer.send(s.packet(OFF, group="703", user="200"))
+                ctx.equal("the superuser closes the group while a command waits", s.replied(peer),
+                          "group control: disabled")
+            finally:
+                hold.unlink(missing_ok=True)
+            settled = s.until(lambda: (r := s.rows("SELECT state FROM host_command_events WHERE event=?", event))
+                              and r[0][0] != "queued" and r)
+            evidence["queued_command"] = settled[0][0]
+            ctx.equal("the command queued before the switch is settled as refused", settled, [("refused",)])
+            ctx.equal("the plugin is never asked for the queued command", s.invoked()[start:], ["/game slow"])
+            ctx.check("no reply reaches the closed group", quiet(peer))
+
+        def recorded():
+            frame = json.dumps({"source": "core072-closed-command", "native_id": "core072-closed-command",
+                                "account": s.member["account"], "bot_stage": o.bot["assignment"],
+                                "space": space("qq", NAMESPACE, "703"), "occurred": 2000, "observed": 2000,
+                                "kind": "message", "segments": [{"type": "text", "text": "/game recorded"}]})
+            s.refuse("an accepted record of a closed group's command is refused", "ingress", "record", frame, "--accept")
+            ctx.equal("the refused record routes no command",
+                      s.rows("SELECT count(*) FROM events WHERE source_key='core072-closed-command'"), [(0,)])
+
+        steps(queued, recorded)
+    return {"queued_before_close": evidence.get("queued_command"), "operator_accepted_record": "refused"}
+
+
+def two_bots(s):
+    """B7: a full disable and enable of a configured group keeps its route: @B is answered by B before
+    and after."""
+    ctx, o = s.ctx, s.o
+    s.configure("env")
+    answers = []
+    with o.svc.running(environment=s.env), ExitStack() as stack, ThreadPoolExecutor(1) as pool:
+        peer = s.connect(s.key)
+        stack.callback(peer.close)
+        other = Peer(o.svc.address, OTHER, KEYS["other"])
+        stack.callback(other.close)
+        s.until(lambda: s.status(OTHER)["online"])
+
+        def answer(text):
+            frame = s.packet(text, group="704", at=OTHER)
+            peer.send(frame)
+            event = s.until(lambda: s.event(frame["message_id"]))[0][0]
+            execution = s.op("ingress", "claim", event, name="claim the @B message")["execution"]
+            operation = "at-other-" + str(frame["message_id"])
+            s.intent(execution, operation, {"text": "B 在"})
+            pending = pool.submit(s.deliver, execution, operation)
+            sent = expect(other, "send_group_msg")
+            ack(other, sent, {"message_id": 9400 + len(answers)})
+            receipt = pending.result(timeout=15)
+            inspected = s.op("social", "inspect", execution, operation, o.actor, name="inspect the @B answer")
+            answers.append((inspected["stage"] == s.other["assignment"], [p["state"] for p in receipt["parts"]]))
+            return answers[-1]
+
+        def attempt(text):
+            try:
+                return answer(text)
+            except Exception:  # B never answered: the switch moved the group's route
+                return None
+
+        ctx.equal("@B is answered by B before the switch", attempt("before the switch"), (True, ["confirmed"]))
+        peer.send(s.packet(OFF, group="704", user="200"))
+        ctx.equal("the superuser closes the two-Bot group", s.replied(peer), "group control: disabled")
+        peer.send(s.packet(ON, group="704", user="200"))
+        probe = expect(peer, "get_group_member_info")
+        ack(peer, probe, {"user_id": int(BOT), "group_id": 704})
+        ctx.equal("the superuser opens it again", s.replied(peer), "group recovery: enabled")
+        ctx.equal("@B is answered by B after the switch", attempt("after the switch"), (True, ["confirmed"]))
+        ctx.equal("the switch pins no Bot to the configured group", s.route("704"), [(None, 1)])
+    return {"answered_by_b": [a[0] for a in answers], "route_after": "unpinned"}
+
+
+def notices(s):
+    """B8: notifications already published to a group that closes settle as refusals, so more than 32 of
+    them never hold back a notification to an open target."""
+    ctx, o = s.ctx, s.o
+    s.configure("env")
+    group = {"target_type": "group", "target_id": space("qq", NAMESPACE, "705"), "conversation_id": s.notice_entry}
+    private = {"target_type": "private", "target_id": o.actor, "conversation_id": s.private_entry}
+    with o.svc.running(environment=s.env), ExitStack() as stack:
+        peer = s.connect(s.key)
+        stack.callback(peer.close)
+        s.until(lambda: s.rows("SELECT plugin FROM host_installations WHERE plugin='game' AND online"))
+        # One at a time: a plugin has at most 32 calls in flight.
+        published = []
+        for n in range(41):
+            rpc = s.publish(f"closing-{n}", group, f"通知 {n}")
+            published.append(s.until(lambda: s.replies([rpc]))[rpc])
+        ctx.check("every notification to the open group is published", all("result" in f for f in published))
+        # The first notification on the wire stays unanswered while the group closes.
+        peer.send(s.packet(OFF, group="705", user="200"))
+        held = []
+        while True:
+            frame = peer.receive()
+            if frame["action"] == "send_group_msg" and frame["params"]["message"] == "group control: disabled":
+                ack(peer, frame, {"message_id": 9500})
+                break
+            held.append(frame)
+        for n, frame in enumerate(held):
+            ack(peer, frame, {"message_id": 9501 + n})
+        normal = s.publish("open-private", private, "私聊通知")
+        notification = s.until(lambda: s.replies([normal]))[normal]["result"]["notification_id"]
+        try:
+            sent = expect(peer, "send_private_msg")
+        except OSError:  # nothing reached the wire before the peer's timeout
+            sent = None
+        ctx.check("a notification to an open target is not held back by the closed group's", sent is not None)
+        ack(peer, sent, {"message_id": 9550})
+        s.until(lambda: s.rows("SELECT state FROM notification_deliveries WHERE publication=?", notification)
+                == [("confirmed",)])
+        states = s.rows("SELECT d.state,c.error_category,count(*) FROM notification_deliveries d "
+                        "JOIN notification_outbox_control c USING(publication,ordinal) "
+                        "JOIN notification_publications p ON p.id=d.publication WHERE p.entry=? "
+                        "GROUP BY d.state,c.error_category ORDER BY d.state", s.notice_entry)
+        refused = sum(n for state, category, n in states if (state, category) == ("failed", "group_closed"))
+        ctx.check("more than 32 notifications to the closed group settle as refusals", refused > 32)
+        ctx.equal("no notification to the closed group stays pending",
+                  [n for state, _, n in states if state == "pending"], [])
+    return {"published_to_group": len(published), "on_the_wire_before_close": len(held),
+            "refused_after_close": refused, "open_target": "confirmed"}
+
+
+def control_replay(s):
+    """B9: a group control's replay compares its action: the same action answers as before, a different
+    action under the same native message is a conflict."""
+    ctx, o = s.ctx, s.o
+    s.configure("env")
+    with o.svc.running(environment=s.env), ExitStack() as stack:
+        peer = s.connect(s.key)
+        stack.callback(peer.close)
+        peer.send(s.packet(OFF, group="706", user="200"))
+        ctx.equal("the superuser closes the group", s.replied(peer), "group control: disabled")
+        on = s.packet(ON, group="706", user="200")
+        peer.send(on)
+        probe = expect(peer, "get_group_member_info")
+        ack(peer, probe, {"user_id": int(BOT), "group_id": 706})
+        ctx.equal("the superuser opens it again", s.replied(peer), "group recovery: enabled")
+        peer.send(s.packet(ON, group="706", user="200", mid=on["message_id"]))
+        ctx.equal("the same enable under its native message answers as before", s.replied(peer),
+                  "group recovery: enabled")
+        peer.send(s.packet(OFF, group="706", user="200", mid=on["message_id"]))
+        ctx.equal("a disable under the enable's native message is a conflict", s.replied(peer),
+                  "group control: conflict")
+        ctx.equal("the conflicting replay leaves the group open", s.route("706"), [(None, 1)])
+    return {"same_action": "group recovery: enabled", "other_action": "group control: conflict"}
+
+
+def model(s):
+    """B10 on a gateway plugin, and B11: a model's text and picture reach the gateway as two plans and
+    two effects; a PNG sent as a file with a caption reads back as a file and its caption."""
+    ctx, o = s.ctx, s.o
+    evidence = {}
+    (s.relay / "ready.json").unlink(missing_ok=True)
+    try:
+        with Recorder() as http:
+            s.configure("env", model=http)
+            with o.svc.running(environment=s.env), ExitStack() as stack:
+                peer = s.connect(s.key)
+                stack.callback(peer.close)
+                s.until((s.relay / "ready.json").exists)
+
+                def as_file():
+                    message = s.packet("send me the picture as a file", private=True)
+                    peer.send(message)
+                    _, q = o.wire(http)
+                    event = s.event(message["message_id"])[0][0]
+                    execution = s.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
+                    s.op("social", "bind-media", execution, o.actor, "pic-f", "image", "a.png", "fixtures/a.png",
+                         name="bind the picture sent as a file")
+                    reply(q, calls=[call("as-file", "send", {"text": "图片说明", "file": {"artifact_id": "pic-f"},
+                                                             "as_file": True})])
+                    file = expect(peer, "send_private_msg")
+                    ack(peer, file, {"message_id": 8301})
+                    caption = expect(peer, "send_private_msg")
+                    ack(peer, caption, {"message_id": 8302})
+                    wire, q = o.wire(http)
+                    result = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "as-file"))
+                    reply(q, "done")
+                    o.finished(event)
+                    ctx.equal("the file goes first as one file segment, then its caption",
+                              [layout([file]), layout([caption])], [[["file"]], [["text"]]])
+                    data = result.get("data") or {}
+                    evidence["as_file"] = {"attachment_kind": data.get("attachment_kind"),
+                                           "texts": [p.get("delivered_text") for p in data.get("parts") or []]}
+                    ctx.equal("a PNG sent as a file reads back as a file and its caption", evidence["as_file"],
+                              {"attachment_kind": "file", "texts": ["", "图片说明"]})
+
+                def gateway():
+                    command = s.relay / "probe.tmp"
+                    command.write_text(json.dumps({"method": "gateway.inbound", "params": {
+                        "source": "relay-1", "native_id": "relay-1", "sender": "room-72", "occurred": 10,
+                        "kind": "message", "segments": [{"type": "text", "text": "send me a picture"}],
+                        "accept": True}}), encoding="utf-8")
+                    command.rename(s.relay / "probe.json")
+                    s.until((s.relay / "probed.json").exists)
+                    inbound = json.loads((s.relay / "probed.json").read_bytes())
+                    ctx.equal("the gateway's own room is accepted", inbound["denied"], False)
+                    event = inbound["result"]["event"]
+                    _, q = o.wire(http)
+                    execution = s.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
+                    s.op("social", "bind-media", execution, o.actor, "pic-g", "image", "b.png", "fixtures/b.png",
+                         name="bind the gateway picture")
+                    reply(q, calls=[call("gateway-image", "send", {"text": "前面", "file": {"artifact_id": "pic-g"}})])
+                    wire, q = o.wire(http)
+                    result = json.loads(next(m["content"] for m in wire["messages"]
+                                             if m.get("tool_call_id") == "gateway-image"))
+                    reply(q, "done")
+                    o.finished(event)
+                    plans = [json.loads(a) for (a,) in s.rows(
+                        "SELECT args FROM host_calls WHERE execution=? AND method='gateway.plan_send' ORDER BY rowid",
+                        execution)]
+                    parts = [json.loads(a) for (a,) in s.rows(
+                        "SELECT args FROM host_calls WHERE execution=? AND method='gateway.dispatch_part' ORDER BY rowid",
+                        execution)]
+                    evidence["gateway"] = {"plans": [(p["message"].get("text"), "media" in p) for p in plans],
+                                           "effects": ["media" in p for p in parts]}
+                    ctx.equal("the text and the picture reach the gateway as two plans", evidence["gateway"]["plans"],
+                              [("前面", False), (None, True)])
+                    ctx.equal("the picture leaves as its own gateway effect", evidence["gateway"]["effects"],
+                              [False, True])
+                    ctx.equal("both gateway effects are confirmed", outcome.state(result), "confirmed")
+
+                steps(as_file, gateway)
+    finally:
+        # The sections after this one start from the configuration without QQ or Main.
+        (s.data / "yuki.toml").write_text(s.base, encoding="utf-8")
+    return evidence
+
+
 def review(ctx):
     path = ctx.root / "baseline/v4/qq-routing-72/domain-source-review.json"
     body = json.loads(path.read_bytes())
@@ -527,10 +1009,18 @@ def run(ctx):
     ctx.write("domain-source-review.json", source)
     evidence = {}
     failures = []
-    # Each fail condition runs on its own groups; a red run reports every section's first failure.
-    for name, section, artifact in ((2, namespace, "qq-native-namespace.json"), (3, images, "image-part-effects.json"),
+    # Each fail condition and each review finding runs on its own groups; a red run reports every
+    # section's first failure. The model section runs first, before other sections leave messages
+    # waiting for Main.
+    for name, section, artifact in (("B10-B11", model, "model-send-receipts.json"),
+                                    (2, namespace, "qq-native-namespace.json"), (3, images, "image-part-effects.json"),
                                     (4, disabled, "disabled-group-denials.json"),
-                                    (1, credentials, "credential-switch-races.json")):
+                                    (1, credentials, "credential-switch-races.json"),
+                                    ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
+                                    ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
+                                    ("B7", two_bots, "two-bot-group-switch.json"),
+                                    ("B8", notices, "closed-group-notifications.json"),
+                                    ("B9", control_replay, "group-control-replays.json")):
         try:
             evidence[artifact] = section(s)
             ctx.write(artifact, evidence[artifact])

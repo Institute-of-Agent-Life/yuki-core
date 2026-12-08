@@ -395,7 +395,7 @@
     "CORE-072": {
       "case": "tests/cases/CORE-072.py",
       "artifact": "qq-routing.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 600,
       "builds": true,
       "rust": true,
       "capabilities": ["credential-hot-switch", "qq-native-namespace", "image-per-message", "disabled-group-denial"]
