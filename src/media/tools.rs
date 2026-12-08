@@ -5,44 +5,11 @@ use crate::{
     model::wire::Protocol,
     runtime::{effects, main::Config as Profile},
     store::Store,
-    tools::registry::Tool,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::sync::LazyLock;
 
-static ORIGINAL: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../fixtures/media/v4-index.json"))
-        .expect("original media declarations")
-});
-pub fn declaration(name: &str) -> Option<Tool> {
-    if !matches!(
-        name,
-        "inspect_conversation_attachment" | "workspace_inspect"
-    ) {
-        return None;
-    }
-    let item = &ORIGINAL["tools"][name];
-    let mut schema = item["parameters"].clone();
-    if name == "workspace_inspect" {
-        schema["properties"].as_object_mut()?.remove("device_id");
-    }
-    let description = if name == "workspace_inspect" {
-        "按授权核心输入根的相对路径或本次执行的不可变 artifact_id 检查原件；图片只交给具备原生视觉能力的当前模型。"
-    } else {
-        item["description"].as_str()?
-    };
-    Some(Tool {
-        name: name.into(),
-        description: description.into(),
-        schema,
-        provider: None,
-        cacheable: false,
-        parallel_read: false,
-        code_direct: false,
-    })
-}
 fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
     if content_type == "text/plain" {
         let text = std::str::from_utf8(&data.data).expect("verified text");
@@ -55,11 +22,20 @@ fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
         json!({"state":"unread","reason":if content_type.starts_with("image/"){"profile_has_no_vision"}else{"codec_unavailable"}})
     }
 }
+/// The one file view_file reads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    /// A path in Yuki's own workspace or inputs.
+    Path(String),
+    /// A published or sent file snapshot.
+    Artifact(String),
+    /// One attachment of a chat message.
+    Attachment { event: i64, slot: i64 },
+}
 async fn inspect(
     store: &Store,
     ctx: &Call<'_>,
-    name: &str,
-    args: &Value,
+    view: &View,
 ) -> Result<Option<(Value, Option<Value>)>> {
     let Call {
         cfg,
@@ -69,11 +45,7 @@ async fn inspect(
         hub,
     } = *ctx;
     effects::authorize(&mut *store.readers().acquire().await?, exec, actor, true).await?;
-    if name == "inspect_conversation_attachment" {
-        let event = args["event_id"].as_i64().ok_or("event required")?;
-        let slot = args["attachment_index"]
-            .as_i64()
-            .ok_or("attachment slot required")?;
+    if let View::Attachment { event, slot } = *view {
         let original = handles::original(
             &mut *store.readers().acquire().await?,
             exec,
@@ -127,26 +99,15 @@ async fn inspect(
         proof["handle"] = json!(slot);
         return Ok(Some((out, Some(proof))));
     }
-    if args.get("device_id").is_some() {
-        return Err("device workspace requires its registered owner".into());
-    }
-    if args.get("path").is_some() == args.get("artifact_id").is_some() {
-        return Err("exactly one workspace path or version required".into());
-    }
-    let id = if let Some(path) = args["path"].as_str() {
-        let basis = super::fingerprint(&json!(["workspace_inspect", args]));
+    let id = if let View::Path(path) = view {
+        // The basis keeps the fingerprint earlier operations were stored under.
+        let basis = super::fingerprint(&json!(["workspace_inspect", {"path":path}]));
         let v = if let Some(v) = super::existing(store, exec, op, &basis).await? {
             v
         } else {
             let root = runtime(store)?.inputs.clone();
             let relative = path.to_owned();
             let data = tokio::task::spawn_blocking(move || root.snapshot(&relative)).await??;
-            if args["expected_version"]
-                .as_str()
-                .is_some_and(|v| v != data.digest)
-            {
-                return Err("workspace version changed".into());
-            }
             let kind = if super::mime(&data).starts_with("image/") {
                 "image"
             } else {
@@ -173,11 +134,10 @@ async fn inspect(
             .as_str()
             .ok_or("missing snapshot")?
             .to_owned()
+    } else if let View::Artifact(id) = view {
+        id.clone()
     } else {
-        args["artifact_id"]
-            .as_str()
-            .ok_or("version id required")?
-            .into()
+        unreachable!("attachments return above")
     };
     let row=sqlx::query("SELECT v.digest,v.mime,v.filename,b.bytes FROM media_versions v JOIN media_objects b ON b.digest=v.digest JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=?").bind(&id).bind(exec).fetch_one(store.readers()).await?;
     let data = Snapshot::new(row.get("bytes"))?;
@@ -209,7 +169,11 @@ pub async fn perform(
     if row.get::<String, _>("state") != "intent" {
         return Ok(());
     }
-    let args: Value = serde_json::from_str(row.get("payload"))?;
+    let crate::tools::lower::Request::View(view) =
+        crate::tools::lower::stored(row.get("target"), row.get("payload"))?
+    else {
+        return Err("operation is not a view_file call".into());
+    };
     let (value, proof, success) = match inspect(
         store,
         &Call {
@@ -219,8 +183,7 @@ pub async fn perform(
             actor,
             op,
         },
-        row.get("target"),
-        &args,
+        &view,
     )
     .await
     {
@@ -303,7 +266,8 @@ pub async fn append_image(
     }
     let rows=sqlx::query("SELECT r.mime,b.bytes,0 AS n FROM media_reads r JOIN media_sources s ON s.event=r.source AND s.slot=r.slot JOIN media_objects b ON b.digest=r.digest WHERE r.execution=?1 AND r.operation=?2 AND s.state='cached' AND s.expires>?3
        UNION ALL SELECT v.mime,b.bytes,0 FROM media_version_reads r JOIN media_versions v ON v.id=r.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2
-       UNION ALL SELECT v.mime,b.bytes,p.ordinal FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE h.execution=?1 AND h.operation=?2 ORDER BY n")
+       UNION ALL SELECT v.mime,b.bytes,p.ordinal FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE h.execution=?1 AND h.operation=?2
+       UNION ALL SELECT v.mime,b.bytes,p.ordinal FROM result_image_reads r JOIN host_media_presentations p ON p.handle=r.handle AND p.ordinal=r.ordinal AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2 ORDER BY n")
         .bind(exec).bind(op).bind(handles::now()?).fetch_all(&mut *conn).await?;
     for row in rows {
         append_one(cfg, body, row)?;

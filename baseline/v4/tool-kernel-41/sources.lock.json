@@ -1,0 +1,73 @@
+{
+ "format": 1,
+ "repository": "YuanYeYouTao/Yuki",
+ "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+ "about": "Upstream source bytes at A1 that tool contract 41 is read from (ci/v4/tool_contract.py). Each file is the blob the A1 tree names; check refuses any other byte.",
+ "files": {
+  "src/yuki/services/agent_tools.py": {
+   "blob_sha": "a449125ac448bc38613fc799d11ab480bb57aa6e",
+   "bytes": 86052,
+   "sha256": "71ca45287b961bfd06db7fcba9316a63a739e0a24cb523295fa1bb76efad6dd0"
+  },
+  "src/yuki/social/tools.py": {
+   "blob_sha": "acaccec5b5f4ca27fe5b2bf6759fd2ea5d83cf70",
+   "bytes": 8149,
+   "sha256": "a3fef99579cee167daa9df747d64c571c2e350614510dd0925869800d6679463"
+  },
+  "src/yuki/workspace/tools.py": {
+   "blob_sha": "21daf9283f918d1277f3f8118b32b02ff4700533",
+   "bytes": 3223,
+   "sha256": "808af900b0dd84dd2ef7bbef906d9ffe8df1021606bf2f9fd7ea348bc2f6d53e"
+  },
+  "src/yuki/workspace/service.py": {
+   "blob_sha": "bb317902ba739dfd5749843a441cbba4b426a09e",
+   "bytes": 19463,
+   "sha256": "367654d063203f23c959ac41d4af79c7ef91dc12828692a6ffd0e8b211631889"
+  },
+  "src/yuki/sandbox/environment_tools.py": {
+   "blob_sha": "e140a2013f1b00da4b5ce25ca3f857587bf329c6",
+   "bytes": 15519,
+   "sha256": "f65e60cc09e8eef91f74724604a00182ffad20c602027f751040dc0a44a376a3"
+  },
+  "src/yuki/sandbox/client.py": {
+   "blob_sha": "0fde795594c07d888003bee2bdabce2e3f030d16",
+   "bytes": 15339,
+   "sha256": "24ba4832f9256fb31f4fc44608c8209d9bf214e186ce04b17cdb175144443332"
+  },
+  "src/yuki/services/chat.py": {
+   "blob_sha": "22b94a537ae71fc1184e4f55f6102d9b0e54a9b4",
+   "bytes": 69830,
+   "sha256": "8ebe565987264925f20e91796d46520db3db32e05593b04504969aaf94cce674"
+  },
+  "src/yuki/automation/tools.py": {
+   "blob_sha": "917ee98f5ebfbeb8f1405fda3ece8f48635bcd62",
+   "bytes": 17352,
+   "sha256": "584d9ed48f88606a52f7c8c4cdba26f32d7c90d733f7c5263bec43b5dfdbb7c8"
+  },
+  "src/yuki/workspace/short_state.py": {
+   "blob_sha": "8b38954c93850b9d8a9b1957dab637f2abd5d184",
+   "bytes": 4314,
+   "sha256": "e3f1347e4f064fa6809e1dab7e076869f0e28c6507e68fba1c68bec9442cd8f6"
+  },
+  "src/yuki/runtime/work_control.py": {
+   "blob_sha": "0f3e6f05e07343deaafaf4e41c836f2616719189",
+   "bytes": 72295,
+   "sha256": "b0f24502a4aa3bd61c52d480c107c2217bcc471e711e79f3bc09f5994798b2fa"
+  },
+  "src/yuki/runtime/work_context_note.py": {
+   "blob_sha": "dd3274bb7a09552cea6684f6c5eee6b4aa67d5c5",
+   "bytes": 7537,
+   "sha256": "478225d3f08d60bfd47cdfd7479556c029bb40c83745065a4dd2a79db7bbd9a9"
+  },
+  "src/yuki/runtime/subagent_tools.py": {
+   "blob_sha": "d87fd66c9d61f3c84915a5aff5da10db68fcb8bc",
+   "bytes": 10897,
+   "sha256": "a1904ac6ccd1c94d78e7468a5f369a07cdf2bf4ba643ba4bb0945a0ebc42507d"
+  },
+  "src/yuki/runtime/effect_outcomes.py": {
+   "blob_sha": "9ebbd8db60e5f99bd0dc56a8eaff88e228b1a0bf",
+   "bytes": 19586,
+   "sha256": "ed30ee39f8065ffb5a3240e04d3143b626b87cfcd5ffa6d4984ca3f25a7e99c9"
+  }
+ }
+}

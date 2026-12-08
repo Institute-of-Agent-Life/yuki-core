@@ -6,6 +6,7 @@ import select
 import sqlite3
 from contextlib import closing
 from tests.harness.compact import Owner, call, reply
+from tests.harness import outcome
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
@@ -58,8 +59,8 @@ def run(ctx):
                 space = owner.rows('SELECT id FROM contact_spaces WHERE space_key=?',group)[0][0]
                 unknown = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
                 actual = next(t['function']['parameters']['properties']['target'] for t in wire['tools'] if t['function']['name']=='send')
-                ctx.equal('Main exposes the original canonical target declaration',actual,fixture['target_schema'])
-                def invoke(key, target, action=None):
+                ctx.equal('Main exposes the contract 41 send target declaration',actual,outcome.declaration('send')['parameters']['properties']['target'])
+                def invoke(key, target, action=None, subject=None):
                     nonlocal answer
                     reply(answer,calls=[call(key,'send',{'text':key,'target':target})])
                     if action:
@@ -70,27 +71,29 @@ def run(ctx):
                         qq.send({'status':'ok','retcode':0,'data':{'message_id':8600+len(results)},'echo':packet['echo']})
                     wire,answer=owner.wire(model)
                     observed=json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')==key))
+                    # A contract-41 target names one ID; the ACK names the subject it resolves to.
+                    kind,subject_id=subject or (None,None)
                     if action:
                         data=observed['data']
                         expected=owner.rows("SELECT o.operation_id,d.event,p.entry,p.stage FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id JOIN social_plans p ON p.namespace=o.namespace AND p.operation_id=o.operation_id JOIN social_parts t ON t.namespace=p.namespace AND t.operation_id=p.operation_id JOIN social_outbound a ON a.namespace=t.namespace AND a.child=t.child JOIN personal_deliveries d ON d.outbound=a.id WHERE i.call_id=?", key)
                         ctx.equal('original model-visible ACK and internal event for '+key,(data['operation_id'],data['original_event_id'],data['original_conversation_id'],data['presence_id']),expected[0])
                         ctx.equal('actual delivered text, target and success on '+key,
                                   [observed['ok'],observed['mutation_committed'],observed['retryable'],observed['tool_name'],observed['provider_id'],data['status'],data['action'],data['event_id'],data['target'],data['delivered_text_available'],data['delivered_text']],
-                                  [True,True,False,'send','core','succeeded','send_message',data['original_event_id'],{'kind':target['kind'],'id':target['target_id']},True,key])
+                                  [True,True,False,'send','core','succeeded','send_message',data['original_event_id'],{'kind':kind,'id':subject_id},True,key])
                         proof[key]=data
                         state='confirmed'
                     else:
-                        state=observed['state']
+                        state=outcome.state(observed)
                         ctx.equal('paired refusal for '+key,state,'failed')
                         ctx.equal('refused selection has no physical send',select.select([qq.socket],[],[],0)[0],[])
                     results.append({'call':key,'target':target,'state':state,'action':action})
-                invoke('canonical-group',{'kind':'space','target_id':space,'conversation_id':public,'binding_id':unknown},'send_group_msg')
-                invoke('observed-private',{'kind':'person','target_id':owner.actor,'conversation_id':private,'binding_id':unknown},'send_private_msg')
-                invoke('observed-binding',{'kind':'person','target_id':owner.actor,'binding_id':owner.user['assignment']},'send_private_msg')
-                invoke('observed-group',{'kind':'space','target_id':alt_space,'conversation_id':alt_entry},'send_group_msg')
-                invoke('mismatched-person',{'kind':'person','target_id':unknown,'conversation_id':private})
-                invoke('mismatched-space',{'kind':'space','target_id':space,'conversation_id':private})
-                invoke('wrong-binding',{'kind':'person','target_id':owner.actor,'binding_id':unknown})
+                invoke('canonical-group',{'conversation_id':public},'send_group_msg',('space',space))
+                invoke('observed-private',{'conversation_id':private},'send_private_msg',('person',owner.actor))
+                invoke('observed-binding',{'binding_id':owner.user['assignment']},'send_private_msg',('person',owner.actor))
+                invoke('observed-group',{'conversation_id':alt_entry},'send_group_msg',('space',alt_space))
+                invoke('mismatched-person',{'person_id':unknown,'conversation_id':private})
+                invoke('mismatched-space',{'space_id':space,'conversation_id':private})
+                invoke('wrong-binding',{'binding_id':unknown})
                 reply(answer);owner.finished(event)
                 ctx.equal('receipt rows freeze physical destinations and original Main actor',owner.rows("SELECT entry,original_actor FROM social_outbound WHERE locator IN ('8600','8601','8602','8603') ORDER BY locator"),[(public,owner.actor),(private,owner.actor),(private,owner.actor),(alt_entry,owner.actor)])
                 ctx.equal('destination authority is retained for erasure',owner.rows("SELECT count(*) FROM main_dependencies d JOIN executions x ON x.id=d.execution WHERE x.source=? AND d.event=?", event, private_event),[(1,)])
@@ -98,21 +101,21 @@ def run(ctx):
                 owner.op('main','register','work','delegated-send',public,'--parent',parent)
                 delegated=owner.op('main','trigger','delegated-send','bound',json.dumps({'text':'Exercise the original Work scope.'}))['execution']
                 _,answer=owner.wire(model)
-                invoke('work-cannot-expand-private',{'kind':'person','target_id':owner.actor,'conversation_id':private})
-                invoke('work-cannot-expand-group',{'kind':'space','target_id':alt_space,'conversation_id':alt_entry})
+                invoke('work-cannot-expand-private',{'conversation_id':private})
+                invoke('work-cannot-expand-group',{'conversation_id':alt_entry})
                 reply(answer);owner.until(lambda: owner.rows("SELECT id FROM executions WHERE id=? AND state='completed'",delegated))
                 ctx.equal('delegated Work acquired no physical parts',owner.rows('SELECT count(*) FROM social_parts WHERE namespace=?',delegated),[(0,)])
                 # After the provider has read a delivered line, a later paid request would
                 # copy that old tool output. A withdrawn line must stop before dispatch.
                 trigger=owner.human('Check an original text send after recall',group=group)
                 _,answer=owner.wire(model)
-                invoke('original-before-recall',{'kind':'space','target_id':space},'send_group_msg')
-                invoke('later-distinct-send',{'kind':'space','target_id':space},'send_group_msg')
+                invoke('original-before-recall',{'space_id':space},'send_group_msg',('space',space))
+                invoke('later-distinct-send',{'space_id':space},'send_group_msg',('space',space))
                 captured=proof['original-before-recall'];later=proof['later-distinct-send']
                 execution=owner.rows('SELECT id FROM executions WHERE source=?',trigger)[0][0]
                 attempts=owner.rows('SELECT count(*) FROM model_attempts')[0][0]
                 recall_after_reserve(owner,execution,captured['original_event_id'])
-                reply(answer,calls=[call('after-privacy-change','time_get_current',{})])
+                reply(answer,calls=[call('after-privacy-change','get_schedules',{})])
                 owner.until(lambda: owner.rows("SELECT diagnostic FROM main_turns JOIN executions x ON x.id=execution WHERE x.id=? AND x.state='held'", execution)==[('send_receipt_source_changed',)])
                 original_logical=owner.rows("SELECT reserved_logical FROM send_receipt_fault")[0][0]
                 ctx.check('normal admission reserved the logical request before the source was withdrawn',bool(original_logical))

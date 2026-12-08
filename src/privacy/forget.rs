@@ -67,6 +67,8 @@ pub async fn apply(db: &mut SqliteConnection, key: &str, person: &str) -> Result
         .execute(&mut *db)
         .await?;
     super::source::scrub_participation_mentions(db, mark).await?;
+    // The person's facts are erased without an event: every execution that showed one.
+    super::source::redact_memory_reads(db).await?;
     crate::host::plugin_sessions::scrub_inactive(db).await?;
     status(db, key).await
 }

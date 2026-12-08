@@ -3,6 +3,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
@@ -70,24 +71,21 @@ def paid(ctx):
                 nonlocal wire,q
                 reply(q,calls=[call(id,name,args)]);wire,q=o.wire(model)
                 return json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')==id))
-            created=tool('new','memory_change',{'operation':'create','target':{'scope_type':'person','subject_ref':'current_speaker'},'memory_key':'tea','new_content':'tea facts','category':'daily','kind':'fact','importance':3,'confidence':0.71})
-            ctx.equal('paid create accepts real metadata',created['state'],'confirmed')
-            n=created['result']['fact_id'];fid=created['result']['fact']
-            unread=tool('unread','memory_change',{'operation':'update_metadata','fact_id':n,'category':'unread'})
-            ctx.equal('paid metadata cannot mutate an unread original fact',unread['state'],'failed')
-            tool('read','read_memory',{'view':'fact','fact_id':n})
-            revised=tool('metadata','memory_change',{'operation':'update_metadata','fact_id':n,'memory_key':'preferred tea','category':'drink preference','kind':'preference','importance':4})
-            ctx.equal('paid update consumes original read revision',revised['result']['revision'],2)
-            view=tool('view','read_memory',{'view':'fact','fact_id':n})
-            ctx.equal('paid view returns persisted classification',[view['result']['fact_key'],view['result']['metadata']['category'],view['result']['metadata']['kind'],view['result']['metadata']['importance'],view['result']['confidence']],['preferred tea','drink preference','preference',4,0.71])
-            bad=tool('bad','memory_change',{'operation':'update_metadata','fact_id':n,'importance':0})
-            ctx.equal('paid schema rejects invalid importance without a mutation',bad['state'],'failed')
-            ctx.equal('invalid paid metadata creates no version',o.rows('SELECT count(*) FROM memory_versions'),[(2,)])
+            # Contract 41 saves a kind and an importance; the key and category follow the kind, and
+            # update_metadata is retired from the model, staying with the operator above.
+            created=tool('new','save_memory',{'content':'tea facts','target':{'person_id':o.actor},'kind':'preference','importance':3})
+            ctx.equal('paid create accepts real metadata',outcome.settled(o,'new',created),'confirmed')
+            n=created['fact_id']
+            view=tool('view','search_memory',{'fact_id':n})
+            ctx.equal('paid view returns persisted classification',[view['fact_key'],view['metadata']['category'],view['metadata']['kind'],view['metadata']['importance']],['preference','preference','preference',3])
+            bad=tool('bad','save_memory',{'content':'tea facts','target':{'person_id':o.actor},'importance':0})
+            ctx.equal('paid schema rejects invalid importance without a mutation',outcome.state(bad),'failed')
+            ctx.equal('invalid paid metadata creates no version',o.rows('SELECT count(*) FROM memory_versions'),[(1,)])
             reply(q,'done');o.finished(event)
             receipts=o.rows('SELECT operation_id,state,result FROM operations ORDER BY rowid')
         with o.svc.running():
             ctx.equal('cold metadata keeps all original paid receipts',o.rows('SELECT operation_id,state,result FROM operations ORDER BY rowid'),receipts)
-        return {'updated':revised,'view':view,'retained_receipts':receipts,'paid_calls':0}
+        return {'created':created,'view':view,'retained_receipts':receipts,'paid_calls':0}
 
 
 def upgrade(ctx):

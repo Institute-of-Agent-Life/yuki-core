@@ -19,24 +19,27 @@ It leaves two evidence files and reports their digests. They are deleted from th
 both are fetched here and match.
 
 --linux-arm64 runs the same driver here, in the Mac's one build slot, for the Mac's linux-aarch64
-platform: Docker stands in for SSH. Each command runs in a container of the image ci/v4/docker's
-recipe makes, removed when it ends, with its own filesystem and the source read-only; every byte it
-writes lands in the platform's env root here, bind-mounted at its own path, so K16 measures it. The
-lease names each container before it starts, so a card inside inherits the slot, and the driver
-measures the Mac for it. Each stage records Docker's disk before and after. Another repository's
-card also gets the tools the image does not carry (uv, Node and npm), from the archives roots.json
-pins, unpacked into the run's directory and mounted read-only.
+platform: Docker stands in for SSH, and no snapshot travels: once the driver holds the slot it takes
+the checkout into its run directory itself, as the launch fixed its identity. Each command runs in a
+container of the image ci/v4/docker's recipe makes, removed when it ends, with its own filesystem and
+the source read-only; every byte it writes lands in the platform's env root here, bind-mounted at its
+own path, so K16 measures it. The lease names each container before it starts, so a card inside
+inherits the slot, and the driver measures the Mac for it. Each stage records Docker's disk before
+and after. Another repository's card also gets the tools the image does not carry (uv, Node and npm),
+from the archives roots.json pins, unpacked into the run's directory and mounted read-only.
 """
 
 import argparse
 import contextlib
 import hashlib
+import io
 import json
 import os
 import queue
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -48,7 +51,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from source import digest, source_identity
+from source import digest, head, listed, source_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ci/v4"))
@@ -72,6 +75,7 @@ REPOS = {"CORE": {"slot": "core", "wrapper": "ci/check.py", "passes": "verified"
                   and (m.get("source") or {}).get("snapshot_sha256") == snapshot}}
 CORE = ROOT  # the yuki-core checkout whose git objects hold the files another repository's lock pins
 RUNNER, TOOLS = ".yuki-runner/", ".yuki-core-tools"  # where another repository's snapshot carries them
+LOCK = "ci/v4/core-tools.lock.json"  # in another repository, the yuki-core commit and files it pins
 RESERVED = (RUNNER.rstrip("/"), TOOLS, ".yuki-source.json")  # never a name of that repository's own
 
 
@@ -117,7 +121,9 @@ UNQUOTED = re.compile(r"[A-Za-z0-9._/:+-]+")
 
 # Runs on the host with its own Python. It takes the slot before anything is unpacked, so the
 # driver itself is imported from the verified snapshot, and it uses exactly the roots and policy the
-# launcher used, checked against their digests. SETTINGS is filled in per run.
+# launcher used, checked against their digests. SETTINGS is filled in per run. On this Mac there is
+# no snapshot: once the driver holds the slot it takes the checkout itself (take_checkout()), so it
+# starts from the runner's own files alone, in the runner zip, checked the same way.
 DRIVER = r'''
 import hashlib, json, sys
 S = json.loads(SETTINGS)
@@ -131,9 +137,10 @@ def sent(path, expected):
     return data
 
 
-sent(S["snapshot"], S["zip_sha256"])
+code = S.get("runner_zip") or S["snapshot"]
+sent(code, S["runner_sha256"] if S.get("runner_zip") else S["zip_sha256"])
 roots, policy = (json.loads(sent(S[name + "_path"], S[name + "_sha256"])) for name in ("roots", "policy"))
-sys.path[:0] = [S["snapshot"] + "/" + S["runner"] + "ci/v4", S["snapshot"] + "/" + S["runner"] + "ci"]
+sys.path[:0] = [code + "/" + S["runner"] + "ci/v4", code + "/" + S["runner"] + "ci"]
 import windows
 sys.exit(windows.drive(S, roots, policy))
 '''
@@ -366,13 +373,14 @@ def docker_disk(settings):
         return {"error": budget.portable(str(error))}
 
 
-def core_tools(repo):
-    """{path: bytes} of every yuki-core file repo's lock pins, read from the pinned commit's git objects
-    in CORE, never from its working tree, each checked against the SHA-256 the lock states."""
-    lock = json.loads((repo / "ci/v4/core-tools.lock.json").read_bytes())
+def core_tools(lock, core):
+    """{path: bytes} of every yuki-core file lock pins, given as the bytes of another repository's LOCK as its
+    source identity fixed them, read from the pinned commit's git objects in core, never from its working tree,
+    each checked against the SHA-256 the lock states."""
+    lock = json.loads(lock)
     if not re.fullmatch(r"[0-9a-f]{40}", str(lock.get("commit"))) or not lock.get("files"):
         raise ValueError("the lock does not pin a full yuki-core commit and its files")
-    kind = subprocess.run(["git", "--no-optional-locks", "-C", str(CORE), "cat-file", "-t", lock["commit"]],
+    kind = subprocess.run(["git", "--no-optional-locks", "-C", str(core), "cat-file", "-t", lock["commit"]],
                           capture_output=True, text=True)
     if kind.returncode or kind.stdout.strip() != "commit":
         raise ValueError(f"yuki-core holds no commit {lock['commit']}")
@@ -380,12 +388,77 @@ def core_tools(repo):
     for path, expected in sorted(lock["files"].items()):
         if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", path) or ".." in path.split("/"):
             raise ValueError("the lock names a path outside yuki-core: " + path)
-        blob = subprocess.run(["git", "--no-optional-locks", "-C", str(CORE), "cat-file", "blob",
+        blob = subprocess.run(["git", "--no-optional-locks", "-C", str(core), "cat-file", "blob",
                                lock["commit"] + ":" + path], capture_output=True)
         if blob.returncode or digest(blob.stdout) != expected:
             raise ValueError(f"yuki-core {lock['commit']} holds no {path} with the SHA-256 the lock pins")
         files[path] = blob.stdout
     return files
+
+
+def snapshot_sha256(files):
+    """On this Mac, where no snapshot is packed, the SHA-256 a run announces for its snapshot: of its files' own,
+    {path: sha256}, by path."""
+    return digest(json.dumps(files, sort_keys=True).encode())
+
+
+def source_record(source):
+    """The bytes of .yuki-source.json, the record of source, a source identity, that take_checkout() writes."""
+    return json.dumps(source, ensure_ascii=False).encode()
+
+
+def take_checkout(S, checkout):
+    """On this Mac, once the run holds the slot: write into checkout, in the run's own directory, each file of the
+    source identity the launch fixed in S["source"], read once from the launcher's checkout and written only when
+    it has the SHA-256 that identity states, and the record naming them; for another repository also the runner's
+    files, from the runner zip whose SHA-256 the launch fixed, and the yuki-core files its LOCK pins, as the bytes
+    read here fix it. Raises ValueError naming what changed when the checkout no longer is what the identity says:
+    the files git lists (source.listed()) or its commit, branch or dirtiness (source.head()), before any file is
+    read; else the first file that is no longer a regular file, opened without following a link or waiting for a
+    FIFO's writer, or whose bytes differ; before it writes a file whose length is not the one the launch fixed for it
+    in S["sizes"], which the precheck counted; and when the files written are not the snapshot whose SHA-256 the
+    launch announced (S["zip_sha256"]), which the card is told."""
+    taken = {}  # {path: sha256} of each file written but the record
+
+    def write(name, data):
+        path = checkout / name
+        if not path.resolve().is_relative_to(checkout.resolve()):
+            raise ValueError("snapshot path escapes the run directory")
+        if len(data) != S["sizes"].get(name):  # never a byte the precheck did not count
+            raise ValueError(f"{name} has {len(data)} bytes, not the {S['sizes'].get(name)} the launch fixed")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        taken[name] = digest(data)
+    repo, fixed, lock = Path(S["repo"]), S["source"], None
+    changed = [key for key, value in head(repo).items() if value != fixed[key]]
+    changed += sorted(set(listed(repo)) ^ set(fixed["files"]))
+    for name, expected in fixed["files"].items():
+        if changed:  # refused at the first difference, before another file is read
+            break
+        try:  # never through a link, nor waiting for a writer: read only once fstat says it is a regular file
+            with open(os.open(repo / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+                data = file.read() if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else None
+        except OSError:
+            data = None
+        if data is None or digest(data) != expected:
+            changed.append(name)
+        else:
+            write(name, data)
+            lock = data if name == LOCK else lock
+    if changed:
+        raise ValueError("the checkout changed while the run waited for the slot: " + ", ".join(dict.fromkeys(changed)))
+    if S["runner"]:  # another repository's: yuki-core's runner and tools travel with it
+        runner = Path(S["runner_zip"]).read_bytes()
+        if digest(runner) != S["runner_sha256"]:
+            raise ValueError(S["runner_zip"] + " is not what the launcher sent")
+        with zipfile.ZipFile(io.BytesIO(runner)) as bundle:
+            for name in bundle.namelist():
+                write(name, bundle.read(name))
+        for name, data in core_tools(lock, Path(S["core"])).items():
+            write(TOOLS + "/" + name, data)
+    if snapshot_sha256(taken) != S["zip_sha256"]:
+        raise ValueError("the files the run took are not the snapshot its launch announced")
+    (checkout / ".yuki-source.json").write_bytes(source_record(fixed))
 
 
 def drive(S, roots, policy, measure=None):
@@ -405,36 +478,94 @@ def drive(S, roots, policy, measure=None):
     lease = budget.Lease(cfg["lock"], kind["slot"] + ":" + S["card"], policy, cfg)
     on_disk = measure or (lambda: budget.observe_host(cfg))
     result, started, disk, memory_left = {}, [], {}, {}
-    docked = threading.Event()  # from a docker run's start until it returns: its container may hold a tmpfs
+    # Containers run one at a time, each its own measurement (docked()). running names the one that may hold a tmpfs
+    # now, with most, the largest walk of the disk since the time its next tmpfs value covers opened; incomplete says
+    # why a value of one could not be judged; recording, how the stage records a judged final record (observing=).
+    running, incomplete, recording = {}, [], []
+    measuring = threading.Lock()  # one walk and the question after it at a time
 
-    def gone():  # no container this run started is left, nor its tmpfs; one may outlive a docker run that raised
+    def gone():  # the running container is gone, and its tmpfs with it; one may outlive a docker run that raised
         try:
-            return not docked.is_set() or not set(budget.slot_containers(lease.slot)) & set(started)
+            return running.get("name") not in budget.slot_containers(lease.slot)
         except (OSError, RuntimeError):
             return False
 
+    def observation(mounts, disk, **marks):
+        parts = {name: 0 for name in sealed["tmpfs"]}
+        parts.update({name: int(bytes_) for name, bytes_ in mounts.items()})
+        return {"bytes": disk + sum(parts.values()), "tmpfs_bytes": sum(parts.values()), "tmpfs": parts, **marks}
+
+    def judged(name, held, disk, **marks):
+        """held, what name's mounts held (an answer, or its final record), with disk: an observation. What a value
+        with a mount the container could not read holds is judged, and K16 is incomplete (budget.larger())."""
+        mounts = {key: int(part) for key, part in held["mounts"].items()}
+        if sum(mounts.values()) != held["bytes"] or min(mounts.values(), default=0) < 0:
+            raise ValueError("its mounts do not add up to its bytes")
+        if held.get("incomplete"):
+            incomplete.append(f"{name} could not measure its memory mounts whole: {held['incomplete']}")
+        return observation(mounts, disk, **marks)
+
     def observe():
         """The host, and in Docker what the running container holds in memory, each tmpfs apart, which only the
-        container can measure: K16 counts it as it counts the disk."""
-        total = on_disk()
+        container can measure: K16 counts it as it counts the disk. The container answers with the most its mounts
+        held since its previous answer, judged with the largest walk since then, this one included."""
         if not sealed:
-            return total
-        held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone) if docked.is_set() else {}
-        parts = {name: 0 for name in sealed["tmpfs"]}
-        parts.update({name: int(bytes_) for name, bytes_ in held.get("mounts", {}).items()})
-        return {"bytes": total + sum(parts.values()), "tmpfs_bytes": sum(parts.values()), "tmpfs": parts}
+            return on_disk()
+        with measuring:
+            total = on_disk()
+            if not running:
+                return observation({}, total)
+            running["most"] = max(running["most"], total)
+            held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone)
+            if held is None:  # gone without an answer: what it held since its last one is in its final record
+                return observation({}, total)
+            seen = judged(running["name"], held, running["most"])
+            running["most"] = total  # the time its next value covers opens at this walk
+            return seen
 
-    def docked_run(start):
-        """start() runs containers: until it returns, each one's memory mounts are asked for, and once it has,
-        each one's memory record is kept, read before the cleanup removes the run directory."""
-        docked.set()
-        done = start()
-        docked.clear()  # docker run --rm returns once its container is removed
-        for name in started:
-            left = run / "observer" / (name + ".memory.json")
-            if name not in memory_left and left.is_file():
-                memory_left[name] = json.loads(left.read_bytes())
+    def docked(line, **options):
+        """One docker run of line (container()), its own measurement: it opens with a walk of the disk, and each
+        answer its container gives is judged with the largest walk since its previous one (observe()). Once it
+        returns, close() judges its final record at once, before anything else starts. The close waits for any
+        question in flight, so each question is answered by the container that ran when it was asked. A docker run
+        that raised may leave its container running: it is asked for until stopped() ends it."""
+        name = line[line.index("--name") + 1]
+        with measuring:
+            running.update(name=name, most=on_disk())
+        ended = False
+        try:
+            done = budget.execute(line, **options)
+            ended = True
+        finally:
+            close(name, ended)
         return done
+
+    def close(name, ended):
+        """name's final record, what its mounts held since its last answer, judged with the largest walk since that
+        answer, a walk taken now, right after it ended, included: an observation of its own, recorded at once. A
+        docker run that raised, a record that carries an error, is missing or cannot be read, or a walk that
+        fails, leaves K16 incomplete, and nothing of that container's final record is judged."""
+        with measuring:
+            if not ended:  # its docker run raised: its container may still run, so its record is not of its end
+                incomplete.append(f"{name}: its docker run raised, so its final record is not judged")
+                return
+            most = running["most"]
+            running.clear()
+            try:
+                most = max(most, on_disk())
+            except Exception as error:  # nothing is judged without the walk after its end
+                incomplete.append(f"{name}: the disk could not be walked once it ended: {error}")
+                return
+            try:
+                left = memory_left[name] = json.loads((run / "observer" / (name + ".memory.json")).read_bytes())
+                if "error" in left or "error" in left["final"]:  # what it could not measure, beside what it did
+                    raise ValueError(f"it carries an error: {left.get('error', left['final'].get('error'))}")
+                seen = judged(name, left["final"], most, final=name)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                incomplete.append(f"{name} left no final record of its memory mounts that can be judged: "
+                                  f"{type(error).__name__}: {error}")
+                return
+            recording[0](seen)
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
         if sealed:  # acquire() removed every container an earlier holder of the slot started, or could not say
@@ -452,43 +583,46 @@ def drive(S, roots, policy, measure=None):
                 # The switch has run and no container has started: the host now plus the growth an arm64 suite
                 # was measured to add must stay within H, or the run is refused before anything starts. A card,
                 # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it,
-                # unless the roots plan the card's own (docker.card_growth): another repository's card sends its
-                # whole checkout, which sits in the opening, and builds far less than the suite. Either plan is
-                # raised to what is known now the run will add: its snapshot's files as they unpack, and each tool's
-                # archive beside its unpacked files, all on the host at once before the card starts.
+                # unless the roots plan the card's own (docker.card_growth): another repository's card builds far
+                # less than the suite. Either plan is raised to what is known now the run will add: the files
+                # take_checkout() writes, and each tool's archive beside its unpacked files, all on the host at once
+                # before the card starts.
                 own = (sealed.get("card_growth") or {}).get(S["card"]) if S["mode"] == "card" else None
                 growth = (own or sealed.get("suite_growth") or {}).get("bytes")
                 if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
                     raise RuntimeError("the roots give this platform no planned growth (docker.suite_growth), "
                                        "so a run cannot be checked against H and does not start")
                 # K16 counts a file by what the volume allocates for it, whole units, so each file here rounds up
-                # the same way; a tool's files as a whole, until fetch_tools() reads its archive's member table.
+                # the same way; a tool's files as a whole, until fetch_tools() reads its archive's member table. Each
+                # file of the checkout counts at the length the launch fixed for it (S["sizes"]), and take_checkout()
+                # writes none at another length; its record counts as it will be written.
                 unit = allocation_unit(root)
-                with zipfile.ZipFile(snapshot) as bundle:
-                    unpacks = sum(allocated(member.file_size, unit) for member in bundle.infolist()
-                                  if not member.is_dir())
+                taken = sum(allocated(size, unit) for size in [*S["sizes"].values(), len(source_record(S["source"]))])
                 pins = tool_pins(tools or {})
                 archives = sum(allocated(tool["bytes"], unit) for tool in pins.values())
                 fetched = archives + sum(allocated(tool["unpacked"], unit) for tool in pins.values())
                 try:
-                    checked = budget.precheck(cfg, max(growth, unpacks + fetched), policy, measure=on_disk)
+                    checked = budget.precheck(cfg, max(growth, taken + fetched), policy, measure=on_disk)
                 except budget.Refused as refused:
                     checked = refused.record
-                result["precheck"] = dict(checked, planned_from={"roots": growth, "snapshot": unpacks,
+                result["precheck"] = dict(checked, planned_from={"roots": growth, "snapshot": taken,
                                                                  "tools": fetched})
                 if checked["status"] != "pass":
                     raise budget.Refused(result["precheck"])
                 # What the tools' unpacked files may take, each rounded up, once fetch_tools() reads their sizes:
-                # what H leaves then, measured again with the snapshot and archives on disk, or what the precheck's
+                # what H leaves then, measured again with the checkout and archives on disk, or what the precheck's
                 # arithmetic leaves, whichever is less. The host may grow meanwhile, by the precheck's own record.
-                counted = checked["pre_stage"] + unpacks + archives
+                counted = checked["pre_stage"] + taken + archives
                 room = lambda: policy["hard_limit_bytes"] - max(int(on_disk()), counted)  # noqa: E731
             budget.make_real_dir(checkout)
-            with zipfile.ZipFile(snapshot) as bundle:
-                for member in bundle.infolist():
-                    if not (checkout / member.filename).resolve().is_relative_to(checkout.resolve()):
-                        raise ValueError("snapshot path escapes the run directory")
-                bundle.extractall(checkout)
+            if S.get("source"):  # this Mac's: the checkout as the run started, read now that the run holds the slot
+                take_checkout(S, checkout)
+            else:
+                with zipfile.ZipFile(snapshot) as bundle:
+                    for member in bundle.infolist():
+                        if not (checkout / member.filename).resolve().is_relative_to(checkout.resolve()):
+                            raise ValueError("snapshot path escapes the run directory")
+                    bundle.extractall(checkout)
             source_identity(checkout)
             python = "python3" if sealed else sys.executable
             if sealed:  # the image's own PATH and toolchain; the host's paths reach it at the same paths
@@ -593,24 +727,17 @@ def drive(S, roots, policy, measure=None):
                     budget.fetch_crates(checkout / Path(lock).parent, env)
                 result["exit_code"] = budget.execute(command, cwd=checkout, env=env).returncode
             else:
-                # A card in the container measures the host through this driver, which can see it.
+                # A card in the container measures the host through this driver, which can see it: the stage
+                # answers with an observation of its own (budget.stage(answer=...)).
                 budget.make_real_dir(run / "observer")
-                stop = threading.Event()
-                answering = threading.Thread(target=budget.answer_observations, args=(run / "observer", observe, stop),
-                                             daemon=True)
-                answering.start()
-                try:
-                    for lock in locks:
-                        try:
-                            docked_run(lambda lock=lock: budget.fetch_crates(
-                                None, dict(os.environ),
-                                wrap=lambda line: container(line, checkout / Path(lock).parent, card=False)))
-                        except subprocess.CalledProcessError as error:  # the stage records its text
-                            raise RuntimeError(f"{masked(error.cmd, lease.token)} exited {error.returncode}") from None
-                    result["exit_code"] = docked_run(lambda: budget.execute(container(command))).returncode
-                finally:
-                    stop.set()
-                    answering.join()
+                for lock in locks:  # each fetch, the offline one and any online one after it, a container of its own
+                    folder = checkout / Path(lock).parent
+                    try:
+                        budget.fetch_crates(None, dict(os.environ), run=lambda line, **options: docked(
+                            container(line, folder, card=False), **options))
+                    except subprocess.CalledProcessError as error:  # the stage records its text
+                        raise RuntimeError(f"{masked(error.cmd, lease.token)} exited {error.returncode}") from None
+                result["exit_code"] = docked(container(command)).returncode
             if result["exit_code"]:
                 raise RuntimeError(f"{S['card']} exited {result['exit_code']}")
             if S["host_candidate"]:
@@ -645,7 +772,7 @@ def drive(S, roots, policy, measure=None):
             run's own, since the slot's others are that holder's, which ends what earlier ones left."""
             if started:
                 budget.end_containers(lease.slot, None if lease.still_held() else started)
-            docked.clear()  # Docker lists none of them: no tmpfs is left to ask for
+            running.clear()  # Docker lists none of them: no tmpfs is left to ask for
 
         def cleanup():
             stopped()
@@ -672,6 +799,9 @@ def drive(S, roots, policy, measure=None):
                         record["problems"].append(f"evidence not packed, since the build slot was lost: the run's "
                                                   f"files stay in {run}")
                         record["status"] = "fail"
+            if incomplete:  # what a container held is unknown in part, or did not reach the H judgment
+                record["problems"] += ["the K16 measurement is incomplete: " + why for why in dict.fromkeys(incomplete)]
+                record["status"] = "fail"
             record["problems"] = [budget.public(problem, lease.token, S.get("workspace"))
                                   for problem in record["problems"]]
             summary = out / "suite.json"  # binds the record to this run for the merge gate
@@ -694,7 +824,8 @@ def drive(S, roots, policy, measure=None):
             evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
 
         record = budget.stage(S["platform"] + ":" + S["card"], stage, observe, policy, reclaim=lease.reclaim,
-                              cleanup=cleanup, lease=lease, save=save, switch=lease.reclaim_inactive)
+                              cleanup=cleanup, lease=lease, save=save, switch=lease.reclaim_inactive,
+                              answer=run / "observer" if sealed else None, observing=recording.append)
     finally:
         lease.release()
     passed = (record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
@@ -776,10 +907,6 @@ def main():
         here = spec["transfer"]  # and as the driver on the run's platform sees it
     if args.linux and not all(UNQUOTED.fullmatch(value) for value in (spec["wsl_distribution"], here)):
         parser.exit(2, "the WSL distribution and transfer path must be plain text wsl.exe takes unquoted\n")
-    try:
-        carried = core_tools(repo) if foreign else {}  # before any file: a lock that does not hold refuses here
-    except (OSError, ValueError) as error:
-        parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
     local = budget.host(roots, "mac", platform="macos")["controlled_root"] / "transfer"
     if args.linux_arm64 and Path(here) != local:
         parser.exit(2, "the linux-aarch64 platform's transfer directory must be this Mac's own\n")
@@ -790,25 +917,54 @@ def main():
     taken = [name for name in source["files"] if foreign and reserved(name)]
     if taken:
         parser.exit(2, f"{repo} uses the names the runner adds to its snapshot: {', '.join(taken)}\n")
+    carried = {}
+    if foreign:  # by the lock as the identity fixed it, before any file: a lock that does not hold refuses here
+        try:
+            lock = (repo / LOCK).read_bytes()
+            if digest(lock) != source["files"].get(LOCK):
+                raise ValueError(f"{LOCK} is not what the source identity fixed; start the run again")
+            carried = core_tools(lock, CORE)
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
     run_id = uuid.uuid4().hex
     launch = run_id + "-launch.sh"
     inputs = [run_id + ".zip", run_id + "-driver.py", run_id + "-roots.json", run_id + "-policy.json"]
     inputs += [launch] if args.linux else []
+    # Every byte in this Mac's transfer directory counts in K16, whoever holds the slot. A run queued behind
+    # another on this Mac puts no snapshot there: its driver runs from the runner's own files alone (DRIVER), and
+    # once it holds the slot takes the checkout as the launch found it (take_checkout()). Its run is of the
+    # runner's files as that checkout holds them.
+    runner_zip = run_id + "-runner.zip"
+    inputs += [runner_zip] if args.linux_arm64 else []
+    runner = {name: (ROOT / name).read_bytes() for name in RUNNER_FILES}
+    if args.linux_arm64 and not foreign and any(digest(data) != source["files"].get(name)
+                                                for name, data in runner.items()):
+        parser.exit(2, "the runner's files changed as the run started; start it again\n")
     outputs = [run_id + "-out.zip", run_id + "-k16.json"]
     report = None
     verified = published = False
-    try:
-        for name in sent:
-            (local / f"{run_id}-{name}.json").write_bytes(sent[name])
+
+    added = {**({RUNNER + name: data for name, data in runner.items()} if foreign else {}),
+             **{TOOLS + "/" + name: data for name, data in carried.items()}}
+
+    def pack():  # the snapshot; returns its digest
         with zipfile.ZipFile(local / inputs[0], "w", zipfile.ZIP_DEFLATED) as bundle:
             for name in source["files"]:
                 bundle.write(repo / name, name)
             bundle.writestr(".yuki-source.json", json.dumps(source, ensure_ascii=False))
-            for name in RUNNER_FILES if foreign else ():
-                bundle.write(ROOT / name, RUNNER + name)
-            for name, data in carried.items():
-                bundle.writestr(TOOLS + "/" + name, data)
-        values = {"run_id": run_id, "zip_sha256": digest((local / inputs[0]).read_bytes()), "host": host,
+            for name, data in added.items():
+                bundle.writestr(name, data)
+        return digest((local / inputs[0]).read_bytes())
+
+    try:
+        for name in sent:
+            (local / f"{run_id}-{name}.json").write_bytes(sent[name])
+        if args.linux_arm64:
+            with zipfile.ZipFile(local / runner_zip, "w", zipfile.ZIP_DEFLATED) as bundle:
+                for name, data in runner.items():
+                    bundle.writestr((RUNNER if foreign else "") + name, data)
+        announced = snapshot_sha256(dict(source["files"], **{name: digest(data) for name, data in added.items()}))
+        values = {"run_id": run_id, "zip_sha256": announced if args.linux_arm64 else pack(), "host": host,
                   "platform": platform, "snapshot": here + "/" + inputs[0], "mode": "suite" if args.card == "suite" else "card",
                   "card": args.card, "fault": args.fault, "host_candidate": args.host_candidate,
                   "release_candidate": args.release_candidate, "dirty": source["dirty"],
@@ -817,7 +973,12 @@ def main():
                   **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
         if args.linux_arm64:  # with the image's own PATH, which a card's tools go before
             configured = dict(e.partition("=")[::2] for e in (image.get("Config") or {}).get("Env") or [])
-            values.update(image=image["Id"], image_path=configured.get("PATH"), workspace=str(budget.inventory.workspace()))
+            # The length of each file take_checkout() writes, which the driver's precheck counts before it writes any.
+            sizes = dict({name: os.lstat(repo / name).st_size for name in source["files"]},
+                         **{name: len(data) for name, data in added.items()})
+            values.update(image=image["Id"], image_path=configured.get("PATH"), workspace=str(budget.inventory.workspace()),
+                          source=source, repo=str(repo), core=str(CORE), runner_zip=here + "/" + runner_zip,
+                          runner_sha256=digest((local / runner_zip).read_bytes()), sizes=sizes)
         (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
         if args.linux:
             # systemd needs a moment after the distribution boots, and systemd-run --wait --pipe needs

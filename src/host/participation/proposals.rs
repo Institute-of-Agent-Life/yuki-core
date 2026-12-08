@@ -195,7 +195,7 @@ pub(crate) async fn self_group_route(
     db: &mut SqliteConnection,
     execution: &str,
 ) -> Result<Option<crate::social::send::Route>> {
-    let Some((owner, entry, stage)) = self_binding(db, execution).await? else {
+    let Some((_, entry, stage)) = self_binding(db, execution).await? else {
         return Ok(None);
     };
     let row=sqlx::query("SELECT e.space,t.window,w.generation FROM entries e JOIN main_turns t ON t.execution=? JOIN main_windows w ON w.conversation=e.id WHERE e.id=?")
@@ -212,7 +212,6 @@ pub(crate) async fn self_group_route(
         .ok_or("missing original route")?;
     Ok(Some(crate::social::send::Route {
         entry,
-        person: owner,
         stage,
         target: space[2].parse()?,
         private_stage: None,

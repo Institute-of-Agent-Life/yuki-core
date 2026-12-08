@@ -11,6 +11,7 @@ from contextlib import closing
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
 from tests.harness.cargo_target import cargo_binary
+from tests.harness import outcome
 
 
 def run(ctx):
@@ -45,7 +46,8 @@ def run(ctx):
             ]
         }
 
-    for mode in ("direct", "code", "quota"):
+    # Contract 41 retired Code projection, so its mode is gone.
+    for mode in ("direct", "quota"):
         svc = Service(ctx, ctx.working / mode)
         previous_schema(ctx, svc.data, 11)
         (svc.data / "SOUL.md").write_bytes(
@@ -98,7 +100,7 @@ def run(ctx):
             ]
             entry = op("entry", "private", a, b)["entry"]
         with Recorder() as peer:
-            config = f'\n[main]\nendpoint="{peer.url}"\nmodel="offline"\nname="Yuki"\nmerge_ms=0\nroot_slots=7\nmax_input_units=500000\nmax_output=128\nresult_page_budget={32000 if mode == "code" else 680}\nresult_storage_bytes={0 if mode == "quota" else 65536}\ncode_projection={str(mode == "code").lower()}\n'
+            config = f'\n[main]\nendpoint="{peer.url}"\nmodel="offline"\nname="Yuki"\nmerge_ms=0\nroot_slots=7\nmax_input_units=500000\nmax_output=128\nbinding_endpoint="{peer.url.removesuffix('/v1/chat/completions')}/binding"\nresult_page_budget=680\nresult_storage_bytes={0 if mode == "quota" else 65536}\n'
             with (svc.data / "yuki.toml").open("a") as f:
                 f.write(config)
 
@@ -150,83 +152,21 @@ def run(ctx):
                 names = [t["function"]["name"] for t in wire["tools"]]
                 ctx.equal("tool order is deterministic", names, sorted(names))
                 ctx.check(
-                    "direct loads no VM and code projects fixed real tools",
-                    "execute_code" not in names
-                    and (
-                        ("get" not in names and "lookup_tools" in names)
-                        if mode == "code"
-                        else ("get" in names and "lookup_tools" not in names)
-                    ),
+                    "direct loads no VM and declares no retired tool",
+                    not {"execute_code", "lookup_tools", "get", "put", "complete"} & set(names),
                 )
-                for original in original_views['declarations']:
-                    if original['name'] in names:
-                        ctx.equal('native Main preserves original '+original['name']+' declaration',next(t['function'] for t in wire['tools'] if t['function']['name']==original['name']),original)
-                if mode == 'code':
-                    ctx.equal('all implemented core tools follow the original fixed Code projection',names,sorted(set(view['executable']) & set(original_views['direct_names'])))
-                    calls = [
-                        call("lookup_tools", "a", {"name": "history_directory"}),
-                        call("lookup_tools", "b", {"query": "time"}),
-                        call("lookup_tools", "c", {"name": "absent"}),
-                        call("time_get_current", "now", {}),
-                    ]
-                    q.put((answer(calls), 0))
-                    w, q = receive()
-                    r = receipts(w)
-                    ctx.check(
-                        "hidden tool appears only in discovery with its original schema",
-                        r[0]["result"]["data"]["direct"] is False
-                        and r[0]["result"]["data"]["script_name"] == "yuki_history_directory",
-                    )
-                    ctx.check(
-                        "paged lookup omits schemas",
-                        all("parameters" not in i for i in r[1]["result"]["data"]["tools"]),
-                    )
-                    ctx.equal('lookup retains the original frozen manifest identity',r[0]['result']['manifest_revision'],view['revision'])
-                    ctx.equal('unknown lookup preserves original nonexecution error',r[2]['result'],{'ok':False,'executed':False,'error':'unknown_capability'})
-                    directory = {item["name"]: item for item in r[1]["result"]["data"]["tools"]}
-                    ctx.check(
-                        "long wait tool uses a short directory summary",
-                        len(directory["task_control"]["description"]) <= 240
-                        and "time_get_current" in directory,
-                    )
-                    ctx.equal(
-                        "one denied call does not lose independent result",
-                        [r[2]["state"], r[3]["result"]["timezone"]],
-                        ["failed", "Asia/Shanghai"],
-                    )
-                    q.put(
-                        (
-                            answer(
-                                [
-                                    call(
-                                        "lookup_tools",
-                                        "alias",
-                                        {"name": "history_directory"},
-                                    ),
-                                    call("time_get_current", "another-time", {}),
-                                ]
-                            ),
-                            0,
-                        )
-                    )
-                    w, q = receive()
-                    ctx.equal(
-                        "only frozen lookup reuses its earlier representative",
-                        rows(
-                            "SELECT operation,representative FROM tool_aliases WHERE execution=?",
-                            run,
-                        ),
-                        [(receipts(w)[-2]["id"], r[0]["id"])],
-                    )
-                    q.put((answer(), 0))
-                    wait(run)
-                    continue
-                args = {"target": "k", "value": {"text": text, "array": sequence}}
+                for name in names:
+                    ctx.equal('native Main declares '+name+' as contract 41 pins it',next(t['function'] for t in wire['tools'] if t['function']['name']==name),outcome.declaration(name))
+                # Contract 41 retired get and put; a Manager command through the binding returns the
+                # same nested value, small first and oversized second.
+                peer.binding_reply = lambda c: (
+                    {"value": {"value": {"text": text, "array": sequence}}}
+                    if c["arguments"].get("command") == "emit"
+                    else {"output": "before"}
+                )
                 calls = [
-                    call("get", "before", {"target": "k"}),
-                    call("time_get_current", "first-clock", {}),
-                    call("put", "write", args),
-                    call("get", "after", {"target": "k"}),
+                    call("run_command", "before", {"command": "echo before"}),
+                    call("run_command", "write", {"command": "emit"}),
                 ]
                 q.put((answer(calls), 0))
                 w, q = receive()
@@ -234,24 +174,21 @@ def run(ctx):
                 ctx.equal(
                     "paired IDs remain in original order",
                     [m["tool_call_id"] for m in w["messages"] if m["role"] == "tool"],
-                    ["before", "first-clock", "write", "after"],
-                )
-                ctx.equal(
-                    "first read cannot prefetch later write", r[0]["result"], None
+                    ["before", "write"],
                 )
                 ctx.check(
-                    "last dynamic read observed actual written version",
-                    r[-1]["result"]["truncated"],
+                    "an oversized command result is truncated",
+                    r[-1].get("truncated") is True and r[0].get("output") == "before",
                 )
                 ctx.equal(
-                    "no cache alias for dynamic reads and time",
+                    "no cache alias for command results",
                     rows("SELECT count(*) FROM tool_aliases WHERE execution=?", run),
                     [(0,)],
                 )
                 barriers.append(
                     {
                         "mode": mode,
-                        "original_ids": [x["id"] for x in r],
+                        "original_ids": ["before", "write"],
                         "before": r[0],
                         "after": r[-1],
                     }
@@ -267,9 +204,9 @@ def run(ctx):
                 if mode == "quota":
                     ctx.check(
                         "full store exposes a preview without handle",
-                        "artifact" not in r[-1]["result"]
-                        and bool(r[-1]["result"]["preview"])
-                        and r[-1]["result"]["reason"] == "storage_full",
+                        "read_more" not in r[-1]
+                        and bool(r[-1].get("preview"))
+                        and r[-1].get("reason") == "storage_full",
                     )
                     ctx.equal(
                         "no artifact was promised",
@@ -280,7 +217,8 @@ def run(ctx):
                     wait(run)
                     evidence.append(r[-1])
                     continue
-                h = r[-1]["result"]["artifact"]
+                handle = r[-1]["read_more"]["handle"]
+                h = {"handle": handle, "version": rows("SELECT version FROM tool_artifacts WHERE handle=?", handle)[0][0]}
                 path = "/result/value/value/text"
                 parts = []
                 ofs = 0
@@ -317,12 +255,12 @@ def run(ctx):
                         answer(
                             [
                                 call(
-                                    "read_tool_artifact",
+                                    "read_result",
                                     "follow",
-                                    {"handle":h["handle"], "path":["value","value","text"], "offset":32,"limit":32},
+                                    {"handle":h["handle"], "path":["value","value","text"], "cursor":"32","limit":32},
                                 ),
                                 call(
-                                    "update_short_state",
+                                    "set_short_note",
                                     "remember",
                                     {"slot": 1, "text": " transient marker "},
                                 ),
@@ -335,8 +273,8 @@ def run(ctx):
                 tail = receipts(w)[-2:]
                 ctx.equal(
                     "original read-more parameters have no internal version dependency",
-                    r[-1]["result"]["read_more"],
-                    {"handle":h["handle"],"operation":"get","path":[],"offset":0},
+                    r[-1]["read_more"],
+                    {"handle":h["handle"]},
                 )
                 def original_page(operation, **extra):
                     return op("tools","read-artifact",run,"origin",json.dumps({"handle":h["handle"],"operation":operation,**extra}))
@@ -348,15 +286,14 @@ def run(ctx):
                 raw_page=original_page("text",offset=1,limit=12)
                 ctx.equal("text preserves raw archive character offsets",raw_page["content"],raw_body[1:13])
                 ctx.equal("JSON artifacts cannot masquerade as native image",original_page("image")["error_code"],"artifact_not_image")
-                ctx.equal("artifact declaration matches fixed original wire",next(t["function"] for t in wire["tools"] if t["function"]["name"]=="read_tool_artifact"),json.loads((ctx.root/"fixtures/tool-results/v4-original-declaration.json").read_text(encoding="utf-8"))["declaration"])
                 ctx.equal(
                     "native model continuation reads same original version",
-                    tail[0]["result"]["value"],
+                    tail[0]["value"],
                     parts[1]["value"],
                 )
                 ctx.equal(
                     "short-state write records its original content",
-                    tail[1]["result"]["text"],
+                    tail[1]["text"],
                     "transient marker",
                 )
                 q.put((answer(), 0))
@@ -380,7 +317,7 @@ def run(ctx):
                         answer(
                             [
                                 call(
-                                    "update_short_state",
+                                    "set_short_note",
                                     "clear",
                                     {"slot": 1, "text": ""},
                                 )
@@ -420,9 +357,8 @@ def run(ctx):
                         "pages": parts,
                         "oversize": arr,
                         "retained_partial": rows(
-                            "SELECT state FROM operations WHERE namespace=? AND operation_id=?",
+                            "SELECT o.state FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE i.execution=? AND i.call_id='write'",
                             run,
-                            r[2]["id"],
                         ),
                     }
                 )

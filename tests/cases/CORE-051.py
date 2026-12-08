@@ -1188,8 +1188,8 @@ def parent_budget(ctx, sdk, aux):
                 calls=[
                     call(
                         "accept",
-                        "task_control",
-                        {"action": "accept", "goal": "original isolated game"},
+                        "manage_task",
+                        {"action": "start", "goal": "original isolated game"},
                     )
                 ],
             )
@@ -1257,8 +1257,8 @@ def parent_budget(ctx, sdk, aux):
                 calls=[
                     call(
                         "complete",
-                        "task_control",
-                        {"action": "complete", "result": "original Work finished"},
+                        "manage_task",
+                        {"action": "finish", "result": "original Work finished"},
                     )
                 ],
             )

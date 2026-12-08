@@ -38,6 +38,7 @@ pub(super) async fn resolve(db: &mut SqliteConnection, c: &Change) -> Result<Gra
         actor: scope.actor.clone(),
         admin: false,
         delegated: true,
+        myself: false,
         write_subject: scope.write_subject.clone(),
     };
     Ok(Granted {

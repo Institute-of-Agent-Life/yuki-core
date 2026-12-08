@@ -102,6 +102,8 @@ pub(super) async fn erase_sources(
         }
         source::scrub(conn, *event).await?;
     }
+    // The facts those events erased: every execution that showed one, whatever it depended on.
+    source::redact_memory_reads(conn).await?;
     // A participation reader can have a copy of an event authored by somebody else.
     if let Some(members) = family {
         let copies: Vec<(String, i64)> = sqlx::query_as(

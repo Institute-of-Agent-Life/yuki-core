@@ -200,10 +200,16 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
             .execute(&mut *db)
             .await?;
         crate::media::bind_version_sources(db, &execution, &item.id).await?;
-        messages.push(json!({"artifact_id":item.id,"attachment_kind":item.kind}));
+        messages.push(crate::social::content::Message::attachment(
+            item.id.clone(),
+            item.kind.as_deref() == Some("file"),
+        ));
     }
     if !text(&manifest, "text")?.trim().is_empty() {
-        messages.push(json!({"text":manifest["text"]}));
+        messages.push(crate::social::content::Message {
+            text: text(&manifest, "text")?.into(),
+            ..Default::default()
+        });
     }
     sqlx::query(
         "INSERT INTO notification_sources SELECT ?,event FROM main_dependencies WHERE execution=?",
@@ -222,7 +228,7 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
                 actor: origin.clone(),
                 action: effects::Operation::External,
                 target: "send".into(),
-                payload: message.to_string(),
+                payload: serde_json::to_string(message)?,
                 parent: None,
                 ordinal: None,
             },

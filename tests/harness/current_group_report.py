@@ -1,7 +1,8 @@
-"""Original event -> paid create -> persisted group claim and scoped reader."""
+"""Original event -> paid save_memory -> persisted group claim and scoped reader."""
 
 import hashlib
 import json
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -14,6 +15,7 @@ def run(ctx):
     numbers = []
     original_events = []
     first_effect = None
+    space = None
     with Recorder() as model:
         owner.config(model)
         with owner.svc.running():
@@ -30,15 +32,17 @@ def run(ctx):
                 )
                 event = owner.human(text, group)
                 _, q = owner.wire(model)
+                if space is None:
+                    space = outcome.space(owner, event)
+                # The v4 subject reference becomes the ID it named: the group's space_id, or the
+                # speaker's person_id; a person scope names the group as a person.
+                named = space if ref == "current_group" else owner.actor
                 args = {
-                    "operation": "create",
-                    "target": {"scope_type": scope, "subject_ref": ref},
-                    "new_content": text,
-                    "memory_key": "topic:group",
-                    "category": "group_activity",
-                    "evidence_quote": text,
+                    "target": {"space_id" if scope == "group" else "person_id": named},
+                    "content": text,
+                    "quote": text,
                 }
-                reply(q, calls=[call("record", "memory_change", args)])
+                reply(q, calls=[call("record", "save_memory", args)])
                 wire, q = owner.wire(model)
                 answer = json.loads(
                     next(
@@ -50,11 +54,11 @@ def run(ctx):
                 want = oracle["cases"][name]
                 ctx.equal(
                     name + " original mutation decision",
-                    answer["state"] == "confirmed",
+                    outcome.settled(owner, "record", answer) == "confirmed",
                     want["ok"],
                 )
                 if want["ok"]:
-                    number = answer["result"]["fact_id"]
+                    number = answer["fact_id"]
                     numbers.append(number)
                     original_events.append(event)
                     if first_effect is None:
@@ -69,8 +73,8 @@ def run(ctx):
                         calls=[
                             call(
                                 "read",
-                                "read_memory",
-                                {"fact_id": number, "view": "fact"},
+                                "search_memory",
+                                {"fact_id": number},
                             )
                         ],
                     )
@@ -81,7 +85,7 @@ def run(ctx):
                             for m in wire["messages"]
                             if m.get("tool_call_id") == "read"
                         )
-                    )["result"]
+                    )
                     evidence = owner.rows(
                         "SELECT e.relation,e.event,e.author FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE f.number=?",
                         number,
@@ -94,10 +98,10 @@ def run(ctx):
                     got = {
                         "ok": True,
                         "operation": "create",
-                        "reason": answer["result"]["reason_code"],
+                        "reason": answer["reason_code"],
                         "actual_scope": fact["kind"],
-                        "person_bound": fact["person"] is not None,
-                        "space_bound": fact["space"] is not None,
+                        "person_bound": fact.get("person") is not None,
+                        "space_bound": fact.get("space") is not None,
                         "authority": fact["authority"],
                         "source_type": fact["source_type"],
                         "evidence": [evidence[0][0]],
@@ -109,7 +113,7 @@ def run(ctx):
                 else:
                     results[name] = {
                         "ok": False,
-                        "rust_error": answer["result"].get("error"),
+                        "rust_error": answer.get("error"),
                         "original_reason": want["reason"],
                     }
                 reply(q, "")
@@ -126,10 +130,10 @@ def run(ctx):
             _, q = owner.wire(model)
             forged = dict(
                 args,
-                target={"scope_type": "group", "subject_ref": "current_group"},
-                evidence_event_id=original_events[0],
+                target={"space_id": outcome.space(owner, event)},
+                evidence=original_events[0],
             )
-            reply(q, calls=[call("foreign-source", "memory_change", forged)])
+            reply(q, calls=[call("foreign-source", "save_memory", forged)])
             wire, q = owner.wire(model)
             foreign = json.loads(
                 next(
@@ -140,7 +144,7 @@ def run(ctx):
             )
             ctx.equal(
                 "a source from another group cannot anchor the claim",
-                foreign["state"],
+                outcome.state(foreign),
                 "failed",
             )
             reply(q, "")
@@ -154,11 +158,13 @@ def run(ctx):
                 [(3,)],
             )
             execution, original = first_effect
-            cold = owner.op("effect", "read", execution, original["id"], owner.actor)
+            cold = owner.op(
+                "effect", "read", execution, outcome.effect(owner, execution, "record"), owner.actor
+            )
             ctx.equal(
                 "original group receipt is readable after restart",
-                cold["result"],
-                original["result"],
+                outcome.data(cold["result"]),
+                original,
             )
             owner.op(
                 "privacy",

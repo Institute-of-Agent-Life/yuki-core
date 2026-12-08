@@ -594,12 +594,15 @@ class MemoryMounts(unittest.TestCase):
                                                 downloads={'CARGO_HOME': downloads},
                                                 mounts=self.table(tmp, {target: 'tmpfs', home: 'tmpfs'}))
             runner = threading.Thread(target=run)
-            runner.start()
-            try:
-                told = budget.ask(observer, budget.MEMORY, timeout=30)
-            finally:
-                go.write_text('')
-                runner.join()
+            # Its folders are on the disk, which statvfs reports whole: a tmpfs reports its own blocks, here none.
+            empty = type('statvfs', (), {'f_frsize': 4096, 'f_blocks': 1, 'f_bfree': 1})()
+            with patch.object(budget.os, 'statvfs', lambda path: empty, create=True):
+                runner.start()
+                try:
+                    told = budget.ask(observer, budget.MEMORY, timeout=30)
+                finally:
+                    go.write_text('')
+                    runner.join()
             self.assertEqual(sorted(told['mounts']), ['CARGO_HOME', 'CARGO_TARGET_DIR'])
             self.assertGreaterEqual(told['mounts']['CARGO_TARGET_DIR'], 8192)
             self.assertEqual(told['bytes'], sum(told['mounts'].values()))
@@ -621,10 +624,260 @@ class MemoryMounts(unittest.TestCase):
             self.assertEqual(left['downloads']['CARGO_HOME'],
                              {'linked': ['registry/cache', 'registry/index'], 'copied': ['config.toml']})
             self.assertIn('cgroup', left)  # the container's memory peak, or why it could not be read
-            # Once the container is gone its tmpfs is too: a question nobody can answer counts nothing.
-            self.assertEqual(budget.ask(observer, budget.MEMORY, timeout=30, gone=lambda: True),
-                             {'bytes': 0, 'mounts': {}})
+            # Once the container is gone its tmpfs is too: a question nobody can answer is told no one is left,
+            # which no measurement, of nothing or of mounts at zero, is mistaken for (ci-headroom r3, B2).
+            self.assertIsNone(budget.ask(observer, budget.MEMORY, timeout=30, gone=lambda: True))
             self.assertEqual(sorted(p.name for p in observer.iterdir()), [socket.gethostname() + '.memory.json'])
+
+    def test_what_the_mounts_held_together_between_two_questions_reaches_the_holder(self):
+        # The holder asks about every five seconds, and a card's temporaries rise and fall between two questions:
+        # suite-165's container sampled its TMPDIR at 277 MB while no answer told more than 205 MB. Each answer holds
+        # the most the mounts held together at one sample since the previous answer, when that is more than now.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
+            used = {temporaries: 300 << 20, target: 8 << 20}  # the blocks each tmpfs uses, as statvfs says
+            high = threading.Semaphore(0)
+
+            def statvfs(path):
+                if Path(path) == temporaries and used[temporaries]:
+                    high.release()
+                return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                            'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
+            with patch.object(budget.os, 'statvfs', statvfs, create=True):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                                  'mounts': mounts})
+                runner.start()
+                try:
+                    for _ in range(2):  # a whole sample has seen them high
+                        self.assertTrue(high.acquire(timeout=30))
+                    used[temporaries] = 0  # the card's temporaries are gone before the holder asks
+                    first = budget.ask(observer, budget.MEMORY, timeout=30)
+                    then = budget.ask(observer, budget.MEMORY, timeout=30)
+                finally:
+                    go.write_text('')
+                    runner.join()
+        self.assertEqual(first['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 300 << 20})
+        self.assertEqual(first['bytes'], (8 << 20) + (300 << 20))
+        self.assertEqual(then['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 0}, 'since the previous answer only')
+
+    def test_what_a_sample_read_before_an_answer_is_in_that_answer_never_in_the_next(self):
+        # Astra's reproduction (ci-headroom r3, B1): a sample read the target at 2,565 MiB, and before it kept what it
+        # read an answer told the holder 1 MiB and opened the next interval, which the 2,565 MiB then fell into. The
+        # holder judged it with that interval's walks, the disk at 500 MiB, and passed at 3,065 MiB; with the 512 MiB
+        # walk of the interval it was read in, the host held 3,077 MiB, over H's 3,072. A sample reads the mounts and
+        # keeps what it read under the lock an answer opens the next interval under.
+        mib = 1 << 20
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
+            held, midway, answered = {target: 2565 * mib, temporaries: 0}, threading.Event(), threading.Event()
+
+            def sampled(path):  # the used blocks, as a sample reads them, the target first
+                if Path(path) == temporaries and not midway.is_set():
+                    held[target] = mib  # the target falls once the first sample has read it
+                    midway.set()
+                    answered.wait(2)  # an answer comes now, unless the sample holds it back
+                return held[Path(path)]
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
+            with patch.object(budget, 'blocks_used', sampled), \
+                    patch.object(budget, 'memory_backed', lambda path: held[Path(path)]):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                                  'mounts': mounts})
+                runner.start()
+                try:
+                    self.assertTrue(midway.wait(30))
+                    first = budget.ask(observer, budget.MEMORY, timeout=30)
+                finally:
+                    answered.set()
+                    go.write_text('')
+                    runner.join()
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+        self.assertEqual(first['mounts'], {'CARGO_TARGET_DIR': 2565 * mib, 'TMPDIR': 0}, 'read before this answer')
+        self.assertEqual(left['final']['mounts'], {'CARGO_TARGET_DIR': mib, 'TMPDIR': 0}, 'and never after it')
+
+    def test_what_the_mounts_held_after_the_last_answer_is_in_the_record_the_container_leaves_as_it_ends(self):
+        # A fetch container unpacks every crate at its end and exits before the holder asks again: suite-2's
+        # sampled 384 MB in CARGO_SOURCES while no answer told more than 16 MB. The container waits for no question:
+        # the record it leaves as it ends holds what an answer would have told, for the holder to judge.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
+            used = {temporaries: 300 << 20, target: 8 << 20}
+            high = threading.Semaphore(0)
+
+            def statvfs(path):
+                if Path(path) == temporaries and used[temporaries]:
+                    high.release()
+                return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                            'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
+            with patch.object(budget.os, 'statvfs', statvfs, create=True):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                                  'mounts': mounts}, daemon=True)
+                runner.start()
+                try:
+                    for _ in range(2):
+                        self.assertTrue(high.acquire(timeout=30))
+                    used[temporaries] = 0
+                    go.write_text('')  # the command ends before the holder asks again
+                    runner.join(timeout=10)
+                    waited = runner.is_alive()
+                finally:
+                    go.write_text('')
+                    runner.join(timeout=90)
+            self.assertFalse(waited, 'the container ends with its command, waiting for no question')
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+            self.assertEqual(left['final'], {'bytes': (8 << 20) + (300 << 20),
+                                             'mounts': {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 300 << 20}})
+            self.assertEqual(left['exit_code'], 0)
+
+    def test_a_mount_a_sample_could_not_read_leaves_the_final_incomplete_and_keeps_what_the_others_held(self):
+        # Astra's reproduction (ci-headroom r2, B4): at one sample the target held 2,684,358,656 bytes, 4 KiB more than
+        # H leaves beside a 512 MiB disk, while the temporaries could not be read; both were empty by the end. The
+        # sample was dropped whole, and the record the container left said its mounts held nothing.
+        held = (2560 << 20) + 4096
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
+            used, unreadable, sampled = {target: held, temporaries: 0}, [True], threading.Semaphore(0)
+
+            def statvfs(path):
+                if Path(path) == temporaries and unreadable[0]:
+                    sampled.release()  # the target was read first, in the same sample
+                    raise OSError(5, 'Input/output error', str(path))
+                return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                            'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
+            with patch.object(budget.os, 'statvfs', statvfs, create=True):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                                  'mounts': mounts}, daemon=True)
+                runner.start()
+                try:
+                    for _ in range(2):  # a whole sample has read the target high and failed on the temporaries
+                        self.assertTrue(sampled.acquire(timeout=30))
+                    used[target], unreadable[0] = 0, False  # both empty, and both readable, before the command ends
+                finally:
+                    go.write_text('')
+                    runner.join(timeout=90)
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+        self.assertEqual((left['final']['bytes'], left['final']['mounts'].get('CARGO_TARGET_DIR')), (held, held),
+                         left['final'])
+        self.assertIn('TMPDIR', left['final'].get('incomplete', ''), 'the unread mount leaves the final incomplete')
+
+    def test_an_answer_whose_write_failed_reaches_the_holder_in_a_later_answer_or_the_final_record(self):
+        # Astra's reproduction (ci-headroom r2, B5): an answer held what the target held at a sample, 2,684,358,656
+        # bytes, and its write failed once; the target was empty by the end, and the final record said 0. What an
+        # answer holds stays the container's to tell until that answer has been written.
+        held = (2560 << 20) + 4096
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, observer, go = base / 'target', base / 'observer', base / 'go'
+            for folder in (target, observer):
+                folder.mkdir()
+            used, sampled, refused, told = {target: held}, threading.Semaphore(0), threading.Event(), []
+
+            def statvfs(path):
+                if used[Path(path)]:
+                    sampled.release()
+                return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                            'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
+            written = budget.write_json
+
+            def write_json(path, value):  # the first answer's write fails, as on a full disk
+                if path.name.endswith(budget.MEMORY[1]) and not refused.is_set():
+                    refused.set()
+                    raise OSError(28, 'No space left on device', str(path))
+                return written(path, value)
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs'})
+            with patch.object(budget.os, 'statvfs', statvfs, create=True), \
+                    patch.object(budget, 'write_json', write_json), patch('sys.stderr'):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target}, 'mounts': mounts},
+                                          daemon=True)
+                runner.start()
+                asker = threading.Thread(target=lambda: told.append(budget.ask(
+                    observer, budget.MEMORY, timeout=60, gone=lambda: not runner.is_alive())), daemon=True)
+                try:
+                    for _ in range(2):  # a sample has seen the target high
+                        self.assertTrue(sampled.acquire(timeout=30))
+                    asker.start()
+                    self.assertTrue(refused.wait(30))
+                    used[target] = 0  # empty before the next answer, and before the command ends
+                finally:
+                    go.write_text('')
+                    runner.join(timeout=90)
+                    if asker.ident:  # started
+                        asker.join(timeout=90)
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+        self.assertEqual(len(told), 1, 'the holder had its answer, or learned the container was gone')
+        self.assertEqual(max(told[0]['bytes'] if told[0] else 0, left['final']['bytes']), held, (told, left['final']))
+
+    def test_a_container_leaves_its_final_record_on_every_way_out_it_controls(self):
+        # The holder judges each container by the record it leaves, and a container that left none has its
+        # measurement incomplete: refused before its command, its downloads out of reach, or its command unable to
+        # start, it still says what its mounts hold.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, home, observer = base / 'target', base / 'cargo-home', base / 'observer'
+            for folder in (target, home, observer):
+                folder.mkdir()
+            (target / 'left.o').write_bytes(b'x' * 4096)
+            left = observer / (socket.gethostname() + '.memory.json')
+            empty = type('statvfs', (), {'f_frsize': 4096, 'f_blocks': 1, 'f_bfree': 1})()
+            ways = {'refused': ({'memory': {'CARGO_TARGET_DIR': target}, 'mounts': {target: 'fakeowner'}},
+                                [sys.executable, '-c', ''], 2),
+                    'downloads out of reach': ({'memory': {'CARGO_TARGET_DIR': target, 'CARGO_HOME': home},
+                                                'downloads': {'CARGO_HOME': base / 'no-downloads'},
+                                                'mounts': {target: 'tmpfs', home: 'tmpfs'}},
+                                               [sys.executable, '-c', ''], 2),
+                    'command missing': ({'memory': {'CARGO_TARGET_DIR': target}, 'mounts': {target: 'tmpfs'}},
+                                        [str(base / 'no-such-command')], FileNotFoundError)}
+            for label, (given, command, outcome) in ways.items():
+                with self.subTest(label), patch.object(budget.os, 'statvfs', lambda path: empty, create=True), patch('sys.stderr'):
+                    left.unlink(missing_ok=True)
+                    given = dict(given, mounts=self.table(tmp, given['mounts']))
+                    if isinstance(outcome, int):
+                        self.assertEqual(budget.contain(observer, command, **given), outcome)
+                    else:
+                        with self.assertRaises(outcome):
+                            budget.contain(observer, command, **given)
+                    final = json.loads(left.read_text(encoding='utf-8'))['final']
+                    self.assertEqual(final['bytes'], sum(final['mounts'].values()), final)
+                    if label != 'refused':  # a refused container ran nothing, so its mounts hold nothing it wrote
+                        self.assertGreaterEqual(final['mounts']['CARGO_TARGET_DIR'], 4096, final)
+
+    def test_an_answer_written_as_the_last_container_goes_is_still_read(self):
+        # The holder asks whether anyone is left to answer each second without an answer: an answer that arrived
+        # while it asked is what the container told, not the nothing a container that is gone holds.
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+
+            def gone():
+                for asked in directory.glob('*' + budget.MEMORY[0]):
+                    budget.write_json(asked.with_suffix(budget.MEMORY[1]), {'bytes': 37, 'mounts': {'T': 37}})
+                return True
+            told = budget.ask(directory, budget.MEMORY, timeout=30, gone=gone)
+            self.assertEqual(told, {'bytes': 37, 'mounts': {'T': 37}})
+            self.assertEqual(sorted(p.name for p in directory.iterdir()), [], 'the question and answer are gone')
 
     def test_a_container_without_memory_mounts_answers_that_it_holds_none(self):
         with TemporaryDirectory() as tmp:
@@ -639,12 +892,55 @@ class MemoryMounts(unittest.TestCase):
                 runner.join()
             self.assertEqual(told, {'bytes': 0, 'mounts': {}})
 
+    def test_a_container_whose_mounts_hold_nothing_answers_each_mount_at_zero(self):
+        # Astra (ci-headroom r3, B2): with no sample since the last answer the container kept {"bytes": 0, "mounts": {}},
+        # and of equal values larger() kept the first, so an answer that measured its target at zero told that instead.
+        # The holder read it as the answer of a container that is gone, and kept the interval open.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, observer, go = base / 'target', base / 'observer', base / 'go'
+            for folder in (target, observer):
+                folder.mkdir()
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            with patch.object(budget, 'blocks_used', lambda path: 0), patch.object(budget, 'memory_backed', lambda path: 0):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target},
+                                                  'mounts': self.table(tmp, {target: 'tmpfs'})})
+                runner.start()
+                try:
+                    told = budget.ask(observer, budget.MEMORY, timeout=30)
+                finally:
+                    go.write_text('')
+                    runner.join()
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+        self.assertEqual(told, {'bytes': 0, 'mounts': {'CARGO_TARGET_DIR': 0}})
+        self.assertEqual(left['final'], {'bytes': 0, 'mounts': {'CARGO_TARGET_DIR': 0}})
+
     def test_a_record_whose_mounts_do_not_add_up_to_its_tmpfs_bytes_is_not_evidence(self):
         observation = {'at': 'pre_stage', 'bytes': 300, 'tmpfs_bytes': 200, 'tmpfs': {'TMPDIR': 150, 'CARGO_HOME': 0},
                        'start': 0, 'end': 1}
         record = {'observations': [observation], 'pre_stage': 300, 'post_stage': 300, 'post_cleanup': 300,
                   'peak_observed': 300, 'over_h': False, 'status': 'pass', 'problems': [], 'work': {'start': 0, 'end': 1}}
         self.assertIn('tmpfs', ' '.join(budget.validate(record, POLICY)))
+
+
+class HostCrates(unittest.TestCase):
+    def test_an_offline_fetch_unpacks_the_host_s_crates_alone_and_an_online_one_downloads_every_platform_s(self):
+        # cargo fetch unpacks every crate it fetches, and with no target every platform's: in the arm64 container the
+        # cargo home's tmpfs held all 312 crates of yuki-core's lock unpacked, 383 MB, 199 MB of them Windows and
+        # wasm crates nothing there builds (suite-165). An offline fetch, which finds the downloads, asks for the
+        # host's alone; an online one still downloads every platform's, so an offline step that reads every package,
+        # as cargo metadata does, finds its download.
+        offline = ['cargo', 'fetch', '--locked', '--offline', '--target', 'host-tuple']
+        for code, expected in [(0, [offline]), (101, [offline, ['cargo', 'fetch', '--locked']])]:
+            issued = []
+
+            def execute(command, check=False, **options):
+                issued.append(list(command))
+                return subprocess.CompletedProcess(command, code if '--offline' in command else 0, b'', b'')
+            with self.subTest(offline_code=code), patch.object(budget, 'execute', execute):
+                budget.fetch_crates(Path('.'), {'CARGO_NET_OFFLINE': 'true'})
+                self.assertEqual(issued, expected)
 
 
 class Precheck(unittest.TestCase):

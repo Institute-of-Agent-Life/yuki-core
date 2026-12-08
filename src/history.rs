@@ -216,7 +216,10 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
             actor,
             args,
             operation,
-        } => query::original::run(store, &execution, &actor, &args, operation.as_deref()).await,
+        } => {
+            let q = query::original::Request::parse(&args)?;
+            query::original::run(store, &execution, &actor, q, operation.as_deref()).await
+        }
         Action::Query {
             execution,
             actor,

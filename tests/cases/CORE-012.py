@@ -445,14 +445,13 @@ def run(ctx):
                 json.dumps({"text": "apply the sequence"}),
             )["execution"]
             _, _, q = wire()
+            # Contract 41 retired get, put and complete; a Manager method and three sends take the
+            # same ordered path to the binding.
             commands = [
-                call("A", "get", {"target": "x"}),
-                call("B", "put", {"target": "x", "value": 5}),
-                call("C", "get", {"target": "x"}),
-                call("D", "complete", {"summary": "done"}),
-                call("E", "send", {"text": "result one"}),
-                call("F", "send", {"text": "result two"}),
-                call("G", "send", {"text": "result three"}),
+                call("A", "run_command", {"command": "echo done"}),
+                call("B", "send", {"text": "result one"}),
+                call("C", "send", {"text": "result two"}),
+                call("D", "send", {"text": "result three"}),
             ]
             q.put((response("tool_calls", None, commands), 0))
             raw, body, q = wire()
@@ -460,16 +459,17 @@ def run(ctx):
             ctx.equal(
                 "paired tool results preserve physical call ids",
                 [m["tool_call_id"] for m in pairs],
-                list("ABCDEFG"),
-            )
-            ctx.check(
-                "second read sees actual written value",
-                json.loads(pairs[2]["content"])["result"]["value"]["value"] == 5,
+                list("ABCD"),
             )
             ctx.equal(
-                "synthetic peer received complete then three original sends",
+                "synthetic peer received the command then three original sends",
                 [x["tool"] for x in server.deliveries],
-                ["complete", "send", "send", "send"],
+                ["terminal_exec", "send", "send", "send"],
+            )
+            ctx.equal(
+                "each paired result is the peer's own receipt for that call",
+                [json.loads(m["content"])["sequence"] for m in pairs],
+                [1, 2, 3, 4],
             )
             ctx.check(
                 "retained private provider reasoning in original assistant tool message",

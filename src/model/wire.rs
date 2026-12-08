@@ -72,7 +72,7 @@ impl Protocol {
             .ok_or("missing decoded tool batch")?
         {
             if let Some(error) = intent["call_id"].as_str().and_then(|id| errors.get(id)) {
-                tool_rejection::mark(intent, *error);
+                tool_rejection::mark(intent, error);
             }
         }
         Ok(turn)
@@ -125,12 +125,12 @@ impl Protocol {
             let parsed = serde_json::from_str::<Value>(raw);
             let args = tool_rejection::arguments(raw);
             let error = tool_rejection::validate(
+                name,
                 original.map(|d| &d["parameters"]),
                 &args,
                 choice != "none" && selected.is_none_or(|required| required == name),
             )?;
-            let error =
-                error.or_else(|| parsed.is_err().then_some(Rejection::InvalidToolArguments));
+            let error = error.or_else(|| parsed.is_err().then(tool_rejection::malformed));
             if let Some(error) = error {
                 let id = item[if self.is_chat() { "id" } else { "call_id" }]
                     .as_str()
@@ -233,10 +233,10 @@ mod tests {
         let answer = json!({"choices":[{"message":{"tool_calls":[{"id":"bad","function":{"name":"get","arguments":"{\"target\":7}"}},{"id":"good","function":{"name":"get","arguments":"{\"target\":\"key\"}"}}]}}]});
         let rejected = Protocol::Chat.check_declarations(&answer, &paid).unwrap();
         assert_eq!(rejected.len(), 1);
-        assert_eq!(rejected["bad"], Rejection::InvalidToolArguments);
+        assert_eq!(rejected["bad"].error, "tool_input_validation_failed");
         paid["tool_choice"] = json!({"type":"function","function":{"name":"put"}});
         let rejected = Protocol::Chat.check_declarations(&answer, &paid).unwrap();
-        assert_eq!(rejected["good"], Rejection::ToolChoiceMismatch);
+        assert_eq!(rejected["good"], tool_rejection::choice_mismatch());
     }
     #[test]
     fn new_history_tool_cannot_enter_an_existing_paid_activation() {
@@ -244,7 +244,7 @@ mod tests {
         let answer = json!({"choices":[{"message":{"tool_calls":[{"id":"original","function":{"name":"history_query","arguments":"{}"}}]}}]});
         assert_eq!(
             Protocol::Chat.check_declarations(&answer, &paid).unwrap()["original"],
-            Rejection::ToolNotDeclared
+            tool_rejection::undeclared()
         );
     }
     #[test]
@@ -270,7 +270,7 @@ mod tests {
             .unwrap();
         assert!(turn.intents[0].get("rejected").is_none());
         assert_eq!(turn.intents[0]["payload"]["max_results"], 7);
-        assert_eq!(turn.intents[1]["rejected"], "invalid_tool_arguments");
-        assert_eq!(turn.intents[2]["rejected"], "tool_not_declared");
+        assert_eq!(turn.intents[1]["rejected"], "tool_input_validation_failed");
+        assert_eq!(turn.intents[2]["rejected"], "undeclared_tool");
     }
 }

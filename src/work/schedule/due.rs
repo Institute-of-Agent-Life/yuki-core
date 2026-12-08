@@ -173,7 +173,6 @@ pub async fn self_group_route(
     let space: Vec<String> = serde_json::from_str(r.get("space"))?;
     Ok(Some(crate::social::send::Route {
         entry: r.get("entry"),
-        person: r.get("owner"),
         stage: pinned.ok_or("receiver unavailable")?,
         target: space.get(2).ok_or("missing group")?.parse()?,
         private_stage: None,

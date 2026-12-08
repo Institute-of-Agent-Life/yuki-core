@@ -1,0 +1,107 @@
+{
+  "format_version": 1,
+  "card": "CORE-068",
+  "repository": "YuanYeYouTao/Yuki",
+  "pin": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "read_through": "gh api repos/YuanYeYouTao/Yuki/contents/<path>?ref=<pin> and .../pulls/<n>/files, read only",
+  "scope": "the layered memory P1 resident segment and P2.1 episode index data contract; P4 profiles (0164/0166, #692/#694/#703) are CORE-069's, the Dream, selection and comparison model calls are EXT-079's workflow",
+  "migrations": [
+    {
+      "version": "0162",
+      "file": "0162_memory_resident_sets.py",
+      "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
+      "status": "verified",
+      "upstream": "memory_resident_sets: one row per owner, ordered fact IDs, source dream|owner (SELF only owner), considered_through_fact_id, revision, selected_at; unique (owner_kind, coalesce(person,''), coalesce(space,''))",
+      "rust": "0067 memory_resident_sets: owner_kind space|self only (0164 at the pin removed person rows and narrowed the CHECK; persons have profiles, CORE-069), fact numbers as a JSON array of at most 10, the same source CHECK, considered_through by fact number, revision, UTC selected_at",
+      "mapped_by": "meaning; the upstream numbering (Alembic) and the Rust reader numbering (67) never join"
+    },
+    {
+      "version": "0163",
+      "file": "0163_memory_episode_title.py",
+      "blob_sha": "394d925b6ad7e7e52680ed35447882633584bd9b",
+      "status": "verified",
+      "upstream": "memory_facts.title, nullable without default; only episodes use it; no backfill in the migration",
+      "rust": "0067 memory_facts.title, nullable without default (SQLite adds it without rewriting rows); a forgotten fact's title is cleared by the erase_memory_title trigger, so forgotten content never returns through a title"
+    },
+    {
+      "version": "0165",
+      "file": "0165_memory_episode_memorable.py",
+      "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
+      "status": "verified",
+      "upstream": "memory_episode_indexes: one row per audience (private person root or space), recent_fact_ids_json, memorable_json (fact_id, since, source), month_counts_json, through_fact_id, locked, revision, as_of; two partial unique indexes; ix_memory_facts_supersedes_id; drops memory_facts.last_injected_at",
+      "rust": "0067 memory_episode_indexes keyed by (owner_kind, owner_id), the same lists by fact number; the private row goes with a forgotten person (forget_episode_index trigger, the Rust analog of the upstream ON DELETE CASCADE, since Rust never deletes a person row); the supersedes lookup is served by the existing UNIQUE memory_attributions.supersedes and memory_equivalences primary key; last_injected_at never existed in Rust, nothing to drop"
+    }
+  ],
+  "pulls": [
+    {
+      "number": 685,
+      "merge_commit": "619bde0e6a9954740a6d19c070d0a80b53e43698",
+      "status": "verified",
+      "read": ["src/yuki/memory/resident.py@e7b02bab61451c8ad5483bb3d033450eab5349c4", "src/yuki/memory/resident_selection.py@0e4c1abe95a699958ae13826acf8382973fa0202", "src/yuki/cli.py@11302436d62f48f3d6d8233b920b470c56e62f35 (resident parser and command)"],
+      "producer": "ResidentMemory.write_set: count, owner and common conditions checked in a reader, then one short write transaction; Dream skips source='owner' rows",
+      "consumer": "ResidentMemory._render: private = explicit facts (at most 30, then a count line) and SELF principles; group = the group core set and SELF principles; every filter re-applied at render; successors walked by supersedes_id, else committed Dream outputs",
+      "test": "tests/integration/test_memory_resident_e2e.py@1f369f1ac172f38d29a9f67a36acdd1d3e054149 (named only; its H-cases are mapped through the architecture contract, not replayed)"
+    },
+    {
+      "number": 687,
+      "merge_commit": "1cb167c3e7c9bbe125039dc82925cbc8fa5d0a8c",
+      "status": "verified",
+      "read": ["docs/architecture/memory-v2.md@8fd295bf668f55f558935be148e54513c9b0c65b (常驻记忆段)"],
+      "producer": "the resident segment moves to the end of the system message, a static contribution outside invariant_contributions(), no new system message or cache breakpoint",
+      "consumer": "Rust appends it to the one system message only when the activation assembles its first request; continuations replay the stored request; the compaction's stored static program and the contract hash stay without it"
+    },
+    {
+      "number": 689,
+      "merge_commit": "1215ed17e40726b58c4e3946df10826c2ba63b2a",
+      "status": "verified",
+      "read": ["src/yuki/memory/episode_titles.py@26f346506d3539f3212e06d7b5cf182e4f04239e", "docs/architecture/memory-v2.md (经历目录, 标题)"],
+      "producer": "titles from the call that writes the episode; set-title rewrites one in place; untitled renders （未命名经历）",
+      "consumer": "the index after the resident segment at the end of the system message; today's new episodes in the current message"
+    },
+    {
+      "number": 699,
+      "merge_commit": "db51c1473f4a36bc2687cbbfd34913e10aff59e3",
+      "status": "verified",
+      "read": ["src/yuki/memory/episode_index.py@d43e6fa72f2927f20782fa02f9605ceba02704df", "src/yuki/memory/episode_selection.py@c78cd7e8c5172e52fc91c12cda84db5888febaa2", "tests/integration/test_memory_episode_memorable_e2e.py@37d1f49b8e2b97004035ae390834fea7f73796af (failure list K1-K33)"],
+      "producer": "plan_audience (pure): S = recent (successors by root) plus new episodes (root above the row's through), minus impressions, sorted by (local date, ID); the last 15 stay; leavers meet the visible impressions in one pool; unselected pool members are archived for good; a locked audience archives without a call; write_index_row compares revision and lock in one short transaction; unchanged rows only advance through",
+      "consumer": "EpisodeIndex.render_conversation: impressions, window, month counts in the system tail; fact_id above through and not listed in the current message; without a row the tail starts after the newest finished Dream run (completed or partial_failed)",
+      "test_mapping": {"K2": "fail condition 3 (compared once)", "K3": "archived never offered again", "K9": "fail condition 1 (group excludes private evidence)", "K11": "render-time evidence re-check", "K12": "rewrite by root, successor not new", "K14": "a rewrite is not a new episode", "K17": "locked audience: no selection applied, leavers archived", "K19": "plans checked by owner, revision and lock", "K21": "month counts", "K23": "forgetting leaves no listing", "K22": "pending: statement counts are not measured by this case", "K24": "pending: person merge is not exercised by this case", "K28": "the recovery contract hash is untouched by construction (the static program carries no layer text), not measured"}
+    },
+    {
+      "number": 739,
+      "merge_commit": "18117323bd5db173d364c0eecdceecb5cf52598f",
+      "status": "verified",
+      "read": ["pulls/739/files: src/yuki/memory/resident_selection.py, tests/integration/test_memory_profiles_turns_e2e.py (H36)"],
+      "producer": "the resident pending time is the earliest due fact's creation as an aware UTC instant",
+      "consumer": "Rust stores and reports every layer time as RFC 3339 UTC with Z; resident status reports oldest_pending_at that way"
+    }
+  ],
+  "contracts": [
+    {
+      "source": "docs/architecture/README.md@256cdaad418f7ba8e9d62ab96b33aeb6d8dac744 line 23",
+      "status": "verified",
+      "rule": "P1-P3 have no switch: the resident segment, the episode index and the v8 extraction contract always apply; memory.resident_enabled, memory.episode_index_enabled and memory.extraction_tightened_enabled are deleted",
+      "rust": "no switch is added; the layers render whenever their rows and facts exist"
+    },
+    {
+      "source": "memory-v2.md: titles written by extraction, self-reflection and Dream",
+      "status": "pending",
+      "reason": "the writers that give an episode its title at creation are the v8 extraction (CORE-075) and the reflection and Dream workflows (EXT-035, EXT-079); this card adds the column, the owner's set-title and the rendering"
+    },
+    {
+      "source": "memory-v2.md: the memory grounding rule text that names fact:ID and the resident segment",
+      "status": "pending",
+      "reason": "src/context/memory-program.txt is pinned to the A0 grounding fixture that CORE-012 checks; changing that text belongs to the card that moves the grounding baseline to A1"
+    },
+    {
+      "source": "memory-v2.md: quarantine (review_state) in the common conditions",
+      "status": "pending",
+      "reason": "the Rust store has no quarantine state; the condition has nothing to read until one exists"
+    },
+    {
+      "source": "memory-v2.md: comparison input budget (memory_dream_max_input_characters) and the selection model call",
+      "status": "pending",
+      "reason": "the call and its budget are the workflow's (EXT-079); the core accepts the prefix it offered (offered) and archives only that"
+    }
+  ]
+}

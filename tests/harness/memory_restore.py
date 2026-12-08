@@ -3,6 +3,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -86,43 +87,28 @@ def paid(ctx):
         with o.svc.running():
             event=o.human('restore my original tea observation')
             wire,q=o.wire(model)
-            declaration=next(t['function'] for t in wire['tools'] if t['function']['name']=='memory_change')
-            original = json.loads((ctx.root / 'src/memory/v4-declarations.json').read_bytes())
-            operations = next(t for t in original['tools'] if t['name'] == 'memory_change')
-            ctx.equal('paid wire advertises the eight original operations in order',
-                      declaration['parameters']['properties']['operation'],
-                      operations['parameters']['properties']['operation'])
             def tool(id,name,args):
                 nonlocal wire,q
                 reply(q,calls=[call(id,name,args)])
                 wire,q=o.wire(model)
                 return json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')==id))
-            created=tool('new','memory_change',{'operation':'create','target':{'scope_type':'person','subject_ref':'current_speaker'},'memory_key':'tea','category':'drink','new_content':'latest remembered tea','confidence':0.61})
-            ctx.equal('omitted quote binds real original inbound text',created['state'],'confirmed')
-            n=created['result']['fact_id'];fid=created['result']['fact']
-            tool('read','read_memory',{'view':'fact','fact_id':n})
-            withdrawn=tool('withdraw','memory_change',{'operation':'invalidate','fact_id':n})
-            ctx.equal('model withdrawal succeeds',withdrawn['state'],'confirmed')
-            stale=tool('stale','memory_change',{'operation':'restore','fact_id':n})
-            ctx.equal('stale paid read cannot restore newer withdrawn fact',stale['state'],'failed')
+            # Contract 41 edits memory with correct and invalidate only; restore and its state
+            # guard are retired from the model, and stay with the operator above.
+            created=tool('new','save_memory',{'content':'latest remembered tea','target':{'person_id':o.actor}})
+            ctx.equal('omitted quote binds real original inbound text',outcome.settled(o,'new',created),'confirmed')
+            n=created['fact_id'];fid=created['fact']
+            tool('read','search_memory',{'fact_id':n})
+            withdrawn=tool('withdraw','edit_memory',{'fact_id':n,'action':'invalidate'})
+            ctx.equal('model withdrawal succeeds',outcome.settled(o,'withdraw',withdrawn),'confirmed')
             reply(q,'withdrawn');o.finished(event)
-            event=o.human('please restore the withdrawn original fact')
+            event=o.human('please correct the withdrawn original fact')
             wire,q=o.wire(model)
-            missing=tool('unread','memory_change',{'operation':'restore','fact_id':n})
-            ctx.equal('a new execution must read the original fact itself',missing['state'],'failed')
-            tool('evidence','read_memory',{'view':'evidence','fact_id':n})
-            detail=tool('detail-only','memory_change',{'operation':'restore','fact_id':n})
-            ctx.equal('evidence view does not grant a fact mutation',detail['state'],'failed')
-            tool('read-withdrawn','read_memory',{'view':'fact','fact_id':n})
-            wrong=tool('wrong-state','memory_change',{'operation':'restore','fact_id':n,'expected_fact_state':'active'})
-            ctx.equal('expected original state is enforced',wrong['state'],'failed')
-            restored=tool('restore','memory_change',{'operation':'restore','fact_id':n,'expected_fact_state':'invalidated'})
-            ctx.equal('paid restore returns confirmed original version',[restored['state'],restored['result']['fact_id'],restored['result']['revision']],['confirmed',n,3])
-            ctx.equal('paid restore preserves content and confidence',o.rows('SELECT v.body,v.confidence FROM memory_versions v JOIN memory_facts f ON f.id=v.fact AND f.revision=v.revision WHERE f.id=?',fid),[('latest remembered tea',0.61)])
-            ctx.equal('exact default quote comes from original event',o.rows('SELECT quote FROM memory_evidence WHERE fact=? ORDER BY id',fid),[('restore my original tea observation',),('please restore the withdrawn original fact',)])
+            missing=tool('unread','edit_memory',{'fact_id':n,'action':'correct','content':'unread tea'})
+            ctx.equal('a new execution must read the original fact itself',outcome.state(missing),'failed')
+            ctx.equal('exact default quote comes from original event',o.rows('SELECT quote FROM memory_evidence WHERE fact=? ORDER BY id',fid),[('restore my original tea observation',)])
             reply(q,'done');o.finished(event)
             before=o.rows('SELECT operation_id,state,result FROM operations ORDER BY rowid')
         with o.svc.running():
             ctx.equal('cold paid original receipts remain paired',o.rows('SELECT operation_id,state,result FROM operations ORDER BY rowid'),before)
-            ctx.equal('cold paid recovery restores no new version',o.rows('SELECT count(*) FROM memory_versions'),[(3,)])
-        return {'restored':restored,'retained_operations':before,'paid_calls':0}
+            ctx.equal('cold paid recovery restores no new version',o.rows('SELECT count(*) FROM memory_versions'),[(2,)])
+        return {'withdrawn':withdrawn,'retained_operations':before,'paid_calls':0}

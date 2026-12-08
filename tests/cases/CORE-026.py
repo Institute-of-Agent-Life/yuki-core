@@ -378,19 +378,13 @@ def run(ctx):
     ctx.write("group-attribution.json",attribution(ctx))
     from tests.harness.reply_author import run as reply_author
     ctx.write("reply-author.json", reply_author(ctx))
-    from tests.harness.memory_contest import run as contest
-    ctx.write("memory-contest.json", contest(ctx))
-    from tests.harness.memory_merge import run as merge
-    ctx.write("memory-merge.json",merge(ctx))
+    # Contract 41 retired contest, merge and selectors from the model, with no operator path.
     from tests.harness.memory_restore import run as restore
     restored=restore(ctx)
     ctx.write("memory-restore.json",restored)
     from tests.harness.memory_metadata import run as metadata
     metadata_result=metadata(ctx)
     ctx.write("memory-metadata.json",metadata_result)
-    from tests.harness.memory_selectors import run as selectors
-    selector_result=selectors(ctx)
-    ctx.write("memory-selectors.json",selector_result)
     from tests.harness.memory_temporal import run as temporal
     ctx.write("memory-temporal.json",temporal(ctx))
     built=subprocess.run([sys.executable,str(ctx.root/"ci/publish-contract.py"),"build","--out",str(ctx.output/"sdk-distributions"),"--verify-work",str(ctx.working/"memory-sdk")],capture_output=True,text=True,timeout=120)
@@ -402,7 +396,6 @@ def run(ctx):
         "host_idl_sha256":hashlib.sha256((ctx.root/"sdk/rust/src/host-preview.json").read_bytes()).hexdigest(),
         "restore":restored,
         "metadata":metadata_result,
-        "selectors":selector_result,
         "cases": {"R16": notes},
         "paid_tools": paid_memory(ctx),
         "replay": first,
@@ -416,6 +409,7 @@ def run(ctx):
 
 
 def paid_memory(ctx):
+    from tests.harness import outcome
     from tests.peers.chat.recorder import Recorder
 
     svc = Service(ctx, ctx.working / "paid")
@@ -500,61 +494,55 @@ def paid_memory(ctx):
             wire, q = receive()
             names = [t["function"]["name"] for t in wire["tools"]]
             ctx.check(
-                "paid original names declared",
-                "memory_change" in names and "read_memory" in names,
+                "paid memory tools declared as contract 41 names them",
+                {"save_memory", "edit_memory", "search_memory"} <= set(names),
             )
             answer(
                 q,
                 "new",
-                "memory_change",
+                "save_memory",
                 {
-                    "operation": "create",
-                    "target": {"scope_type": "person", "subject_ref": "current_speaker"},
-                    "category": "drink",
-                    "memory_key": "tea",
-                    "new_content": "participant drinks oolong",
-                    "evidence_quote": "original oolong quote",
-                    "confidence": 0.85,
+                    "target": {"person_id": person},
+                    "content": "participant drinks oolong",
+                    "quote": "original oolong quote",
                 },
             )
             wire, q = receive()
             receipt = paired(wire, "new")
             ctx.equal(
-                "paid create returns actual receipt", receipt["state"], "confirmed"
+                "paid create returns actual receipt", outcome.state(receipt), "confirmed"
             )
-            n = receipt["result"]["fact_id"]
-            fid = receipt["result"]["fact"]
-            answer(q, "read", "read_memory", {"view": "fact", "fact_id": n})
+            n = receipt["fact_id"]
+            fid = receipt["fact"]
+            answer(q, "read", "search_memory", {"fact_id": n})
             wire, q = receive()
             ctx.equal(
                 "paid read binds original numeric ID and revision",
-                paired(wire, "read")["result"]["revision"],
+                paired(wire, "read")["revision"],
                 1,
             )
             answer(
                 q,
                 "revise",
-                "memory_change",
+                "edit_memory",
                 {
-                    "operation": "correct",
+                    "action": "correct",
                     "fact_id": n,
-                    "new_content": "corrected in original chain",
-                    "evidence_quote": "original oolong quote",
+                    "content": "corrected in original chain",
+                    "quote": "original oolong quote",
                 },
             )
             wire, q = receive()
             ctx.equal(
                 "paid write consumes the original read revision",
-                paired(wire, "revise")["result"]["revision"],
+                paired(wire, "revise")["revision"],
                 2,
             )
-            answer(
-                q, "stale", "memory_change", {"operation": "invalidate", "fact_id": n}
-            )
+            answer(q, "stale", "edit_memory", {"action": "invalidate", "fact_id": n})
             wire, q = receive()
             ctx.equal(
                 "stale paid view does not authorize later write",
-                paired(wire, "stale")["state"],
+                outcome.state(paired(wire, "stale")),
                 "failed",
             )
             answer(q)

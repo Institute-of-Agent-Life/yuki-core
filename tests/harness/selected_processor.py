@@ -39,8 +39,8 @@ def run(ctx,sdk,installed,ready,png,*,only=None):
                 if case=='switch':
                     edit("UPDATE core_meta SET value=json_set(value,'$.deployment','other-deployment') WHERE key='plugin-approval:codec-a'")
                 if case in ('late','forget'):(peer/'hold-selected').touch()
-                args={'event_id':eid,'attachment_index':0,'question':'show original details'}
-                reply(q,calls=[call('read-original','inspect_conversation_attachment',args)])
+                args={'event_id':eid,'attachment':0,'question':'show original details'}
+                reply(q,calls=[call('read-original','view_file',args)])
                 if case=='forget':
                     o.until(lambda:(peer/'selected-ready.json').exists())
                     proof=json.loads((peer/'selected-ready.json').read_bytes())
@@ -95,11 +95,11 @@ def run(ctx,sdk,installed,ready,png,*,only=None):
                 if case=='video':ctx.equal('foreign image remains unavailable',o.rows('SELECT status FROM host_media_presentations ORDER BY ordinal'),[('ready',),('ready',),('unavailable',)])
                 if called:
                     proof=json.loads((peer/'selected-ready.json').read_bytes())
-                    ctx.equal('same original logical tool operation and source',o.rows('SELECT o.operation_id,o.target,h.method,p.event,p.slot FROM operations o JOIN host_calls h ON (o.namespace,o.operation_id)=(h.execution,h.operation) JOIN main_processor_calls p USING(handle) WHERE o.namespace=?',exec_id),[(proof['operation'],'inspect_conversation_attachment','media.process',eid,0)])
+                    ctx.equal('same original logical tool operation and source',o.rows('SELECT o.operation_id,o.target,h.method,p.event,p.slot FROM operations o JOIN host_calls h ON (o.namespace,o.operation_id)=(h.execution,h.operation) JOIN main_processor_calls p USING(handle) WHERE o.namespace=?',exec_id),[(proof['operation'],'view_file','media.process',eid,0)])
                 ctx.equal('one initial model call and one normal continuation, no extra vision request',o.rows('SELECT count(*) FROM model_attempts'),[(2,)])
                 reply(q,'');o.finished(eid)
                 observations[case]={'physical_processor_calls':len(o.rows("SELECT handle FROM host_calls WHERE method='media.process'")),'original_event':eid,'images':[hashlib.sha256(base64.b64decode(u.partition(',')[2])).hexdigest() for u in imgs],'model_attempts':2}
     oracle=(ctx.root/'fixtures/media/main-selected-v4.json').read_bytes()
-    proof={'cases':observations,'original_oracle_sha256':hashlib.sha256(oracle).hexdigest(),'tool':'inspect_conversation_attachment'}
+    proof={'cases':observations,'original_oracle_sha256':hashlib.sha256(oracle).hexdigest(),'tool':'view_file'}
     ctx.write('main-selected-media.json',proof)
     return proof

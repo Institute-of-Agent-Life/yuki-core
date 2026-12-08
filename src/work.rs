@@ -12,33 +12,59 @@ use crate::{
     Result,
     runtime::{effects, main::Config},
     store::{Mutation, Store},
-    tools::registry::Tool,
 };
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::sync::LazyLock;
 
-static DECLARATIONS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("work/v4-declarations.json"))
-        .expect("original Work tool declarations")
-});
-pub fn declaration(name: &str) -> Option<Tool> {
-    let spec = DECLARATIONS["tools"]
-        .as_array()?
-        .iter()
-        .find(|v| v["name"] == name)?;
-    let schema = spec["schema"].clone();
-    let description = spec["description"].as_str()?.to_owned();
-    Some(Tool {
-        name: name.into(),
-        description,
-        schema,
-        cacheable: false,
-        parallel_read: false,
-        code_direct: true,
-        provider: None,
-    })
+/// One Work call from the model: get_tasks, manage_task, wait, start_subtask or message_task.
+#[derive(Clone, Debug)]
+pub enum Request {
+    Get {
+        id: String,
+    },
+    List {
+        parent: Option<String>,
+        status: Option<String>,
+        limit: Option<i64>,
+        cursor: Option<String>,
+    },
+    Start {
+        goal: String,
+    },
+    Update {
+        id: Option<String>,
+        goal: Option<String>,
+        note: Option<Value>,
+    },
+    Finish {
+        result: String,
+    },
+    /// fail, or cancel when `cancel` is set.
+    Stop {
+        id: Option<String>,
+        reason: String,
+        cancel: bool,
+    },
+    Resume {
+        id: Option<String>,
+        text: Option<String>,
+    },
+    Wait(wait::Proposal),
+    Subtask {
+        goal: String,
+        context: Option<Value>,
+        acceptance: Option<Value>,
+        files: Option<Value>,
+    },
+    /// To the named child, or to the parent when `child` is absent.
+    Message {
+        child: Option<String>,
+        text: String,
+        ask: bool,
+        reply_to: Option<String>,
+    },
 }
+
 pub struct Call {
     cfg: Config,
     exec: String,
@@ -69,16 +95,16 @@ pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
         return effects::receipt(conn, exec, op).await;
     }
     let scope = tree::scope(conn, exec, actor, true).await?;
-    let args = serde_json::from_str(row.try_get("payload")?)?;
+    let request = crate::tools::lower::stored(row.try_get("target")?, row.try_get("payload")?)?;
     sqlx::query("SAVEPOINT work_action")
         .execute(&mut *conn)
         .await?;
-    let name: &str = row.try_get("target")?;
-    let result = match name {
-        "automation_query" | "automation_manage" => {
-            schedule::action(conn, cfg, &scope, exec, name, &args).await
+    let result = match &request {
+        crate::tools::lower::Request::Schedule(r) => {
+            schedule::action(conn, cfg, &scope, exec, r).await
         }
-        _ => control::run(conn, cfg, &scope, exec, op, name, &args).await,
+        crate::tools::lower::Request::Work(r) => control::run(conn, cfg, &scope, exec, op, r).await,
+        _ => Err("operation is not a Work call".into()),
     };
     let (status, body) = match result {
         Ok(v) => ("confirmed", v),

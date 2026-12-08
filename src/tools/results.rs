@@ -76,9 +76,9 @@ pub async fn present(
     if let Some(cursor) = cursor {
         out["result"]["next_cursor"] = cursor;
     }
-    if let Some((h, hash)) = artifact {
-        out["result"]["artifact"] = json!({"handle":h,"version":hash,"path":"/result","offset":0});
-        out["result"]["read_more"] = json!({"handle":h,"operation":"get","path":[],"offset":0});
+    if let Some((h, _)) = artifact {
+        // read_more holds read_result's own parameters, so the model passes it back unchanged.
+        out["result"]["read_more"] = json!({"handle":h});
     }
     let text = original.get("result").unwrap_or(&original).to_string();
     out["result"]["preview"] = json!("");
@@ -127,6 +127,35 @@ pub async fn authorize(
         }
     }
     Ok(owner)
+}
+/// One read_result call: which stored result, where in it, how to read it, and from where.
+pub struct Read {
+    pub handle: String,
+    pub path: Vec<Value>,
+    pub query: Option<String>,
+    pub structure: bool,
+    pub limit: Option<u64>,
+    pub offset: u64,
+}
+impl Read {
+    /// The stored-result reader's own selection.
+    pub fn selection(&self) -> Value {
+        let operation = if self.structure {
+            "inspect"
+        } else if self.query.is_some() {
+            "search"
+        } else {
+            "get"
+        };
+        let mut out = json!({"handle":self.handle,"operation":operation,"path":self.path,"offset":self.offset});
+        if let Some(query) = &self.query {
+            out["query"] = json!(query);
+        }
+        if let Some(limit) = self.limit {
+            out["limit"] = json!(limit);
+        }
+        out
+    }
 }
 pub struct Snapshot {
     pub raw: String,
@@ -216,6 +245,6 @@ pub fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
 
 /// Operator compatibility also accepts cursors issued before the original v4 API was restored.
 pub fn operator_schema() -> Value {
-    json!({"oneOf":[super::registry::builtin("read_tool_artifact").unwrap().schema,
+    json!({"oneOf":[{"type": "object", "properties": {"handle": {"type": "string"}, "operation": {"type": "string", "enum": ["inspect", "get", "search", "text", "image"]}, "path": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1}, "query": {"type": "string"}}, "required": ["handle"], "additionalProperties": false},
         {"type":"object","properties":{"handle":{"type":"string"},"version":{"type":"string"},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":8000}},"required":["handle","version"],"additionalProperties":false}]})
 }
