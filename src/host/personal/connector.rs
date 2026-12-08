@@ -93,3 +93,22 @@ pub(super) async fn callback(
         method == "device.close",
     )
 }
+
+/// Whether `plugin`'s current installation holds an open connection to `device`, which must still
+/// be a connector device: the computer is reached only through such a connection.
+pub(crate) async fn live(db: &mut SqliteConnection, plugin: &str, device: &str) -> Result<bool> {
+    let open: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM connector_connections c JOIN connector_epochs e ON e.plugin=c.plugin AND e.device=c.device AND e.epoch=c.epoch
+         JOIN host_installations i ON i.plugin=c.plugin AND i.generation=c.generation AND i.enabled AND i.online
+         WHERE c.plugin=? AND c.device=? AND NOT c.closed AND c.expires>?)",
+    )
+    .bind(plugin)
+    .bind(device)
+    .bind(credentials::now()?)
+    .fetch_one(&mut *db)
+    .await?;
+    Ok(open
+        && credentials::device(db, device, Purpose::Connector)
+            .await
+            .is_ok())
+}

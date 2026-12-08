@@ -498,17 +498,79 @@ pub(crate) async fn bind_version_sources(
     sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM media_versions WHERE id=?2 UNION SELECT source FROM executions WHERE id=?3 UNION SELECT event FROM main_dependencies WHERE execution=?3)").bind(exec).bind(version).bind(producer).execute(conn).await?;
     Ok(())
 }
+/// The basis a send's file path is frozen under.
+pub(crate) fn path_basis(path: &str) -> String {
+    fingerprint(&json!(["send_path", path]))
+}
+/// A send naming a file path freezes that file under its operation before anything is delivered,
+/// from the root view_file reads. A path on a computer is left for validation to refuse.
+pub(crate) async fn freeze_send_path(
+    store: &Store,
+    exec: &str,
+    actor: &str,
+    op: &str,
+    args: &str,
+) -> Result<()> {
+    let call: Value = serde_json::from_str(args)?;
+    let file = &call["file"];
+    let Some(path) = file["path"]
+        .as_str()
+        .filter(|_| file.get("device").is_none())
+    else {
+        return Ok(());
+    };
+    parts_authorized(store, exec, actor).await?;
+    let basis = path_basis(path);
+    let v = if let Some(v) = existing(store, exec, op, &basis).await? {
+        v
+    } else {
+        let root = runtime(store)?.inputs.clone();
+        let relative = path.to_owned();
+        let data = tokio::task::spawn_blocking(move || root.snapshot(&relative))
+            .await?
+            .map_err(|_| {
+                crate::tools::contract::Refusal::new("file_unavailable", "读不到这个文件，未发送")
+            })?;
+        let kind = if mime(&data).starts_with("image/") {
+            "image"
+        } else {
+            "file"
+        };
+        let filename = file["name"]
+            .as_str()
+            .or_else(|| path.rsplit(['/', '\\']).next())
+            .filter(|n| !n.is_empty())
+            .ok_or("missing filename")?;
+        write(
+            store,
+            Change::Version {
+                exec: exec.into(),
+                actor: actor.into(),
+                op: op.into(),
+                requested: None,
+                basis,
+                filename: filename.into(),
+                kind: kind.into(),
+                data,
+                source: None,
+            },
+        )
+        .await?
+    };
+    bind(store, exec, actor, &v).await
+}
 pub(crate) async fn prepare_host_delivery(
     store: &Store,
     exec: &str,
     actor: &str,
+    op: &str,
     args: &str,
 ) -> Result<()> {
-    let message = crate::social::content::Message::parse(args)?;
+    let mut tx = store.readers().begin().await?;
+    let message = crate::social::content::Message::delivered(&mut tx, exec, op, args).await?;
     let Some(id) = message.artifact().map(String::as_str) else {
         return Ok(());
     };
-    let mut tx = store.readers().begin().await?;
     effects::authorize(&mut tx, exec, actor, true).await?;
     let value=sqlx::query_scalar::<_,String>("SELECT v.kind FROM host_media_uploads h JOIN media_versions v ON v.id=h.version AND v.digest=h.digest JOIN media_version_readers r ON r.version=v.id WHERE h.version=? AND r.reader=?").bind(id).bind(exec).fetch_optional(&mut *tx).await?;
     tx.commit().await?;

@@ -232,12 +232,13 @@ impl Dispatch {
             }
             Request::Send if cfg.binding_endpoint.is_none() => {
                 let delivery: Result<()> = async {
+                    crate::media::freeze_send_path(store, exec, actor, id, &t.payload).await?;
                     if let Some(host) = &store.host
                         && host.deliver(store, exec, actor, id).await?.is_some()
                     {
                         return Ok(());
                     }
-                    crate::media::prepare_host_delivery(store, exec, actor, &t.payload).await?;
+                    crate::media::prepare_host_delivery(store, exec, actor, id, &t.payload).await?;
                     let result = crate::social::deliver(store, &hub, exec, id, actor).await?;
                     if !matches!(
                         result["state"].as_str(),
@@ -269,16 +270,10 @@ impl Dispatch {
             }
             Request::Sandbox(method, mut wire) => {
                 use crate::tools::contract::Method;
-                // A Manager's terminal scope is the server's own; a command on the owner's
-                // computer needs a device connector, which no installation provides here.
-                if matches!(method, Method::Exec | Method::Read | Method::Control)
-                    && wire.get("device_id").is_some()
-                {
-                    return effect.unavailable(tool).await;
-                }
+                let provider = effect.provider(method.rpc()).await?;
                 // A sandbox tool runs as its Manager method from an installed plugin, or at the
                 // configured effect peer that stands in for one.
-                if effect.installed(method.rpc()).await? || cfg.binding_endpoint.is_some() {
+                if provider.is_some() || cfg.binding_endpoint.is_some() {
                     // A computer the call names must be the requester's own, proven before
                     // anything is sent; the Manager is told whose it is.
                     let devices = crate::host::devices::owner(
@@ -300,6 +295,28 @@ impl Dispatch {
                             return crate::tools::refuse(store, exec, actor, id, &refusal).await;
                         }
                     }
+                }
+                // A Manager's terminal scope is the server's own. A command on the owner's
+                // computer runs only through the Manager holding an open connection to it.
+                if matches!(method, Method::Exec | Method::Read | Method::Control)
+                    && let Some(device) = wire["device_id"].as_str()
+                {
+                    let reached = match (&provider, method) {
+                        (Some(plugin), Method::Exec) => {
+                            crate::host::personal::connector::live(
+                                &mut *store.readers().acquire().await?,
+                                plugin,
+                                device,
+                            )
+                            .await?
+                        }
+                        _ => false,
+                    };
+                    if !reached {
+                        return effect.unavailable(tool).await;
+                    }
+                }
+                if provider.is_some() || cfg.binding_endpoint.is_some() {
                     // A copied artifact is the version this execution may read, or nothing.
                     if let Some(artifact) = wire["media"]["artifact_id"].as_str().map(str::to_owned)
                     {
@@ -346,7 +363,8 @@ impl Effect {
         );
         crate::tools::refuse(&self.store, &self.exec, &self.actor, &self.id, &refusal).await
     }
-    async fn installed(&self, name: &str) -> Result<bool> {
+    /// The installed plugin the execution's frozen manifest names for a Manager method.
+    async fn provider(&self, name: &str) -> Result<Option<String>> {
         let body: Option<String> = sqlx::query_scalar("SELECT m.body FROM tool_manifests m JOIN execution_tool_views v USING(revision) WHERE v.execution=?")
             .bind(&self.exec)
             .fetch_optional(self.store.readers())
@@ -354,8 +372,9 @@ impl Effect {
         Ok(match body {
             Some(body) => crate::tools::registry::frozen(&body)?
                 .method(name)
-                .is_some(),
-            None => false,
+                .and_then(|t| t.provider.as_ref())
+                .map(|p| p.id.clone()),
+            None => None,
         })
     }
     async fn provide(self, name: &str, args: Value) -> Result<()> {

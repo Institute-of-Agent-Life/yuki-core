@@ -125,6 +125,7 @@ pub(crate) async fn serve(
                                 &store,
                                 exec,
                                 actor,
+                                operation,
                                 row.get("payload"),
                             )
                             .await?;

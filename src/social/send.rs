@@ -101,7 +101,7 @@ async fn prepare(
     if op.try_get::<String, _>("state")? != "intent" {
         return Err("original operation already has a dispatch owner".into());
     }
-    let mut msg = content::Message::parse(op.try_get("payload")?)?;
+    let mut msg = content::Message::delivered(conn, exec, id, op.try_get("payload")?).await?;
     msg.text = content::outbound_text(&msg.text);
     let mut parts = content::plan(conn, exec, r, &msg, limits).await?;
     if let Some(source) = msg.reply_to {

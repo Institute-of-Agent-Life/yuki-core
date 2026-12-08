@@ -143,14 +143,46 @@ impl Message {
             ..Self::default()
         }
     }
+    #[cfg(test)]
     pub fn parse(payload: &str) -> Result<Self> {
-        let msg = match serde_json::from_str::<Self>(payload) {
+        let msg = Self::read(payload)?;
+        msg.validate()?;
+        Ok(msg)
+    }
+    fn read(payload: &str) -> Result<Self> {
+        Ok(match serde_json::from_str::<Self>(payload) {
             Ok(msg) => msg,
             Err(error) => match serde_json::from_str::<V63Message>(payload) {
                 Ok(old) => old.current()?,
                 Err(_) => return Err(error.into()),
             },
-        };
+        })
+    }
+    /// A send operation as it is delivered: a file named by its path goes out as the version
+    /// frozen from that path for this operation, and the path is never read again.
+    pub async fn delivered(
+        conn: &mut SqliteConnection,
+        exec: &str,
+        op: &str,
+        payload: &str,
+    ) -> Result<Self> {
+        let mut msg = Self::read(payload)?;
+        if let Some(file) = &mut msg.file
+            && file.device.is_none()
+            && let Some(path) = file.path.take()
+        {
+            let version: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM media_versions WHERE execution=? AND operation=? AND basis=? AND digest IS NOT NULL",
+            )
+            .bind(exec)
+            .bind(op)
+            .bind(crate::media::path_basis(&path))
+            .fetch_optional(&mut *conn)
+            .await?;
+            file.artifact_id = Some(version.ok_or_else(|| {
+                crate::tools::contract::Refusal::new("file_unavailable", "这个文件没有冻结，未发送")
+            })?);
+        }
         msg.validate()?;
         Ok(msg)
     }
@@ -158,10 +190,11 @@ impl Message {
         if let Some(file) = &self.file
             && (file.path.is_some() || file.device.is_some())
         {
-            // Sending a workspace or device path needs the file bridge (CORE-072).
+            // A path is delivered only as the version frozen from it; a computer's path has no
+            // file bridge here.
             return Err(crate::tools::contract::Refusal::new(
                 "not_supported",
-                "按路径发送文件在本部署尚不可用，未发送",
+                "按电脑路径发送文件在本部署尚不可用，未发送",
             )
             .into());
         }

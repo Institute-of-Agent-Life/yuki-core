@@ -95,7 +95,13 @@ impl Hub {
         if !grants.iter().any(|g| g == "gateway.send") {
             return Err(Refused("gateway_send_not_granted").into());
         }
-        let call = crate::social::content::Message::parse(row.try_get("payload")?)?;
+        let call = crate::social::content::Message::delivered(
+            &mut tx,
+            exec,
+            operation,
+            row.try_get("payload")?,
+        )
+        .await?;
         // The gateway plugin keeps the message shape its protocol was frozen with.
         let mut message = json!({"text":call.text});
         if let Some(event) = call.reply_to {
