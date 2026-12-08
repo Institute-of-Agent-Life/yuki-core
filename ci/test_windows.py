@@ -52,6 +52,11 @@ def checkout(cards, extra=None):
     return {'ci/checks.json': json.dumps({'cards': cards}).encode(), **(extra or {})}
 
 
+def snapshot(files):
+    """The SHA-256 a launch on this Mac announces for a snapshot of files, {path: sha256}: of that map, by path."""
+    return digest(json.dumps(files, sort_keys=True).encode())
+
+
 def git(repo, *args):
     """git in repo, as a fixture's own author; its output."""
     return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
@@ -242,7 +247,7 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     source = windows.source_identity(repo)
     if meanwhile:  # once the launch fixed its identity
         meanwhile(repo)
-    settings = {'run_id': 'r', 'zip_sha256': 'z' * 64, 'host': 'mac', 'platform': 'linux-aarch64',
+    settings = {'run_id': 'r', 'zip_sha256': snapshot(source['files']), 'host': 'mac', 'platform': 'linux-aarch64',
                 'snapshot': str(base / 'transfer/r.zip'), 'source': source, 'repo': str(repo),
                 'mode': mode, 'card': 'suite' if mode == 'suite' else card,
                 'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
@@ -779,18 +784,21 @@ class Arm64Runner(unittest.TestCase):
     def test_another_repository_s_run_carries_the_runner_as_sent_and_the_yuki_core_files_its_lock_pins(self):
         # EXT-073 runs here too: its checkout gets this runner's files, from the runner zip the launch sent and its
         # settings fix, and the yuki-core files its lock pins, read from yuki-core's git objects and checked against
-        # the lock. The card is told the snapshot's SHA-256 the launch fixed.
+        # the lock. The card is told the snapshot's SHA-256 the launch announced, which is of the files it took.
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             core = base / 'core'
             (core / 'ci/v4').mkdir(parents=True)
             (core / 'ci/v4/budget.py').write_bytes(b'# the pinned tool\n')
-            git = ['git', '-C', str(core), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
             for line in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'tools']):
-                subprocess.run(git + line, check=True, capture_output=True)
-            commit = subprocess.run(git + ['rev-parse', 'HEAD'], check=True, capture_output=True,
-                                    text=True).stdout.strip()
-            lock = {'commit': commit, 'files': {'ci/v4/budget.py': digest(b'# the pinned tool\n')}}
+                git(core, *line)
+            lock = {'commit': git(core, 'rev-parse', 'HEAD').strip(),
+                    'files': {'ci/v4/budget.py': digest(b'# the pinned tool\n')}}
+            files = {'ci/v4/core-tools.lock.json': json.dumps(lock).encode()}
+            taken = {name: digest(data) for name, data in checkout({'CORE-001': {}}, files).items()}
+            taken.update({windows.RUNNER + name: digest((windows.ROOT / name).read_bytes())
+                          for name in windows.RUNNER_FILES})
+            taken[windows.TOOLS + '/ci/v4/budget.py'] = digest(b'# the pinned tool\n')
             runner = base / 'transfer/r-runner.zip'
             runner.parent.mkdir(parents=True)
             with zipfile.ZipFile(runner, 'w') as bundle:
@@ -804,15 +812,24 @@ class Arm64Runner(unittest.TestCase):
                 told.update(a.split('=', 1) for at, a in enumerate(command) if at and command[at - 1] == '--env')
                 return subprocess.CompletedProcess(command, 0, b'', b'')
             _, started, outcome = drive(
-                base, execute=execute, card='EXT-001',
-                files={'ci/v4/core-tools.lock.json': json.dumps(lock).encode()},
-                settings_added={'runner': windows.RUNNER, 'runner_zip': str(runner),
+                base, execute=execute, card='EXT-001', files=files,
+                settings_added={'runner': windows.RUNNER, 'runner_zip': str(runner), 'zip_sha256': snapshot(taken),
                                 'runner_sha256': digest(runner.read_bytes()), 'core': str(core)})
         self.assertEqual(len(started), 1)
         for name in windows.RUNNER_FILES:
             self.assertEqual(seen.get(windows.RUNNER + name), (windows.ROOT / name).read_bytes(), name)
         self.assertEqual(seen.get(windows.TOOLS + '/ci/v4/budget.py'), b'# the pinned tool\n')
-        self.assertEqual(told.get('YUKI_SOURCE_SNAPSHOT_SHA256'), 'z' * 64)
+        self.assertEqual(told.get('YUKI_SOURCE_SNAPSHOT_SHA256'), snapshot(taken))
+
+    def test_a_run_whose_files_are_not_the_snapshot_its_launch_announced_is_refused_before_its_card(self):
+        # B7 (ci-headroom r2): before the card starts, the driver checks that the files it took into its run
+        # directory are the snapshot whose SHA-256 the launch announced, which the card is told. Another refuses it.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base, settings_added={'zip_sha256': '0' * 64})
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual((outcome, started), (1, []))
+        self.assertTrue(any('announced' in p for p in record['problems']), record['problems'])
 
     def test_a_run_starts_nothing_while_docker_cannot_say_no_container_of_the_slot_is_left(self):
         with TemporaryDirectory() as tmp:
@@ -1073,6 +1090,50 @@ class Arm64Launcher(unittest.TestCase):
             base = Path(tmp).resolve()
             launch(base, ['CORE-001', '--linux-arm64', '--out', str(base / 'out')], driver=driver, identity=identity)
         self.assertEqual(packed, [], 'no snapshot packed by the launcher, before its driver ended or after')
+
+    def test_another_repository_s_announced_snapshot_is_what_its_driver_takes_by_the_lock_its_identity_fixed(self):
+        # Astra's reproduction (ci-headroom r2, B7): the launcher read the lock, lock A, for the yuki-core files it
+        # carries, and only then fixed the source identity, by which the lock was lock B. It announced the snapshot of
+        # lock B with lock A's files, while the driver, taking lock B as the identity fixed it, took lock B's.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            core, ext, into = base / 'core', base / 'ext', base / 'taken'
+            (core / 'ci/v4').mkdir(parents=True)
+            git(core, 'init', '-q', '-b', 'main')
+            locks = []
+            for tool in (b'# the tool lock A pins\n', b'# the tool lock B pins\n'):
+                (core / 'ci/v4/budget.py').write_bytes(tool)
+                git(core, 'add', '-A')
+                git(core, 'commit', '-q', '-m', 'tool')
+                locks.append(json.dumps({'commit': git(core, 'rev-parse', 'HEAD').strip(),
+                                         'files': {'ci/v4/budget.py': digest(tool)}}).encode())
+            (ext / 'ci/v4').mkdir(parents=True)
+            (ext / 'ci/check.py').write_bytes(b'')
+            (ext / 'ci/v4/core-tools.lock.json').write_bytes(locks[0])
+            for line in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'card']):
+                git(ext, *line)
+            fixed = windows.source_identity
+
+            def identity(repo):  # the lock is lock B by the time the launch fixes the identity
+                (repo / 'ci/v4/core-tools.lock.json').write_bytes(locks[1])
+                return fixed(repo)
+
+            def driver(settings, transfer):  # takes the checkout as a driver here does once it holds the slot
+                try:
+                    windows.take_checkout(settings, into)
+                except ValueError as error:
+                    return str(error)
+                return ''
+            with patch.object(windows, 'CORE', core):
+                _, _, said, started = launch(base, ['EXT-001', '--linux-arm64', '--repo', str(ext),
+                                                    '--out', str(base / 'out')], driver=driver, identity=identity)
+            taken = {str(p.relative_to(into)).replace(os.sep, '/'): digest(p.read_bytes())
+                     for p in into.rglob('*') if p.is_file()} if into.is_dir() else {}
+        self.assertEqual(len(started), 1, said)
+        record = taken.pop('.yuki-source.json', None)
+        self.assertEqual(taken.get(windows.TOOLS + '/ci/v4/budget.py'), digest(b'# the tool lock B pins\n'))
+        self.assertEqual(snapshot(taken), started[0]['zip_sha256'], 'the launch announces what the driver took')
+        self.assertIsNotNone(record)
 
     def test_a_driver_on_this_mac_starts_from_the_runner_s_files_alone(self):
         with TemporaryDirectory() as tmp:
