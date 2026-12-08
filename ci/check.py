@@ -577,7 +577,7 @@ def ready(target, key, profile, environment, logs):
                 stamped.update(found.get("binaries") or {})
     cleaned = None
     if stale:
-        cleaned = clean(profile, environment, logs)
+        cleaned = clean(profile, environment, logs, key["target"]["triple"])
         restamp(target, key, profile)
     return {"directories": generation_dirs(key, profile), "source_changed": stale, "cleaned": cleaned,
             "stamped": stamped}
@@ -619,14 +619,17 @@ def stale_binaries(records, readied):
     return found
 
 
-def clean(profile, environment, logs):
+def clean(profile, environment, logs, triple):
     """Have cargo drop the artifacts of every local package, the workspace and its path dependencies,
-    under profile. Returns the packages and the command; the log is rust-clean-<profile>.txt, or
-    rust-clean-<profile>-<n>.txt when a prepare cleans the profile again."""
+    under profile, as cargo resolves them for triple, the build's target: offline, the downloads of the
+    host's crates are all a card's fetch must find (budget.fetch_crates()). Returns the packages and the
+    command; the log is rust-clean-<profile>.txt, or rust-clean-<profile>-<n>.txt when a prepare cleans
+    the profile again."""
     import budget
     logs = Path(logs)
-    listed = budget.execute(["cargo", "metadata", "--format-version", "1", "--locked", "--offline"], cwd=ROOT,
-                            env=environment, capture_output=True, timeout=600)
+    listed = budget.execute(["cargo", "metadata", "--format-version", "1", "--locked", "--offline",
+                             "--filter-platform", triple], cwd=ROOT, env=environment, capture_output=True,
+                            timeout=600)
     if listed.returncode:
         (logs / ("rust-clean-" + profile + ".txt")).write_bytes(listed.stdout + listed.stderr)
         raise RuntimeError("cargo metadata failed; see rust-clean-" + profile + ".txt")
@@ -859,6 +862,25 @@ def prepared_dirs(receipt):
     target = target_dir(rust_environment())
     return sorted({str(target / relative) for profile in schema()["profiles"]
                    for relative in generation_dirs(receipt["build_key"], profile)})
+
+
+def keep_prepared(receipt):
+    """Empty the shared cargo target but for the suite's prepared build, by the anchor's receipt: each of its build
+    directories stays whole, and each folder above one keeps nothing else. What a card built there for itself, as
+    CORE-074 builds the Rust SDK's probes, goes, an explicit target's debug/ as the host's."""
+    sys.path.insert(0, str(ROOT / "ci/v4"))
+    import budget
+    target = target_dir(rust_environment())
+    kept = {Path(path).relative_to(target).parts for path in prepared_dirs(receipt)}
+
+    def shed(folder, prefix):
+        below = [parts[len(prefix):] for parts in kept if parts[:len(prefix)] == prefix and len(parts) > len(prefix)]
+        whole = {rest[0] for rest in below if len(rest) == 1}
+        above = {rest[0] for rest in below} - whole
+        budget.empty(folder, keep=whole | above)
+        for name in above:
+            shed(folder / name, prefix + (name,))
+    shed(target, ())
 
 
 def k16_stage(guard, work, out, manifest, keep=()):
@@ -1106,7 +1128,8 @@ def prepare(spec, logs, environment, target, key, records, footprint=None, label
             continue
         if any(profile in attempt["cleaned"] for attempt in rebuilt):
             raise RuntimeError("rebuilt from source, yet " + "; ".join(stale))
-        rebuilt.append({"because": {profile: stale}, "cleaned": {profile: clean(profile, environment, logs)["packages"]},
+        cleaned = clean(profile, environment, logs, key["target"]["triple"])
+        rebuilt.append({"because": {profile: stale}, "cleaned": {profile: cleaned["packages"]},
                         "superseded": [{k: record.get(k) for k in ("name", "units", "seconds")}
                                        for record in records if record["profile"] == profile]})
         records[:] = [record for record in records if record["profile"] != profile]
