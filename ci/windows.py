@@ -280,6 +280,18 @@ def drive(S, roots, policy, measure=None):
         out = run / "out"
 
         def stage():
+            if S["mode"] == "suite" and sealed:
+                # The switch has run and no container has started: the host now plus the growth an arm64 suite
+                # was measured to add must stay within H, or the suite is refused before anything starts.
+                growth = sealed.get("suite_growth", {}).get("bytes")
+                if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
+                    raise RuntimeError("the roots give this platform's suite no planned growth (docker.suite_growth), "
+                                       "so it cannot be checked against H and does not run")
+                try:
+                    result["precheck"] = budget.precheck(cfg, growth, policy, measure=on_disk)
+                except budget.Refused as refused:
+                    result["precheck"] = refused.record
+                    raise
             budget.make_real_dir(checkout)
             with zipfile.ZipFile(snapshot) as bundle:
                 for member in bundle.infolist():
@@ -367,7 +379,8 @@ def drive(S, roots, policy, measure=None):
             cards = json.loads((checkout / "ci/checks.json").read_bytes())["cards"] if kind is REPOS["CORE"] else {}
             locks = ["Cargo.lock"] if S["mode"] == "suite" else prefetches(cards.get(S["card"], {}))
             if S["mode"] == "suite":
-                command = [python, "ci/suite.py", "--out", str(out)]
+                # In Docker every card shares one container's tmpfs: the cards that build run one at a time.
+                command = [python, "ci/suite.py", "--out", str(out)] + (["--one-builder"] if sealed else [])
             elif kind is not REPOS["CORE"]:
                 command = card_command(S["card"], out, python)
             else:
@@ -469,6 +482,8 @@ def drive(S, roots, policy, measure=None):
                                         memory_backed="each card container keeps " + ", ".join(sealed["tmpfs"])
                                                       + " in a tmpfs: tmpfs_bytes, the part of an observation's "
                                                       "bytes they held (tmpfs, each mount's), counts against H")
+            if "precheck" in result:
+                record["precheck"] = result["precheck"]
             record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
                           suite_sha256=digest(summary.read_bytes()) if summary.is_file() else result.get("suite_sha256"),
                           policy_sha256=S["policy_sha256"], roots_sha256=S["roots_sha256"],
