@@ -1031,7 +1031,7 @@ def shown_reads(ctx, s):
     s.done(w)
     t = s.turn("我的车牌是多少？")
     ctx.check("neither layer shows the plain fact", "（fact:%d）" % plate not in json.dumps(t["wire"], ensure_ascii=False))
-    reply(t["q"], calls=[call("read-plate", "read_memory", {"view": "fact", "fact_id": plate})])
+    reply(t["q"], calls=[call("read-plate", "search_memory", {"fact_id": plate})])
     wire, q = o.wire(s.model)
     ctx.check("the memory tool's read reaches the next request", "车牌尾号 68" in json.dumps(wire, ensure_ascii=False))
     reply(q, "NO_REPLY")
