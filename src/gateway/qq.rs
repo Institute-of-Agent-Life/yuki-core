@@ -37,7 +37,10 @@ use tokio::sync::{mpsc, watch};
 
 /// How long a connection a verified key switch replaced keeps settling its own receipts: long enough
 /// for a send already on its wire, bounded so a replaced connection never lingers.
+#[cfg(not(test))]
 const DRAIN: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const DRAIN: Duration = Duration::from_secs(1);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -535,4 +538,336 @@ async fn connection(
         inner.retired.lock().unwrap().remove(&session);
     }
     let _ = socket.send(Message::Close(None)).await;
+}
+
+#[cfg(test)]
+mod switch_tests {
+    //! A key switch over real sockets: one switch point for the key file, the Bot's generation and
+    //! its outbound route, and deadlines that hold whatever the old or the candidate peer does.
+    use super::*;
+    use sqlx::{Connection, sqlite::SqliteConnectOptions};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        time::Instant,
+    };
+
+    const FIRST: &str = "switch-first-synthetic-key";
+    const SECOND: &str = "switch-second-synthetic-key";
+    const STAGE: &str = "switch-stage";
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture {
+        hub: Hub,
+        inner: Arc<Inner>,
+        address: std::net::SocketAddr,
+        data: std::path::PathBuf,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.hub.shutdown();
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+
+    /// One Bot whose key is a file in a fresh data directory, served on a loopback port.
+    async fn fixture() -> Fixture {
+        let data = std::env::temp_dir().join(format!(
+            "yuki-qq-switch-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(data.join("qq-keys")).unwrap();
+        std::fs::write(data.join("qq-keys/100.key"), format!("{FIRST}\n")).unwrap();
+        std::fs::write(data.join("qq-keys/100.next"), format!("{SECOND}\n")).unwrap();
+        crate::store::bootstrap(&data).await.unwrap();
+        let mut db = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(data.join("core.sqlite")),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO accounts(id,platform,namespace,native) VALUES('switch-bot','qq','switch','100');
+             INSERT INTO assignments(id,account_id,kind,status,first_observed)
+             VALUES('switch-stage','switch-bot','self','active',0);",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        db.close().await.unwrap();
+        let store = Store::open(&data).await.unwrap();
+        let config = Config {
+            namespace: "switch".into(),
+            designated_ingress: "100".into(),
+            bots: vec![Bot {
+                self_id: "100".into(),
+                stage: STAGE.into(),
+                token_env: None,
+                token_file: Some("qq-keys/100.key".into()),
+                typing_private: false,
+            }],
+            reply: Default::default(),
+            groups: HashMap::new(),
+            shared_decision: None,
+        };
+        let hub = Hub::new(store, Some(config), &data).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = hub.router();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let inner = hub.0.clone().unwrap();
+        Fixture {
+            hub,
+            inner,
+            address,
+            data,
+        }
+    }
+
+    /// A reverse OneBot peer reduced to what these tests need.
+    struct Client {
+        stream: TcpStream,
+    }
+    impl Client {
+        async fn connect(address: std::net::SocketAddr, key: &str) -> Option<Self> {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let request = format!(
+                "GET /onebot/100 HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\n\
+                 Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nX-Client-Role: Universal\r\n\
+                 X-Self-ID: 100\r\nAuthorization: Bearer {key}\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0u8];
+                if stream.read(&mut byte).await.ok()? == 0 {
+                    return None;
+                }
+                head.push(byte[0]);
+            }
+            head.starts_with(b"HTTP/1.1 101").then_some(Self { stream })
+        }
+        async fn send(&mut self, value: Value) {
+            let payload = value.to_string().into_bytes();
+            let mut frame = vec![0x81];
+            match payload.len() {
+                n if n < 126 => frame.push(0x80 | n as u8),
+                n if n < 65536 => {
+                    frame.push(0x80 | 126);
+                    frame.extend((n as u16).to_be_bytes());
+                }
+                n => {
+                    frame.push(0x80 | 127);
+                    frame.extend((n as u64).to_be_bytes());
+                }
+            }
+            // A zero mask leaves the payload as it is.
+            frame.extend([0; 4]);
+            frame.extend(payload);
+            self.stream.write_all(&frame).await.unwrap();
+        }
+        /// The next text frame, or None once the server closes.
+        async fn receive(&mut self) -> Option<Value> {
+            loop {
+                let mut head = [0u8; 2];
+                self.stream.read_exact(&mut head).await.ok()?;
+                let length = match head[1] & 0x7f {
+                    126 => {
+                        let mut n = [0u8; 2];
+                        self.stream.read_exact(&mut n).await.ok()?;
+                        u16::from_be_bytes(n) as usize
+                    }
+                    127 => {
+                        let mut n = [0u8; 8];
+                        self.stream.read_exact(&mut n).await.ok()?;
+                        u64::from_be_bytes(n) as usize
+                    }
+                    n => n as usize,
+                };
+                let mut payload = vec![0u8; length];
+                self.stream.read_exact(&mut payload).await.ok()?;
+                match head[0] & 0x0f {
+                    0x1 => return serde_json::from_slice(&payload).ok(),
+                    0x8 => return None,
+                    _ => {}
+                }
+            }
+        }
+        async fn answer(&mut self, frame: &Value, data: Value) {
+            self.send(json!({"echo":frame["echo"],"status":"ok","retcode":0,"data":data}))
+                .await;
+        }
+    }
+
+    async fn until(what: &str, within: Duration, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + within;
+        while !ready() {
+            assert!(Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn online(f: &Fixture, key: &str) -> (Client, u64) {
+        let client = Client::connect(f.address, key)
+            .await
+            .expect("current key admitted");
+        until("connection registered", Duration::from_secs(5), || {
+            f.hub.session(STAGE).is_some()
+        })
+        .await;
+        (client, f.hub.session(STAGE).unwrap())
+    }
+
+    async fn rotate(f: &Fixture) {
+        f.hub
+            .operator(Action::Rotate {
+                bot: "100".into(),
+                file: "qq-keys/100.next".into(),
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The candidate with the staged key, after it has proved it is the Bot.
+    async fn candidate(f: &Fixture) -> Client {
+        let mut new = Client::connect(f.address, SECOND)
+            .await
+            .expect("staged key admitted");
+        let login = new.receive().await.expect("identity asked");
+        assert_eq!(login["action"], "get_login_info");
+        new.answer(&login, json!({"user_id":100})).await;
+        new
+    }
+
+    /// Requests that fill a peer's socket once it stops reading, and leave the rest queued.
+    fn fill(hub: &Hub, count: usize) -> Vec<tokio::task::JoinHandle<Result<Value>>> {
+        let padding = "x".repeat(1 << 20);
+        (0..count)
+            .map(|_| {
+                let hub = hub.clone();
+                let padding = padding.clone();
+                tokio::spawn(async move {
+                    hub.request(STAGE, "get_status", json!({"padding":padding}))
+                        .await
+                })
+            })
+            .collect()
+    }
+
+    /// B1: while the switch cannot take the topology nothing of it shows, and once it has, a new
+    /// request reaches the new connection and never the replaced one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_key_and_the_outbound_route_switch_at_one_point() {
+        let f = fixture().await;
+        let (mut old, replaced) = online(&f, FIRST).await;
+        rotate(&f).await;
+        // A group control holds the topology while it reads membership.
+        let held = f.inner.topology.read().await;
+        let mut new = candidate(&f).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let routed = f.inner.active.lock().unwrap()["100"].generation;
+        assert_eq!(
+            f.inner.credentials.generation("100"),
+            routed,
+            "the Bot moved to a generation its outbound route does not serve"
+        );
+        assert_eq!(
+            std::fs::read_to_string(f.data.join("qq-keys/100.key"))
+                .unwrap()
+                .trim(),
+            FIRST,
+            "the key file switched before the outbound route"
+        );
+        drop(held);
+        until("the switch registers", Duration::from_secs(5), || {
+            f.hub.session(STAGE).is_some_and(|s| s != replaced)
+        })
+        .await;
+        assert_eq!(f.inner.credentials.generation("100"), 2);
+        let hub = f.hub.clone();
+        let request =
+            tokio::spawn(async move { hub.request(STAGE, "get_status", json!({})).await });
+        let frame = new.receive().await.expect("request on the new connection");
+        assert_eq!(frame["action"], "get_status");
+        new.answer(&frame, json!({})).await;
+        request.await.unwrap().unwrap();
+        assert!(
+            !matches!(
+                tokio::time::timeout(Duration::from_millis(300), old.receive()).await,
+                Ok(Some(_))
+            ),
+            "the replaced connection carried a request made after the switch"
+        );
+    }
+
+    /// B1: requests still queued on a connection when the switch replaces it never reach its wire.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_replaced_connection_sends_nothing_still_queued() {
+        let f = fixture().await;
+        let (mut old, replaced) = online(&f, FIRST).await;
+        let queued = fill(&f.hub, 24);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        rotate(&f).await;
+        let _new = candidate(&f).await;
+        until("the switch registers", Duration::from_secs(5), || {
+            f.hub.session(STAGE).is_some_and(|s| s != replaced)
+        })
+        .await;
+        // The old peer reads again: only what its wire carried before the switch arrives.
+        let mut carried = 0;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(500), old.receive()).await
+        {
+            carried += usize::from(frame["action"] == "get_status");
+        }
+        assert!(
+            carried < queued.len(),
+            "the replaced connection sent all {carried} requests queued at the switch"
+        );
+        for request in queued {
+            let _ = request.await;
+        }
+    }
+
+    /// B2: the drain counts from the replacement and bounds a write its peer never takes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_replaced_connection_closes_by_its_drain_deadline() {
+        let f = fixture().await;
+        let (_old, replaced) = online(&f, FIRST).await;
+        let _queued = fill(&f.hub, 24);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        rotate(&f).await;
+        let _new = candidate(&f).await;
+        until("the switch registers", Duration::from_secs(5), || {
+            f.hub.session(STAGE).is_some_and(|s| s != replaced)
+        })
+        .await;
+        until(
+            "the replaced connection outlived its drain deadline",
+            DRAIN + Duration::from_millis(700),
+            || !f.inner.retired.lock().unwrap().contains_key(&replaced),
+        )
+        .await;
+    }
+
+    /// B2: a candidate that never says who it is is refused by the deadline counted from its
+    /// admission, and the Bot stays where it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_silent_candidate_is_refused_by_its_identity_deadline() {
+        let f = fixture().await;
+        let (_old, _) = online(&f, FIRST).await;
+        rotate(&f).await;
+        let mut silent = Client::connect(f.address, SECOND)
+            .await
+            .expect("staged key admitted");
+        assert_eq!(silent.receive().await.unwrap()["action"], "get_login_info");
+        until(
+            "the silent candidate outlived its identity deadline",
+            Duration::from_millis(3600),
+            || f.inner.credentials.status("100").unwrap()["last_switch"] == "identity_unverified",
+        )
+        .await;
+        assert_eq!(f.inner.credentials.generation("100"), 1);
+    }
 }
