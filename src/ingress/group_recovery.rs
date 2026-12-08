@@ -13,6 +13,11 @@ pub struct Source {
     pub occurred: i64,
     pub session: i64,
 }
+/// A group switched off by its route's own Bot; `before` is the route that Bot read.
+pub struct Disable {
+    pub source: Source,
+    pub before: Option<(String, i64, bool)>,
+}
 pub struct Recovery {
     pub source: Source,
     pub actor_stage: String,
@@ -97,4 +102,27 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
       VALUES(?,?,?,?,?,?,?,?,?)").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&r.actor_stage)
       .bind(&r.person).bind(s.session).bind(serde_json::to_string(&r.before)?).bind(serde_json::to_string(&after)?).execute(conn).await?;
     Ok(json!("enabled"))
+}
+
+/// The one switch off, under the same superuser principal as recovery. The group keeps its
+/// receiving stage; a replay of the same native command changes nothing.
+pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> {
+    let s = &r.source;
+    let Some((actor_stage, person)) = principal(conn, s).await? else {
+        return Ok(json!("denied"));
+    };
+    if replay(conn, s, &actor_stage, &person).await? {
+        return Ok(json!("disabled"));
+    }
+    if route(conn, &s.namespace, &s.group).await? != r.before {
+        return Ok(json!("conflict"));
+    }
+    sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?,?,?,0,1)
+      ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,revision=recovered_groups.revision+1 WHERE recovered_groups.enabled")
+      .bind(&s.namespace).bind(&s.group).bind(&s.stage).execute(&mut *conn).await?;
+    let after = route(conn, &s.namespace, &s.group).await?;
+    sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
+      VALUES(?,?,?,?,?,?,?,?,?)").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&actor_stage)
+      .bind(&person).bind(s.session).bind(serde_json::to_string(&r.before)?).bind(serde_json::to_string(&after)?).execute(conn).await?;
+    Ok(json!("disabled"))
 }

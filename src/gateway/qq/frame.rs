@@ -150,7 +150,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     };
     if let Some(g) = &group_id {
         if let Some((stage, _, enabled)) = &recovered {
-            if !enabled || *stage != inner.bots[bot].spec.stage {
+            if !enabled || *stage != inner.bots[bot].stage {
                 return Ok(());
             }
         } else if !inner.groups.contains_key(g)
@@ -221,7 +221,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         source,
         native_id: Some(native),
         account: actor,
-        bot_stage: inner.bots[bot].spec.stage.clone(),
+        bot_stage: inner.bots[bot].stage.clone(),
         space: group_id
             .as_ref()
             .map(|id| json!(["qq", inner.namespace, id]).to_string()),

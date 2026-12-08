@@ -1,7 +1,7 @@
 use super::{Inner, frame::id};
 use crate::{
     Result,
-    ingress::group_recovery::{self as domain, Recovery, Source},
+    ingress::group_recovery::{self as domain, Disable, Recovery, Source},
     store::Mutation,
 };
 use serde_json::{Value, json};
@@ -12,9 +12,17 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-pub(super) fn command(packet: &Value, bot: &str) -> bool {
+/// A group's one switch, read before ingress. Only the admin forms count: the v3.2 ruling adds no
+/// short alias, and CORE-056 keeps `/ai on` inert.
+#[derive(Clone, Copy)]
+pub(super) enum Control {
+    Enable,
+    Disable,
+}
+
+pub(super) fn command(packet: &Value, bot: &str) -> Option<Control> {
     if packet["post_type"] != "message" {
-        return false;
+        return None;
     }
     let text = match &packet["message"] {
         Value::String(s) => s.clone(),
@@ -31,16 +39,27 @@ pub(super) fn command(packet: &Value, bot: &str) -> bool {
                     {
                         addressed = true
                     }
-                    _ => return false,
+                    _ => return None,
                 }
             }
             text
         }
-        _ => return false,
+        _ => return None,
     };
-    text.split_whitespace()
+    let words: Vec<String> = text
+        .split_whitespace()
         .map(str::to_ascii_lowercase)
-        .eq(["/ai", "admin", "group", "current", "enable"])
+        .collect();
+    match words
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["/ai", "admin", "group", "current", "enable"] => Some(Control::Enable),
+        ["/ai", "admin", "group", "current", "disable"] => Some(Control::Disable),
+        _ => None,
+    }
 }
 
 type Topology = BTreeMap<String, u64>;
@@ -64,7 +83,7 @@ async fn eligible(inner: &Inner, online: &Topology) -> Result<Topology> {
     .await?;
     Ok(online
         .iter()
-        .filter(|(b, _)| rows.contains(&inner.bots[*b].spec.stage))
+        .filter(|(b, _)| rows.contains(&inner.bots[*b].stage))
         .map(|(b, s)| (b.clone(), *s))
         .collect())
 }
@@ -139,7 +158,7 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
             inner
                 .bots
                 .iter()
-                .find(|(_, e)| e.spec.stage == *stage)
+                .find(|(_, e)| e.stage == *stage)
                 .map(|(id, _)| id.as_str())
         })
         .or_else(|| {
@@ -174,7 +193,7 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
     }
     let stages = candidates
         .keys()
-        .map(|id| inner.bots[id].spec.stage.clone())
+        .map(|id| inner.bots[id].stage.clone())
         .collect();
     let result = inner
         .store
@@ -185,7 +204,7 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
             before,
             online_stages: online
                 .keys()
-                .map(|id| inner.bots[id].spec.stage.clone())
+                .map(|id| inner.bots[id].stage.clone())
                 .collect(),
             eligible_stages: stages,
         })))
@@ -197,7 +216,48 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
     })
 }
 
-pub(super) async fn handle(inner: Arc<Inner>, bot: String, session: u64, packet: Value) {
+/// Switch a group off. Only the Bot that owns its route answers: the recovered pin, else the
+/// designated ingress of a configured group.
+async fn disable(inner: &Inner, s: Source) -> Result<&'static str> {
+    let before = {
+        let mut reader = inner.store.readers().acquire().await?;
+        domain::route(&mut reader, &s.namespace, &s.group).await?
+    };
+    let owner = match &before {
+        Some((stage, _, _)) => inner
+            .bots
+            .iter()
+            .find(|(_, b)| b.stage == *stage)
+            .map(|(id, _)| id.as_str()),
+        None => inner
+            .groups
+            .contains_key(&s.group)
+            .then_some(inner.designated.as_str()),
+    };
+    if owner != Some(s.bot.as_str()) {
+        return Ok("not_ingest");
+    }
+    let result = inner
+        .store
+        .write(Mutation::DisableGroup(Box::new(Disable {
+            source: s,
+            before,
+        })))
+        .await?;
+    Ok(match result.as_str() {
+        Some("disabled") => "disabled",
+        Some("denied") => "denied",
+        _ => "conflict",
+    })
+}
+
+pub(super) async fn handle(
+    inner: Arc<Inner>,
+    bot: String,
+    session: u64,
+    packet: Value,
+    control: Control,
+) {
     // Personal or synthetic envelopes never acquire a native group control target.
     if packet["message_type"] != "group" {
         return;
@@ -220,13 +280,17 @@ pub(super) async fn handle(inner: Arc<Inner>, bot: String, session: u64, packet:
         namespace: inner.namespace.clone(),
         group: group.clone(),
         bot: bot.clone(),
-        stage: inner.bots[&bot].spec.stage.clone(),
+        stage: inner.bots[&bot].stage.clone(),
         sender,
         native: message,
         occurred,
         session: session as i64,
     };
-    let result = recover(&inner, source).await.unwrap_or("unavailable");
+    let (label, result) = match control {
+        Control::Enable => ("group recovery", recover(&inner, source).await),
+        Control::Disable => ("group control", disable(&inner, source).await),
+    };
+    let result = result.unwrap_or("unavailable");
     if result == "not_ingest" {
         return;
     }
@@ -237,7 +301,7 @@ pub(super) async fn handle(inner: Arc<Inner>, bot: String, session: u64, packet:
         .get(&bot)
         .filter(|p| p.session == session)
     {
-        let payload = json!({"action":"send_group_msg","params":{"group_id":group_id,"message":format!("group recovery: {result}")},
+        let payload = json!({"action":"send_group_msg","params":{"group_id":group_id,"message":format!("{label}: {result}")},
             "echo":format!("control-{session}-{}",inner.next.fetch_add(1,Ordering::Relaxed))});
         let _ = peer.tx.try_send(payload.to_string());
     }

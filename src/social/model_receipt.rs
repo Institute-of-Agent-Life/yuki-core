@@ -137,21 +137,8 @@ pub(crate) async fn confirmed_parts(
             "event_id":event,"original_event_id":event,"original_conversation_id":entry,"error_category":null,
             "delivered_text_available":true});
         match row.try_get::<&str, _>("wire_action")? {
-            "send_private_msg" | "send_group_msg" => {
-                let body: Value = serde_json::from_str(row.try_get("body")?)?;
-                let Some([segment]) = body["message"].as_array().map(Vec::as_slice) else {
-                    return Ok(None);
-                };
-                let Some(text) = segment["data"]["text"]
-                    .as_str()
-                    .filter(|_| segment["type"] == "text")
-                else {
-                    return Ok(None);
-                };
-                child["text_planned"] = json!(true);
-                child["delivered_text"] = json!(text);
-            }
-            "upload_private_file" | "upload_group_file"
+            // A private file is one send_private_msg file segment; earlier plans uploaded it.
+            "upload_private_file" | "upload_group_file" | "send_private_msg"
                 if index == 0
                     && rows.len() == 2
                     && row.try_get::<Option<&str>, _>("kind")? == Some("file") =>
@@ -171,6 +158,20 @@ pub(crate) async fn confirmed_parts(
                 child["size"] = data["size"].clone();
                 child["text_planned"] = json!(false);
                 child["delivered_text"] = json!("");
+            }
+            "send_private_msg" | "send_group_msg" => {
+                let body: Value = serde_json::from_str(row.try_get("body")?)?;
+                let Some([segment]) = body["message"].as_array().map(Vec::as_slice) else {
+                    return Ok(None);
+                };
+                let Some(text) = segment["data"]["text"]
+                    .as_str()
+                    .filter(|_| segment["type"] == "text")
+                else {
+                    return Ok(None);
+                };
+                child["text_planned"] = json!(true);
+                child["delivered_text"] = json!(text);
             }
             _ => return Ok(None),
         }
@@ -202,7 +203,7 @@ pub(crate) async fn stale(db: &mut SqliteConnection, exec: &str, actor: &str) ->
             JOIN assignments b ON b.id=l.stage AND b.status='active'
             LEFT JOIN main_windows w ON w.conversation=l.entry
             WHERE l.id=a.id AND l.event=d.event AND coalesce(w.generation,1)=p.window
-            AND (s.wire_action NOT IN ('upload_private_file','upload_group_file') OR EXISTS(
+            AND (NOT (s.wire_action IN ('upload_private_file','upload_group_file') OR coalesce(json_extract(s.params,'$.message[0].type'),'')='file') OR EXISTS(
                 SELECT 1 FROM personal_artifact_events v JOIN media_version_readers reader ON reader.version=v.id
                 WHERE v.event=l.event AND v.namespace=l.namespace AND reader.reader=d.execution))) AS visible
         FROM main_dependencies d JOIN personal_deliveries key ON key.event=d.event

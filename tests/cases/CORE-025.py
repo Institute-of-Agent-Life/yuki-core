@@ -367,10 +367,10 @@ def run(ctx):
             upload = peer.receive()
             ctx.equal(
                 "native peer receives original file after path substitution",
-                (upload["action"], Path(upload["params"]["file"]).read_bytes()),
-                ("upload_private_file", b"ORIGINAL version"),
+                (upload["action"], Path(upload["params"]["message"][0]["data"]["file"]).read_bytes()),
+                ("send_private_msg", b"ORIGINAL version"),
             )
-            ack(peer, upload, {})
+            ack(peer, upload, {"message_id": 5251})
             final, q = o.wire(http)
             ctx.equal(
                 "physical delivery succeeded",

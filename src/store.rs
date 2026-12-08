@@ -84,6 +84,7 @@ pub enum Mutation {
     ),
     SeedPausedGroup(String, String, String),
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
+    DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     Privacy(crate::privacy::Action),
     Search(Box<crate::model::search::Change>),
     Model(Box<crate::model::attempt::Action>),
@@ -251,6 +252,9 @@ impl Driver for SqliteDriver {
             }
             Mutation::RecoverGroup(request) => {
                 return crate::ingress::group_recovery::apply(self.connection(), request).await;
+            }
+            Mutation::DisableGroup(request) => {
+                return crate::ingress::group_recovery::disable(self.connection(), request).await;
             }
             Mutation::Person(change) => {
                 return crate::identity::person::apply(self.connection(), change).await;

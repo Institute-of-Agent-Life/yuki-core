@@ -711,12 +711,12 @@ def run(ctx):
                     (
                         upload["action"],
                         upload["params"]["user_id"],
-                        Path(upload["params"]["file"]).read_bytes(),
+                        Path(upload["params"]["message"][0]["data"]["file"]).read_bytes(),
                     ),
-                    ("upload_private_file", 200, paper),
+                    ("send_private_msg", 200, paper),
                 )
                 qq.send(
-                    {"echo": upload["echo"], "status": "ok", "retcode": 0, "data": {}}
+                    {"echo": upload["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 3851}}
                 )
                 final, q = actor.wire(model)
                 original = json.loads(

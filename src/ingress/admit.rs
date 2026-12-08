@@ -150,12 +150,21 @@ pub struct Facts {
 }
 
 async fn facts(conn: &mut SqliteConnection, f: &Frame) -> Result<Facts> {
-    let bot=sqlx::query("SELECT b.status,b.ingest_eligible FROM assignments b JOIN accounts receiver ON b.account_id=receiver.id
+    let bot=sqlx::query("SELECT b.status,b.ingest_eligible,receiver.platform,receiver.namespace FROM assignments b JOIN accounts receiver ON b.account_id=receiver.id
         JOIN accounts sender ON sender.platform=receiver.platform AND sender.namespace=receiver.namespace
         WHERE b.id=? AND b.kind='self' AND sender.id=?").bind(&f.bot_stage).bind(&f.account)
         .fetch_one(&mut *conn).await?;
     if !bot.try_get::<bool, _>("ingest_eligible")? {
         return Err("receiving presence is not eligible for ingest".into());
+    }
+    // A group named as [platform, namespace, id] is the receiving Bot's own: an official Bot and
+    // OneBot with the same numbers never share a group.
+    if let Some(Ok(Value::Array(address))) = f.space.as_deref().map(serde_json::from_str::<Value>)
+        && (address.len() != 3
+            || address[0].as_str() != Some(bot.try_get::<&str, _>("platform")?)
+            || address[1].as_str() != Some(bot.try_get::<&str, _>("namespace")?))
+    {
+        return Err("frame group is outside its receiving Bot's namespace".into());
     }
     let actor = assignment::resolve(conn, &f.account, f.observed, f.occurred).await?;
     let person = actor["original"].as_str();

@@ -15,7 +15,7 @@ impl Hub {
             .lock()
             .unwrap()
             .iter()
-            .find(|(bot, _)| inner.bots[*bot].spec.stage == stage)
+            .find(|(bot, _)| inner.bots[*bot].stage == stage)
             .map(|(_, p)| p.session)
     }
     /// Echo and response belong to one authenticated socket generation. A broken socket
@@ -35,7 +35,7 @@ impl Hub {
         let (bot, _) = inner
             .bots
             .iter()
-            .find(|(_, e)| e.spec.stage == stage)
+            .find(|(_, e)| e.stage == stage)
             .ok_or("original receiver unavailable")?;
         let reply = {
             let mut active = inner.active.lock().unwrap();

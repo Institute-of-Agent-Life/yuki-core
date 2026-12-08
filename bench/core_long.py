@@ -299,12 +299,12 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                     )
                 ],
             )
-            # The original attachment plan uploads the file before its text part.
+            # The original attachment plan sends the file before its text part.
             file_part = peer.receive()
             ctx.equal(
                 "result uploads exact original bytes",
-                (file_part["action"], Path(file_part["params"]["file"]).read_bytes()),
-                ("upload_private_file", content),
+                (file_part["action"], Path(file_part["params"]["message"][0]["data"]["file"]).read_bytes()),
+                ("send_private_msg", content),
             )
             ack(peer, file_part)
             text_part = peer.receive()

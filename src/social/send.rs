@@ -109,6 +109,7 @@ async fn prepare(
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(source).bind(&r.stage).bind(&r.entry).fetch_one(&mut *conn).await?;
         let first = parts
             .first_mut()
+            .filter(|p| p.quotable)
             .and_then(|p| p.params["message"].as_array_mut())
             .ok_or("reply needs message content")?;
         first.insert(0, json!({"type":"reply","data":{"id":locator}}));
@@ -333,9 +334,13 @@ pub async fn settle(
         _ => None,
     };
     if state == "confirmed" {
-        sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
+        // A group file has no message ID; the file_id its upload returned is what a quote names.
+        let file_id = reply
+            .filter(|_| file)
+            .and_then(|v| v["data"]["file_id"].as_str());
+        sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at,file_id) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)")
             .bind(&stage).bind(&entry).bind(&locator).bind(exec).bind(&child).bind(row.try_get::<String,_>("actor")?)
-            .bind(if erased{"{}"}else{row.try_get("params")?}).bind(echo).execute(&mut *conn).await?;
+            .bind(if erased{"{}"}else{row.try_get("params")?}).bind(echo).bind(file_id).execute(&mut *conn).await?;
     }
     if erased && let Some(echo) = echo {
         sqlx::query("UPDATE events SET envelope='{}',mentions='[]' WHERE id=?")

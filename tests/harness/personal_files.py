@@ -132,13 +132,13 @@ def observe(ctx, specs, routes, wire):
             sent = peer.receive()
             ctx.equal(
                 "one real native upload contains pinned original bytes",
-                (sent["action"], Path(sent["params"]["file"]).read_bytes()),
-                ("upload_private_file", content),
+                (sent["action"], Path(sent["params"]["message"][0]["data"]["file"]).read_bytes()),
+                ("send_private_msg", content),
             )
             get(path, a["token"], 404)
             from tests.harness.client_stream import observe as observe_stream
             ctx.write("client-outbound-stream.json",observe_stream(ctx,o,wire,pair,a,foreign,work,event,
-                lambda:peer.send({"echo": sent["echo"], "status": "ok", "retcode": 0, "data": {}})))
+                lambda:peer.send({"echo": sent["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 6101}})))
             routes.add("GET /client/v1/stream")
             _, q = o.wire(model)
             listing = get("/client/v1/artifacts?kind=document&limit=1", a["token"])
@@ -257,11 +257,11 @@ def observe(ctx, specs, routes, wire):
             resend = peer.receive()
             ctx.equal(
                 "new Work activation uses same pinned bytes",
-                (resend["action"], Path(resend["params"]["file"]).read_bytes()),
-                ("upload_private_file", content),
+                (resend["action"], Path(resend["params"]["message"][0]["data"]["file"]).read_bytes()),
+                ("send_private_msg", content),
             )
             peer.send(
-                {"echo": resend["echo"], "status": "ok", "retcode": 0, "data": {}}
+                {"echo": resend["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 6102}}
             )
             _, q = o.wire(model)
             reply(q, "done")
