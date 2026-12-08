@@ -575,6 +575,44 @@ mod tests {
     }
 
     #[test]
+    fn a_gemini_answer_of_plain_text_parts_or_none_moves_to_another_hop() {
+        // A STOP answer may carry several plain text parts, or none (gemini::replay).
+        let body = json!({"contents":[
+            {"role":"user","parts":[{"text":"first"}]},
+            {"role":"model","parts":[{"text":"two "},{"text":"parts"}]},
+            {"role":"user","parts":[{"text":"again"}]},
+            {"role":"model","parts":[]},
+            {"role":"user","parts":[{"text":"third"}]}]});
+        let turns = turns(Protocol::Gemini, &body).expect("plain text carries no provider state");
+        assert_eq!(
+            json!(turns),
+            json!([{"role":"user","content":"first"},{"role":"assistant","content":"two parts"},
+                {"role":"user","content":"again"},{"role":"assistant","content":""},
+                {"role":"user","content":"third"}])
+        );
+        // Rebuilt for another protocol, the empty answer adds no empty message.
+        let rebuilt = ask(json!(turns), vec![])
+            .encode(&on("anthropic_messages", false, &["tools"]))
+            .unwrap();
+        let messages = rebuilt["messages"].as_array().unwrap();
+        assert!(
+            messages
+                .iter()
+                .all(|m| m["content"].as_array().is_some_and(|c| !c.is_empty())),
+            "{rebuilt}"
+        );
+        assert_eq!(messages[1]["content"][0]["text"], "two parts");
+        let gemini = ask(json!(turns), vec![])
+            .encode(&on("gemini", false, &["tools"]))
+            .unwrap();
+        assert_eq!(gemini["contents"][3], json!({"role":"model","parts":[]}));
+        // A signed part is the fallback's provider state, and stays on it.
+        let mut signed = body.clone();
+        signed["contents"][1]["parts"][1]["thoughtSignature"] = json!("sig");
+        assert!(super::turns(Protocol::Gemini, &signed).is_none());
+    }
+
+    #[test]
     fn plain_tool_turns_move_to_another_protocol_and_provider_state_does_not() {
         let logical = json!([
             {"role":"system","content":"rules"},
