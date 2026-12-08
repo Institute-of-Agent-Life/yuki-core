@@ -318,9 +318,7 @@ fn present(tool: &str, data: &mut Value) {
     // A Manager answers in the plugin envelope; a built-in it backs reads as the data inside.
     if builtin
         .is_some_and(|b| b.method().is_some() || matches!(b, Builtin::CopyFile | Builtin::ViewFile))
-        && data["ok"] == true
-        && data["data"].is_object()
-        && data.as_object().is_some_and(|m| m.len() == 2)
+        && success(data)
     {
         *data = data["data"].take();
     }
@@ -353,6 +351,18 @@ fn present(tool: &str, data: &mut Value) {
     {
         *cursor = json!(n.to_string());
     }
+}
+/// A success envelope as settle validated it: ok, an object of data, and no error, which a plugin
+/// may also send as an empty string.
+fn success(data: &Value) -> bool {
+    data.as_object().is_some_and(|m| {
+        m.get("ok") == Some(&Value::Bool(true))
+            && m.get("data").is_some_and(Value::is_object)
+            && m.get("error")
+                .is_none_or(|e| e.is_null() || e.as_str() == Some(""))
+            && m.keys()
+                .all(|k| matches!(k.as_str(), "ok" | "data" | "error"))
+    })
 }
 fn payload(receipt: &Value) -> Value {
     let result = &receipt["result"];
