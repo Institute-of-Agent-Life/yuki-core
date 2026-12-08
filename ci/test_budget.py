@@ -829,7 +829,7 @@ class MemoryMounts(unittest.TestCase):
                         asker.join(timeout=90)
             left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
         self.assertEqual(len(told), 1, 'the holder had its answer, or learned the container was gone')
-        self.assertEqual(max(told[0]['bytes'], left['final']['bytes']), held, (told, left['final']))
+        self.assertEqual(max(told[0]['bytes'] if told[0] else 0, left['final']['bytes']), held, (told, left['final']))
 
     def test_a_container_leaves_its_final_record_on_every_way_out_it_controls(self):
         # The holder judges each container by the record it leaves, and a container that left none has its

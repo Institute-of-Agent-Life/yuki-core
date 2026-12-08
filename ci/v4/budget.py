@@ -2368,8 +2368,8 @@ def ask(directory, kind=HOST, timeout=1800, gone=None):
     directory, answered with {"bytes": N}, and for MEMORY each mount's bytes under "mounts", and why one could not
     be read under "incomplete" (larger()); or with why they could not be measured, which this raises. gone, when
     given, says whether anyone is left to answer, asked each second without an answer: once no one is, and no
-    answer came while it asked, the answer is that nothing is held, since a container's tmpfs ends with it; what
-    it held after its last answer is in the record it leaves (contain())."""
+    answer came while it asked, this returns None, which no measurement is: a container's tmpfs ends with it, and
+    what it held after its last answer is in the record it leaves (contain())."""
     asked = directory / (uuid.uuid4().hex + kind[0])
     answer = asked.with_suffix(kind[1])
     exclusive(asked, b"")
@@ -2380,7 +2380,7 @@ def ask(directory, kind=HOST, timeout=1800, gone=None):
             if gone and time.monotonic() - checked >= 1:
                 checked = time.monotonic()
                 if gone() and not answer.exists():
-                    return {"bytes": 0, "mounts": {}}
+                    return None
             if time.monotonic() > deadline:
                 raise OSError(f"{UNANSWERED[kind]} within {timeout} seconds")
             time.sleep(0.1)
@@ -2454,9 +2454,12 @@ def blocks_used(target):
 
 
 def larger(*values):
-    """Of values, each what memory mounts held, {"bytes": N, "mounts": {name: N}}, the one whose mounts held the
-    most together, with why one is incomplete, under "incomplete", when any is: a mount one of them could not read
-    may have held more than it shows."""
+    """Of values, each what memory mounts held, {"bytes": N, "mounts": {name: N}}, or None where nothing was measured,
+    the measured one whose mounts held the most together, with why one is incomplete, under "incomplete", when any is:
+    a mount one of them could not read may have held more than it shows. None only when none was measured."""
+    values = [value for value in values if value is not None]
+    if not values:
+        return None
     kept = {key: part for key, part in max(values, key=lambda value: value["bytes"]).items() if key != "incomplete"}
     why = next((value["incomplete"] for value in values if value.get("incomplete")), None)
     return dict(kept, incomplete=why) if why else kept
@@ -2529,11 +2532,11 @@ def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/s
         write_json(left, {"exit_code": 2, "final": {"bytes": 0, "mounts": {}}, "refused": refused})  # nothing ran
         return 2
     peaks = {name: {"answered_peak": 0, "sampled_peak": 0} for name in memory}
-    nothing = {"bytes": 0, "mounts": {}}
     # What the next answer tells besides the mounts now: since, the sample whose mounts held the most together since
-    # the last answer measured; unsent, that answer's value until it is written. An answer opens the next interval
-    # under lock, and a sample reads and keeps under it, so what a sample read is in the interval it was read in.
-    held, lock = {"since": nothing, "unsent": nothing}, threading.Lock()
+    # the last answer measured; unsent, that answer's value until it is written; None for no such value. An answer
+    # opens the next interval under lock, and a sample reads and keeps under it, so what a sample read is in the
+    # interval it was read in.
+    held, lock = {"since": None, "unsent": None}, threading.Lock()
 
     def read(bytes_of):  # each mount's bytes, and why one could not be read
         parts, why = {}, []
@@ -2549,12 +2552,12 @@ def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/s
         now = read(memory_backed)
         with lock:
             value = held["unsent"] = larger(held["unsent"], held["since"], now)
-            held["since"] = nothing
+            held["since"] = None
         return value
 
     def sent(value):  # an answer holding value is written: it is the holder's
         with lock:
-            held["unsent"] = nothing
+            held["unsent"] = None
         for name, part in value["mounts"].items():
             peaks[name]["answered_peak"] = max(peaks[name]["answered_peak"], part)
 

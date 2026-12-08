@@ -337,8 +337,8 @@ def drive(S, roots, policy, measure=None):
                 return observation({}, total)
             running["most"] = max(running["most"], total)
             held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone)
-            if not held["mounts"]:  # gone without an answer: what it held since its last one is in its final record
-                return judged(running["name"], held, total)
+            if held is None:  # gone without an answer: what it held since its last one is in its final record
+                return observation({}, total)
             seen = judged(running["name"], held, running["most"])
             running["most"] = total  # the time its next value covers opens at this walk
             return seen
