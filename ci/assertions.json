@@ -33450,7 +33450,7 @@
    }
   },
   "CORE-074": {
-   "linux": {
+   "linux-x86_64": {
     "a 1.4 main package digest zeroed in the index and in SHA256SUMS is refused on the release's signature": 1,
     "a 1.4 manifest forged to change a 1.3 method's grant, its digests rewritten, is refused as no additive minor": 1,
     "a 1.4 manifest forged to drop a 1.3 method, its digests rewritten, is refused as no additive minor": 1,
@@ -37607,7 +37607,7 @@
    ]
   },
   "CORE-074": {
-   "linux": [
+   "linux-x86_64": [
     {
      "run": "CORE-074-linux/manifest.json",
      "commit": "bab85d8ec6c1f276c9d508db8da7ec89c81d28ea",
