@@ -604,7 +604,7 @@ class Arm64Runner(unittest.TestCase):
         planned = docker['card_growth']['EXT-073']['bytes']
         tools, files, pages = tool_archives()
         with TemporaryDirectory() as tmp:
-            unit = os.statvfs(tmp).f_frsize
+            unit = windows.allocation_unit(tmp)
             unpacks = {}
             for expands in (1 << 20, 2 << 30, (2 << 30) + 1):
                 with zipfile.ZipFile(snapshot(Path(tmp) / 'probe.zip', {'CORE-001': {}}, expands)) as bundle:
@@ -638,6 +638,39 @@ class Arm64Runner(unittest.TestCase):
                 self.assertEqual((bool(started), outcome == 0), (runs, runs))
                 if status == 'pass' and not runs:
                     self.assertTrue(any(str(members) in p for p in record['problems']), record['problems'])
+
+    def test_the_tools_fit_what_h_leaves_when_they_unpack_not_what_the_precheck_measured(self):
+        # Between the precheck and the tools' unpacking the host grows by more than the snapshot and the archives
+        # the precheck counted: its own record in the lease log, anything else written meanwhile. The room the
+        # tools' files must fit is measured again once their archives are on disk, and the larger use wins. At
+        # an opening where the precheck's arithmetic leaves the tools exactly their files, one unit more on disk
+        # by then refuses them, with nothing of them unpacked and no container started.
+        h = POLICY['hard_limit_bytes']
+        docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']
+        planned = docker['card_growth']['EXT-073']['bytes']
+        tools, files, pages = tool_archives()
+        expands = 2 << 30
+        with TemporaryDirectory() as tmp:
+            unit = windows.allocation_unit(tmp)
+            with zipfile.ZipFile(snapshot(Path(tmp) / 'probe.zip', {'CORE-001': {}}, expands)) as bundle:
+                unpacks = sum(allocated(m.file_size, unit) for m in bundle.infolist() if not m.is_dir())
+        archives = sum(allocated(tool['bytes'], unit) for tool in tools.values())
+        members = sum(allocated(len(data), unit) for archive in files.values() for data in archive.values())
+        opening = h - unpacks - archives - members
+        with TemporaryDirectory() as tmp, served(pages):
+            base = Path(tmp).resolve()
+
+            def measure():  # the opening, and one unit more than the precheck counted once the archives are down
+                fetched = any(base.rglob('*.download'))
+                return opening + (unpacks + archives + unit if fetched else 0)
+            _, started, outcome = drive(base, card='EXT-073', tools=tools, expands=expands, measure=measure,
+                                        card_growth={'EXT-073': {'bytes': planned, 'from': 'roots.json'}})
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            self.assertEqual(record.get('precheck', {}).get('status'), 'pass')
+            self.assertEqual((bool(started), outcome == 0), (False, False))
+            self.assertTrue(any(str(members) in p for p in record['problems']), record['problems'])
+            self.assertFalse(any((base / 'runs').rglob('uv*/uv')) if (base / 'runs').exists() else False)
 
     def test_the_stage_counts_each_tmpfs_and_fails_once_together_they_take_the_host_over_h(self):
         # The tmpfs bytes sit in the container's memory, which no walk on the Mac reaches: the container answers

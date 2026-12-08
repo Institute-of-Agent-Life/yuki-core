@@ -293,6 +293,12 @@ def download(name, tool, path):
         stop.set()
 
 
+def allocation_unit(path):
+    """The allocation unit of the volume at path, by which K16 counts a file; 4096 where the platform cannot say
+    (native Windows' Python has no statvfs), which only its unit tests reach."""
+    return os.statvfs(path).f_frsize if hasattr(os, "statvfs") else 4096
+
+
 def allocated(size, unit):
     """What a file of size bytes takes on a volume that allocates whole units of unit bytes, as K16 counts it."""
     return -(-size // unit) * unit
@@ -302,7 +308,7 @@ def fetch_tools(tools, into, unit, room):
     """Each archive of tools (as tool_pins() passed them) downloaded into into and verified, and only once
     every one is, and every name still holds the very file its download wrote, every archive's member table
     read: each archive's regular files must be the bytes roots.json pins, and all of them, each rounded up to
-    unit, the volume's allocation unit, must fit in room, what the precheck left them. Only then is each
+    unit, the volume's allocation unit, must fit in room(), what H leaves them as they unpack. Only then is each
     unpacked from the file it verified into into/<name>, a folder made here; the archives go once all are
     unpacked. Nothing is opened, let alone run, from an archive that is not the one pinned. Returns the
     folders a container puts first on its PATH, as it sees into at TOOLS_AT."""
@@ -326,9 +332,10 @@ def fetch_tools(tools, into, unit, room):
                 raise RuntimeError(f"the {name} archive unpacks {sum(sizes)} bytes of files, not the "
                                    f"{tools[name]['unpacked']} roots.json pins: nothing of the tools is unpacked")
         taken = sum(allocated(size, unit) for sizes in files.values() for size in sizes)
-        if taken > room:
-            raise RuntimeError(f"the tools' files take {taken} bytes in whole {unit}-byte units, more than the {room} "
-                               "the precheck leaves them under H: nothing of them is unpacked")
+        left = room()
+        if taken > left:
+            raise RuntimeError(f"the tools' files take {taken} bytes in whole {unit}-byte units, more than the {left} "
+                               "H leaves them now: nothing of them is unpacked")
         for name, bundle in bundles.items():
             (into / name).mkdir()  # anything there already, a link included, is refused
             bundle.extractall(into / name, filter="data")  # nothing outside into/<name>, no device or owner
@@ -456,7 +463,7 @@ def drive(S, roots, policy, measure=None):
                                        "so a run cannot be checked against H and does not start")
                 # K16 counts a file by what the volume allocates for it, whole units, so each file here rounds up
                 # the same way; a tool's files as a whole, until fetch_tools() reads its archive's member table.
-                unit = os.statvfs(root).f_frsize
+                unit = allocation_unit(root)
                 with zipfile.ZipFile(snapshot) as bundle:
                     unpacks = sum(allocated(member.file_size, unit) for member in bundle.infolist()
                                   if not member.is_dir())
@@ -471,8 +478,11 @@ def drive(S, roots, policy, measure=None):
                                                                  "tools": fetched})
                 if checked["status"] != "pass":
                     raise budget.Refused(result["precheck"])
-                # What the tools' unpacked files may take, each rounded up, once fetch_tools() reads their sizes.
-                room = policy["hard_limit_bytes"] - checked["pre_stage"] - unpacks - archives
+                # What the tools' unpacked files may take, each rounded up, once fetch_tools() reads their sizes:
+                # what H leaves then, measured again with the snapshot and archives on disk, or what the precheck's
+                # arithmetic leaves, whichever is less. The host may grow meanwhile, by the precheck's own record.
+                counted = checked["pre_stage"] + unpacks + archives
+                room = lambda: policy["hard_limit_bytes"] - max(int(on_disk()), counted)  # noqa: E731
             budget.make_real_dir(checkout)
             with zipfile.ZipFile(snapshot) as bundle:
                 for member in bundle.infolist():
