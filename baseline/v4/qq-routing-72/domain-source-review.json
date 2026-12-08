@@ -1,0 +1,204 @@
+{
+  "format": 1,
+  "card": "CORE-072",
+  "about": "Source review of the QQ routing domain at the oracle's pins, from the upstream PRs and migration the card's source_ref names. Read through gh api at A1 (files) and from each PR's own patch; pending items say why.",
+  "repository": "YuanYeYouTao/Yuki",
+  "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "documents": [
+    {"path": "docs/architecture/platform-adapters.md", "blob_sha": "524e4f789aa5d316ec1b016c7484087533281fc2", "status": "verified"}
+  ],
+  "sources": [
+    {"path": "src/yuki/gateway/platforms.py", "blob_sha": "72ec2d28109563cbba830c2e2bb27993a050675b"},
+    {"path": "src/yuki/gateway/providers/qq_official_ingress.py", "blob_sha": "64f93b59afd126df5ed0659497d15150344cd75d"},
+    {"path": "src/yuki/gateway/providers/qq_official_store.py", "blob_sha": "6a97cea80d612c02b1c5b174aa40388ef2bbd900"},
+    {"path": "src/yuki/gateway/providers/qq_official_db_models.py", "blob_sha": "7fa8cd22b5b36d8130f165ba12c1a58ad53fbbf2"},
+    {"path": "src/yuki/social/content.py", "blob_sha": "1a45322a23b378debfeb68f95c71e2d2e9c4f7e6"},
+    {"path": "src/yuki/services/commands/group.py", "blob_sha": "90beced85461e608b6a49b53cb931a5912c5bf69"},
+    {"path": "src/yuki/services/policies.py", "blob_sha": "335c06006c967b3c25b43229b287aaad921fbeb4"},
+    {"path": "src/yuki/plugin_host/direct_delivery.py", "blob_sha": "b5a0ea43df9610243f79eb74dc9c49dd50251ef5"},
+    {"path": "src/yuki/gateway/social.py", "blob_sha": "46d72baa0c9b50295aa7319c53d39c7ed5bb7e03"},
+    {"path": "src/yuki/social/service.py", "blob_sha": "49b85c70ae8fcc0564259e49de1e4913757481ee"},
+    {"path": "src/yuki/plugin_host/notification_delivery.py", "blob_sha": "a86b9ee8f366af160a97dbc56b50a30472e8364f"},
+    {"path": "src/yuki/adapters/onebot/social.py", "blob_sha": "0bbfb45123fb4706e9a3093edaebbe96c25c2ea4"},
+    {"path": "tests/integration/test_send_image_separately.py", "blob_sha": "bcae61849cf7914742f5f3ecacd93a436a0095a5"},
+    {"path": "tests/integration/test_group_off_plugins_e2e.py", "blob_sha": "56a7631478ae850c27f8f7e593f8affd85b2cb15"}
+  ],
+  "pull_requests": [
+    {
+      "number": 619,
+      "merge_commit": "2a67bd7f9bbceba162f02831de86f76b56a4c4b6",
+      "merged_at": "2026-11-14T00:09:53Z",
+      "changed_files": 78,
+      "title": "桌面端易用性：平台凭据单一来源与热切换、QQ 官方 Bot、部署与配对降门槛",
+      "findings": [
+        {
+          "claim": "platform credentials have one owner; a save first preflights the new credentials on a new instance that reads its own identity, and a failed preflight leaves the running gateway and the credential files as they were; the same account changing credentials never runs two connections at once",
+          "producer": "src/yuki/gateway/platforms.py PlatformGateways (_replace, preflight)",
+          "consumer": "the admin platform save and every gateway the owner starts",
+          "core": "src/gateway/qq/credentials.rs is the one owner of each Bot's key and generation; a staged key is promoted, and its generation taken, only after the new reverse connection answers get_login_info with the Bot's own ID; a failed or unanswered check clears the candidate and leaves the current connection, the key file and the generation as they were. A reverse OneBot peer dials in, so the old connection is not closed first: it keeps settling its own in-flight receipts for a bounded drain while every event it still sends is refused",
+          "status": "verified",
+          "evidence": "platforms.py and the credentials section of platform-adapters.md read at A1"
+        },
+        {
+          "claim": "OneBot QQ credentials stay in the environment and Compose, and change only on restart",
+          "producer": "docs/architecture/platform-adapters.md (QQ（SnowLuma/OneBot）仍由 .env 与 Compose 配置), src/yuki/gateway/platforms.py",
+          "consumer": "deployment",
+          "core": "a [[qq.bots]] entry keeps token_env, read once at start, and refuses a hot switch; a hot switch needs token_file, the one file in the data directory that the credential owner rewrites after a verified switch. Exactly one of the two names the key",
+          "status": "verified",
+          "evidence": "platform-adapters.md read at A1"
+        },
+        {
+          "claim": "the QQ official Bot is the platform qq_official, a Provider apart from OneBot's qq; openids are per AppID and never inferred from or merged with OneBot QQ numbers; group_openid is the Space's external ID",
+          "producer": "src/yuki/gateway/providers/qq_official_ingress.py, docs/architecture/platform-adapters.md (QQ 官方 Bot 接入)",
+          "consumer": "identity and Space resolution",
+          "core": "an official account is platform qq_official with the AppID as its namespace; ingress refuses a frame whose space names another platform or namespace than its receiving Bot, so an official group and a OneBot group with the same number never share an entry, and every native locator stays keyed by its receiving stage",
+          "status": "verified",
+          "evidence": "qq_official_ingress.py and platform-adapters.md read at A1"
+        },
+        {
+          "claim": "the official gateway's live behaviour: token exchange, WebSocket identify and resume, passive msg_id and msg_seq, REFIDX quotes, file_info uploads and the platform error codes",
+          "producer": "src/yuki/gateway/providers/qq_official.py, qq_official_social.py",
+          "consumer": "official Bot delivery",
+          "core": "no official adapter exists in the core; the namespace rule and the 0157 store are in place for it",
+          "status": "pending",
+          "reason": "live witness: no real open-platform sample exists here, and upstream records no real account acceptance either"
+        }
+      ]
+    },
+    {
+      "number": 715,
+      "merge_commit": "a3b59c8eb1b6919b5aa017849eafb43c606952e2",
+      "merged_at": "2026-11-23T14:45:46Z",
+      "changed_files": 8,
+      "title": "fix(social): 按名字 @ 时不选发送账号自己（#626）",
+      "findings": [
+        {
+          "claim": "a name in send text never selects the sending account itself; @{account:UUID} stays explicit",
+          "producer": "src/yuki/social/content.py (_NAME_QUERY: accounts.external_account_id <> :sender)",
+          "consumer": "src/yuki/social/service.py execute and src/yuki/plugin_host/notification_delivery.py prepare, both passing sender_external_id",
+          "core": "src/social/content.rs mentions() skips the sending Bot's account for a name and keeps an explicit {account:UUID}; src/social/native_content.rs prepare skips the installation Bot's account for a name",
+          "status": "verified",
+          "evidence": "the #715 patch and content.py read at A1"
+        }
+      ]
+    },
+    {
+      "number": 734,
+      "merge_commit": "15b349bcb675c12ac3593ddad8ab4bd85fe32817",
+      "merged_at": "2026-11-23T19:55:26Z",
+      "changed_files": 14,
+      "title": "fix(groups): /ai off 关闭群时同时停止插件命令与插件发送",
+      "findings": [
+        {
+          "claim": "/ai off and /ai on are aliases of /ai admin group current disable and enable",
+          "producer": "src/yuki/services/commands/group.py GROUP_SWITCH, src/yuki/services/policies.py parse_command",
+          "consumer": "the admin command path",
+          "core": "src/gateway/qq/recovery.rs reads both forms before ingress, for the Bot that owns the group's route, under the same superuser principal as recovery",
+          "status": "verified",
+          "evidence": "group.py and policies.py read at A1"
+        },
+        {
+          "claim": "the Space's enabled flag is the one switch: a closed group gives no turn and no plugin command, and Social sends to it are refused",
+          "producer": "src/yuki/services/processor.py (group_disabled), tests/integration/test_group_off_plugins_e2e.py",
+          "consumer": "Main, plugin commands, Social",
+          "core": "recovered_groups.enabled is the one switch: a disabled group's frames are dropped before admission, so no plugin command is routed, and the social, notification, SELF and schedule routes refuse a disabled route",
+          "status": "verified",
+          "evidence": "processor.py and the #734 test read at A1"
+        },
+        {
+          "claim": "a plugin's own send to a closed group is refused with space_not_allowed",
+          "producer": "src/yuki/plugin_host/direct_delivery.py validate_delivery_source",
+          "consumer": "plugin direct delivery",
+          "core": "a plugin reaches a QQ group only through a notification publication, whose route check refuses a disabled group",
+          "status": "pending",
+          "reason": "a gateway plugin's own platform Space has no enabled switch in the core; the rulings (row 137) give plugin-side group control to EXT-080"
+        },
+        {
+          "claim": "group recovery without a superuser principal now answers nothing",
+          "producer": "src/yuki/services/group_recovery.py enable",
+          "consumer": "recovery replies",
+          "core": "the core keeps its existing 'group recovery: denied' reply",
+          "status": "pending",
+          "reason": "that reply is existing recovery behaviour other cases assert; it is outside this card's fail conditions"
+        }
+      ]
+    },
+    {
+      "number": 738,
+      "merge_commit": "c8b6c3113556d6f55de16d415630f55e1de014c3",
+      "merged_at": "2026-11-24T04:30:07Z",
+      "changed_files": 10,
+      "title": "feat(social): 图片在所有平台单独成一条消息，文字照常分条",
+      "findings": [
+        {
+          "claim": "a picture is its own message: text first, split as usual; the quote and the @ only on the first message; the picture after it with its own receipt; a picture alone stays one message and keeps its quote",
+          "producer": "src/yuki/gateway/social.py separate_image",
+          "consumer": "src/yuki/social/service.py execute, src/yuki/plugin_host/notification_delivery.py",
+          "core": "src/social/content.rs plan() puts each image in its own part after the text parts and binds the frozen media version to that part; send::prepare quotes only the first part",
+          "status": "verified",
+          "evidence": "social.py and the F1–F11 test read at A1"
+        },
+        {
+          "claim": "after a failed or unknown later part, a replay sends nothing again, and a confirmed part is never resent",
+          "producer": "tests/integration/test_send_image_separately.py F8",
+          "consumer": "Social replay",
+          "core": "send::next returns the original receipt once a part has a terminal or unknown result; nothing is redispatched",
+          "status": "verified",
+          "evidence": "the F8 test read at A1"
+        },
+        {
+          "claim": "Telegram no longer sends a captioned photo",
+          "producer": "src/yuki/gateway/providers/telegram_social.py",
+          "consumer": "Telegram delivery",
+          "core": "Telegram is a gateway plugin here; the plugin plans its own parts",
+          "status": "pending",
+          "reason": "the plugin wire is frozen and gateway plugins plan their own layout; the rulings (rows 53 and 142) give it to EXT-078 and EXT-081"
+        }
+      ]
+    },
+    {
+      "number": 756,
+      "merge_commit": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+      "merged_at": "2026-12-05T07:53:59Z",
+      "changed_files": 73,
+      "title": "fix(prompt): 事件呈现纯函数化，删除已选呈现（迁移 0171）",
+      "findings": [
+        {
+          "claim": "a private file goes out as send_private_msg with a file segment, so its receipt carries the real message_id that upload_private_file dropped",
+          "producer": "src/yuki/adapters/onebot/social.py send",
+          "consumer": "Social file delivery",
+          "core": "src/social/content.rs plans a private file as send_private_msg with one file segment, and send::settle confirms it only with its message_id; parts stored as upload_private_file keep their stored action",
+          "status": "verified",
+          "evidence": "onebot/social.py read at A1"
+        },
+        {
+          "claim": "a group file goes through upload_group_file, and its file_id stays on the outbound record as what a later quote of it carries",
+          "producer": "src/yuki/adapters/onebot/social.py send (TransportReceipt file_id)",
+          "consumer": "event presentation of quoted files",
+          "core": "social_outbound.file_id (migration 0071) keeps the upload's file_id on the original outbound record",
+          "status": "verified",
+          "evidence": "onebot/social.py read at A1"
+        },
+        {
+          "claim": "quotes of a Yuki-sent group file are presented from that file_id, and 0171 drops the selected presentation",
+          "producer": "src/yuki/identity/ingress.py quoted_file_ids, migrations/versions/0171_event_render_purity.py",
+          "consumer": "event presentation",
+          "core": "not in this card",
+          "status": "pending",
+          "reason": "event presentation and migration 0171 belong to CORE-067 (rulings row 159)"
+        }
+      ]
+    }
+  ],
+  "migrations": [
+    {
+      "version": "0157",
+      "path": "migrations/versions/0157_qq_official_messages.py",
+      "blob_sha": "19df98c4f71c95afa3bb699f106fb32eae740b11",
+      "copy": "baseline/v4/delta-oracles/migrations/0157_qq_official_messages.py",
+      "claim": "qq_official_messages keeps one row per (presence, platform message ID): chat kind and ID, direction, REFIDX, the passive msg_id and msg_seq and the time, with partial indexes on ref_idx, (reply_to, msg_seq) and inbound rows",
+      "core": "migrations/0070_qq_official_messages.sql keys the same columns by the receiving SELF stage and the message ID, keeps the three partial indexes, refuses a stage that is not a qq_official Bot, and backfills nothing, so no OneBot event gains an official ID",
+      "status": "verified"
+    }
+  ]
+}

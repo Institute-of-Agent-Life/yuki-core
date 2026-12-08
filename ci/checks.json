@@ -392,6 +392,14 @@
       "rust": true,
       "capabilities": ["pinned-contract-41-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
     },
+    "CORE-072": {
+      "case": "tests/cases/CORE-072.py",
+      "artifact": "qq-routing.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["credential-hot-switch", "qq-native-namespace", "image-per-message", "disabled-group-denial"]
+    },
     "CORE-074": {
       "case": "tests/cases/CORE-074.py",
       "artifact": "stable-1.4-contract-lock.json",
