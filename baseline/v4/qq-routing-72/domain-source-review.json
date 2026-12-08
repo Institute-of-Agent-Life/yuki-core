@@ -90,12 +90,20 @@
       "title": "fix(groups): /ai off 关闭群时同时停止插件命令与插件发送",
       "findings": [
         {
-          "claim": "/ai off and /ai on are aliases of /ai admin group current disable and enable",
+          "claim": "/ai admin group current disable switches a group off under the superuser principal that enable uses",
           "producer": "src/yuki/services/commands/group.py GROUP_SWITCH, src/yuki/services/policies.py parse_command",
           "consumer": "the admin command path",
-          "core": "src/gateway/qq/recovery.rs reads both forms before ingress, for the Bot that owns the group's route, under the same superuser principal as recovery",
+          "core": "src/gateway/qq/recovery.rs reads the disable form before ingress, for the Bot that owns the group's route, under the same superuser principal as recovery",
           "status": "verified",
           "evidence": "group.py and policies.py read at A1"
+        },
+        {
+          "claim": "/ai off and /ai on are aliases of the disable and enable forms",
+          "producer": "src/yuki/services/commands/group.py GROUP_SWITCH, src/yuki/services/policies.py parse_command",
+          "consumer": "the admin command path",
+          "core": "the core reads only the admin forms",
+          "status": "pending",
+          "reason": "the v3.2 ruling adds no short alias and CORE-056 asserts /ai on stays inert; adopting the #734 aliases needs the operator's ruling"
         },
         {
           "claim": "the Space's enabled flag is the one switch: a closed group gives no turn and no plugin command, and Social sends to it are refused",

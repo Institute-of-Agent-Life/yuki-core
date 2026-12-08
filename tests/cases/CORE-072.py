@@ -30,6 +30,8 @@ KEYS = {
     "foreign": "core072-foreign-synthetic-key",
     "other": "core072-other-synthetic-key",
 }
+# The admin forms of the group switch; the short aliases stay outside the core (CORE-056).
+OFF, ON = "/ai admin group current disable", "/ai admin group current enable"
 MEMBER = "00000000-0000-4000-8000-000000000721"
 OFFICIAL_PERSON = "00000000-0000-4000-8000-000000000722"
 
@@ -330,7 +332,7 @@ def images(s):
 
 
 def disabled(s):
-    """Fail 4: once /ai off closes a group, its plugin commands and new sends are refused."""
+    """Fail 4: once a superuser switches a group off, its plugin commands and new sends are refused."""
     ctx, o = s.ctx, s.o
     s.configure("env")
 
@@ -355,12 +357,12 @@ def disabled(s):
         peer.send(s.packet("/game start", user="201"))
         s.until(lambda: invoked() == ["/game start"])
         _, _, execution = s.trigger(peer, "an ordinary line before the switch")
-        peer.send(s.packet("/ai off", user="201"))
+        peer.send(s.packet(OFF, user="201"))
         ctx.equal("a member who is not a superuser cannot switch the group off", replied(peer),
                   "group control: denied")
         ctx.equal("the refused switch leaves the group open", route(), [])
-        peer.send(s.packet("/ai off", user="200"))
-        ctx.equal("the superuser's /ai off closes the group", replied(peer), "group control: disabled")
+        peer.send(s.packet(OFF, user="200"))
+        ctx.equal("the superuser's disable closes the group", replied(peer), "group control: disabled")
         ctx.equal("the group's one switch is off on its original receiver", route(), [(o.bot["assignment"], 0)])
         late = s.packet("/game again", user="201")
         peer.send(late)
@@ -377,10 +379,10 @@ def disabled(s):
         ctx.equal("the refused send never left its intent",
                   s.rows("SELECT state FROM operations WHERE namespace=? AND operation_id='after-off'", execution),
                   [("intent",)])
-        peer.send(s.packet("/ai on", user="200"))
+        peer.send(s.packet(ON, user="200"))
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 700})
-        ctx.equal("/ai on opens the group through recovery", replied(peer), "group recovery: enabled")
+        ctx.equal("enable opens the group through recovery", replied(peer), "group recovery: enabled")
         ctx.equal("the group's one switch is on again", route(), [(o.bot["assignment"], 1)])
         peer.send(s.packet("/game resume", user="201"))
         s.until(lambda: invoked() == ["/game start", "/game resume"])
@@ -388,6 +390,8 @@ def disabled(s):
             "closed_group": {"plugin_command_admitted": False, "plugin_invocations": 1, "new_send": "refused",
                              "wire_frames": 0},
             "reopened": {"reply": "group recovery: enabled", "plugin_invocations": 2},
+            "short_aliases": {"status": "pending",
+                              "reason": "#734 reads /ai off and /ai on; the v3.2 ruling adds no alias and CORE-056 keeps /ai on inert"},
             "plugin_platform_spaces": {"status": "pending",
                                        "reason": "a gateway plugin's own Space has no enabled switch in the core"}}
 
