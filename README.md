@@ -74,7 +74,7 @@ and K16 stage, from its own checkout. The snapshot carries the yuki-core files t
 the checkout's `ci/v4/core-tools.lock.json` pins, read from that commit:
 
 ```text
-python3 ci/windows.py EXT-071 --repo ../yuki-extensions --out OUTPUT [--linux]
+python3 ci/windows.py EXT-071 --repo ../yuki-extensions --out OUTPUT [--linux-arm64]
 ```
 
 Each attempt writes a manifest and named evidence. Output directories are never
@@ -84,18 +84,19 @@ then retrieves the original evidence. See [evidence](docs/evidence.md),
 [taskbook](docs/taskbook/v3.2/Yuki-Rust重寫總任務書-v3.2.md).
 
 The verifier builds with the lockfile and offline cache, runs Rust cleanup-boundary
-tests, then checks the service through real HTTP, local IPC and SQLite. CI covers
-macOS and Linux. For a PR, fetch its merge ref with
-`git fetch origin refs/pull/NUMBER/merge` and create a clean detached checkout
-of `FETCH_HEAD`. From that checkout, run `python ci/suite.py --k16 mac --out OUTPUT`
-on the Mac and `python ci/windows.py suite --linux --out OUTPUT` for hjw's x86_64
-Linux; each run leaves the K16 stage record the merge gate requires. Windows is not
-gated: Yuki ships in Docker on Linux. Run
-`python ci/local_matrix.py NUMBER --checkout CHECKOUT --macos MAC_OUTPUT --linux LINUX_OUTPUT --out RECEIPT --merge`
-to verify every card and artifact, post two PR statuses, and merge on the
-current main base. A base or head change requires the new merge checkout.
-Hosted checks can still be started manually. Current completion and candidate status are recorded in
-the progress document.
+tests, then checks the service through real HTTP, local IPC and SQLite. The merge
+gate covers only Linux aarch64 in Docker on the Mac. Linux x86_64 on hjw with
+`ci/windows.py --linux`, macOS, and Windows are not gated. Only Docker counts. The
+arm64 image comes from `python ci/v4/docker/image.py`. To check a PR, fetch its
+merge ref with `git fetch origin refs/pull/NUMBER/merge`. Create a clean detached
+checkout of `FETCH_HEAD`. From that checkout, run
+`python ci/windows.py suite --linux-arm64 --out OUTPUT`. The suite leaves the K16
+stage record that the gate requires. Then run
+`python ci/local_matrix.py NUMBER --checkout CHECKOUT --linux-aarch64 AARCH64_OUTPUT --out RECEIPT --merge`.
+That command verifies every card and artifact, posts the `local-ci/linux-aarch64`
+status, and merges on the current main base. A base or head change requires a new
+merge checkout. Hosted checks can still be started manually, and current completion
+and candidate status are recorded in the progress document.
 
 The private operator can create accountless persons, merge them, and manage
 their current enablement and administrative grants. For example,

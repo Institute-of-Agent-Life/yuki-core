@@ -1,9 +1,10 @@
-"""Run a card or the whole suite on the SSH test host, inside its controlled roots.
+"""Run a card or the whole suite on the SSH test host, or in Docker on this Mac, inside its controlled roots.
 
 python ci/windows.py CORE-NNN --out OUT          # Windows, one card
 python ci/windows.py suite --out OUT             # Windows, every registered card
-python ci/windows.py suite --linux --out OUT     # Linux, in the host's WSL CI distribution on D:
-python ci/windows.py EXT-NNN --repo CHECKOUT --out OUT   # another repository's card, either platform
+python ci/windows.py suite --linux --out OUT     # Linux x86_64, in the host's WSL CI distribution on D:
+python ci/windows.py suite --linux-arm64 --out OUT       # Linux aarch64, in Docker on this Mac
+python ci/windows.py EXT-NNN --repo CHECKOUT --out OUT   # another repository's card, any platform
 
 Another repository's snapshot is its own checkout, with this runner under .yuki-runner/ and the
 yuki-core files its ci/v4/core-tools.lock.json pins under .yuki-core-tools/, read from the pinned
@@ -16,6 +17,13 @@ and target directory in the controlled root (CARGO_TARGET_DIR is shared between 
 the whole host before, during and after the stage; and removes its snapshot and run directory.
 It leaves two evidence files and reports their digests. They are deleted from the host only once
 both are fetched here and match.
+
+--linux-arm64 runs the same driver here, in the Mac's one build slot, for the Mac's linux-aarch64
+platform: Docker stands in for SSH. Each command runs in a container of the image ci/v4/docker's
+recipe makes, removed when it ends, with its own filesystem and the source read-only; every byte it
+writes lands in the platform's env root here, bind-mounted at its own path, so K16 measures it. The
+lease names each container before it starts, so a card inside inherits the slot, and the driver
+measures the Mac for it. Each stage records Docker's disk before and after.
 """
 
 import argparse
@@ -26,6 +34,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import uuid
 import zipfile
 from pathlib import Path
@@ -120,10 +129,74 @@ def repository(card):
     return REPOS["CORE"] if card == "suite" else REPOS.get(card.split("-", 1)[0])
 
 
-def card_command(card, out):
+def card_command(card, out, python=sys.executable):
     """How another repository's card runs from the root of its unpacked checkout."""
     wrapper = REPOS[card.split("-", 1)[0]]["wrapper"]
-    return [sys.executable if wrapper.endswith(".py") else "node", wrapper, card, "--out", str(out)]
+    return [python if wrapper.endswith(".py") else "node", wrapper, card, "--out", str(out)]
+
+
+def image_tag(recipe):
+    """The image a Docker platform's recipe makes, named by the recipe's own digest."""
+    return "yuki-v41/linux-arm64:" + digest(recipe)[:12]
+
+
+docker = budget.docker  # one docker command on this Mac; its output as text
+
+
+def image_problems(info, platform):
+    """What keeps an image, as docker image inspect describes it, from running a card: an OS or
+    architecture other than platform's, or a volume its configuration declares, which Docker would
+    make on its own disk, outside every root K16 measures."""
+    problems = []
+    if f"{info.get('Os')}/{info.get('Architecture')}" != platform:
+        problems.append(f"it is {info.get('Os')}/{info.get('Architecture')}, not {platform}")
+    if (info.get("Config") or {}).get("Volumes"):
+        problems.append("it declares the volumes " + ", ".join(sorted(info["Config"]["Volumes"])))
+    return problems
+
+
+def accepted_image(sealed, recipe):
+    """The ID of the image the recipe's tag names, once docker image inspect shows it is for the
+    platform, declares no volume and is the one image.py made from this recipe and accepted: a failed
+    acceptance leaves the tag, and docker tag can point it at any image. Raises ValueError naming what
+    is wrong."""
+    tag = image_tag(recipe)
+    try:
+        info = json.loads(docker("image", "inspect", tag))[0]
+    except (OSError, RuntimeError, ValueError, IndexError) as error:
+        raise ValueError(f"no image {tag}: {error}") from None
+    problems = image_problems(info, sealed["platform"])
+    try:
+        record = json.loads(budget.expand(sealed["accepted"]).read_bytes())
+    except (OSError, ValueError):
+        record = {}
+    if (record.get("image"), record.get("id"), record.get("recipe_sha256")) != (tag, info.get("Id"), digest(recipe)):
+        problems.append("it is not the image ci/v4/docker/image.py made from this recipe and accepted")
+    if problems:
+        raise ValueError(f"{tag} cannot run a card: " + "; ".join(problems))
+    return info["Id"]
+
+
+def masked(argv, token):
+    """A docker run line as a record may show it: each --env value masked, since they carry the lease's
+    token and the home directory, the token masked too where it names the run's directory, and every
+    path written portably."""
+    shown = [arg.partition("=")[0] + "=<masked>" if at and argv[at - 1] == "--env" else arg
+             for at, arg in enumerate(argv)]
+    return budget.public(shlex.join(shown), token)
+
+
+def docker_disk(settings):
+    """What Docker holds on the Mac: Docker.raw's allocated bytes, as du counts them (the file is sparse,
+    so its length says nothing), docker system df, and v4.1's containers."""
+    raw = Path(budget.expand_text(settings["raw"]))
+    try:
+        return {"docker_raw_bytes": raw.stat().st_blocks * 512,
+                "system_df": [json.loads(line) for line in docker("system", "df", "--format", "{{json .}}").splitlines()
+                              if line.strip()],
+                "containers": docker("ps", "-a", "--filter", "name=yuki-v41-", "--format", "{{.Names}}").split()}
+    except (OSError, ValueError, RuntimeError) as error:  # recorded, never read as zero
+        return {"error": budget.portable(str(error))}
 
 
 def core_tools(repo):
@@ -153,59 +226,190 @@ def drive(S, roots, policy, measure=None):
     the roots and policy the launcher sent; the run's own processes read the same files. Prints MARK
     and its result as the last line. Exits 0 only when the card or suite and the K16 stage both pass."""
     snapshot = Path(S["snapshot"])
-    entry = roots["hosts"][S["host"]]
-    cfg = budget.host(roots, S["host"])
-    spec = entry["platforms"][budget.platform_key(entry)]
+    cfg = budget.host(roots, S["host"], workspace=S.get("workspace"), platform=S["platform"])
+    spec = roots["hosts"][S["host"]]["platforms"][S["platform"]]
+    sealed = spec.get("docker")  # the platform runs in Docker on this host, which holds the slot for it
     root = cfg["controlled_root"]
     env_root = cfg["env_root"]
-    transfer = cfg["platforms"][budget.platform_key(entry)]["transfer"]
+    transfer = cfg["platforms"][S["platform"]]["transfer"]
     evidence = {"out": transfer / (S["run_id"] + "-out.zip"), "k16": transfer / (S["run_id"] + "-k16.json")}
     kind = repository(S["card"])
     lease = budget.Lease(cfg["lock"], kind["slot"] + ":" + S["card"], policy, cfg)
-    result = {}
+    on_disk = measure or (lambda: budget.observe_host(cfg))
+    result, started, disk, memory_left = {}, [], {}, {}
+    docked = threading.Event()  # from a docker run's start until it returns: its container may hold a tmpfs
+
+    def gone():  # no container this run started is left, nor its tmpfs; one may outlive a docker run that raised
+        try:
+            return not docked.is_set() or not set(budget.slot_containers(lease.slot)) & set(started)
+        except (OSError, RuntimeError):
+            return False
+
+    def observe():
+        """The host, and in Docker what the running container holds in memory, each tmpfs apart, which only the
+        container can measure: K16 counts it as it counts the disk."""
+        total = on_disk()
+        if not sealed:
+            return total
+        held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone) if docked.is_set() else {}
+        parts = {name: 0 for name in sealed["tmpfs"]}
+        parts.update({name: int(bytes_) for name, bytes_ in held.get("mounts", {}).items()})
+        return {"bytes": total + sum(parts.values()), "tmpfs_bytes": sum(parts.values()), "tmpfs": parts}
+
+    def docked_run(start):
+        """start() runs containers: until it returns, each one's memory mounts are asked for, and once it has,
+        each one's memory record is kept, read before the cleanup removes the run directory."""
+        docked.set()
+        done = start()
+        docked.clear()  # docker run --rm returns once its container is removed
+        for name in started:
+            left = run / "observer" / (name + ".memory.json")
+            if name not in memory_left and left.is_file():
+                memory_left[name] = json.loads(left.read_bytes())
+        return done
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
+        if sealed:  # acquire() removed every container an earlier holder of the slot started, or could not say
+            disk["before"], disk["cleared"] = docker_disk(sealed), lease.containers
+            if "error" in (lease.containers or {}):
+                raise RuntimeError("Docker cannot say that no container of this slot is left, so none starts: "
+                                   + lease.containers["error"])
         controlled = budget.controlled_env(policy, root, env_root)
         run = root / "runs" / lease.token  # named by its holder: reclaim keeps only the current one
+        checkout = run / "src" if sealed else run  # a container's read-only source, beside what it writes
         out = run / "out"
 
         def stage():
-            budget.make_real_dir(run)
+            if sealed:
+                # The switch has run and no container has started: the host now plus the growth an arm64 suite
+                # was measured to add must stay within H, or the run is refused before anything starts. A card,
+                # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it.
+                growth = sealed.get("suite_growth", {}).get("bytes")
+                if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
+                    raise RuntimeError("the roots give this platform no planned growth (docker.suite_growth), "
+                                       "so a run cannot be checked against H and does not start")
+                try:
+                    result["precheck"] = budget.precheck(cfg, growth, policy, measure=on_disk)
+                except budget.Refused as refused:
+                    result["precheck"] = refused.record
+                    raise
+            budget.make_real_dir(checkout)
             with zipfile.ZipFile(snapshot) as bundle:
                 for member in bundle.infolist():
-                    if not (run / member.filename).resolve().is_relative_to(run.resolve()):
+                    if not (checkout / member.filename).resolve().is_relative_to(checkout.resolve()):
                         raise ValueError("snapshot path escapes the run directory")
-                bundle.extractall(run)
-            source_identity(run)
-            env = dict(os.environ, **controlled, **budget.toolchain_env(cfg))
+                bundle.extractall(checkout)
+            source_identity(checkout)
+            python = "python3" if sealed else sys.executable
+            if sealed:  # the image's own PATH and toolchain; the host's paths reach it at the same paths
+                env = dict(controlled, **budget.toolchain_env(cfg), HOME=str(Path.home()), LANG="C.UTF-8",
+                           PYTHONDONTWRITEBYTECODE="1", YUKI_V4_WORKSPACE=S["workspace"],
+                           YUKI_V4_OBSERVER=str(run / "observer"))
+            else:
+                env = dict(os.environ, **controlled, **budget.toolchain_env(cfg))
             env.update(YUKI_V4_HOST=S["host"], YUKI_V4_LEASE=lease.token, YUKI_V4_ROOTS_PATH=S["roots_path"],
                        YUKI_V4_POLICY_PATH=S["policy_path"])
             if kind is not REPOS["CORE"]:  # the carried yuki-core files, checked again by the card's own loader
-                env.update(YUKI_CORE_TOOLS_DIR=str(run / TOOLS), YUKI_SOURCE_SNAPSHOT_SHA256=S["zip_sha256"],
-                           YUKI_V4_PYTHON=sys.executable)
+                env.update(YUKI_CORE_TOOLS_DIR=str(checkout / TOOLS), YUKI_SOURCE_SNAPSHOT_SHA256=S["zip_sha256"],
+                           YUKI_V4_PYTHON=python)
             prepend = list(spec.get("path_prepend", []))
             if spec.get("tooling_profile"):
                 # The host's read-only Rust and MinGW installation; caches and targets stay in the controlled root.
                 profile = json.loads(budget.expand(spec["tooling_profile"]).read_text(encoding="utf-8"))
                 env.update(RUSTUP_HOME=profile["rustup_home"], YUKI_MINGW_BIN=profile["mingw_bin"])
                 prepend += [str(Path(profile["cargo_home"]) / "bin"), profile["mingw_bin"]]
-            env["PATH"] = os.pathsep.join(prepend + [env.get("PATH", "")])
+            if not sealed:
+                env["PATH"] = os.pathsep.join(prepend + [env.get("PATH", "")])
             problems = budget.check_env(env, policy, root, env_root)
             if problems:
                 raise RuntimeError("; ".join(problems))
+            memory = {name: controlled[name] for name in sealed["tmpfs"]} if sealed else {}
+            for path in memory.values():
+                if "," in path or ":" in path:
+                    raise ValueError(f"docker cannot mount a tmpfs at {budget.portable(path)}")
+
+            def container(command, workdir=checkout, card=True):
+                """The docker run line for one command: removed when it ends, named and with the hostname
+                the lease names before it starts, labelled with the slot so the slot's next holder finds it
+                should it outlive this one, its own filesystem read-only, never pulling or logging to
+                Docker's disk, the source read-only, and only the env root writable. Each bind mount has
+                its path here, so every path the run names is the same on both sides. A card's container
+                keeps sealed["tmpfs"] in memory; a fetch container writes the downloads to the env root."""
+                name = "yuki-v41-" + S["card"].lower() + "-" + uuid.uuid4().hex
+                lease.vouch(name)
+                started.append(name)
+                line = ["docker", "run", "--rm", "--init", "--read-only", "--pull=never", "--log-driver=none",
+                        "--platform", sealed["platform"], "--memory", sealed["memory"], "--name", name,
+                        "--hostname", name, "--label", f"{budget.SLOT_LABEL}={lease.slot}", "--workdir", str(workdir)]
+                # A card's target, temporaries and cargo home are each a tmpfs, never the bind mount. Docker
+                # Desktop's bind mount (fakeowner, over virtiofs) keeps only whole seconds of an mtime set in the
+                # container, so cargo's dep-info stamps land before what a build script wrote that second and
+                # every later cargo call rebuilds; it lets a second process take a lock the first holds, which
+                # cargo's package and build locks and the cases' own locks rely on; and it refuses chmod on a
+                # bound socket, which an owner makes (ci-arm64 evidence, f/virtiofs-mtime-evidence.txt and
+                # f/bindmount-probe-all-paths.json). Exec, since tests and build scripts run from them; mode 1777
+                # lets the image's user write them. Their bytes are memory, which budget.py contain answers for,
+                # each mount apart, at each observation. A fetch container runs one cargo at a time, the only
+                # one of the slot, so it writes the downloads to the bind mount, which a card's container mounts
+                # read-only and its cargo home links to (budget.link_downloads()), so they are counted once.
+                # What cargo fetch unpacks goes to a tmpfs (CARGO_SOURCES), so the bind mount keeps only the
+                # downloads, which each card's cargo home unpacks again (budget.SEED_SKIPS).
+                held = memory if card else {"CARGO_SOURCES": memory["CARGO_HOME"] + "/registry/src"}
+                caps = dict(sealed["tmpfs"], CARGO_SOURCES=sealed["tmpfs"]["CARGO_HOME"])
+                for path in dict.fromkeys(held.values()):
+                    name = next(n for n, p in held.items() if p == path)
+                    line += ["--tmpfs", f"{path}:rw,exec,nosuid,size={caps[name]},mode=1777"]
+                if "CARGO_HOME" in held:
+                    line += ["--mount", f"type=bind,source={held['CARGO_HOME']},target={budget.CARGO_SEED},readonly"]
+                for path, writable in [(env_root, True), (checkout, False), (cfg["lock"], False),
+                                       (S["roots_path"], False), (S["policy_path"], False)]:
+                    if "," in str(path):
+                        raise ValueError(f"docker cannot bind-mount {budget.portable(str(path))}")
+                    line += ["--mount", f"type=bind,source={path},target={path}" + ("" if writable else ",readonly")]
+                for key, value in sorted(env.items()):
+                    line += ["--env", f"{key}={value}"]
+                contain = [python, str(checkout / S["runner"] / "ci/v4/budget.py"), "contain", str(run / "observer")]
+                for name, path in held.items():
+                    contain += ["--tmpfs", f"{name}={path}"]
+                contain += ["--downloads", f"CARGO_HOME={budget.CARGO_SEED}"] if "CARGO_HOME" in held else []
+                return [*line, S["image"], *contain, "--", *command]
+
             # The switch may have emptied this platform's cargo downloads while another one built: what
-            # the offline cache cannot give is fetched before the run, which then builds offline.
-            cards = json.loads((run / "ci/checks.json").read_bytes())["cards"] if kind is REPOS["CORE"] else {}
-            for lock in ["Cargo.lock"] if S["mode"] == "suite" else prefetches(cards.get(S["card"], {})):
-                budget.fetch_crates(run / Path(lock).parent, env)  # cargo there takes the manifest beside the lock
+            # the offline cache cannot give is fetched before the run, which then builds offline. Cargo
+            # fetches in each lock's folder, where it takes the manifest beside the lock.
+            cards = json.loads((checkout / "ci/checks.json").read_bytes())["cards"] if kind is REPOS["CORE"] else {}
+            locks = ["Cargo.lock"] if S["mode"] == "suite" else prefetches(cards.get(S["card"], {}))
             if S["mode"] == "suite":
-                command = [sys.executable, "ci/suite.py", "--out", str(out)]
+                # In Docker every card shares one container's tmpfs: the cards that build run one at a time.
+                command = [python, "ci/suite.py", "--out", str(out)] + (["--one-builder"] if sealed else [])
             elif kind is not REPOS["CORE"]:
-                command = card_command(S["card"], out)
+                command = card_command(S["card"], out, python)
             else:
-                command = [sys.executable, "ci/check.py", S["card"], "--out", str(out)]
+                command = [python, "ci/check.py", S["card"], "--out", str(out)]
                 command += ["--fault", S["fault"]] if S["fault"] else []
-            result["exit_code"] = budget.execute(command, cwd=run, env=env).returncode
+            if not sealed:
+                for lock in locks:
+                    budget.fetch_crates(checkout / Path(lock).parent, env)
+                result["exit_code"] = budget.execute(command, cwd=checkout, env=env).returncode
+            else:
+                # A card in the container measures the host through this driver, which can see it.
+                budget.make_real_dir(run / "observer")
+                stop = threading.Event()
+                answering = threading.Thread(target=budget.answer_observations, args=(run / "observer", observe, stop),
+                                             daemon=True)
+                answering.start()
+                try:
+                    for lock in locks:
+                        try:
+                            docked_run(lambda lock=lock: budget.fetch_crates(
+                                None, dict(os.environ),
+                                wrap=lambda line: container(line, checkout / Path(lock).parent, card=False)))
+                        except subprocess.CalledProcessError as error:  # the stage records its text
+                            raise RuntimeError(f"{masked(error.cmd, lease.token)} exited {error.returncode}") from None
+                    result["exit_code"] = docked_run(lambda: budget.execute(container(command))).returncode
+                finally:
+                    stop.set()
+                    answering.join()
             if result["exit_code"]:
                 raise RuntimeError(f"{S['card']} exited {result['exit_code']}")
             if S["host_candidate"]:
@@ -233,7 +437,17 @@ def drive(S, roots, policy, measure=None):
                         if not file.is_symlink() and file.is_file():
                             bundle.write(file, file.relative_to(out))
 
+        def stopped():
+            """Return only once no container this run started can still write: Docker lists none of them after
+            docker rm --force (budget.end_containers). Asked before anything here is packed or deleted. While the
+            run holds the slot it ends every container of the slot; once a newer generation holds it, only the
+            run's own, since the slot's others are that holder's, which ends what earlier ones left."""
+            if started:
+                budget.end_containers(lease.slot, None if lease.still_held() else started)
+            docked.clear()  # Docker lists none of them: no tmpfs is left to ask for
+
         def cleanup():
+            stopped()
             if (out / "suite.json").is_file():  # the run directory goes; the record still names it
                 result["suite_sha256"] = digest((out / "suite.json").read_bytes())
             pack()
@@ -243,18 +457,43 @@ def drive(S, roots, policy, measure=None):
             budget.empty(env_root / policy["controlled_env"]["TMPDIR"])
 
         def save(record):  # also when Ctrl-C ends the stage
-            if not evidence["out"].exists():
-                pack()  # the stage ran no cleanup: its slot was lost, so it deletes nothing
+            if not evidence["out"].exists():  # the cleanup did not pack: it did not run, or stopped first
+                held = lease.still_held()
+                try:
+                    stopped()
+                except (budget.Busy, OSError, RuntimeError) as error:  # what is there stays in the run directory
+                    record["problems"].append(f"evidence not packed: {error}; the run's files stay in {run}")
+                    record["status"] = "fail"
+                else:
+                    if held:
+                        pack()  # the stage deletes nothing more
+                    else:  # the run's directories are the new holder's to read or empty
+                        record["problems"].append(f"evidence not packed, since the build slot was lost: the run's "
+                                                  f"files stay in {run}")
+                        record["status"] = "fail"
+            record["problems"] = [budget.public(problem, lease.token, S.get("workspace"))
+                                  for problem in record["problems"]]
             summary = out / "suite.json"  # binds the record to this run for the merge gate
+            if sealed:  # Docker's own disk, which K16's host total does not hold, and each container's memory
+                peaks = {name: max([o.get("tmpfs", {}).get(name, 0) for o in record["observations"]], default=None)
+                         for name in sealed["tmpfs"]}
+                total = [o.get("tmpfs_bytes", 0) for o in record["observations"]]
+                record["docker"] = dict(disk, image=S["image"], containers=started, after=docker_disk(sealed),
+                                        memory=memory_left, tmpfs_peak_observed=max(total) if total else None,
+                                        tmpfs_peaks_observed=peaks, memory_limit=sealed["memory"],
+                                        memory_backed="each card container keeps " + ", ".join(sealed["tmpfs"])
+                                                      + " in a tmpfs: tmpfs_bytes, the part of an observation's "
+                                                      "bytes they held (tmpfs, each mount's), counts against H")
+            if "precheck" in result:
+                record["precheck"] = result["precheck"]
             record.update(recovery=lease.recovery, exit_code=result.get("exit_code"),
                           suite_sha256=digest(summary.read_bytes()) if summary.is_file() else result.get("suite_sha256"),
                           policy_sha256=S["policy_sha256"], roots_sha256=S["roots_sha256"],
                           validation=budget.validate(record, policy))
             evidence["k16"].write_bytes(json.dumps(record, indent=2).encode())
 
-        record = budget.stage(S["platform"] + ":" + S["card"], stage, measure or (lambda: budget.observe_host(cfg)),
-                              policy, reclaim=lease.reclaim, cleanup=cleanup, lease=lease, save=save,
-                              switch=lease.reclaim_inactive)
+        record = budget.stage(S["platform"] + ":" + S["card"], stage, observe, policy, reclaim=lease.reclaim,
+                              cleanup=cleanup, lease=lease, save=save, switch=lease.reclaim_inactive)
     finally:
         lease.release()
     passed = (record["exit_code"] == 0 and record["status"] == "pass" and not record["validation"]
@@ -289,6 +528,7 @@ def main():
     parser.add_argument("card", help="a registered card, or 'suite' for every card")
     parser.add_argument("--host", default="hjw")
     parser.add_argument("--linux", action="store_true", help="run in the host's WSL CI distribution")
+    parser.add_argument("--linux-arm64", action="store_true", help="run in Docker on this Mac, as linux-aarch64")
     parser.add_argument("--host-candidate", action="store_true", help="also package the exact verified host or personal candidate")
     parser.add_argument("--release-candidate", action="store_true", help="package a clean verified CORE-039 release on HJW")
     parser.add_argument("--out", type=Path, required=True)
@@ -310,23 +550,38 @@ def main():
         parser.error("release packaging requires CORE-039")
     if args.host_candidate and args.card not in HOST_CANDIDATES:
         parser.exit(2, "host candidate requires one of " + ", ".join(sorted(HOST_CANDIDATES)) + "\n")
+    if args.linux_arm64 and (args.linux or args.host != "hjw" or args.host_candidate or args.release_candidate):
+        parser.exit(2, "--linux-arm64 runs a card or the suite in Docker here, and nothing else\n")
+    if args.linux_arm64 and not kind["wrapper"].endswith(".py"):
+        parser.exit(2, f"{args.card} runs under Node, which the linux-arm64 image does not carry; "
+                       "run it on macOS or hjw\n")
     if out.exists():
         parser.exit(2, "output exists; choose a new attempt\n")
     # Exactly these bytes go to the driver, which checks them against their digests and uses them.
     sent = {"roots": budget.roots_path().read_bytes(), "policy": budget.policy_path().read_bytes()}
     roots, policy = json.loads(sent["roots"]), json.loads(sent["policy"])
-    platforms = roots["hosts"][args.host]["platforms"]  # remote paths stay text, never this machine's paths
-    platform = "linux" if args.linux else "windows"
+    host = "mac" if args.linux_arm64 else args.host
+    platforms = roots["hosts"][host]["platforms"]  # remote paths stay text, never this machine's paths
+    platform = "linux-aarch64" if args.linux_arm64 else "linux" if args.linux else "windows"
     spec = platforms[platform]
-    shared = platforms["windows"]["transfer"]  # the transfer directory as SSH on Windows sees it
-    here = spec["transfer"]  # and as the driver on the run's platform sees it
+    if args.linux_arm64:  # the driver runs here, and reads what this side writes where it wrote it
+        try:  # the run names the image by this ID, which the tag no longer moves
+            image = accepted_image(spec["docker"], (ROOT / spec["docker"]["recipe"]).read_bytes())
+        except ValueError as error:
+            parser.exit(2, f"{budget.portable(str(error))}; python3 ci/v4/docker/image.py makes and accepts it\n")
+        shared = here = budget.expand_text(spec["transfer"])
+    else:
+        shared = platforms["windows"]["transfer"]  # the transfer directory as SSH on Windows sees it
+        here = spec["transfer"]  # and as the driver on the run's platform sees it
     if args.linux and not all(UNQUOTED.fullmatch(value) for value in (spec["wsl_distribution"], here)):
         parser.exit(2, "the WSL distribution and transfer path must be plain text wsl.exe takes unquoted\n")
     try:
         carried = core_tools(repo) if foreign else {}  # before any file: a lock that does not hold refuses here
     except (OSError, ValueError) as error:
         parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
-    local = budget.host(roots, "mac")["controlled_root"] / "transfer"
+    local = budget.host(roots, "mac", platform="macos")["controlled_root"] / "transfer"
+    if args.linux_arm64 and Path(here) != local:
+        parser.exit(2, "the linux-aarch64 platform's transfer directory must be this Mac's own\n")
     local.mkdir(parents=True, exist_ok=True)
     if foreign and os.path.lexists(repo / RESERVED[2]):  # another repository is read by git, never by its own record
         parser.exit(2, f"{repo} carries a source record of its own; run from a plain checkout\n")
@@ -352,13 +607,15 @@ def main():
                 bundle.write(ROOT / name, RUNNER + name)
             for name, data in carried.items():
                 bundle.writestr(TOOLS + "/" + name, data)
-        values = {"run_id": run_id, "zip_sha256": digest((local / inputs[0]).read_bytes()), "host": args.host,
+        values = {"run_id": run_id, "zip_sha256": digest((local / inputs[0]).read_bytes()), "host": host,
                   "platform": platform, "snapshot": here + "/" + inputs[0], "mode": "suite" if args.card == "suite" else "card",
                   "card": args.card, "fault": args.fault, "host_candidate": args.host_candidate,
                   "release_candidate": args.release_candidate, "dirty": source["dirty"],
                   "runner": RUNNER if foreign else "",
                   **{f"{name}_path": f"{here}/{run_id}-{name}.json" for name in sent},
                   **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
+        if args.linux_arm64:
+            values.update(image=image, workspace=str(budget.inventory.workspace()))
         (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
         if args.linux:
             # systemd needs a moment after the distribution boots, and systemd-run --wait --pipe needs
@@ -379,25 +636,35 @@ def main():
                 "-p OOMPolicy=continue -p OOMScoreAdjust=1000 "
                 f"-p User={shlex.quote(spec['wsl_user'])} python3.12 {shlex.quote(here + '/' + inputs[1])}\n",
                 encoding="utf-8", newline="\n")
-        ssh(args.host, "if not exist " + cmd(windows_path(shared)) + " mkdir " + cmd(windows_path(shared)))
-        subprocess.run(["scp", "-q", *[str(local / name) for name in inputs], args.host + ":" + shared + "/"], check=True)
-        if args.linux:
-            command = " ".join([cmd(spec["wsl_exe"]), "--distribution", spec["wsl_distribution"], "--user", "root",
-                                "--exec", "/bin/sh", here + "/" + launch])
+        if args.linux_arm64:  # the driver runs here, where Docker runs its containers
+            ran = subprocess.run([sys.executable, str(local / inputs[1])], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace")
         else:
-            command = cmd("python", windows_path(shared + "/" + inputs[1]))
-        ran = ssh(args.host, command, capture=True)
+            ssh(args.host, "if not exist " + cmd(windows_path(shared)) + " mkdir " + cmd(windows_path(shared)))
+            subprocess.run(["scp", "-q", *[str(local / name) for name in inputs], args.host + ":" + shared + "/"],
+                           check=True)
+            if args.linux:
+                command = " ".join([cmd(spec["wsl_exe"]), "--distribution", spec["wsl_distribution"], "--user",
+                                    "root", "--exec", "/bin/sh", here + "/" + launch])
+            else:
+                command = cmd("python", windows_path(shared + "/" + inputs[1]))
+            ran = ssh(args.host, command, capture=True)
         print(ran.stdout or "", end="", flush=True)
         print(ran.stderr or "", end="", file=sys.stderr, flush=True)
         marked = [line for line in (ran.stdout or "").splitlines() if line.startswith(MARK)]
         report = json.loads(marked[-1][len(MARK):]) if marked else None
         report = report if isinstance(report, dict) and report.get("run_id") == run_id else None
-        subprocess.run(["scp", "-q", *[args.host + ":" + shared + "/" + name for name in outputs], str(local) + "/"],
-                       check=False)
+        if not args.linux_arm64:
+            subprocess.run(["scp", "-q", *[args.host + ":" + shared + "/" + name for name in outputs], str(local) + "/"],
+                           check=False)
         fetched = {"out": local / outputs[0], "k16": local / outputs[1]}
         verified = report is not None and all(
             path.is_file() and digest(path.read_bytes()) == report["evidence"].get(name) for name, path in fetched.items())
         remote = [shared + "/" + name for name in outputs]
+        if not verified and args.linux_arm64:  # the driver wrote here: these are the only copies
+            print(json.dumps({"status": "failed", "failure": "evidence not verified; kept here",
+                              "local_evidence": [str(p) for p in fetched.values() if p.exists()]}))
+            return 1
         if not verified:
             print(json.dumps({"status": "failed", "failure": "evidence not fetched and verified; kept on the host",
                               "remote_evidence": remote}))
@@ -421,11 +688,14 @@ def main():
             return 1
         published = True
         record = json.loads(fetched["k16"].read_bytes())
-        ssh(args.host, "del /q " + cmd(*[windows_path(name) for name in remote]))
+        if not args.linux_arm64:
+            ssh(args.host, "del /q " + cmd(*[windows_path(name) for name in remote]))
     finally:
-        ssh(args.host, "del /q " + cmd(*[windows_path(shared + "/" + name) for name in inputs]) + " 2>nul & exit 0")
-        # A verified archive that could not be published here stays, as its remote copy does.
-        for name in inputs + (outputs if published or not verified else []):
+        if not args.linux_arm64:
+            ssh(args.host, "del /q " + cmd(*[windows_path(shared + "/" + name) for name in inputs]) + " 2>nul & exit 0")
+        # A verified archive that could not be published here stays, as its remote copy does. On this
+        # Mac's linux-aarch64 platform the driver wrote here, and its evidence goes only once published.
+        for name in inputs + (outputs if published or not (verified or args.linux_arm64) else []):
             (local / name).unlink(missing_ok=True)
     summary = out / ("suite.json" if args.card == "suite" else "manifest.json")
     summary = json.loads(summary.read_text(encoding="utf-8")) if summary.exists() else {}

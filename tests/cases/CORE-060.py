@@ -4746,6 +4746,11 @@ def inactive_tests(ctx, budget, policy, base):
     for top in roots.values():
         fill(top)
     (host / "lock").mkdir()
+    # The other platform's root names this slot, as the first lease its own holder took bound it: a switch
+    # empties only a root of its own slot.
+    slot = uuid.uuid4().hex.encode()
+    for path in (host / "lock", roots[other]):
+        (path / "slot-id").write_bytes(slot)
 
     def entry(other_root, protected=()):
         return {"format": 1, "hosts": {"fixture": {
@@ -4857,9 +4862,14 @@ def inactive_tests(ctx, budget, policy, base):
     finally:
         if lease.held:
             lease.release()
+    # Its targets, temporaries and end-to-end output, its cargo downloads, its package caches and compat inputs, and
+    # its runs: all fetched or made again on its next run.
+    caches = ("UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache", "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE",
+              "PLAYWRIGHT_BROWSERS_PATH")
     expected = sorted(["/var/yuki-v41/elsewhere/" + names[n] for n in ("CARGO_TARGET_DIR", "TMPDIR", "YUKI_E2E_OUTPUT")]
                       + ["/var/yuki-v41/elsewhere/" + names["CARGO_HOME"] + "/" + cache for cache in ("registry", "git")]
-                      + ["/var/yuki-v41/elsewhere/runs"])
+                      + ["/var/yuki-v41/elsewhere/" + names[n] for n in caches]
+                      + ["/var/yuki-v41/elsewhere/cache/compat", "/var/yuki-v41/elsewhere/runs"])
     ctx.check("a root inside a WSL distribution is emptied by a run in that distribution, told the slot to keep",
               len(seen) == 1 and isinstance(seen[0], tuple) and seen[0][0] == "fixture-ci"
               and sorted(seen[0][1]) == expected and "/mnt/x/yuki-v41/lock" in seen[0][2])
@@ -5203,9 +5213,11 @@ def merge_gate_tests(ctx, budget, policy, base):
     matrix = load(ctx.root, "ci/local_matrix.py", "local_matrix_module")
     registry = json.dumps({"cards": {"CORE-001": {"artifact": "a.json"}}}).encode()
     work, measure = lasting(counter([10, 10, 10, 0]))
-    passing = dict(budget.stage("mac:suite", work, measure, policy, cleanup=lambda: None, interval=0), exit_code=0)
-    over = dict(budget.stage("mac:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]), policy,
-                             cleanup=lambda: None, interval=0), exit_code=0)
+    # The gate's one platform is linux-aarch64, whose runner names its stage linux-aarch64:suite.
+    passing = dict(budget.stage("linux-aarch64:suite", work, measure, policy, cleanup=lambda: None, interval=0),
+                   exit_code=0)
+    over = dict(budget.stage("linux-aarch64:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]),
+                             policy, cleanup=lambda: None, interval=0), exit_code=0)
 
     rules = {"policy": policy, "policy_sha256": "p" * 64, "roots_sha256": "r" * 64}
 
@@ -5220,7 +5232,7 @@ def merge_gate_tests(ctx, budget, policy, base):
             where = suite.parent / (suite.name + "-k16-stage.json") if beside else suite / "k16-stage.json"
             where.write_text(json.dumps(record), encoding="utf-8")
         try:
-            matrix.verify_suite(suite, "macos", {}, registry, rules)
+            matrix.verify_suite(suite, {}, registry, rules)
         except (ValueError, KeyError, OSError) as error:
             return str(error)
         return None

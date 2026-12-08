@@ -13,7 +13,9 @@ sys.dont_write_bytecode = True  # a formal run writes nothing into the checkout
 from check import ROOT, run_card
 
 
-def run(out):
+def run(out, one_builder=False):
+    """Run every card into out. With one_builder, the cards that build run one at a time, as outside a held slot,
+    and the rest two at a time."""
     out.mkdir(parents=True, exist_ok=False)
     cards = json.loads((ROOT / 'ci/checks.json').read_bytes())['cards']
     if not cards:
@@ -62,8 +64,10 @@ def run(out):
     # Start the slowest observed Windows cases first; new cards are always included. Outside a held
     # slot a card that builds takes the host's slot itself, which also sets this process's
     # environment, so it runs alone: the cards that build go first, one at a time, then the rest.
+    # The Mac's linux-aarch64 suite asks for the same order (one_builder): its cards share one
+    # container's tmpfs, where two that built together held both cards' temporaries at once.
     heavy = ['CORE-051', 'CORE-050', 'CORE-034', 'CORE-037', 'CORE-058', 'CORE-035', 'CORE-023']
-    alone = not os.environ.get('YUKI_V4_LEASE')
+    alone = one_builder or not os.environ.get('YUKI_V4_LEASE')
     builds = {card: alone and bool(cards[card].get('builds')) for card in cards}
     queue = sorted(cards.keys() - results.keys(),
                    key=lambda c: (not builds[c], heavy.index(c) if c in heavy else len(heavy), c))
@@ -148,9 +152,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--k16', metavar='HOST', help='run in HOST\'s build slot under the K16 guard (mac, hjw)')
+    parser.add_argument('--one-builder', action='store_true',
+                        help='run the cards that build one at a time, also under a held slot')
     arguments = parser.parse_args()
     output = arguments.out.resolve()
     tests = unittest.defaultTestLoader.discover(str(ROOT / "ci"), pattern="test_*.py")
     if not unittest.TextTestRunner().run(tests).wasSuccessful():
         sys.exit(1)
-    sys.exit(guarded(output, arguments.k16) if arguments.k16 else run(output))
+    sys.exit(guarded(output, arguments.k16) if arguments.k16 else run(output, arguments.one_builder))
