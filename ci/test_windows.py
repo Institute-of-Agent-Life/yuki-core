@@ -627,6 +627,59 @@ class Arm64Runner(unittest.TestCase):
                                  ('fail', True, 3080 * mib, 1))
                 self.assertEqual(record['validation'], [])
 
+    def test_each_container_is_judged_by_its_own_walks_and_its_final_record_is_an_observation_of_its_own(self):
+        # Astra's reproduction (ci-headroom r2, B2 and B3): the offline fetch finds the cache cold, so an online fetch
+        # follows, each in a container of its own. The offline one answered last with the disk at 2,950 MiB, and its
+        # mounts then held 160 MiB until it ended; the online one answered at 2,800 MiB. Judged with the online one's
+        # walks, the offline final made 2,960 MiB and the stage passed; by its own walks it is 3,110 MiB, over H's
+        # 3,072. That final is an observation of its own: post_stage is the disk as it is then, and the card that asks
+        # for the host is told the disk and its own container's mounts, never what an ended container held.
+        mib = 1 << 20
+        quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
+        disk, walked, told, fetches = [500 * mib], [None], {}, []
+
+        def walk():  # the holder walks the disk, then asks the container: the latest walk is the question's
+            walked[0] = disk[0]
+            return disk[0]
+
+        def execute(command, **options):
+            observer = Path(value(command, 'contain'))
+            if 'fetch' not in command:  # the card
+                told.update(budget.ask(observer, budget.HOST, timeout=30))
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+            offline = '--offline' in command
+            fetches.append(value(command, '--name'))
+            disk[0] = (2950 if offline else 2800) * mib
+            answered, stop = threading.Event(), threading.Event()
+
+            def measure():  # the cache's sources hold nothing yet whenever the holder asks
+                if walked[0] == disk[0]:  # a question asked once the disk held what it holds while this one runs
+                    answered.set()
+                return {'bytes': 0, 'mounts': {'CARGO_SOURCES': 0}}
+            server = threading.Thread(target=budget.answer_observations,
+                                      args=(observer, measure, stop, budget.MEMORY), daemon=True)
+            server.start()
+            answered.wait(30)
+            stop.set()
+            server.join()  # its answer is written
+            held = 160 * mib if offline else 0
+            (observer / (fetches[-1] + '.memory.json')).write_text(json.dumps(
+                {'exit_code': 0, 'final': {'bytes': held, 'mounts': {'CARGO_SOURCES': held}}}), encoding='utf-8')
+            return subprocess.CompletedProcess(command, 101 if offline else 0, b'', b'')
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base, cards={'CORE-001': {'rust': True}}, execute=execute, measure=walk,
+                                        policy=quick)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(len(started), 3, 'the offline fetch, the online one, the card')
+        held = [(o.get('final'), o['bytes']) for o in record['observations'] if o['tmpfs_bytes'] == 160 * mib]
+        self.assertEqual(held, [(fetches[0], 3110 * mib)], record['observations'])
+        self.assertEqual((record['status'], record['over_h'], record['peak_observed'], outcome),
+                         ('fail', True, 3110 * mib, 1))
+        self.assertEqual((record['post_stage'], told.get('bytes')), (2800 * mib, 2800 * mib))
+        self.assertEqual(record['validation'], [])
+
     def test_a_run_whose_controlled_environment_cannot_be_made_leaves_no_snapshot_on_the_host(self):
         # Astra (ci-headroom r1, B3): the snapshot came once the driver held the slot; then controlled_env() failed,
         # and the driver's last step only released the slot, so the snapshot stayed where K16 counts it.
