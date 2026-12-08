@@ -2365,11 +2365,11 @@ def observe_host(cfg):
 
 def ask(directory, kind=HOST, timeout=1800, gone=None):
     """Bytes measured on the other side of a container's walls: a question of kind (HOST or MEMORY) left in
-    directory, answered with {"bytes": N}, and for MEMORY each mount's bytes under "mounts", or with why they
-    could not be measured, which this raises. gone, when given, says whether anyone is left to answer, asked
-    each second without an answer: once no one is, and no answer came while it asked, the answer is that nothing
-    is held, since a container's tmpfs ends with it; what it held after its last answer is in the record it
-    leaves (contain())."""
+    directory, answered with {"bytes": N}, and for MEMORY each mount's bytes under "mounts", and why one could not
+    be read under "incomplete" (larger()); or with why they could not be measured, which this raises. gone, when
+    given, says whether anyone is left to answer, asked each second without an answer: once no one is, and no
+    answer came while it asked, the answer is that nothing is held, since a container's tmpfs ends with it; what
+    it held after its last answer is in the record it leaves (contain())."""
     asked = directory / (uuid.uuid4().hex + kind[0])
     answer = asked.with_suffix(kind[1])
     exclusive(asked, b"")
