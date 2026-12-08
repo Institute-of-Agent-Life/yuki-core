@@ -642,6 +642,56 @@ class Arm64Runner(unittest.TestCase):
                          ('fail', True, 3080 * mib, 1))
         self.assertEqual(record['validation'], [])
 
+    def test_an_answer_that_the_mounts_hold_nothing_opens_the_next_interval(self):
+        # Astra's reproduction (ci-headroom r3, B2): the disk held 512 MiB as the container started and 500 MiB once
+        # it answered that its target held nothing; then the target held 2,565 MiB until it ended. That answer reached
+        # the holder as a gone container's, so the holder kept the interval open, judged the 2,565 MiB with the 512 MiB
+        # walk, and failed at 3,077 MiB. Each answer of nothing opens the next interval: 3,065 MiB, under H's 3,072.
+        mib = 1 << 20
+        quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
+        disk, held, answers, sampled = [512 * mib], [0], threading.Semaphore(0), threading.Event()
+
+        def answered(path):  # what an answer reads of the target
+            told = held[0]
+            answers.release()
+            return told
+
+        def blocks(path):  # what a sample reads
+            if held[0]:
+                sampled.set()
+            return held[0]
+
+        def execute(command, **options):  # the container, as budget.py contain runs in it
+            disk[0] = 500 * mib
+            with TemporaryDirectory() as tmp:
+                target, go, ran = Path(tmp).resolve() / 'target', Path(tmp).resolve() / 'go', {}
+                target.mkdir()
+                (target.parent / 'mounts').write_text(f'tmpfs {target} tmpfs rw 0 0\n', encoding='utf-8')
+                child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+                with patch.object(budget, 'memory_backed', answered), patch.object(budget, 'blocks_used', blocks), \
+                        patch.object(budget.socket, 'gethostname', return_value=value(command, '--name')):
+                    runner = threading.Thread(target=lambda: ran.update(code=budget.contain(
+                        Path(value(command, 'contain')), child, memory={'CARGO_TARGET_DIR': target},
+                        mounts=target.parent / 'mounts')))
+                    runner.start()
+                    try:  # a third answer read: the holder judged two answers of nothing, the second at 500 MiB
+                        self.assertTrue(all(answers.acquire(timeout=30) for _ in range(3)))
+                        held[0] = 2565 * mib
+                        self.assertTrue(sampled.wait(30))
+                    finally:
+                        go.write_text('')
+                        runner.join()
+            return subprocess.CompletedProcess(command, ran['code'], b'', b'')
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base, execute=execute, measure=lambda: disk[0], policy=quick, final=None)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(len(started), 1)
+        self.assertEqual((record['status'], record['over_h'], record['peak_observed'], outcome),
+                         ('pass', False, 3065 * mib, 0), record['problems'])
+        self.assertEqual(record['validation'], [])
+
     def test_a_final_record_is_judged_with_the_larger_of_the_walks_before_and_right_after_its_container_ended(self):
         # The record a container leaves as it ends covers what its mounts held since its last answer, here 2,520 MiB
         # with no question asked. The disk is walked right after the container ends: the larger of that walk and the

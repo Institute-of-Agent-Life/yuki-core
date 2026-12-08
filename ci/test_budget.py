@@ -624,9 +624,9 @@ class MemoryMounts(unittest.TestCase):
             self.assertEqual(left['downloads']['CARGO_HOME'],
                              {'linked': ['registry/cache', 'registry/index'], 'copied': ['config.toml']})
             self.assertIn('cgroup', left)  # the container's memory peak, or why it could not be read
-            # Once the container is gone its tmpfs is too: a question nobody can answer counts nothing.
-            self.assertEqual(budget.ask(observer, budget.MEMORY, timeout=30, gone=lambda: True),
-                             {'bytes': 0, 'mounts': {}})
+            # Once the container is gone its tmpfs is too: a question nobody can answer is told no one is left,
+            # which no measurement, of nothing or of mounts at zero, is mistaken for (ci-headroom r3, B2).
+            self.assertIsNone(budget.ask(observer, budget.MEMORY, timeout=30, gone=lambda: True))
             self.assertEqual(sorted(p.name for p in observer.iterdir()), [socket.gethostname() + '.memory.json'])
 
     def test_what_the_mounts_held_together_between_two_questions_reaches_the_holder(self):
@@ -891,6 +891,30 @@ class MemoryMounts(unittest.TestCase):
                 go.write_text('')
                 runner.join()
             self.assertEqual(told, {'bytes': 0, 'mounts': {}})
+
+    def test_a_container_whose_mounts_hold_nothing_answers_each_mount_at_zero(self):
+        # Astra (ci-headroom r3, B2): with no sample since the last answer the container kept {"bytes": 0, "mounts": {}},
+        # and of equal values larger() kept the first, so an answer that measured its target at zero told that instead.
+        # The holder read it as the answer of a container that is gone, and kept the interval open.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, observer, go = base / 'target', base / 'observer', base / 'go'
+            for folder in (target, observer):
+                folder.mkdir()
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            with patch.object(budget, 'blocks_used', lambda path: 0), patch.object(budget, 'memory_backed', lambda path: 0):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target},
+                                                  'mounts': self.table(tmp, {target: 'tmpfs'})})
+                runner.start()
+                try:
+                    told = budget.ask(observer, budget.MEMORY, timeout=30)
+                finally:
+                    go.write_text('')
+                    runner.join()
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+        self.assertEqual(told, {'bytes': 0, 'mounts': {'CARGO_TARGET_DIR': 0}})
+        self.assertEqual(left['final'], {'bytes': 0, 'mounts': {'CARGO_TARGET_DIR': 0}})
 
     def test_a_record_whose_mounts_do_not_add_up_to_its_tmpfs_bytes_is_not_evidence(self):
         observation = {'at': 'pre_stage', 'bytes': 300, 'tmpfs_bytes': 200, 'tmpfs': {'TMPDIR': 150, 'CARGO_HOME': 0},
