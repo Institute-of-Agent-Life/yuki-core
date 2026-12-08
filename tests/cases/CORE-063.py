@@ -855,9 +855,10 @@ def registration(ctx):
 
 
 def reader63(ctx, source, name):
-    """A reader-63 store holding every row of `source` (only Code's child indexes differ from 64),
-    with the two fields v63 wrote in its own shape: each frozen tool manifest as a bare name map
-    whose tools carry code_direct, and each pending send in v63's send schema."""
+    """A reader-63 store holding every row of `source` in the columns v63 had (a later reader may add
+    a column, as 71 did to social_outbound), with the two fields v63 wrote in its own shape: each
+    frozen tool manifest as a bare name map whose tools carry code_direct, and each pending send in
+    v63's send schema."""
     svc = Service(ctx, ctx.working / name)
     previous_schema(ctx, svc.data, 63)
     for kept in ("yuki.toml", "SOUL.md"):
@@ -870,8 +871,9 @@ def reader63(ctx, source, name):
         tables = [r[0] for r in db.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name<>'_sqlx_migrations'"
                                            " AND sql NOT LIKE 'CREATE VIRTUAL%'")]
         for table in tables:
+            columns = ",".join('"' + c[1] + '"' for c in db.execute('PRAGMA main.table_info("' + table + '")'))
             db.execute('DELETE FROM main."' + table + '"')
-            db.execute('INSERT INTO main."' + table + '" SELECT * FROM a."' + table + '"')
+            db.execute('INSERT INTO main."' + table + '"(' + columns + ') SELECT ' + columns + ' FROM a."' + table + '"')
         for _, sql in triggers:
             db.execute(sql)
         for revision, body in db.execute("SELECT revision,body FROM tool_manifests").fetchall():
