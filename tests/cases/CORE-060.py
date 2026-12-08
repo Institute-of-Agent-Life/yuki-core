@@ -4862,9 +4862,14 @@ def inactive_tests(ctx, budget, policy, base):
     finally:
         if lease.held:
             lease.release()
+    # Its targets, temporaries and end-to-end output, its cargo downloads, its package caches and compat inputs, and
+    # its runs: all fetched or made again on its next run.
+    caches = ("UV_CACHE_DIR", "PIP_CACHE_DIR", "npm_config_cache", "ELECTRON_CACHE", "ELECTRON_BUILDER_CACHE",
+              "PLAYWRIGHT_BROWSERS_PATH")
     expected = sorted(["/var/yuki-v41/elsewhere/" + names[n] for n in ("CARGO_TARGET_DIR", "TMPDIR", "YUKI_E2E_OUTPUT")]
                       + ["/var/yuki-v41/elsewhere/" + names["CARGO_HOME"] + "/" + cache for cache in ("registry", "git")]
-                      + ["/var/yuki-v41/elsewhere/runs"])
+                      + ["/var/yuki-v41/elsewhere/" + names[n] for n in caches]
+                      + ["/var/yuki-v41/elsewhere/cache/compat", "/var/yuki-v41/elsewhere/runs"])
     ctx.check("a root inside a WSL distribution is emptied by a run in that distribution, told the slot to keep",
               len(seen) == 1 and isinstance(seen[0], tuple) and seen[0][0] == "fixture-ci"
               and sorted(seen[0][1]) == expected and "/mnt/x/yuki-v41/lock" in seen[0][2])
