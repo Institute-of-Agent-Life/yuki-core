@@ -32,8 +32,8 @@ class Peer:
         )
         return r.get("result")
 
-    def answer(self, f, result):
-        self.post({"id": f["id"], "reply": {"ok": True, "data": result}})
+    def answer(self, f, result, **envelope):
+        self.post({"id": f["id"], "reply": {"ok": True, "data": result, **envelope}})
 
 
 def exercise(ctx, sdk, profile="ci"):
@@ -190,8 +190,13 @@ def exercise(ctx, sdk, profile="ci"):
                 p.rpc(
                     "terminal.bind", {**receipt, "handle": f["params"]["handle"]}, False
                 )
-                p.answer(f, {"pending": True})
-                _, q = o.wire(model)
+                # The success envelope may carry an empty error; it is still the data inside.
+                p.answer(f, {"pending": True}, error="")
+                stepped, q = o.wire(model)
+                ctx.equal("the model reads " + name + " under an empty-error envelope as A1 projects a command",
+                          json.loads(next(m["content"] for m in stepped["messages"]
+                                          if m.get("tool_call_id") == "step-" + mode)),
+                          {"status": "running"})
             reply(
                 q,
                 calls=[call("observe", "read_command", {"id": shown["id"]})],
