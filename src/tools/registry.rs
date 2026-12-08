@@ -146,6 +146,13 @@ async fn current(
     }
     Manifest::freeze(tools)
 }
+/// Whether the turn is still frozen on a manifest v63 wrote, which names no contract.
+pub async fn under_v63(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    let Some(body) = sqlx::query_scalar::<_, String>("SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?").bind(exec).fetch_optional(&mut *conn).await? else {
+        return Ok(false);
+    };
+    Ok(frozen(&body)?.contract == 0)
+}
 /// A turn frozen under v63 is refrozen under contract 41 once its paid calls are settled, for the
 /// requests it still makes: the declarations, or None for a turn already under contract 41.
 pub async fn refreeze(
@@ -153,10 +160,7 @@ pub async fn refreeze(
     exec: &str,
     cfg: &crate::runtime::main::Config,
 ) -> Result<Option<Vec<Value>>> {
-    let Some(body) = sqlx::query_scalar::<_, String>("SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?").bind(exec).fetch_optional(&mut *conn).await? else {
-        return Ok(None);
-    };
-    if frozen(&body)?.contract != 0 {
+    if !under_v63(conn, exec).await? {
         return Ok(None);
     }
     let manifest = current(conn, cfg).await?;
