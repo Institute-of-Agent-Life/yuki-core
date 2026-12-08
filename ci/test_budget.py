@@ -594,12 +594,15 @@ class MemoryMounts(unittest.TestCase):
                                                 downloads={'CARGO_HOME': downloads},
                                                 mounts=self.table(tmp, {target: 'tmpfs', home: 'tmpfs'}))
             runner = threading.Thread(target=run)
-            runner.start()
-            try:
-                told = budget.ask(observer, budget.MEMORY, timeout=30)
-            finally:
-                go.write_text('')
-                runner.join()
+            # Its folders are on the disk, which statvfs reports whole: a tmpfs reports its own blocks, here none.
+            empty = type('statvfs', (), {'f_frsize': 4096, 'f_blocks': 1, 'f_bfree': 1})()
+            with patch.object(budget.os, 'statvfs', lambda path: empty):
+                runner.start()
+                try:
+                    told = budget.ask(observer, budget.MEMORY, timeout=30)
+                finally:
+                    go.write_text('')
+                    runner.join()
             self.assertEqual(sorted(told['mounts']), ['CARGO_HOME', 'CARGO_TARGET_DIR'])
             self.assertGreaterEqual(told['mounts']['CARGO_TARGET_DIR'], 8192)
             self.assertEqual(told['bytes'], sum(told['mounts'].values()))
@@ -662,6 +665,45 @@ class MemoryMounts(unittest.TestCase):
         self.assertEqual(first['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 300 << 20})
         self.assertEqual(first['bytes'], (8 << 20) + (300 << 20))
         self.assertEqual(then['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 0}, 'since the previous answer only')
+
+    def test_what_the_mounts_held_after_the_last_question_reaches_the_holder_before_the_container_ends(self):
+        # A fetch container unpacks every crate at its end and exits before the holder asks again: suite-2's
+        # sampled 384 MB in CARGO_SOURCES while no answer told more than 16 MB. The container waits for that
+        # answer, so the tmpfs it takes with it reaches the H judgment.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
+            used = {temporaries: 300 << 20, target: 8 << 20}
+            high = threading.Semaphore(0)
+
+            def statvfs(path):
+                if Path(path) == temporaries and used[temporaries]:
+                    high.release()
+                return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                            'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
+            with patch.object(budget.os, 'statvfs', statvfs):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                                  'mounts': mounts}, daemon=True)
+                runner.start()
+                try:
+                    for _ in range(2):
+                        self.assertTrue(high.acquire(timeout=30))
+                    used[temporaries] = 0
+                    go.write_text('')  # the command ends before the holder asks again
+                    runner.join(timeout=2)
+                    lingered = runner.is_alive()
+                    told = budget.ask(observer, budget.MEMORY, timeout=30) if lingered else None
+                finally:
+                    go.write_text('')
+                    runner.join(timeout=90)
+            self.assertTrue(lingered, 'the container waits for the question that tells what it held last')
+            self.assertEqual(told['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 300 << 20})
+            self.assertFalse(runner.is_alive(), 'and ends once it was answered')
 
     def test_a_container_without_memory_mounts_answers_that_it_holds_none(self):
         with TemporaryDirectory() as tmp:
