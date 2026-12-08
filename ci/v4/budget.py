@@ -2531,7 +2531,8 @@ def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/s
     peaks = {name: {"answered_peak": 0, "sampled_peak": 0} for name in memory}
     nothing = {"bytes": 0, "mounts": {}}
     # What the next answer tells besides the mounts now: since, the sample whose mounts held the most together since
-    # the last answer measured; unsent, that answer's value until it is written.
+    # the last answer measured; unsent, that answer's value until it is written. An answer opens the next interval
+    # under lock, and a sample reads and keeps under it, so what a sample read is in the interval it was read in.
     held, lock = {"since": nothing, "unsent": nothing}, threading.Lock()
 
     def read(bytes_of):  # each mount's bytes, and why one could not be read
@@ -2559,11 +2560,11 @@ def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/s
 
     def sample():  # the used blocks only, which a walk between two answers could miss
         while not stop.wait(0.1):
-            now = read(blocks_used)
+            with lock:  # statvfs alone, so an answer waits no longer than one read of each mount
+                now = read(blocks_used)
+                held["since"] = larger(held["since"], now)
             for name, part in now["mounts"].items():
                 peaks[name]["sampled_peak"] = max(peaks[name]["sampled_peak"], part)
-            with lock:
-                held["since"] = larger(held["since"], now)
     stop = threading.Event()
     threads = [threading.Thread(target=answer_observations, args=(Path(observer), measure, stop, MEMORY, sent),
                                 daemon=True), threading.Thread(target=sample, daemon=True)]
