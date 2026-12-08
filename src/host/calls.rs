@@ -325,6 +325,9 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             }
             if method == "tool.call" {
                 super::external_search::before_dispatch(conn, handle, plugin, generation).await?;
+                // The Manager reads or writes a computer only while it is still the requester's.
+                super::devices::recheck(conn, &exec, &serde_json::from_str(row.try_get("args")?)?)
+                    .await?;
             }
             super::terminal_work::check(conn, handle, plugin, generation).await?;
             super::selected_processor::check(conn, handle).await?;
@@ -374,6 +377,14 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                     .await
                     .is_ok()
                 && super::selected_processor::check(conn, handle).await.is_ok()
+                && (method != "tool.call"
+                    || super::devices::recheck(
+                        conn,
+                        &exec,
+                        &serde_json::from_str(row.try_get("args")?)?,
+                    )
+                    .await
+                    .is_ok())
                 && effects::authorize(conn, &exec, &who, true).await.is_ok()
                 && !source::execution_erased(conn, &exec, None).await?;
             let valid = !*error

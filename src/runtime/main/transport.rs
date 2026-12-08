@@ -279,6 +279,27 @@ impl Dispatch {
                 // A sandbox tool runs as its Manager method from an installed plugin, or at the
                 // configured effect peer that stands in for one.
                 if effect.installed(method.rpc()).await? || cfg.binding_endpoint.is_some() {
+                    // A computer the call names must be the requester's own, proven before
+                    // anything is sent; the Manager is told whose it is.
+                    let devices = crate::host::devices::owner(
+                        &mut *store.readers().acquire().await?,
+                        exec,
+                        &wire,
+                    )
+                    .await?;
+                    match devices {
+                        crate::host::devices::Devices::None => {}
+                        crate::host::devices::Devices::Owned(person) => {
+                            wire["principal"] = json!(person)
+                        }
+                        crate::host::devices::Devices::Refused => {
+                            let refusal = crate::tools::contract::Refusal::new(
+                                "device_not_authorized",
+                                "这台电脑不属于本轮的请求者，未执行",
+                            );
+                            return crate::tools::refuse(store, exec, actor, id, &refusal).await;
+                        }
+                    }
                     // A copied artifact is the version this execution may read, or nothing.
                     if let Some(artifact) = wire["media"]["artifact_id"].as_str().map(str::to_owned)
                     {

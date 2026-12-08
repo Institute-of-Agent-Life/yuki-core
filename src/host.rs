@@ -4,6 +4,7 @@ pub(crate) mod calls;
 mod commands;
 pub(crate) mod configuration;
 mod control;
+pub(crate) mod devices;
 pub(crate) mod domain;
 mod external_search;
 pub(crate) mod gateway_media;
