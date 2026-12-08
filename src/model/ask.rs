@@ -536,6 +536,46 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_without_structured_output_is_asked_for_json_in_the_prompt_alone() {
+        let task = Task {
+            mode: Mode::TextJson,
+            schema: json!({"type":"object"}),
+            validation_retries: 0,
+        };
+        let mut layout = json!({"stream":false,"messages":[{"role":"system","content":"rules"},
+            {"role":"user","content":"x"}]});
+        crate::model::chat::configure(&mut layout, Some(&task), vec![]);
+        let request = Ask {
+            layout,
+            task: Some(task),
+            native: false,
+            media: vec![],
+        };
+        let format = |body: &Value| {
+            [
+                &body["response_format"],
+                &body["text"]["format"],
+                &body["generationConfig"]["responseMimeType"],
+            ]
+            .into_iter()
+            .any(|field| !field.is_null())
+        };
+        for protocol in ["chat", "openai_responses", "gemini"] {
+            let plain = on(protocol, false, &["tools"]);
+            assert!(request.admits(&plain), "{protocol}");
+            let body = request.encode(&plain).unwrap();
+            assert!(
+                body.to_string().contains("Return one JSON object") && !format(&body),
+                "{protocol} {body}"
+            );
+            let declared = on(protocol, false, &["structured_output"]);
+            assert!(format(&request.encode(&declared).unwrap()), "{protocol}");
+        }
+        // Messages has no plain JSON format: it never takes text_json.
+        assert!(!request.admits(&on("anthropic_messages", false, &["structured_output"])));
+    }
+
+    #[test]
     fn plain_tool_turns_move_to_another_protocol_and_provider_state_does_not() {
         let logical = json!([
             {"role":"system","content":"rules"},

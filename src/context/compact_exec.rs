@@ -272,6 +272,40 @@ pub async fn consider(
     ))
 }
 
+/// Where a private compaction is sent, what it keeps for its fallbacks and the body its first hop
+/// sends.
+pub(super) struct Own {
+    pub continuation: Option<i64>,
+    pub ask: Option<Ask>,
+    pub output: i64,
+    pub body: Value,
+}
+
+/// E follows the hop the Main request it compacts continues on.
+#[cfg_attr(not(test), allow(dead_code))]
+fn own(cfg: &Config, target: (usize, &Config), request: &Value, frame: &Value) -> Option<Own> {
+    let continuation = (target.0 > 0).then_some(i64::try_from(target.0).ok()?);
+    let ask = match continuation {
+        None => crate::model::ask::turns(target.1.protocol, request).map(|turns| {
+            let mut layout = frame.clone();
+            layout["messages"] = json!(turns);
+            Ask {
+                layout,
+                task: None,
+                native: cfg.native_web_search,
+                media: vec![],
+            }
+        }),
+        Some(_) => None,
+    };
+    Some(Own {
+        continuation,
+        ask,
+        output: target.1.max_output,
+        body: request.clone(),
+    })
+}
+
 /// Restore a Work's own private checkpoint. Only original, completely paired
 /// operations can supply an unobserved round on another activation.
 pub async fn restore_work(
@@ -333,4 +367,50 @@ pub async fn restore_work(
     }
     ctx["unobserved_tool_round"] = evidence;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(id: &str, protocol: &str, fallbacks: Vec<Value>) -> Value {
+        let endpoint = if protocol == "gemini" {
+            format!("http://127.0.0.1:9/v1beta/models/{id}-model:generateContent")
+        } else {
+            format!("http://127.0.0.1:9/{id}")
+        };
+        json!({"endpoint":endpoint,"model":format!("{id}-model"),"name":"Yuki",
+            "merge_ms":0,"root_slots":4,"max_input_units":10000,"max_output":100,"protocol":protocol,
+            "profile_binding":{"id":id,"credential_hash":id,"fallbacks":fallbacks,
+                "profile":{"id":id,"provider":"fixture","capabilities":["tools"],
+                    "default_max_output_tokens":100,"timeout_seconds":10.0}}})
+    }
+
+    #[test]
+    fn a_compaction_without_the_state_it_compacts_walks_from_the_head() {
+        let head: Config =
+            serde_json::from_value(profile("head", "chat", vec![profile("backup", "gemini", vec![])]))
+                .unwrap();
+        let backup = crate::model::chain::carried(&head, 1).unwrap();
+        let mut frame = crate::model::chat::frame(None, vec![]);
+        frame["stream"] = json!(false);
+        // The Main request carried the fallback's signed round; E's prefix left it out.
+        let plain = json!({"contents":[{"role":"user","parts":[{"text":"earlier"}]},
+            {"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"text":INSTRUCTION}]}],
+            "generationConfig":{"maxOutputTokens":100}});
+        let walked = own(&head, (1, &backup), &plain, &frame).unwrap();
+        assert_eq!(walked.continuation, None);
+        assert!(walked.ask.is_some());
+        // Its first hop is the head, which gets a body its own encoder built.
+        assert_eq!(walked.body["model"], "head-model");
+        assert!(walked.body["messages"].is_array());
+        // A prefix that keeps the signed part goes to the hop that holds it, as it is.
+        let mut signed = plain.clone();
+        signed["contents"][1]["parts"][0]["thoughtSignature"] = json!("sig");
+        let held = own(&head, (1, &backup), &signed, &frame).unwrap();
+        assert_eq!(
+            (held.continuation, held.ask.is_none(), held.body == signed),
+            (Some(1), true, true)
+        );
+    }
 }

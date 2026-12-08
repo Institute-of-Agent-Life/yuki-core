@@ -426,17 +426,27 @@ def cross_protocol(ctx, evidence):
                                       "fallback_sha256": sha(got[0]) if got else None}
 
 
-EXTRACTION = ('\n[extraction]\nmode="json_schema"\ntrigger_count=1\n[extraction.profile]\nendpoint="{url}"\n'
+EXTRACTION = ('\n[extraction]\nmode="{mode}"\ntrigger_count=1\n[extraction.profile]\nendpoint="{url}"\n'
               'model="unused-flat-profile"\nname="Yuki"\nmerge_ms=0\nroot_slots=4\nmax_input_units=300000\n'
               'max_output=4096\n')
 CLAIMS = json.dumps({"claims": []})
 
 
-def extraction_owner(ctx, name, head, profiles, chain, extra=""):
+def extraction_owner(ctx, name, head, profiles, chain, extra="", mode="json_schema"):
     owner = profile_owner(ctx, name, head, profiles, {"memory_extraction": chain}, extra)
     with (owner.svc.data / "yuki.toml").open("a") as settings:
-        settings.write(EXTRACTION.format(url=head.url))
+        settings.write(EXTRACTION.format(url=head.url, mode=mode))
     return owner
+
+
+def poll(read, expected, timeout=12):
+    """What read() returns once it equals expected, or its last value when the time runs out."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = read()
+        if value == expected or time.monotonic() > deadline:
+            return value
+        time.sleep(0.05)
 
 
 USAGE_TOKEN = "fixture-usage-065-0000000000000000000000"
@@ -468,13 +478,13 @@ def extraction_chain(ctx, evidence):
     """An extraction chain records its own head, skips unsent the hops its purpose may not reach or that cannot
     hold the request, reserves each sent hop from its own body, and a Responses fallback gets its own body."""
     events = card_module(ctx, "CORE-050")
-    # Every fallback declares the json_schema mode the extraction's Task needs, so each is skipped for the
+    # Every hop declares the json_schema mode the extraction's Task needs, so each fallback is skipped for the
     # reason its check names.
     schema = ["tools", "structured_output"]
     with Recorder() as head, Recorder() as small, Recorder() as backup, Silent() as remote:
         # Main may reach HTTPS endpoints; extraction keeps its own loopback-only permission.
         owner = extraction_owner(ctx, "fallback-extraction", head, {
-            "head": (base(head), "head-model"),
+            "head": (base(head), "head-model", {"capabilities": schema}),
             "remote": (f"https://127.0.0.1:{remote.port}/v1", "remote-model", {"capabilities": schema}),
             "small": (base(small), "small-model", {"max_input_tokens": 8, "capabilities": schema}),
             "backup": (base(backup), "backup-model", {"capabilities": schema}),
@@ -513,7 +523,7 @@ def extraction_chain(ctx, evidence):
                       (200, ["memory_extraction"]))
     with Recorder() as head, Recorder() as plain, Recorder("/v1/responses") as responses:
         owner = extraction_owner(ctx, "fallback-extraction-responses", head, {
-            "head": (base(head), "head-model"),
+            "head": (base(head), "head-model", {"capabilities": schema}),
             "plain": (base(plain), "plain-model"),
             "responses": (responses.url.removesuffix("/responses"), "responses-model",
                           {"protocol": "responses", "capabilities": ["tools", "structured_output"]}),
@@ -558,9 +568,61 @@ def extraction_chain(ctx, evidence):
                 {"id": "emit", "type": "function", "function": {"name": "emit_result", "arguments": CLAIMS}}]},
                 "finish_reason": "tool_calls"}], "usage": USAGE}, 0))
             owner.until(lambda: owner.rows("SELECT count(*) FROM extraction_batches WHERE state='committed'") == [(1,)])
+    # The head passes the rule every fallback passes: one that does not declare the Task's schema mode is the
+    # extraction's local error, before anything is reserved or sent (oracle executor L588-618).
+    with Recorder() as head, Recorder() as backup:
+        owner = extraction_owner(ctx, "fallback-extraction-head", head, {
+            "head": (base(head), "head-model"),
+            "backup": (base(backup), "backup-model", {"capabilities": schema}),
+        }, ["backup"])
+        with owner.svc.running():
+            events.event(owner, "extract-head", "Head refusal fact")
+            batch = poll(lambda: owner.rows("SELECT state,diagnostic FROM extraction_batches"),
+                         [("held", "model_capability_unavailable")])
+            sent = arrival(head, 2) or arrival(backup, 1)
+            if sent:
+                sent[1].put((QUOTA, 0, 429))
+            paid = owner.rows("SELECT count(*) FROM model_attempts")
+            ctx.write("extraction-head-refusal.json", {"batch": batch, "sent": sent is not None, "attempts": paid})
+            ctx.equal("a head that does not declare the Task's schema mode is a local error, and nothing is sent",
+                      (batch, sent is None, paid), ([("held", "model_capability_unavailable")], True, [(0,)]))
+    # text_json: a hop that does not declare structured output is asked for JSON in the prompt alone, as the oracle
+    # asks every hop (structured.py L132-153); Messages has no plain JSON format and is skipped unsent.
+    with Recorder() as head, Recorder("/v1/messages") as messages, Recorder() as plain:
+        owner = extraction_owner(ctx, "fallback-extraction-text-json", head, {
+            "head": (base(head), "head-model", {"capabilities": schema}),
+            "messages": (messages.url.removesuffix("/messages"), "messages-model",
+                         {"protocol": "anthropic_messages", "capabilities": schema}),
+            "plain": (base(plain), "plain-model"),
+        }, ["messages", "plain"], mode="text_json")
+        with owner.svc.running():
+            events.event(owner, "extract-text-json", "Text JSON fact")
+            hraw, q = head.receive()
+            q.put((QUOTA, 0, 429))
+            skipped = arrival(messages, 2)
+            if skipped:
+                skipped[1].put((QUOTA, 0, 429))
+            got = arrival(plain, 8)
+            tbody = json.loads(got[0]) if got else {}
+            ctx.write("extraction-text-json.json", {
+                "head_format": json.loads(hraw).get("response_format"), "messages_sent": skipped is not None,
+                "plain_format": tbody.get("response_format", "absent"),
+                "plain_prompt": "Return one JSON object" in json.dumps(tbody.get("messages"))})
+            ctx.equal("a head that declares structured output keeps its native JSON format",
+                      json.loads(hraw).get("response_format"), {"type": "json_object"})
+            ctx.check("a Messages fallback, which has no plain JSON format, is skipped unsent", skipped is None)
+            ctx.check("a fallback that does not declare structured output is asked for JSON in the prompt alone",
+                      got is not None and "response_format" not in tbody
+                      and "Return one JSON object" in json.dumps(tbody.get("messages")))
+            if got:
+                got[1].put(({"choices": [{"message": {"role": "assistant", "content": CLAIMS},
+                                          "finish_reason": "stop"}], "usage": USAGE}, 0))
+                owner.until(lambda: owner.rows("SELECT count(*) FROM extraction_batches WHERE state='committed'")
+                            == [(1,)])
     evidence["extraction"] = {"chain": ["head", "remote", "small", "backup"], "sent": [0, 3],
                               "request_sha256": [sha(raw), sha(braw)], "responses_request_sha256": sha(rraw),
-                              "forced_choice_request_sha256": sha(choice_raw)}
+                              "forced_choice_request_sha256": sha(choice_raw),
+                              "text_json_fallback_request_sha256": sha(got[0]) if got else None}
 
 
 WORKED = [

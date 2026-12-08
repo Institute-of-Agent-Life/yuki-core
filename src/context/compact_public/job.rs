@@ -404,6 +404,37 @@ pub async fn consider(
         json!({"compact":true,"logical":logical,"actor":actor,"task":null}),
     ))
 }
+/// P's own logical request over its leading messages and public items, ending in its instruction.
+fn public_ask(cfg: &Config, frame: &Value, leading: &[Value], items: &[Value], focus: &str) -> Ask {
+    let mut messages = leading.to_vec();
+    messages.extend_from_slice(items);
+    messages.push(json!({"role":"user","content":if focus.is_empty(){INSTRUCTION.into()}else{format!("{INSTRUCTION}\n整理重点：{focus}")}}));
+    let mut layout = frame.clone();
+    layout["messages"] = json!(messages);
+    Ask {
+        layout,
+        task: None,
+        native: cfg.native_web_search,
+        media: vec![],
+    }
+}
+
+/// How many public items P covers, its logical request, and the body its first hop sends.
+#[cfg_attr(not(test), allow(dead_code))]
+fn public_request(
+    cfg: &Config,
+    frame: &Value,
+    leading: &[Value],
+    items: &[Value],
+    focus: &str,
+) -> Result<Option<(usize, Ask, Value)>> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let ask = public_ask(cfg, frame, leading, items, focus);
+    let body = ask.encode(&ask.hop(cfg))?;
+    Ok(Some((items.len(), ask, body)))
+}
 async fn head_and_items(
     conn: &mut SqliteConnection,
     exec: &str,
@@ -429,4 +460,43 @@ async fn head_and_items(
         original.push(serde_json::from_str(&raw)?);
     }
     Ok(original)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn head(max_input: Option<u64>) -> Config {
+        let profile = |id: &str, fallbacks: Vec<Value>| {
+            json!({"endpoint":format!("http://127.0.0.1:9/{id}"),"model":format!("{id}-model"),
+                "name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":100,
+                "max_input_tokens":max_input,"profile_binding":{"id":id,"credential_hash":id,
+                    "fallbacks":fallbacks,"profile":{"id":id,"provider":"fixture","capabilities":["tools"],
+                        "default_max_output_tokens":100,"timeout_seconds":10.0}}})
+        };
+        serde_json::from_value(profile("head", vec![profile("backup", vec![])])).unwrap()
+    }
+
+    #[test]
+    fn a_public_compaction_takes_a_prefix_its_own_first_hop_admits() {
+        let mut frame = chat::frame(None, vec![]);
+        frame["stream"] = json!(false);
+        let leading = vec![json!({"role":"system","content":"static program"})];
+        let items: Vec<Value> = (0..6)
+            .map(|i| json!({"role":"user","content":format!("{i} {}", "y".repeat(400))}))
+            .collect();
+        let roomy = head(None);
+        let size = |cut: usize| {
+            let ask = public_ask(&roomy, &frame, &leading, &items[..cut], "");
+            wire::estimate(&roomy, &ask.encode(&ask.hop(&roomy)).unwrap())
+        };
+        // The head holds three items and not four; the hop that answered Main could hold them all.
+        let small = head(Some((size(3) + size(4)) / 2));
+        let (cut, ask, body) = public_request(&small, &frame, &leading, &items, "")
+            .unwrap()
+            .unwrap();
+        let limit = input_budget(small.max_input_tokens, small.context_window, 100).unwrap();
+        assert!((1..items.len()).contains(&cut), "{cut}");
+        assert!(wire::estimate(&ask.hop(&small), &body) <= limit);
+    }
 }

@@ -300,6 +300,26 @@ pub(crate) fn next(
     Ok(None)
 }
 
+/// Why a hop does not take a request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Refusal {
+    Unreachable,
+    Capability,
+    Capacity,
+}
+
+/// The first hop of a request that may walk its chain, with the body it sends.
+pub(crate) fn first(
+    head: &Config,
+    ask: &Ask,
+    finish: fn(&Config, &mut Value),
+) -> Result<std::result::Result<(Value, Config), Refusal>> {
+    let cfg = ask.hop(head);
+    let mut body = ask.encode(&cfg)?;
+    finish(&cfg, &mut body);
+    Ok(Ok((body, cfg)))
+}
+
 /// The logical request a reservation keeps for its fallbacks: none when the route has none,
 /// so a route without fallbacks stores what it stored before the chain.
 pub(crate) fn keep(head: &Config, ask: &Ask) -> Result<Option<String>> {
@@ -501,6 +521,65 @@ mod tests {
         let mut main = head.clone();
         main.allow_remote = true;
         assert!(hop(&main, 1).is_ok());
+    }
+
+    #[test]
+    fn the_head_of_a_chain_passes_the_rule_every_fallback_passes() {
+        use crate::model::chat::{Mode, Task};
+        let backup = profile(
+            "backup",
+            "http://127.0.0.1:9/v1/chat/completions",
+            false,
+            vec![],
+        );
+        let head = |capabilities: Value, max_input: Option<u64>, fallbacks: Vec<Value>| {
+            let mut head = profile(
+                "head",
+                "http://127.0.0.1:8/v1/chat/completions",
+                false,
+                fallbacks,
+            );
+            head["profile_binding"]["profile"]["capabilities"] = capabilities;
+            head["max_input_tokens"] = json!(max_input);
+            serde_json::from_value::<Config>(head).unwrap()
+        };
+        let ask = |text: String, task: Option<Task>| Ask {
+            layout: json!({"stream":false,"messages":[{"role":"user","content":text}]}),
+            task,
+            native: false,
+            media: vec![],
+        };
+        let long = || "x".repeat(4000);
+        let chained = head(json!(["tools"]), Some(50), vec![backup.clone()]);
+        // A body past the head's own input limit is the head's local error, and it is never sent.
+        assert_eq!(
+            first(&chained, &ask(long(), None), finished).unwrap().err(),
+            Some(Refusal::Capacity)
+        );
+        // So is a Task mode the head does not declare.
+        let schema = Task {
+            mode: Mode::JsonSchema,
+            schema: json!({"type":"object"}),
+            validation_retries: 0,
+        };
+        let roomy = head(json!(["tools"]), None, vec![backup]);
+        assert_eq!(
+            first(&roomy, &ask("x".into(), Some(schema)), finished)
+                .unwrap()
+                .err(),
+            Some(Refusal::Capability)
+        );
+        // An admitted head sends the body its own encoder built.
+        let (body, cfg) = first(&roomy, &ask("x".into(), None), finished)
+            .unwrap()
+            .unwrap();
+        assert_eq!((body["model"].as_str(), cfg.model.as_str()), (Some("head-model"), "head-model"));
+        // A route without fallbacks sends its head as it did before the chain.
+        let alone = head(json!([]), Some(50), vec![]);
+        let (body, _) = first(&alone, &ask(long(), None), finished)
+            .unwrap()
+            .unwrap();
+        assert_eq!(body["model"], "head-model");
     }
 
     #[test]
