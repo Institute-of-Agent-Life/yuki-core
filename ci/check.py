@@ -862,12 +862,22 @@ def prepared_dirs(receipt):
 
 
 def keep_prepared(receipt):
-    """Empty the shared cargo target but for the top-level folders holding the suite's prepared build, by the
-    anchor's receipt: what a card built there for itself, as CORE-074 builds the Rust SDK's probes, goes."""
+    """Empty the shared cargo target but for the suite's prepared build, by the anchor's receipt: each of its build
+    directories stays whole, and each folder above one keeps nothing else. What a card built there for itself, as
+    CORE-074 builds the Rust SDK's probes, goes, an explicit target's debug/ as the host's."""
     sys.path.insert(0, str(ROOT / "ci/v4"))
     import budget
     target = target_dir(rust_environment())
-    budget.empty(target, keep={Path(path).relative_to(target).parts[0] for path in prepared_dirs(receipt)})
+    kept = {Path(path).relative_to(target).parts for path in prepared_dirs(receipt)}
+
+    def shed(folder, prefix):
+        below = [parts[len(prefix):] for parts in kept if parts[:len(prefix)] == prefix and len(parts) > len(prefix)]
+        whole = {rest[0] for rest in below if len(rest) == 1}
+        above = {rest[0] for rest in below} - whole
+        budget.empty(folder, keep=whole | above)
+        for name in above:
+            shed(folder / name, prefix + (name,))
+    shed(target, ())
 
 
 def k16_stage(guard, work, out, manifest, keep=()):

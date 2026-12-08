@@ -29,8 +29,12 @@ def run(out, one_builder=False):
         rc = run_card(argparse.Namespace(card=card, out=out / card / 'ci', fault=None), prepared)
         if prepared and builds[card] and one_builder and os.environ.get('YUKI_V4_LEASE'):
             # It ran alone, in the slot this suite holds: what it built for itself in the shared target goes before
-            # the next card starts, on the prepared build alone. CORE-074's SDK probes were 111 MB (suite-165).
-            keep_prepared(prepared[1])
+            # the next card starts, on the prepared build alone. CORE-074's SDK probes were 111 MB (suite-165). A
+            # card that failed, a timeout or a lost lease included, may have left a cargo writing there.
+            if rc:
+                print(f'{card} exited {rc}: the shared target keeps what it built', flush=True)
+            else:
+                keep_prepared(prepared[1])
         manifest = out / card / 'ci' / 'manifest.json'  # the evidence this run, and its K16 record, cover
         return {'exit_code': rc, 'seconds': round(time.monotonic() - clock, 3),
                 'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None}
