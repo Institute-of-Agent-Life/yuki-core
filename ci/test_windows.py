@@ -807,10 +807,11 @@ class Arm64Runner(unittest.TestCase):
         # they have the identity's SHA-256; a checkout that changed meanwhile is refused, and nothing it read stays.
         # Astra's reproduction (ci-headroom r2, B6): a file added meanwhile, another commit of the same files, another
         # branch at the same commit, or the same files made dirty passed, since each listed file held its bytes. The
-        # driver compares the whole identity: the files git lists, HEAD, its branch and whether the checkout is dirty.
+        # driver compares the whole identity: the files git lists, HEAD, its branch and whether the checkout is dirty,
+        # and refuses on a difference before it reads a file (ci-headroom r3, B6), so the refusal names that difference.
         cases = [('as launched', None, None),
-                 ('changed', lambda repo: (repo / 'ci/checks.json').write_bytes(b'{"cards": {}}'), 'ci/checks.json'),
-                 ('gone', lambda repo: (repo / 'ci/checks.json').unlink(), 'ci/checks.json'),
+                 ('changed', lambda repo: (repo / 'ci/checks.json').write_bytes(b'{"cards": {}}'), 'dirty'),
+                 ('gone', lambda repo: (repo / 'ci/checks.json').unlink(), 'dirty'),
                  ('a file added', lambda repo: (repo / 'notes.txt').write_bytes(b'added as the run waited\n'),
                   'notes.txt'),
                  ('another commit of the same files',
@@ -843,6 +844,70 @@ class Arm64Runner(unittest.TestCase):
                     self.assertEqual((outcome, started), (1, []))
                     self.assertTrue(any('checkout changed' in p and named in p for p in record['problems']),
                                     record['problems'])
+
+    def test_a_file_made_a_link_or_a_fifo_while_the_run_waited_is_refused_unread(self):
+        # Astra's reproduction (ci-headroom r3, B6): the launch takes regular files alone, but the driver read each file
+        # with read_bytes(). In a checkout dirty as it launched, a file made a link to the same bytes passed. A file made
+        # a FIFO no one writes to held the driver, and the slot, in its read, even where the checkout had turned dirty,
+        # which the driver refused only once it had read every file. The driver refuses a changed HEAD, branch,
+        # dirtiness or file list before it opens a file, and opens each file without following a link or waiting for a
+        # writer, reading it only when it is a regular file.
+        opening = os.open
+
+        def link(repo):
+            (repo.parent / 'same.json').write_bytes((repo / 'ci/checks.json').read_bytes())
+            (repo / 'ci/checks.json').unlink()
+            (repo / 'ci/checks.json').symlink_to(repo.parent / 'same.json')
+
+        def fifo(repo):
+            (repo / 'ci/checks.json').unlink()
+            os.mkfifo(repo / 'ci/checks.json')
+
+        def unblock(path, stop, waited):  # a read that waits on the FIFO for a writer is let go after a while, and named
+            while not stop.wait(3):
+                try:
+                    os.close(opening(path, os.O_WRONLY | os.O_NONBLOCK))
+                    waited.append(path)
+                except OSError:  # no reader holds it open
+                    pass
+        cases = [('other bytes, dirty as it launched', True,
+                  lambda repo: (repo / 'ci/checks.json').write_bytes(b'{"cards": {}}'), 'ci/checks.json'),
+                 ('a link to the same bytes, dirty as it launched', True, link, 'ci/checks.json'),
+                 ('a FIFO, dirty as it launched', True, fifo, 'ci/checks.json'),
+                 ('a FIFO, which made it dirty', False, fifo, 'dirty')]
+        for label, dirty, meanwhile, named in cases:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                repo = base / 'checkout'
+                for name, data in checkout({'CORE-001': {}}).items():
+                    (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / name).write_bytes(data)
+                for line in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'the run\'s source']):
+                    git(repo, *line)
+                if dirty:
+                    (repo / 'notes.txt').write_bytes(b'not committed\n')
+                source = windows.source_identity(repo)
+                meanwhile(repo)
+                opened, stop, waited = [], threading.Event(), []
+
+                def recording(path, *args, **kwargs):
+                    opened.append(os.fsdecode(path))
+                    return opening(path, *args, **kwargs)
+                watchdog = threading.Thread(target=unblock, args=(repo / 'ci/checks.json', stop, waited), daemon=True)
+                if meanwhile is fifo:
+                    watchdog.start()
+                try:
+                    with patch.object(windows.os, 'open', recording), \
+                            self.assertRaisesRegex(ValueError, 'checkout changed.*' + re.escape(named)):
+                        windows.take_checkout({'repo': str(repo), 'source': source, 'runner': '',
+                                               'zip_sha256': snapshot(source['files'])}, base / 'taken')
+                finally:
+                    stop.set()
+                    if watchdog.ident:
+                        watchdog.join()
+                self.assertEqual(waited, [], 'no read waited for a writer')
+                if not dirty:
+                    self.assertEqual([p for p in opened if p.startswith(str(repo))], [], 'no file of it was opened')
 
     def test_a_checkout_git_cannot_describe_is_refused_and_never_read_as_clean(self):
         # Astra's reproduction (ci-headroom r3, B5): git status exited 128, and head() read the checkout as clean. As
