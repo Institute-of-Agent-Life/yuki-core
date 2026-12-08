@@ -2494,6 +2494,40 @@ def contain(observer, command, memory=None, seeds=None, mounts=Path("/proc/self/
     return code
 
 
+def precheck(cfg, planned_bytes, policy, out=None, measure=None):
+    """Refuse a stage that knows the logical size it is about to create before it creates anything:
+    when the host's total now plus planned_bytes exceeds H, or the total cannot be measured, raise
+    Refused with a failing stage record. The record, passing or failing, is written to out, else
+    added to the host's lease log. DESK-005's packaging calls this, through `budget.py precheck`,
+    with the sparseimage's size before electron-builder makes the dmg; the stage itself still runs
+    in the slot under stage(), which this does not replace."""
+    planned = int(planned_bytes)
+    if planned < 0:
+        raise ValueError("planned_bytes must not be negative")
+    h = policy["hard_limit_bytes"]
+    record = {"stage": cfg["name"] + ":precheck", "h_bytes": h, "warning_bytes": policy["warning_bytes"],
+              "started": now(), "planned_bytes": planned, "pre_stage": None, "problems": []}
+    try:
+        record["pre_stage"] = int((measure or (lambda: observe_host(cfg)))())
+    except Exception as error:  # a failed measurement is recorded, never read as zero
+        record["problems"].append(f"missing pre_stage: {error}")
+    if record["pre_stage"] is not None and record["pre_stage"] + planned > h:
+        record["problems"].append(f"over H with the planned output: {record['pre_stage']} + {planned} > {h}; "
+                                  "the stage did not run")
+    record["problems"] = [portable(problem) for problem in record["problems"]]
+    record["status"] = "fail" if record["problems"] else "pass"
+    record["finished"] = now()
+    if out is not None:
+        write_json(Path(out), record)
+    else:
+        make_real_dir(cfg["lock"])
+        with open(Path(cfg["lock"]) / "lease-log.jsonl", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": now(), "event": "precheck", "platform": platform_name(), **record}) + "\n")
+    if record["problems"]:
+        raise Refused(record)
+    return record
+
+
 def main():
     if sys.argv[1:2] == ["contain"]:
         parser = argparse.ArgumentParser(prog="budget.py contain", description=contain.__doc__)
