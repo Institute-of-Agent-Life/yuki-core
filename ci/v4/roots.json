@@ -21,6 +21,9 @@
             "memory": "6g",
             "tmpfs": {"CARGO_TARGET_DIR": "3g", "TMPDIR": "512m", "CARGO_HOME": "768m"},
             "suite_growth": {"bytes": 2348810240, "from": "measured by two arm64 suites at 3d85035 (k-suite-1, k-suite-2), each its peak less its opening after the switch: 2808012800 - 497233920 = 2310778880 and 2772242432 - 497233920 = 2275008512; the larger rounded up to 64 MiB"},
+            "card_growth": {
+              "EXT-073": {"bytes": 1677721600, "from": "estimated until its Docker runs measure it: its Mac turn at 399c167 grew 651296768 (d-coldwarm-01, the highest stage peak 1806073856 less the turn's opening 1154777088); in Docker the run adds its unpacked checkout, 363352064 allocated, and the tools, 251912192 unpacked beside at most 29164396 of archive, with 2000000 for the runner's own files: 1297725420, a quarter over, rounded up to 64 MiB"}
+            },
             "tools": {
               "uv": {"archive": "https://github.com/astral-sh/uv/releases/download/0.12.0/uv-aarch64-unknown-linux-gnu.tar.gz",
                      "sha256": "2c5d6e3092cc5223b10ff403880cc75121bf64e84644e7a0c69f643b0d89ac95",

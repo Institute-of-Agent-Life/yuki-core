@@ -318,8 +318,11 @@ def drive(S, roots, policy, measure=None):
             if sealed:
                 # The switch has run and no container has started: the host now plus the growth an arm64 suite
                 # was measured to add must stay within H, or the run is refused before anything starts. A card,
-                # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it.
-                growth = sealed.get("suite_growth", {}).get("bytes")
+                # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it,
+                # unless the roots plan the card's own (docker.card_growth): another repository's card sends its
+                # whole checkout, which sits in the opening, and builds far less than the suite.
+                own = (sealed.get("card_growth") or {}).get(S["card"]) if S["mode"] == "card" else None
+                growth = (own or sealed.get("suite_growth") or {}).get("bytes")
                 if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
                     raise RuntimeError("the roots give this platform no planned growth (docker.suite_growth), "
                                        "so a run cannot be checked against H and does not start")
