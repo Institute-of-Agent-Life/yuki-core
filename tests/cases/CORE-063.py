@@ -876,8 +876,12 @@ def reader63(ctx, source, name):
             db.execute(sql)
         for revision, body in db.execute("SELECT revision,body FROM tool_manifests").fetchall():
             tools = json.loads(body)["tools"]
-            bare = {n: {"code_direct": False, **t} for n, t in tools.items()}
-            db.execute("UPDATE tool_manifests SET body=? WHERE revision=?", (json.dumps(bare, ensure_ascii=False), revision))
+            bare = json.dumps({n: {"code_direct": False, **t} for n, t in tools.items()}, ensure_ascii=False)
+            # v63 keyed a manifest by the hash of its own bytes, never by contract 41's.
+            rekeyed = hashlib.sha256(bare.encode()).hexdigest()
+            db.execute("INSERT INTO tool_manifests VALUES(?,?)", (rekeyed, bare))
+            db.execute("UPDATE execution_tool_views SET revision=? WHERE revision=?", (rekeyed, revision))
+            db.execute("DELETE FROM tool_manifests WHERE revision=?", (revision,))
         for namespace, operation, payload in db.execute(
                 "SELECT namespace,operation_id,payload FROM operations WHERE target='send' AND state='intent'").fetchall():
             old = json.loads(payload)
