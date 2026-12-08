@@ -368,7 +368,7 @@ mod receiver_tests {
         .await
         .unwrap();
         let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9",
-            "model":"fixture","name":"Yuki","merge_ms":1,"root_slots":1,"max_input_units":1000}))
+            "model":"fixture","name":"Yuki","merge_ms":1,"root_slots":1,"max_input_units":1000,"max_output":128}))
         .unwrap();
         let scope = Scope {
             principal: "self-origin".into(),
