@@ -33,6 +33,7 @@ import contextlib
 import hashlib
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -106,8 +107,9 @@ RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inven
 # In an arm64 container: the run's tools folder, read-only. A fixed path, since the run's own names its lease,
 # which a card refuses to hand its children on their PATH.
 TOOLS_AT = "/yuki-v41/tools"
-# Each tool's download: the longest one connect or read may block, the deadline for all of it, and its read size.
-TOOL_WAIT, TOOL_SECONDS, TOOL_BLOCK = 30, 600, 1 << 16
+# Each tool's download: the longest one connect or read may block, the deadline for all of it, its read size, and
+# the most redirects it follows.
+TOOL_WAIT, TOOL_SECONDS, TOOL_BLOCK, TOOL_HOPS = 30, 600, 1 << 16, 5
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
 # "--distribution" is not an option, and wsl.exe runs the whole line in the default distribution.
@@ -203,39 +205,80 @@ def tool_pins(tools):
     return tools
 
 
-class HttpsOnly(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to another HTTPS address."""
+class Unfollowed(urllib.request.HTTPRedirectHandler):
+    """Hands each redirect back as it came, its body unread, for fetch() to follow."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).scheme != "https":
-            raise RuntimeError(f"{req.full_url} redirects to {newurl}, which is not HTTPS: it is not followed")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    def http_error_302(self, req, fp, code, msg, headers):
+        return fp
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def fetch(address, blocks, stop):
+    """Puts on blocks each block of address's body, then None, or else the error that stopped it. Each redirect is
+    followed only to an HTTPS address, at most TOOL_HOPS of them, its own body closed unread. It runs in a thread
+    of its own, so that download() waits on whatever blocks here, a name lookup, a connection, headers or a read,
+    no longer than its deadline. Once stop is set it ends at its next step; a connection or a read waits at most
+    TOOL_WAIT. It writes no file."""
+    def put(item):
+        while not stop.is_set():
+            with contextlib.suppress(queue.Full):
+                blocks.put(item, timeout=0.1)
+                return True
+        return False
+    try:
+        opener = urllib.request.build_opener(Unfollowed)
+        for _ in range(TOOL_HOPS + 1):
+            if stop.is_set():
+                return
+            if urllib.parse.urlsplit(address).scheme != "https":
+                raise RuntimeError(f"{address} is not an HTTPS address: it is not fetched")
+            with opener.open(address, timeout=TOOL_WAIT) as response:
+                if response.status in (301, 302, 303, 307, 308):  # closed unread as the with ends
+                    if not response.headers.get("Location"):
+                        raise RuntimeError(f"{address} redirects to no address")
+                    address = urllib.parse.urljoin(address, response.headers["Location"])
+                    continue
+                while block := response.read1(TOOL_BLOCK):
+                    if not put(block):
+                        return
+                put(None)
+                return
+        raise RuntimeError(f"{address} is more than {TOOL_HOPS} redirects away")
+    except Exception as error:
+        put(error)
 
 
 def download(name, tool, path):
     """path, made here and open at its start, holding tool's archive once its bytes are the length and
-    SHA-256 roots.json pins: fetched over HTTPS alone, each redirect included, within TOOL_SECONDS, and
-    never written past that length. Whatever stops it short closes and removes the file."""
-    if urllib.parse.urlsplit(tool["archive"]).scheme != "https":
-        raise RuntimeError(f"the {name} archive {tool['archive']} is not at an HTTPS address: nothing is fetched")
+    SHA-256 roots.json pins: fetched over HTTPS alone, each redirect included, within TOOL_SECONDS of
+    the first request, whatever blocks, and never written past that length. Whatever stops it short
+    closes and removes the file."""
     deadline = time.monotonic() + TOOL_SECONDS
+    blocks, stop = queue.Queue(maxsize=8), threading.Event()
     handle = open(path, "x+b")  # nothing was there, a link included
     try:
+        threading.Thread(target=fetch, args=(tool["archive"], blocks, stop), daemon=True).start()
         hashed, written = hashlib.sha256(), 0
-        with urllib.request.build_opener(HttpsOnly).open(tool["archive"], timeout=TOOL_WAIT) as response:
-            while True:
-                block = response.read1(TOOL_BLOCK)
-                if time.monotonic() > deadline:  # after every read, the one that ends the download included
-                    raise RuntimeError(f"the {name} archive {tool['archive']} was not fetched within "
-                                       f"{TOOL_SECONDS} seconds")
-                if not block:
-                    break
-                if written + len(block) > tool["bytes"]:
-                    raise RuntimeError(f"the {name} archive {tool['archive']} runs past the {tool['bytes']} bytes "
-                                       "roots.json pins")
-                written += len(block)
-                hashed.update(block)
-                handle.write(block)
+        while True:
+            left = deadline - time.monotonic()
+            try:
+                if left <= 0:
+                    raise queue.Empty
+                block = blocks.get(timeout=left)
+            except queue.Empty:
+                raise RuntimeError(f"the {name} archive {tool['archive']} was not fetched within "
+                                   f"{TOOL_SECONDS} seconds") from None
+            if isinstance(block, Exception):
+                raise RuntimeError(f"the {name} archive {tool['archive']} was not fetched: {block}") from block
+            if block is None:
+                break
+            if written + len(block) > tool["bytes"]:
+                raise RuntimeError(f"the {name} archive {tool['archive']} runs past the {tool['bytes']} bytes "
+                                   "roots.json pins")
+            written += len(block)
+            hashed.update(block)
+            handle.write(block)
         if (written, hashed.hexdigest()) != (tool["bytes"], tool["sha256"]):
             raise RuntimeError(f"the {name} archive {tool['archive']} has {written} bytes with the SHA-256 "
                                f"{hashed.hexdigest()}, not the {tool['bytes']} with the {tool['sha256']} roots.json "
@@ -246,26 +289,49 @@ def download(name, tool, path):
         handle.close()
         path.unlink(missing_ok=True)
         raise
+    finally:
+        stop.set()
 
 
-def fetch_tools(tools, into):
+def allocated(size, unit):
+    """What a file of size bytes takes on a volume that allocates whole units of unit bytes, as K16 counts it."""
+    return -(-size // unit) * unit
+
+
+def fetch_tools(tools, into, unit, room):
     """Each archive of tools (as tool_pins() passed them) downloaded into into and verified, and only once
-    every one is, each unpacked from the very file it verified, whatever its name holds by then, into
-    into/<name>, a folder made here; the archives go once all are unpacked. Nothing is opened, let alone
-    run, from an archive that is not the one pinned. Returns the folders a container puts first on its
-    PATH, as it sees into at TOOLS_AT."""
+    every one is, and every name still holds the very file its download wrote, every archive's member table
+    read: each archive's regular files must be the bytes roots.json pins, and all of them, each rounded up to
+    unit, the volume's allocation unit, must fit in room, what the precheck left them. Only then is each
+    unpacked from the file it verified into into/<name>, a folder made here; the archives go once all are
+    unpacked. Nothing is opened, let alone run, from an archive that is not the one pinned. Returns the
+    folders a container puts first on its PATH, as it sees into at TOOLS_AT."""
     budget.make_real_dir(into)
     with contextlib.ExitStack() as held:
         archives = {name: held.enter_context(download(name, tool, into / (name + ".download")))
                     for name, tool in tools.items()}
         for name, archive in archives.items():
+            try:
+                kept = os.path.samestat(os.lstat(into / (name + ".download")), os.fstat(archive.fileno()))
+            except FileNotFoundError:
+                kept = False
+            if not kept:  # the file it verified would be held open with no name K16 can count: closed as this raises
+                raise RuntimeError(f"the {name} archive's file was replaced after its download was verified: "
+                                   "nothing of it is unpacked")
+        bundles = {name: held.enter_context(tarfile.open(fileobj=archive)) for name, archive in archives.items()}
+        files = {name: [member.size for member in bundle.getmembers() if member.isreg()]
+                 for name, bundle in bundles.items()}
+        for name, sizes in files.items():
+            if sum(sizes) != tools[name]["unpacked"]:  # the precheck counted the pin
+                raise RuntimeError(f"the {name} archive unpacks {sum(sizes)} bytes of files, not the "
+                                   f"{tools[name]['unpacked']} roots.json pins: nothing of the tools is unpacked")
+        taken = sum(allocated(size, unit) for sizes in files.values() for size in sizes)
+        if taken > room:
+            raise RuntimeError(f"the tools' files take {taken} bytes in whole {unit}-byte units, more than the {room} "
+                               "the precheck leaves them under H: nothing of them is unpacked")
+        for name, bundle in bundles.items():
             (into / name).mkdir()  # anything there already, a link included, is refused
-            with tarfile.open(fileobj=archive) as bundle:
-                bundle.extractall(into / name, filter="data")  # nothing outside into/<name>, no device or owner
-                unpacked = sum(member.size for member in bundle.getmembers() if member.isreg())
-            if unpacked != tools[name]["unpacked"]:  # the precheck counted the pin
-                raise RuntimeError(f"the {name} archive unpacks {unpacked} bytes of files, not the "
-                                   f"{tools[name]['unpacked']} roots.json pins")
+            bundle.extractall(into / name, filter="data")  # nothing outside into/<name>, no device or owner
     for name in tools:
         (into / (name + ".download")).unlink()
     return [f"{TOOLS_AT}/{name}/{tool['bin']}" for name, tool in tools.items()]
@@ -388,9 +454,15 @@ def drive(S, roots, policy, measure=None):
                 if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
                     raise RuntimeError("the roots give this platform no planned growth (docker.suite_growth), "
                                        "so a run cannot be checked against H and does not start")
+                # K16 counts a file by what the volume allocates for it, whole units, so each file here rounds up
+                # the same way; a tool's files as a whole, until fetch_tools() reads its archive's member table.
+                unit = os.statvfs(root).f_frsize
                 with zipfile.ZipFile(snapshot) as bundle:
-                    unpacks = sum(member.file_size for member in bundle.infolist() if not member.is_dir())
-                fetched = sum(tool["bytes"] + tool["unpacked"] for tool in tool_pins(tools or {}).values())
+                    unpacks = sum(allocated(member.file_size, unit) for member in bundle.infolist()
+                                  if not member.is_dir())
+                pins = tool_pins(tools or {})
+                archives = sum(allocated(tool["bytes"], unit) for tool in pins.values())
+                fetched = archives + sum(allocated(tool["unpacked"], unit) for tool in pins.values())
                 try:
                     checked = budget.precheck(cfg, max(growth, unpacks + fetched), policy, measure=on_disk)
                 except budget.Refused as refused:
@@ -399,6 +471,8 @@ def drive(S, roots, policy, measure=None):
                                                                  "tools": fetched})
                 if checked["status"] != "pass":
                     raise budget.Refused(result["precheck"])
+                # What the tools' unpacked files may take, each rounded up, once fetch_tools() reads their sizes.
+                room = policy["hard_limit_bytes"] - checked["pre_stage"] - unpacks - archives
             budget.make_real_dir(checkout)
             with zipfile.ZipFile(snapshot) as bundle:
                 for member in bundle.infolist():
@@ -429,7 +503,7 @@ def drive(S, roots, policy, measure=None):
             elif tools:  # in the run's directory, which K16 measures and the cleanup removes
                 if not S.get("image_path"):
                     raise RuntimeError("the image names no PATH for the tools to go before")
-                env["PATH"] = ":".join(fetch_tools(tools, run / "tools") + [S["image_path"]])
+                env["PATH"] = ":".join(fetch_tools(tools, run / "tools", unit, room) + [S["image_path"]])
             problems = budget.check_env(env, policy, root, env_root)
             if problems:
                 raise RuntimeError("; ".join(problems))
