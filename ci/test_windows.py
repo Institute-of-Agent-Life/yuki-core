@@ -292,11 +292,31 @@ class Arm64Runner(unittest.TestCase):
                          sorted(f'{name}={path}' for name, path in controlled.items()))
         self.assertEqual([command[i + 1] for i, a in enumerate(command) if a == '--seed'],
                          [f'CARGO_HOME={budget.CARGO_SEED}'])
-        # A fetch container writes the downloads to the bind mount, one cargo at a time, and holds no tmpfs.
-        self.assertNotIn('--tmpfs', fetch)
+        # A fetch container writes the downloads to the bind mount, one cargo at a time. What cargo fetch unpacks
+        # from them goes to a tmpfs, so the bind mount never holds a second copy of the sources each card's
+        # cargo home unpacks again (seed() skips them); contain counts it while the fetch runs.
+        sources = controlled['CARGO_HOME'] + '/registry/src'
+        fetched = [fetch[i + 1].partition(':') for i, a in enumerate(fetch[:fetch.index('contain')]) if a == '--tmpfs']
+        self.assertEqual([path for path, _, _ in fetched], [sources])
+        self.assertIn('size=' + MEMORY['CARGO_HOME'], fetched[0][2].split(','))
         fetching = fetch[fetch.index('contain'):fetch.index('--')]
-        self.assertNotIn('--tmpfs', fetching)
+        self.assertEqual([fetching[i + 1] for i, a in enumerate(fetching) if a == '--tmpfs'], ['CARGO_SOURCES=' + sources])
+        self.assertNotIn('--seed', fetching)
         self.assertEqual(value(fetch, '--memory'), '6g')
+
+    def test_once_docker_says_a_failed_run_s_container_is_gone_the_stage_measures_it_as_holding_nothing(self):
+        # A docker run that raised may leave its container running, its tmpfs held, so the stage keeps asking it;
+        # once the cleanup has seen Docker remove it, and the run directory with its questions is gone, nothing is.
+        def execute(command, **options):
+            raise OSError('the docker client went away')
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, _, outcome = drive(base, execute=execute, measure=lambda: 1000)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(outcome, 1)
+        self.assertEqual([p for p in record['problems'] if p.startswith('missing')], [])
+        self.assertEqual(record['post_cleanup'], 1000)
 
     def test_the_mac_keeps_its_arm64_cards_in_memory_under_6g_with_measured_caps(self):
         docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
