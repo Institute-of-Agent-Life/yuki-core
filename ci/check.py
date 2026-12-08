@@ -577,7 +577,7 @@ def ready(target, key, profile, environment, logs):
                 stamped.update(found.get("binaries") or {})
     cleaned = None
     if stale:
-        cleaned = clean(profile, environment, logs)
+        cleaned = clean(profile, environment, logs, key["target"]["triple"])
         restamp(target, key, profile)
     return {"directories": generation_dirs(key, profile), "source_changed": stale, "cleaned": cleaned,
             "stamped": stamped}
@@ -619,14 +619,17 @@ def stale_binaries(records, readied):
     return found
 
 
-def clean(profile, environment, logs):
+def clean(profile, environment, logs, triple):
     """Have cargo drop the artifacts of every local package, the workspace and its path dependencies,
-    under profile. Returns the packages and the command; the log is rust-clean-<profile>.txt, or
-    rust-clean-<profile>-<n>.txt when a prepare cleans the profile again."""
+    under profile, as cargo resolves them for triple, the build's target: offline, the downloads of the
+    host's crates are all a card's fetch must find (budget.fetch_crates()). Returns the packages and the
+    command; the log is rust-clean-<profile>.txt, or rust-clean-<profile>-<n>.txt when a prepare cleans
+    the profile again."""
     import budget
     logs = Path(logs)
-    listed = budget.execute(["cargo", "metadata", "--format-version", "1", "--locked", "--offline"], cwd=ROOT,
-                            env=environment, capture_output=True, timeout=600)
+    listed = budget.execute(["cargo", "metadata", "--format-version", "1", "--locked", "--offline",
+                             "--filter-platform", triple], cwd=ROOT, env=environment, capture_output=True,
+                            timeout=600)
     if listed.returncode:
         (logs / ("rust-clean-" + profile + ".txt")).write_bytes(listed.stdout + listed.stderr)
         raise RuntimeError("cargo metadata failed; see rust-clean-" + profile + ".txt")
@@ -1125,7 +1128,8 @@ def prepare(spec, logs, environment, target, key, records, footprint=None, label
             continue
         if any(profile in attempt["cleaned"] for attempt in rebuilt):
             raise RuntimeError("rebuilt from source, yet " + "; ".join(stale))
-        rebuilt.append({"because": {profile: stale}, "cleaned": {profile: clean(profile, environment, logs)["packages"]},
+        cleaned = clean(profile, environment, logs, key["target"]["triple"])
+        rebuilt.append({"because": {profile: stale}, "cleaned": {profile: cleaned["packages"]},
                         "superseded": [{k: record.get(k) for k in ("name", "units", "seconds")}
                                        for record in records if record["profile"] == profile]})
         records[:] = [record for record in records if record["profile"] != profile]
