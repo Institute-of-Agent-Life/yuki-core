@@ -135,6 +135,21 @@ impl Dispatch {
         if matches!(state.as_str(), "confirmed" | "failed") {
             return Ok(());
         }
+        // v63 kept a local get or put in `action` and its data key in `target`.
+        let name = if t.action == "external" {
+            t.target.as_str()
+        } else {
+            t.action.as_str()
+        };
+        if crate::tools::contract::retired(name) {
+            // A paid call under a retired name, v63's local get and put included, settles
+            // without running: judged by its original name before anything local runs.
+            let refusal = crate::tools::contract::Refusal::new(
+                "tool_contract_retired",
+                format!("{name} 已退役，未执行"),
+            );
+            return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
+        }
         if t.action != "external" {
             effects::invoke(
                 &store,
@@ -146,14 +161,6 @@ impl Dispatch {
             )
             .await?;
             return Ok(());
-        }
-        if crate::tools::contract::retired(&t.target) {
-            // A paid call under a retired name, frozen before the upgrade, settles without running.
-            let refusal = crate::tools::contract::Refusal::new(
-                "tool_contract_retired",
-                format!("{} 已退役，未执行", t.target),
-            );
-            return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
         }
         let Some(tool) = Builtin::from_name(&t.target) else {
             // Plugin tools, and internal effects such as notification parts, keep their provider.
@@ -525,6 +532,9 @@ async fn pair(
     Ok(())
 }
 
+/// How long a send waiting for its offline receiver sleeps before it looks again.
+const RECONNECT_MS: i64 = 500;
+
 pub async fn run(
     store: &Store,
     cfg: &Arc<Config>,
@@ -573,7 +583,7 @@ pub async fn run(
             continue;
         }
         if let Some(logical) = step["pair"].as_str() {
-            pair(
+            let paired = pair(
                 store,
                 cfg,
                 client,
@@ -582,7 +592,16 @@ pub async fn run(
                 step["actor"].as_str().ok_or("missing original actor")?,
                 hub,
             )
-            .await?;
+            .await;
+            if let Err(error) = &paired
+                && error.is::<crate::social::Offline>()
+            {
+                // Main is not held: the turn comes back once its receiver may have reconnected.
+                let until = super::now()? + RECONNECT_MS;
+                write(store, cfg, Change::Reconnect(exec.to_owned(), until)).await?;
+                return Ok(());
+            }
+            paired?;
             continue;
         }
         let logical = step["logical"].as_str().ok_or("missing logical request")?;

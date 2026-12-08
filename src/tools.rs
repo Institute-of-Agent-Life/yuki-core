@@ -216,9 +216,19 @@ pub(crate) async fn finish_guarded(
     artifact_version: Option<&str>,
 ) -> Result<Value> {
     effects::authorize(conn, exec, actor, true).await?;
-    let row=sqlx::query("SELECT target,payload,state FROM operations WHERE namespace=? AND operation_id=? AND action='external'").bind(exec).bind(op).fetch_one(&mut *conn).await?;
+    let row = sqlx::query(
+        "SELECT action,target,payload,state FROM operations WHERE namespace=? AND operation_id=?",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_one(&mut *conn)
+    .await?;
     if row.try_get::<String, _>("state")? != "intent" {
         return effects::receipt(conn, exec, op).await;
+    }
+    // A local get or put is only ever refused here: v63 paid for it under a retired name.
+    if row.try_get::<String, _>("action")? != "external" && prepared.is_ok() {
+        return Err("a local operation settles here only as a refusal".into());
     }
     let target: String = row.try_get("target")?;
     let mut output = prepared;

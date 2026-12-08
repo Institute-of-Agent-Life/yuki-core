@@ -236,6 +236,34 @@ pub async fn prepare(
             .protocol
             .request(layout, cfg, material.structured.as_ref())?;
     }
+    if original_logical.is_some()
+        && let Some(declarations) = crate::tools::registry::refreeze(conn, exec, cfg).await?
+    {
+        // A turn paid under v63 goes on under contract 41: its old tool table is never offered
+        // again, and its history stays as it was paid.
+        let layout = assemble::body(
+            cfg,
+            soul,
+            &Input {
+                structured: material.structured.clone(),
+                ..Input::default()
+            },
+            Vec::new(),
+            declarations,
+        );
+        let fresh = cfg
+            .protocol
+            .request(layout, cfg, material.structured.as_ref())?;
+        let body = body
+            .as_object_mut()
+            .ok_or("paid request is not an object")?;
+        for key in ["tools", "tool_choice", "toolConfig"] {
+            match fresh.get(key) {
+                Some(value) => body.insert(key.into(), value.clone()),
+                None => body.remove(key),
+            };
+        }
+    }
     if cfg.protocol.is_messages() {
         crate::model::messages::cache_last(&mut body)?;
     }

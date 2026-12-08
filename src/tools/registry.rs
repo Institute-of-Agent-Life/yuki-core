@@ -106,14 +106,11 @@ pub fn frozen(body: &str) -> Result<Manifest> {
         .map(|tools| Manifest { contract: 0, tools })
         .map_err(|_| Retired.into())
 }
-pub async fn pinned(
+/// Contract 41's core tools and every enabled plugin's, as a new execution freezes them.
+async fn current(
     conn: &mut SqliteConnection,
-    exec: &str,
     cfg: &crate::runtime::main::Config,
 ) -> Result<Manifest> {
-    if let Some(body) = sqlx::query_scalar::<_, String>("SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?").bind(exec).fetch_optional(&mut *conn).await? {
-        return frozen(&body);
-    }
     let mut tools: Vec<Tool> = Manifest::core(cfg.bridge_search)
         .tools
         .into_values()
@@ -147,7 +144,44 @@ pub async fn pinned(
             tools.push(tool);
         }
     }
-    let manifest = Manifest::freeze(tools)?;
+    Manifest::freeze(tools)
+}
+/// A turn frozen under v63 is refrozen under contract 41 once its paid calls are settled, for the
+/// requests it still makes: the declarations, or None for a turn already under contract 41.
+pub async fn refreeze(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    cfg: &crate::runtime::main::Config,
+) -> Result<Option<Vec<Value>>> {
+    let Some(body) = sqlx::query_scalar::<_, String>("SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?").bind(exec).fetch_optional(&mut *conn).await? else {
+        return Ok(None);
+    };
+    if frozen(&body)?.contract != 0 {
+        return Ok(None);
+    }
+    let manifest = current(conn, cfg).await?;
+    let rev = manifest.revision()?;
+    sqlx::query("INSERT INTO tool_manifests VALUES(?,?) ON CONFLICT(revision) DO NOTHING")
+        .bind(&rev)
+        .bind(serde_json::to_string(&manifest)?)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE execution_tool_views SET revision=? WHERE execution=?")
+        .bind(rev)
+        .bind(exec)
+        .execute(&mut *conn)
+        .await?;
+    Ok(Some(manifest.declarations()))
+}
+pub async fn pinned(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    cfg: &crate::runtime::main::Config,
+) -> Result<Manifest> {
+    if let Some(body) = sqlx::query_scalar::<_, String>("SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?").bind(exec).fetch_optional(&mut *conn).await? {
+        return frozen(&body);
+    }
+    let manifest = current(conn, cfg).await?;
     let rev = manifest.revision()?;
     sqlx::query("INSERT INTO tool_manifests VALUES(?,?) ON CONFLICT(revision) DO NOTHING")
         .bind(&rev)

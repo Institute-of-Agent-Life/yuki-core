@@ -459,7 +459,11 @@ pub async fn plan(
             .bind(asset).bind(exec).fetch_optional(&mut *conn).await?.ok_or(UnavailableVersion)?;
         let stored: String = row.try_get("kind")?;
         if !msg.kind_authorized(&stored) {
-            return Err("attachment kind differs from authorized binding".into());
+            return Err(crate::tools::contract::Refusal::new(
+                "gateway_attachment_kind_mismatch",
+                "附件类型与授权时不同，未发送",
+            )
+            .into());
         }
         let kind = msg.kind(&stored).to_owned();
         let reference: String = row.try_get("peer_reference")?;
