@@ -902,24 +902,31 @@ def reader63(ctx, source, name):
 V63_WIRE = "tests/fixtures/CORE-063/v63-paid-tools.json"
 
 
+def v63_table(ctx, db, execution, revision):
+    """Every request of the turn offers v63's tool table, and the turn is frozen on v63's bare
+    manifest under `revision`. Returns the names v63 declared."""
+    v63_tools = json.loads((ctx.root / V63_WIRE).read_text(encoding="utf-8"))
+    for request, body in db.execute("SELECT id,request_json FROM model_requests WHERE activation=?", ("main:" + execution,)).fetchall():
+        body = json.loads(body)
+        body["tools"], body["tool_choice"] = v63_tools, "auto"
+        db.execute("UPDATE model_requests SET request_json=? WHERE id=?", (json.dumps(body, ensure_ascii=False), request))
+    bare = {t["function"]["name"]: {"name": t["function"]["name"], "description": t["function"]["description"],
+                                    "schema": t["function"]["parameters"], "parallel_read": False, "cacheable": False,
+                                    "code_direct": False} for t in v63_tools}
+    db.execute("INSERT INTO tool_manifests VALUES(?,?)", (revision, json.dumps(bare, ensure_ascii=False)))
+    db.execute("UPDATE execution_tool_views SET revision=?,code_projection=1 WHERE execution=?", (revision, execution))
+    return {t["function"]["name"] for t in v63_tools}
+
+
 def v63_paid(ctx, data, event, picture):
     """Turn the turn paid before the upgrade into the request v63 paid: its old tool table on the
     wire and in the frozen manifest, each send in v63's send schema, a v63 `put` stored as v63
     stored it, and a profile that still enabled Code, pinned under the hash of its own bytes."""
-    v63_tools = json.loads((ctx.root / V63_WIRE).read_text(encoding="utf-8"))
     with closing(sqlite3.connect(data / "core.sqlite")) as db:
         execution = db.execute("SELECT id FROM executions WHERE source=?", (event,)).fetchone()[0]
         intents = dict(db.execute("SELECT call_id,operation_id FROM model_tool_intents WHERE execution=?", (execution,)).fetchall())
         logical = db.execute("SELECT logical FROM model_tool_intents WHERE call_id='v63-first' AND execution=?", (execution,)).fetchone()[0]
-        for request, body in db.execute("SELECT id,request_json FROM model_requests WHERE activation=?", ("main:" + execution,)).fetchall():
-            body = json.loads(body)
-            body["tools"], body["tool_choice"] = v63_tools, "auto"
-            db.execute("UPDATE model_requests SET request_json=? WHERE id=?", (json.dumps(body, ensure_ascii=False), request))
-        bare = {t["function"]["name"]: {"name": t["function"]["name"], "description": t["function"]["description"],
-                                        "schema": t["function"]["parameters"], "parallel_read": False, "cacheable": False,
-                                        "code_direct": False} for t in v63_tools}
-        db.execute("INSERT INTO tool_manifests VALUES('v63-paid',?)", (json.dumps(bare, ensure_ascii=False),))
-        db.execute("UPDATE execution_tool_views SET revision='v63-paid',code_projection=1 WHERE execution=?", (execution,))
+        v63_names = v63_table(ctx, db, execution, "v63-paid")
         # v63 kept a put in `action` and its data key in `target`.
         db.execute("UPDATE operations SET action='put',target='tea-key',payload=?,state='intent',result=NULL"
                    " WHERE namespace=? AND operation_id=?",
@@ -948,7 +955,7 @@ def v63_paid(ctx, data, event, picture):
         db.commit()
         violations = db.execute("PRAGMA foreign_key_check").fetchall()
     ctx.equal("the v63 paid request fixture has no foreign key violation", violations, [])
-    return execution, {t["function"]["name"] for t in v63_tools}
+    return execution, v63_names
 
 
 def v63_pending_send(ctx):
@@ -1069,6 +1076,86 @@ def v63_pending_send(ctx):
               len(upgraded.rows("SELECT 1 FROM social_parts WHERE operation_id=? AND state='confirmed'",
                                 operations["v63-pending"])), 1)
     return {"operations": operations, "delivered": deliveries}
+
+
+def v63_reserved_request(ctx):
+    """A request v63 reserved after a paid call and never sent goes out after the upgrade with
+    contract 41's tools and the history v63 paid for. One whose stored body cannot take contract
+    41's tools is refused before anything is sent."""
+    owner = Owner(ctx, "v63-reserved", 63)
+    contract41 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-41.json").read_text(encoding="utf-8"))["tools"]}
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        # The owner is killed with the next request on the wire; each copy below then takes that
+        # request's attempt away, as v63 left a request it reserved and never sent.
+        server = subprocess.Popen([*owner.svc.checked_argv(), "run"], stdout=subprocess.PIPE, text=True)
+        try:
+            owner.svc.address = json.loads(server.stdout.readline())["listen"]
+            event = owner.human("我们之前记过什么", group=GROUP)
+            _, answer = owner.wire(model)
+            reply(answer, calls=[call("v63-recall", "search_memory", {})])
+            _, unsent = owner.wire(model)
+        finally:
+            server.kill()
+            server.wait(timeout=10)
+            server.stdout.close()
+        reply(unsent, "")
+        execution = owner.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
+        [(logical,)] = owner.rows("SELECT r.id FROM model_requests r JOIN model_attempts p ON p.logical=r.id"
+                                  " WHERE r.activation=? AND p.state='dispatched'", "main:" + execution)
+        stores = {}
+        for name, raw in (("carried", None), ("refused", "[]")):
+            svc = reader63(ctx, owner.svc.data, "v63-reserved-" + name)
+            with closing(sqlite3.connect(svc.data / "core.sqlite")) as db:
+                v63_names = v63_table(ctx, db, execution, "v63-reserved")
+                db.execute("DELETE FROM control_trace_entries WHERE attempt IN(SELECT id FROM model_attempts WHERE logical=?)", (logical,))
+                db.execute("DELETE FROM model_attempts WHERE logical=?", (logical,))
+                if raw is not None:
+                    db.execute("UPDATE model_requests SET request_json=? WHERE id=?", (raw, logical))
+                db.commit()
+                violations = db.execute("PRAGMA foreign_key_check").fetchall()
+            ctx.equal("the reserved v63 request fixture has no foreign key violation", violations, [])
+            stores[name] = object.__new__(Owner)
+            stores[name].ctx, stores[name].actor, stores[name].user, stores[name].bot = ctx, owner.actor, owner.user, owner.bot
+            stores[name].seq, stores[name].svc = owner.seq, svc
+        carried = stores["carried"]
+        paid = json.loads(carried.rows("SELECT request_json FROM model_requests WHERE id=?", logical)[0][0])
+        with carried.svc.running():
+            wire, answer = carried.wire(model)
+            names = wire_names(wire)
+            ctx.write("v63-reserved-request.json", {"tools": names})
+            ctx.check("a v63 request reserved and never sent declares only contract 41's tools when it is sent",
+                      bool(names) and set(names) <= set(contract41))
+            ctx.equal("the reserved v63 request declares no name only v63 had",
+                      sorted(set(names) & (v63_names - set(contract41))), [])
+            ctx.equal("the reserved v63 request declares contract 41's send, not v63's",
+                      wire_tools(wire)["send"]["parameters"], contract41["send"]["parameters"])
+            retooled = ("tools", "tool_choice", "toolConfig")
+            ctx.equal("the reserved v63 request keeps the history v63 paid for",
+                      {k: v for k, v in wire.items() if k not in retooled}, {k: v for k, v in paid.items() if k not in retooled})
+            ctx.equal("the reserved v63 request is stored as the bytes it sent",
+                      json.loads(carried.rows("SELECT request_json FROM model_requests WHERE id=?", logical)[0][0]), wire)
+            reply(answer, "")
+            carried.finished(event)
+        ctx.equal("the reserved v63 request is sent once, under its original logical request",
+                  carried.rows("SELECT id FROM model_attempts WHERE logical=?", logical), [(logical + ":http:0",)])
+        ctx.equal("the reserved v63 request's turn goes on under a frozen contract-41 manifest",
+                  [json.loads(b)["contract"] for (b,) in carried.rows(
+                      "SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?", execution)],
+                  [41])
+        refused = stores["refused"]
+
+        def held():
+            return refused.rows("SELECT diagnostic FROM main_turns WHERE execution=? AND diagnostic IS NOT NULL", execution)
+        with refused.svc.running():
+            refused.until(lambda: held() or not model.wires.empty())
+            ctx.equal("a reserved v63 request whose body cannot take contract 41's tools is refused before it is sent",
+                      (held(), model.wires.empty()), ([("v63_request_not_carried",)], True))
+        ctx.equal("the refused v63 request is never dispatched",
+                  refused.rows("SELECT count(*) FROM model_attempts WHERE logical=?", logical), [(0,)])
+        ctx.equal("the refused turn stays frozen on v63's manifest",
+                  refused.rows("SELECT revision FROM execution_tool_views WHERE execution=?", execution), [("v63-reserved",)])
+    return {"logical": logical, "sent_tools": names}
 
 
 def canonical(value):
@@ -1295,6 +1382,7 @@ def run(ctx):
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)
     names["v63_pending_send"] = v63_pending_send(ctx)
+    names["v63_reserved_request"] = v63_reserved_request(ctx)
     history = code_history(ctx)
     source = review(ctx)
     artifact = {
