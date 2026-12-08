@@ -267,7 +267,8 @@ class Arm64Runner(unittest.TestCase):
         # container, lets a second process take a lock the first holds, and refuses chmod on a bound socket
         # (ci-arm64/f/bindmount-probe-all-paths.json): cargo's stamps and locks, an owner's socket and the cases'
         # own locks need a filesystem that keeps them. Each tmpfs is exec, since tests and build scripts run from
-        # them. CARGO_HOME starts as a copy of the downloads the fetch containers left on the bind mount.
+        # them. CARGO_HOME reaches the downloads the fetch containers left on the bind mount through links, read-only:
+        # cargo writes nothing there offline (ci-arm64/f/cargo-readonly-downloads-evidence.txt).
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             _, started, outcome = drive(base, cards={'CORE-001': {'rust': True}})
@@ -290,18 +291,18 @@ class Arm64Runner(unittest.TestCase):
         command = card[card.index('contain'):card.index('--')]
         self.assertEqual(sorted(command[i + 1] for i, a in enumerate(command) if a == '--tmpfs'),
                          sorted(f'{name}={path}' for name, path in controlled.items()))
-        self.assertEqual([command[i + 1] for i, a in enumerate(command) if a == '--seed'],
+        self.assertEqual([command[i + 1] for i, a in enumerate(command) if a == '--downloads'],
                          [f'CARGO_HOME={budget.CARGO_SEED}'])
         # A fetch container writes the downloads to the bind mount, one cargo at a time. What cargo fetch unpacks
         # from them goes to a tmpfs, so the bind mount never holds a second copy of the sources each card's
-        # cargo home unpacks again (seed() skips them); contain counts it while the fetch runs.
+        # cargo home unpacks again; contain counts it while the fetch runs.
         sources = controlled['CARGO_HOME'] + '/registry/src'
         fetched = [fetch[i + 1].partition(':') for i, a in enumerate(fetch[:fetch.index('contain')]) if a == '--tmpfs']
         self.assertEqual([path for path, _, _ in fetched], [sources])
         self.assertIn('size=' + MEMORY['CARGO_HOME'], fetched[0][2].split(','))
         fetching = fetch[fetch.index('contain'):fetch.index('--')]
         self.assertEqual([fetching[i + 1] for i, a in enumerate(fetching) if a == '--tmpfs'], ['CARGO_SOURCES=' + sources])
-        self.assertNotIn('--seed', fetching)
+        self.assertNotIn('--downloads', fetching)
         self.assertEqual(value(fetch, '--memory'), '6g')
 
     def test_once_docker_says_a_failed_run_s_container_is_gone_the_stage_measures_it_as_holding_nothing(self):

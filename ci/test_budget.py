@@ -230,6 +230,35 @@ class Switch(unittest.TestCase):
             self.assertEqual(len(list(target.rglob('unit.o'))), 2, sorted(target.rglob('*')))
 
 
+class SwitchCaches(unittest.TestCase):
+    def test_a_switch_also_empties_the_other_platform_s_package_caches_and_lists_each_folder_it_emptied(self):
+        # Another platform's package caches stay out of this one's K16 headroom: uv's alone held 336 MB of the
+        # Mac's macOS root while the arm64 suite went over H (ci-arm64 g-diag-2). Its next run downloads again.
+        with TemporaryDirectory() as tmp, quiet():
+            base = Path(tmp).resolve()
+            cfg = budget.host(roots(base), HOST, platform='linux-aarch64')
+            holder = budget.Lease(cfg['lock'], 'core:suite', POLICY, cfg)
+            holder.acquire(timeout=0)
+            names = POLICY['controlled_env']
+            folders = [names[name] for name in budget.PACKAGE_CACHES] + [budget.COMPAT_CACHE]
+            caches = [base / 'yk41' / folder / 'package' / 'download.bin' for folder in folders]
+            configuration = base / 'yk41' / names['CARGO_HOME'] / 'config.toml'
+            try:
+                for path in caches + [configuration]:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'downloaded')
+                (base / 'yk41/slot-id').write_bytes((Path(cfg['lock']) / 'slot-id').read_bytes())
+                switched = holder.reclaim_inactive()['macos']
+            finally:
+                holder.release()
+        self.assertEqual([p for p in caches if p.exists()], [])
+        self.assertTrue(configuration.exists(), 'a cargo home keeps its configuration')
+        self.assertEqual(switched['skipped'], {})
+        for folder in folders:
+            self.assertEqual(switched['emptied'].get(str(base / 'yk41' / folder)), 1, switched)
+        self.assertEqual(switched['removed'], sum(switched['emptied'].values()))
+
+
 class SwitchRecord(unittest.TestCase):
     def test_a_switch_whose_emptying_in_wsl_times_out_on_hjw_records_no_token(self):
         # On hjw's Windows side, the WSL platform's roots are emptied by a run in the distribution whose command line
@@ -528,21 +557,23 @@ class MemoryMounts(unittest.TestCase):
     def test_the_command_runs_while_the_holder_is_told_each_mount_s_bytes(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
-            target, home, seed = base / 'target', base / 'cargo-home', base / 'seed'
+            target, home, downloads = base / 'target', base / 'cargo-home', base / 'downloads'
             observer, go = base / 'observer', base / 'go'
-            for folder in (target, home, observer, seed / 'registry/cache/index', seed / 'registry/src/index/a-1'):
+            for folder in (target, home, observer, downloads / 'registry/cache/index', downloads / 'registry/index/index',
+                           downloads / 'registry/src/index/a-1'):
                 folder.mkdir(parents=True)
             (target / 'deps.bin').write_bytes(b'x' * 8192)
-            (seed / 'registry/cache/index/a-1.crate').write_bytes(b'c' * 4096)
-            (seed / 'registry/src/index/a-1/lib.rs').write_bytes(b'unpacked again from the .crate')
-            (seed / 'config.toml').write_bytes(b'')
+            (downloads / 'registry/cache/index/a-1.crate').write_bytes(b'c' * 4096)
+            (downloads / 'registry/src/index/a-1/lib.rs').write_bytes(b'unpacked again from the .crate')
+            (downloads / 'config.toml').write_bytes(b'')
+            (downloads / '.global-cache').write_bytes(b'the fetch container\'s own')
             child = [sys.executable, '-c', 'import os, time\n'
                      f'while not os.path.exists({str(go)!r}): time.sleep(0.02)\nraise SystemExit(3)']
             result = {}
 
             def run():
                 result['code'] = budget.contain(observer, child, memory={'CARGO_TARGET_DIR': target, 'CARGO_HOME': home},
-                                                seeds={'CARGO_HOME': seed},
+                                                downloads={'CARGO_HOME': downloads},
                                                 mounts=self.table(tmp, {target: 'tmpfs', home: 'tmpfs'}))
             runner = threading.Thread(target=run)
             runner.start()
@@ -553,18 +584,23 @@ class MemoryMounts(unittest.TestCase):
                 runner.join()
             self.assertEqual(sorted(told['mounts']), ['CARGO_HOME', 'CARGO_TARGET_DIR'])
             self.assertGreaterEqual(told['mounts']['CARGO_TARGET_DIR'], 8192)
-            self.assertGreaterEqual(told['mounts']['CARGO_HOME'], 4096)
             self.assertEqual(told['bytes'], sum(told['mounts'].values()))
             self.assertEqual(result['code'], 3, 'the command\'s own exit code')
-            # The seed is the downloads and the configuration; cargo unpacks the sources again from the .crate.
+            # The cargo home reaches the download folders through links, so their bytes stay counted once, on
+            # the bind mount; it copies the configuration, and unpacks the sources again from the .crate files.
+            for folder in ('registry/cache', 'registry/index'):
+                self.assertEqual(os.readlink(home / folder), str(downloads / folder))
             self.assertTrue((home / 'registry/cache/index/a-1.crate').is_file())
-            self.assertTrue((home / 'config.toml').is_file())
+            self.assertTrue((home / 'config.toml').is_file() and not (home / 'config.toml').is_symlink())
             self.assertFalse((home / 'registry/src').exists())
+            self.assertFalse((home / '.global-cache').exists())
+            self.assertLess(told['mounts']['CARGO_HOME'], 4096, 'the .crate files are not in memory')
             left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
             self.assertEqual(left['exit_code'], 3)
             self.assertEqual(sorted(left['mounts']), ['CARGO_HOME', 'CARGO_TARGET_DIR'])
             self.assertTrue(all({'answered_peak', 'sampled_peak'} <= set(m) for m in left['mounts'].values()))
-            self.assertGreaterEqual(left['seeded']['CARGO_HOME']['bytes'], 4096)
+            self.assertEqual(left['downloads']['CARGO_HOME'],
+                             {'linked': ['registry/cache', 'registry/index'], 'copied': ['config.toml']})
             self.assertIn('cgroup', left)  # the container's memory peak, or why it could not be read
             # Once the container is gone its tmpfs is too: a question nobody can answer counts nothing.
             self.assertEqual(budget.ask(observer, budget.MEMORY, timeout=30, gone=lambda: True),
