@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -102,7 +103,9 @@ UNQUOTED = re.compile(r"[A-Za-z0-9._/:+-]+")
 
 # Runs on the host with its own Python. It takes the slot before anything is unpacked, so the
 # driver itself is imported from the verified snapshot, and it uses exactly the roots and policy the
-# launcher used, checked against their digests. SETTINGS is filled in per run.
+# launcher used, checked against their digests. SETTINGS is filled in per run. On this Mac the
+# snapshot comes only once the driver holds the slot, so it starts from the runner's own files alone,
+# in the runner zip, checked the same way.
 DRIVER = r'''
 import hashlib, json, sys
 S = json.loads(SETTINGS)
@@ -116,9 +119,10 @@ def sent(path, expected):
     return data
 
 
-sent(S["snapshot"], S["zip_sha256"])
+code = S.get("runner_zip") or S["snapshot"]
+sent(code, S["runner_sha256"] if S.get("runner_zip") else S["zip_sha256"])
 roots, policy = (json.loads(sent(S[name + "_path"], S[name + "_sha256"])) for name in ("roots", "policy"))
-sys.path[:0] = [S["snapshot"] + "/" + S["runner"] + "ci/v4", S["snapshot"] + "/" + S["runner"] + "ci"]
+sys.path[:0] = [code + "/" + S["runner"] + "ci/v4", code + "/" + S["runner"] + "ci"]
 import windows
 sys.exit(windows.drive(S, roots, policy))
 '''
@@ -221,6 +225,31 @@ def core_tools(repo):
     return files
 
 
+def held_snapshot(S, snapshot, transfer):
+    """Tell the launcher, in transfer, that the run holds the slot, and return the SHA-256 of the snapshot it then
+    stages there. Raises once it refuses, ends, takes longer than S["staging_seconds"] or stages another
+    snapshot; a snapshot left then goes."""
+    (transfer / (S["run_id"] + "-held")).write_bytes(b"")
+    said, deadline = transfer / (S["run_id"] + "-staged.json"), time.monotonic() + S.get("staging_seconds", 1800)
+    try:
+        while True:
+            try:  # written whole or not yet parsed
+                staged = json.loads(said.read_bytes())
+                break
+            except (OSError, ValueError):
+                if os.getppid() != S.get("launcher") or time.monotonic() > deadline:
+                    raise RuntimeError("the launcher staged no snapshot once the run held the slot") from None
+                threading.Event().wait(0.2)
+        if "sha256" not in staged:
+            raise RuntimeError("the launcher staged no snapshot: " + str(staged.get("refused")))
+        if not snapshot.is_file() or digest(snapshot.read_bytes()) != staged["sha256"]:
+            raise RuntimeError(f"{snapshot} is not what the launcher staged")
+        return staged["sha256"]
+    except BaseException:
+        snapshot.unlink(missing_ok=True)
+        raise
+
+
 def drive(S, roots, policy, measure=None):
     """The host side of one run: take the slot, then measure, unpack and run in one K16 stage, with
     the roots and policy the launcher sent; the run's own processes read the same files. Prints MARK
@@ -274,6 +303,8 @@ def drive(S, roots, policy, measure=None):
             if "error" in (lease.containers or {}):
                 raise RuntimeError("Docker cannot say that no container of this slot is left, so none starts: "
                                    + lease.containers["error"])
+        if not S["zip_sha256"]:  # a run queued on this Mac puts its snapshot on the host only now that it holds the slot
+            S["zip_sha256"] = held_snapshot(S, snapshot, transfer)
         controlled = budget.controlled_env(policy, root, env_root)
         run = root / "runs" / lease.token  # named by its holder: reclaim keeps only the current one
         checkout = run / "src" if sealed else run  # a container's read-only source, beside what it writes
@@ -587,21 +618,52 @@ def main():
     launch = run_id + "-launch.sh"
     inputs = [run_id + ".zip", run_id + "-driver.py", run_id + "-roots.json", run_id + "-policy.json"]
     inputs += [launch] if args.linux else []
+    # Every byte in this Mac's transfer directory counts in K16, whoever holds the slot. A run queued behind
+    # another on this Mac stages its snapshot only once its driver holds the slot (held_snapshot()), and until
+    # then the driver runs from the runner's own files alone (DRIVER).
+    runner_zip, held, said = run_id + "-runner.zip", run_id + "-held", run_id + "-staged.json"
+    inputs += [runner_zip, held, said] if args.linux_arm64 else []
+    runner = {name: (ROOT / name).read_bytes() for name in RUNNER_FILES}
     outputs = [run_id + "-out.zip", run_id + "-k16.json"]
     report = None
     verified = published = False
-    try:
-        for name in sent:
-            (local / f"{run_id}-{name}.json").write_bytes(sent[name])
+
+    added = {**({RUNNER + name: data for name, data in runner.items()} if foreign else {}),
+             **{TOOLS + "/" + name: data for name, data in carried.items()}}
+
+    def pack():  # the snapshot; returns its digest
         with zipfile.ZipFile(local / inputs[0], "w", zipfile.ZIP_DEFLATED) as bundle:
             for name in source["files"]:
                 bundle.write(repo / name, name)
             bundle.writestr(".yuki-source.json", json.dumps(source, ensure_ascii=False))
-            for name in RUNNER_FILES if foreign else ():
-                bundle.write(ROOT / name, RUNNER + name)
-            for name, data in carried.items():
-                bundle.writestr(TOOLS + "/" + name, data)
-        values = {"run_id": run_id, "zip_sha256": digest((local / inputs[0]).read_bytes()), "host": host,
+            for name, data in added.items():
+                bundle.writestr(name, data)
+        return digest((local / inputs[0]).read_bytes())
+
+    def stage_when_held():
+        """Once the driver says it holds the slot, stage the snapshot of the checkout as the run started, or
+        say why there is none."""
+        while not staging.wait(0.2):
+            if (local / held).exists():
+                try:
+                    if source_identity(repo) != source:
+                        raise ValueError("the checkout changed while the run waited for the slot")
+                    answer = {"sha256": pack()}
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    answer = {"refused": budget.portable(str(error))}
+                values["zip_sha256"] = answer.get("sha256")
+                (local / said).write_text(json.dumps(answer), encoding="utf-8")
+                return
+    staging = threading.Event()
+    try:
+        for name in sent:
+            (local / f"{run_id}-{name}.json").write_bytes(sent[name])
+        if args.linux_arm64:
+            with zipfile.ZipFile(local / runner_zip, "w", zipfile.ZIP_DEFLATED) as bundle:
+                for name, data in runner.items():
+                    bundle.writestr((RUNNER if foreign else "") + name, data)
+        values = {"run_id": run_id, "zip_sha256": None if args.linux_arm64 else pack(),
+                  "host": host,
                   "platform": platform, "snapshot": here + "/" + inputs[0], "mode": "suite" if args.card == "suite" else "card",
                   "card": args.card, "fault": args.fault, "host_candidate": args.host_candidate,
                   "release_candidate": args.release_candidate, "dirty": source["dirty"],
@@ -609,7 +671,8 @@ def main():
                   **{f"{name}_path": f"{here}/{run_id}-{name}.json" for name in sent},
                   **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
         if args.linux_arm64:
-            values.update(image=image, workspace=str(budget.inventory.workspace()))
+            values.update(image=image, workspace=str(budget.inventory.workspace()), launcher=os.getpid(),
+                          runner_zip=here + "/" + runner_zip, runner_sha256=digest((local / runner_zip).read_bytes()))
         (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
         if args.linux:
             # systemd needs a moment after the distribution boots, and systemd-run --wait --pipe needs
@@ -631,8 +694,14 @@ def main():
                 f"-p User={shlex.quote(spec['wsl_user'])} python3.12 {shlex.quote(here + '/' + inputs[1])}\n",
                 encoding="utf-8", newline="\n")
         if args.linux_arm64:  # the driver runs here, where Docker runs its containers
-            ran = subprocess.run([sys.executable, str(local / inputs[1])], capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace")
+            stager = threading.Thread(target=stage_when_held, daemon=True)
+            stager.start()
+            try:
+                ran = subprocess.run([sys.executable, str(local / inputs[1])], capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace")
+            finally:
+                staging.set()
+                stager.join()
         else:
             ssh(args.host, "if not exist " + cmd(windows_path(shared)) + " mkdir " + cmd(windows_path(shared)))
             subprocess.run(["scp", "-q", *[str(local / name) for name in inputs], args.host + ":" + shared + "/"],
