@@ -53,10 +53,9 @@ pub async fn route(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Resu
             return Err("invalid original QQ space".into());
         }
         let route = crate::ingress::group_recovery::route(conn, &space[1], &space[2]).await?;
-        if route
-            .as_ref()
-            .is_some_and(|(pin, _, enabled)| !enabled || pin != &stage)
-        {
+        if route.as_ref().is_some_and(|(pin, _, enabled)| {
+            !enabled || pin.as_ref().is_some_and(|pin| *pin != stage)
+        }) {
             return Err("group route changed".into());
         }
         (space[2].parse()?, route.map(|(_, rev, _)| rev))
@@ -111,7 +110,12 @@ async fn prepare(
             .first_mut()
             .filter(|p| p.quotable)
             .and_then(|p| p.params["message"].as_array_mut())
-            .ok_or("reply needs message content")?;
+            .ok_or_else(|| {
+                crate::tools::contract::Refusal::new(
+                    "reply_target_unquotable",
+                    "第一条消息不能引用，未发送。",
+                )
+            })?;
         first.insert(0, json!({"type":"reply","data":{"id":locator}}));
     }
     sqlx::query("INSERT INTO social_plans(namespace,operation_id,actor,entry,stage,recipient_stage,native_target,scope,window,route_revision) VALUES(?,?,?,?,?,?,?,?,?,?)")

@@ -142,8 +142,10 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
     let Some((actor_stage, person)) = domain::principal(&mut tx, &s).await? else {
         return Ok("denied");
     };
-    if domain::replay(&mut tx, &s, &actor_stage, &person).await? {
-        return Ok("enabled");
+    match domain::replay(&mut tx, &s, &actor_stage, &person, "enable").await? {
+        domain::Replay::Same => return Ok("enabled"),
+        domain::Replay::Conflict => return Ok("conflict"),
+        domain::Replay::Fresh => {}
     }
     let before = domain::route(&mut tx, &s.namespace, &s.group).await?;
     drop(tx);
@@ -152,9 +154,11 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
         return Ok("conflict");
     }
     let candidates = eligible(inner, &online).await?;
+    // An unpinned configured group is first the designated ingress's.
     let pin = before
         .as_ref()
-        .and_then(|(stage, _, _)| {
+        .and_then(|(stage, _, _)| stage.as_ref())
+        .and_then(|stage| {
             inner
                 .bots
                 .iter()
@@ -216,15 +220,15 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
     })
 }
 
-/// Switch a group off. Only the Bot that owns its route answers: the recovered pin, else the
+/// Switch a group off. Only the Bot that owns its route answers: the pinned Bot, else the
 /// designated ingress of a configured group.
 async fn disable(inner: &Inner, s: Source) -> Result<&'static str> {
     let before = {
         let mut reader = inner.store.readers().acquire().await?;
         domain::route(&mut reader, &s.namespace, &s.group).await?
     };
-    let owner = match &before {
-        Some((stage, _, _)) => inner
+    let owner = match before.as_ref().and_then(|(stage, _, _)| stage.as_ref()) {
+        Some(stage) => inner
             .bots
             .iter()
             .find(|(_, b)| b.stage == *stage)

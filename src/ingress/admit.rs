@@ -166,6 +166,15 @@ async fn facts(conn: &mut SqliteConnection, f: &Frame) -> Result<Facts> {
     {
         return Err("frame group is outside its receiving Bot's namespace".into());
     }
+    // OneBot's bare group values read as before; an official Bot never records one, so a bare
+    // value and topic never put two platforms in one entry.
+    if bot.try_get::<&str, _>("platform")? == "qq_official"
+        && f.space
+            .as_deref()
+            .is_some_and(|space| !matches!(serde_json::from_str(space), Ok(Value::Array(_))))
+    {
+        return Err("an official QQ group needs its namespaced address".into());
+    }
     let actor = assignment::resolve(conn, &f.account, f.observed, f.occurred).await?;
     let person = actor["original"].as_str();
     let enabled: bool = sqlx::query_scalar(
@@ -441,6 +450,15 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
 }
 
 async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -> Result<bool> {
+    // One check for every admission path: the gateway, an operator's accepted record, a promotion.
+    let accepted: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accepted_sources WHERE event_id=?)")
+            .bind(event)
+            .fetch_one(&mut *conn)
+            .await?;
+    if !accepted && crate::ingress::group_recovery::closed(conn, frame.space.as_deref()).await? {
+        return Err(crate::ingress::group_recovery::Closed.into());
+    }
     let inserted = sqlx::query(
         "INSERT INTO accepted_sources(event_id) VALUES(?) ON CONFLICT(event_id) DO NOTHING",
     )

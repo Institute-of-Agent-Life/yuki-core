@@ -149,8 +149,12 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         None
     };
     if let Some(g) = &group_id {
-        if let Some((stage, _, enabled)) = &recovered {
-            if !enabled || *stage != inner.bots[bot].stage {
+        if let Some((pin, _, enabled)) = &recovered {
+            let routed = match pin {
+                Some(stage) => *stage == inner.bots[bot].stage,
+                None => inner.groups.contains_key(g),
+            };
+            if !enabled || !routed {
                 return Ok(());
             }
         } else if !inner.groups.contains_key(g)
@@ -163,7 +167,8 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     let shared = inner.shared.as_ref().filter(|s| {
         group_id.as_ref() == Some(&s.space) && s.topic == topic && s.receivers.contains(bot)
     });
-    if group && recovered.is_none() && shared.is_none() && bot != inner.designated {
+    let pinned = recovered.as_ref().is_some_and(|(pin, _, _)| pin.is_some());
+    if group && !pinned && shared.is_none() && bot != inner.designated {
         return Ok(());
     }
     let native = id(&packet["message_id"]).ok_or("no stable native message reference")?;
@@ -238,6 +243,8 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         reply_bot: route,
         text: Some(text),
     };
-    admit::record_scoped(&inner.store, frame, accept, shared.map(|s| s.image.clone())).await?;
-    Ok(())
+    match admit::record_scoped(&inner.store, frame, accept, shared.map(|s| s.image.clone())).await {
+        Err(error) if error.is::<crate::ingress::group_recovery::Closed>() => Ok(()),
+        recorded => recorded.map(|_| ()),
+    }
 }

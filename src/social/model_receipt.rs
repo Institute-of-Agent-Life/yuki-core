@@ -136,31 +136,41 @@ pub(crate) async fn confirmed_parts(
             "status":"succeeded","target":target,"presence_id":row.try_get::<&str,_>("stage")?,
             "event_id":event,"original_event_id":event,"original_conversation_id":entry,"error_category":null,
             "delivered_text_available":true});
-        match row.try_get::<&str, _>("wire_action")? {
-            // A private file is one send_private_msg file segment; earlier plans uploaded it.
-            "upload_private_file" | "upload_group_file" | "send_private_msg"
-                if index == 0
-                    && rows.len() == 2
-                    && row.try_get::<Option<&str>, _>("kind")? == Some("file") =>
-            {
+        let wire: &str = row.try_get("wire_action")?;
+        let body: Option<Value> = match wire {
+            "send_private_msg" | "send_group_msg" => {
+                Some(serde_json::from_str(row.try_get("body")?)?)
+            }
+            _ => None,
+        };
+        let bound =
+            index == 0 && rows.len() == 2 && row.try_get::<Option<&str>, _>("artifact")?.is_some();
+        // v4.0 uploaded a file; a private file is now one send_private_msg file segment.
+        let uploaded = matches!(wire, "upload_private_file" | "upload_group_file");
+        let segment = body
+            .as_ref()
+            .and_then(|body| body["message"].as_array())
+            .is_some_and(|message| matches!(message.as_slice(), [one] if one["type"] == "file"));
+        match body {
+            _ if bound && (uploaded || segment) => {
                 for (key, column) in [
                     ("artifact_id", "artifact"),
                     ("name", "filename"),
                     ("filename", "filename"),
                     ("version", "digest"),
-                    ("attachment_kind", "kind"),
                 ] {
                     let value = json!(row.try_get::<&str, _>(column)?);
                     data[key] = value.clone();
                     child[key] = value;
                 }
+                data["attachment_kind"] = json!("file");
+                child["attachment_kind"] = json!("file");
                 data["size"] = json!(row.try_get::<i64, _>("size")?);
                 child["size"] = data["size"].clone();
                 child["text_planned"] = json!(false);
                 child["delivered_text"] = json!("");
             }
-            "send_private_msg" | "send_group_msg" => {
-                let body: Value = serde_json::from_str(row.try_get("body")?)?;
+            Some(body) => {
                 let Some([segment]) = body["message"].as_array().map(Vec::as_slice) else {
                     return Ok(None);
                 };
@@ -173,7 +183,7 @@ pub(crate) async fn confirmed_parts(
                 child["text_planned"] = json!(true);
                 child["delivered_text"] = json!(text);
             }
-            _ => return Ok(None),
+            None => return Ok(None),
         }
         parts.push(child);
         events.push(event);

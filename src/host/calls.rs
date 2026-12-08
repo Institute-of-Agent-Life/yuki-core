@@ -56,6 +56,16 @@ async fn gate(conn: &mut SqliteConnection, r: &Request, id: &str, generation: &s
         if !bound {
             return Err("command has no original matched source".into());
         }
+        let space = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT d.space FROM executions x JOIN events e ON e.id=x.source JOIN entries d ON d.id=e.entry_id WHERE x.id=?",
+        )
+        .bind(&r.execution)
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten();
+        if crate::ingress::group_recovery::closed(conn, space.as_deref()).await? {
+            return Err(crate::ingress::group_recovery::Closed.into());
+        }
     }
     if r.method == "tool.call" {
         let frozen:String=sqlx::query_scalar("SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?").bind(&r.execution).fetch_one(&mut *conn).await?;

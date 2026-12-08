@@ -103,6 +103,24 @@ impl Root {
         f.sync_all()?;
         Ok(())
     }
+    /// A directory below this one, opened one component at a time and never through a link.
+    pub fn directory(&self, relative: &str) -> Result<Self> {
+        let mut directory = self.0.try_clone()?;
+        for name in components(relative)? {
+            directory = platform::child(&directory, name, true)?;
+        }
+        Ok(Self(directory))
+    }
+    pub fn try_clone(&self) -> Result<Self> {
+        Ok(Self(self.0.try_clone()?))
+    }
+    /// A new file only this call creates, private to its owner, never through a link.
+    pub fn create(&self, name: &str) -> Result<File> {
+        if components(name)?.len() != 1 {
+            return Err("invalid staging name".into());
+        }
+        platform::create(&self.0, name)
+    }
     pub fn unlink(&self, name: &str) -> Result<()> {
         if components(name)?.len() != 1 {
             return Err("invalid staging name".into());

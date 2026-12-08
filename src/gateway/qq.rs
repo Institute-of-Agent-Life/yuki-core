@@ -168,10 +168,14 @@ struct Inner {
     retired: Mutex<HashMap<u64, Peer>>,
     next: AtomicU64,
 }
+/// How long a candidate connection has, from its admission, to prove it is the Bot.
+const IDENTITY: Duration = Duration::from_secs(3);
+
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Live,
-    Draining,
+    /// Replaced by a verified key switch: it settles what it had sent until this deadline.
+    Draining(tokio::time::Instant),
     Closed,
 }
 struct Peer {
@@ -353,8 +357,10 @@ async fn upgrade(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // A candidate's identity deadline counts from its admission, here.
+    let deadline = tokio::time::Instant::now() + IDENTITY;
     ws.max_message_size(1024 * 1024)
-        .on_upgrade(move |socket| admitted(inner, bot, socket, admission))
+        .on_upgrade(move |socket| admitted(inner, bot, socket, admission, deadline))
 }
 
 /// A connection with a staged key first proves it is the Bot; nothing it sends before that counts.
@@ -362,7 +368,7 @@ async fn identity(bot: &str, session: u64, socket: &mut WebSocket) -> Result<boo
     let echo = format!("identity-{session}");
     let ask = json!({"action":"get_login_info","params":{},"echo":echo});
     socket.send(Message::Text(ask.to_string().into())).await?;
-    tokio::time::timeout(Duration::from_secs(3), login(bot, &echo, socket)).await?
+    login(bot, &echo, socket).await
 }
 
 async fn login(bot: &str, echo: &str, socket: &mut WebSocket) -> Result<bool> {
@@ -383,31 +389,41 @@ async fn login(bot: &str, echo: &str, socket: &mut WebSocket) -> Result<bool> {
     }
 }
 
-async fn admitted(inner: Arc<Inner>, bot: String, mut socket: WebSocket, admission: Admission) {
+/// How a connection joins its Bot: under the Bot's current key, or as the switch to a staged one.
+enum Join {
+    Current(u64),
+    Switch(u64),
+}
+
+async fn admitted(
+    inner: Arc<Inner>,
+    bot: String,
+    mut socket: WebSocket,
+    admission: Admission,
+    deadline: tokio::time::Instant,
+) {
     let session = inner.next.fetch_add(1, Ordering::Relaxed);
-    let generation = match admission {
-        Admission::Current(generation) => generation,
-        Admission::Candidate(key) => {
-            let promoted = match identity(&bot, session, &mut socket).await {
-                Ok(true) => inner.credentials.promote(&bot, &key).ok(),
-                Ok(false) => {
-                    inner.credentials.refuse(&bot, &key, "identity_mismatch");
-                    None
-                }
-                Err(_) => {
-                    inner.credentials.refuse(&bot, &key, "identity_unverified");
-                    None
-                }
+    let join = match admission {
+        Admission::Current(generation) => Join::Current(generation),
+        Admission::Candidate(rotate) => {
+            // The deadline bounds the question's write as much as the answer's read.
+            let proved =
+                tokio::time::timeout_at(deadline, identity(&bot, session, &mut socket)).await;
+            let refused = match proved {
+                Ok(Ok(true)) => None,
+                Ok(Ok(false)) => Some("identity_mismatch"),
+                _ => Some("identity_unverified"),
             };
-            let Some(generation) = promoted else {
-                let _ = socket.send(Message::Close(None)).await;
+            if let Some(reason) = refused {
+                inner.credentials.refuse(&bot, rotate, reason);
+                let _ = tokio::time::timeout_at(deadline, socket.send(Message::Close(None))).await;
                 return;
-            };
-            generation
+            }
+            Join::Switch(rotate)
         }
         Admission::Refused => return,
     };
-    connection(inner, bot, socket, session, generation).await
+    connection(inner, bot, socket, session, join).await
 }
 
 /// Answer the waiter of a response on its own connection, live or draining.
@@ -427,22 +443,41 @@ fn answered(inner: &Inner, bot: &str, session: u64, echo: &str, packet: Value) {
     }
 }
 
+/// Resolves at the drain deadline of a connection a key switch replaced; never for a live one.
+async fn drained(mut phase: watch::Receiver<Phase>) {
+    loop {
+        let current = *phase.borrow_and_update();
+        if let Phase::Draining(deadline) = current {
+            return tokio::time::sleep_until(deadline).await;
+        }
+        if phase.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
 async fn connection(
     inner: Arc<Inner>,
     bot: String,
     mut socket: WebSocket,
     session: u64,
-    generation: u64,
+    join: Join,
 ) {
-    let (tx, mut outgoing) = mpsc::channel(32);
-    let (cancel, mut cancelled) = watch::channel(Phase::Live);
+    let (tx, outgoing) = mpsc::channel(32);
+    let (cancel, cancelled) = watch::channel(Phase::Live);
     let registering = inner.topology.write().await;
     let registered = {
         let mut active = inner.active.lock().unwrap();
-        // A connection admitted under a key the Bot has since left never displaces a newer one.
-        let stale = generation != inner.credentials.generation(&bot)
-            || active.get(&bot).is_some_and(|p| p.generation > generation);
-        if !stale {
+        let generation = match join {
+            // A connection admitted under a key the Bot has since left never displaces a newer one.
+            Join::Current(generation) => (generation == inner.credentials.generation(&bot)
+                && active.get(&bot).is_none_or(|p| p.generation <= generation))
+            .then_some(generation),
+            // The one switch point: the key file, the Bot's generation and its outbound route
+            // change together, under the lock every outbound request takes to pick a connection.
+            Join::Switch(rotate) => inner.credentials.promote(&bot, rotate).ok(),
+        };
+        if let Some(generation) = generation {
             let peer = Peer {
                 session,
                 generation,
@@ -455,79 +490,29 @@ async fn connection(
             };
             if let Some(old) = active.insert(bot.clone(), peer) {
                 if old.generation < generation {
-                    // The replaced key's connection still owns the receipts of what it sent.
-                    let _ = old.cancel.send(Phase::Draining);
+                    // The replaced key's connection still owns the receipts of what it sent,
+                    // until a deadline counted from now.
+                    let deadline = tokio::time::Instant::now() + DRAIN;
+                    let _ = old.cancel.send(Phase::Draining(deadline));
                     inner.retired.lock().unwrap().insert(old.session, old);
                 } else {
                     let _ = old.cancel.send(Phase::Closed);
                 }
             }
         }
-        !stale
+        generation
     };
     drop(registering);
-    if !registered {
-        let _ = socket.send(Message::Close(None)).await;
+    let Some(generation) = registered else {
+        let _ =
+            tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
-    }
-    let mut controls = tokio::task::JoinSet::new();
-    let mut refresh = tokio::time::interval(Duration::from_secs(4));
-    refresh.tick().await;
-    let drain = tokio::time::sleep(DRAIN);
-    tokio::pin!(drain);
-    let mut draining = false;
-    loop {
-        tokio::select! {
-            biased;
-            changed=cancelled.changed()=>{
-                let phase=*cancelled.borrow();
-                match (changed, phase) {
-                    (Ok(()), Phase::Draining) => {
-                        draining = true;
-                        drain.as_mut().reset(tokio::time::Instant::now() + DRAIN);
-                    }
-                    (Ok(()), Phase::Live) => {}
-                    _ => break,
-                }
-            },
-            _=&mut drain, if draining=>break,
-            message=socket.recv()=>match message{
-                Some(Ok(Message::Text(raw)))=>{
-                    let Ok(packet)=serde_json::from_str::<Value>(&raw)else{break};
-                    if packet.get("post_type").is_some(){
-                        if frame::id(&packet["self_id"]).as_deref()!=Some(&bot){break}
-                        if inner.credentials.generation(&bot)!=generation{
-                            inner.credentials.late(&bot);
-                            continue;
-                        }
-                        if let Some(control)=recovery::command(&packet,&bot){
-                            if controls.len()<8 {controls.spawn(recovery::handle(inner.clone(),bot.clone(),session,packet,control));}
-                            continue;
-                        }
-                        if frame::receive(&inner,&bot,&packet).await.is_err(){break}
-                    }else if let Some(echo)=packet["echo"].as_str(){
-                        if let Some(child)=echo.strip_prefix("social:") && packet["retcode"].as_i64().is_some() {
-                            // Commit the original physical receipt even if its in-memory waiter timed out.
-                            let change=crate::social::Change::GatewayReply(inner.bots[&bot].stage.clone(),session,child.to_owned(),packet.clone());
-                            let _=inner.store.write(crate::store::Mutation::Social(Box::new(change))).await;
-                        }
-                        if let Some(child)=echo.strip_prefix("social-recall:") && packet["retcode"].as_i64().is_some(){
-                            let change=crate::social::Change::GatewayRecall(inner.bots[&bot].stage.clone(),session,child.to_owned(),packet.clone());
-                            let _=inner.store.write(crate::store::Mutation::Social(Box::new(change))).await;
-                        }
-                        if packet.get("retcode").is_some(){
-                            answered(&inner,&bot,session,echo,packet.clone());
-                        }
-                    }
-                },
-                Some(Ok(Message::Ping(bytes)))=>{if socket.send(Message::Pong(bytes)).await.is_err(){break}},
-                Some(Ok(Message::Pong(_)))=>{},
-                _=>break,
-            },
-            _=controls.join_next(), if !controls.is_empty()=>{},
-            Some(body)=outgoing.recv()=>if socket.send(Message::Text(body.into())).await.is_err(){break},
-            _=refresh.tick()=>activity::refresh(&inner,&bot,session).await,
-        }
+    };
+    // At the drain deadline the whole exchange stops, whatever write or read it is waiting on.
+    tokio::select! {
+        biased;
+        _ = drained(cancelled.clone()) => {}
+        _ = serve(&inner, &bot, &mut socket, session, generation, cancelled.clone(), outgoing) => {}
     }
     {
         let _unregister = inner.topology.write().await;
@@ -537,7 +522,77 @@ async fn connection(
         }
         inner.retired.lock().unwrap().remove(&session);
     }
-    let _ = socket.send(Message::Close(None)).await;
+    let farewell = match *cancelled.borrow() {
+        Phase::Draining(deadline) => deadline,
+        _ => tokio::time::Instant::now() + Duration::from_secs(1),
+    };
+    let _ = tokio::time::timeout_at(farewell, socket.send(Message::Close(None))).await;
+}
+
+async fn serve(
+    inner: &Arc<Inner>,
+    bot: &str,
+    socket: &mut WebSocket,
+    session: u64,
+    generation: u64,
+    mut cancelled: watch::Receiver<Phase>,
+    mut outgoing: mpsc::Receiver<String>,
+) {
+    let mut controls = tokio::task::JoinSet::new();
+    let mut refresh = tokio::time::interval(Duration::from_secs(4));
+    refresh.tick().await;
+    // Once replaced, the connection writes nothing more: what is still queued never reached its
+    // wire, and only receipts of what did are settled here.
+    let mut draining = false;
+    loop {
+        tokio::select! {
+            biased;
+            changed=cancelled.changed()=>{
+                let phase=*cancelled.borrow();
+                match (changed, phase) {
+                    (Ok(()), Phase::Draining(_)) => draining = true,
+                    (Ok(()), Phase::Live) => {}
+                    _ => break,
+                }
+            },
+            message=socket.recv()=>match message{
+                Some(Ok(Message::Text(raw)))=>{
+                    let Ok(packet)=serde_json::from_str::<Value>(&raw)else{break};
+                    if packet.get("post_type").is_some(){
+                        if frame::id(&packet["self_id"]).as_deref()!=Some(bot){break}
+                        if inner.credentials.generation(bot)!=generation{
+                            inner.credentials.late(bot);
+                            continue;
+                        }
+                        if let Some(control)=recovery::command(&packet,bot){
+                            if controls.len()<8 {controls.spawn(recovery::handle(inner.clone(),bot.to_owned(),session,packet,control));}
+                            continue;
+                        }
+                        if frame::receive(inner,bot,&packet).await.is_err(){break}
+                    }else if let Some(echo)=packet["echo"].as_str(){
+                        if let Some(child)=echo.strip_prefix("social:") && packet["retcode"].as_i64().is_some() {
+                            // Commit the original physical receipt even if its in-memory waiter timed out.
+                            let change=crate::social::Change::GatewayReply(inner.bots[bot].stage.clone(),session,child.to_owned(),packet.clone());
+                            let _=inner.store.write(crate::store::Mutation::Social(Box::new(change))).await;
+                        }
+                        if let Some(child)=echo.strip_prefix("social-recall:") && packet["retcode"].as_i64().is_some(){
+                            let change=crate::social::Change::GatewayRecall(inner.bots[bot].stage.clone(),session,child.to_owned(),packet.clone());
+                            let _=inner.store.write(crate::store::Mutation::Social(Box::new(change))).await;
+                        }
+                        if packet.get("retcode").is_some(){
+                            answered(inner,bot,session,echo,packet.clone());
+                        }
+                    }
+                },
+                Some(Ok(Message::Ping(bytes)))=>{if socket.send(Message::Pong(bytes)).await.is_err(){break}},
+                Some(Ok(Message::Pong(_)))=>{},
+                _=>break,
+            },
+            _=controls.join_next(), if !controls.is_empty()=>{},
+            Some(body)=outgoing.recv(), if !draining=>if socket.send(Message::Text(body.into())).await.is_err(){break},
+            _=refresh.tick()=>activity::refresh(inner,bot,session).await,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -136,10 +136,14 @@ pub(crate) async fn serve(
                     Err(error) => Err(error),
                 };
                 if let Err(error) = &result {
-                    let category = match error.to_string().as_str() {
-                        "original receiver offline before dispatch" => Some("bot_unavailable"),
-                        "original gateway delivery unavailable" => Some("gateway_disconnected"),
-                        _ => None,
+                    let category = if error.is::<crate::ingress::group_recovery::Closed>() {
+                        Some("group_closed")
+                    } else {
+                        match error.to_string().as_str() {
+                            "original receiver offline before dispatch" => Some("bot_unavailable"),
+                            "original gateway delivery unavailable" => Some("gateway_disconnected"),
+                            _ => None,
+                        }
                     };
                     if let Some(category) = category {
                         let _ = super::super::write(

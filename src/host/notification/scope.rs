@@ -73,12 +73,14 @@ pub(super) async fn entry(db: &mut SqliteConnection, policy: &Policy, id: &str) 
         {
             return Err("notification receiver outside original group namespace".into());
         }
-        if address.0 == "qq"
-            && super::super::participation::qq_route(db, &address.1, &address.2)
-                .await?
-                .is_none_or(|(stage, _, enabled)| !enabled || stage != *receiver)
-        {
-            return Err("original notification group route unavailable".into());
+        if address.0 == "qq" {
+            let route = super::super::participation::qq_route(db, &address.1, &address.2).await?;
+            if route.as_ref().is_some_and(|(_, _, enabled)| !enabled) {
+                return Err(crate::ingress::group_recovery::Closed.into());
+            }
+            if route.is_none_or(|(stage, _, _)| stage != *receiver) {
+                return Err("original notification group route unavailable".into());
+            }
         }
     }
     Ok(Target {

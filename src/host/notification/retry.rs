@@ -18,7 +18,10 @@ pub(super) async fn refused(
     ordinal: i64,
     category: &str,
 ) -> Result<Value> {
-    if !matches!(category, "bot_unavailable" | "gateway_disconnected") {
+    if !matches!(
+        category,
+        "bot_unavailable" | "gateway_disconnected" | "group_closed"
+    ) {
         return Err("invalid predispatch refusal".into());
     }
     let row = sqlx::query("SELECT execution,operation,state FROM notification_deliveries WHERE publication=? AND ordinal=?")
