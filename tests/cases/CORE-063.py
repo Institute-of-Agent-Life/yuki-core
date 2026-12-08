@@ -624,6 +624,8 @@ def manager(ctx):
             calls.append(call("bad-cursor", "read_command", {"id": "run-7", "cursor": "next"}))
             reply(answer, calls=calls)
             received = {}
+            views = {"device-view": {"path": "C:/a.txt", "device_id": mine, "mime": "text/plain", "text": remote.decode()},
+                     "revoked-view": {"path": "D:/a.txt", "device_id": second, "mime": "text/plain", "text": "撤销后读到的内容"}}
             for key, method, data in [
                 ("environment", "environment_status", {"sandbox": "ready", "devices": []}),
                 ("screen", "computer_action", {"windows": [], "width": 1, "height": 1}),
@@ -636,6 +638,10 @@ def manager(ctx):
                                                           "text": "撤销后读到的内容"}),
             ]:
                 frame = peer.take()
+                if key in ("device-view", "revoked-view"):
+                    # The two reads run in parallel, so either may reach the Manager first.
+                    key = "device-view" if frame["params"]["arguments"].get("device_id") == mine else "revoked-view"
+                    data = views[key]
                 received[key] = frame["params"]
                 ctx.equal(key + " reaches the Manager as its RPC method " + method, frame["params"]["name"], method)
                 if data is None:
