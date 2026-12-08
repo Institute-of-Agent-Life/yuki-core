@@ -1645,7 +1645,7 @@ def writable(path, bits):
 
 
 def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None, lease=None, save=None,
-          switch=None, answer=None):
+          switch=None, answer=None, observing=None):
     """Run one stage between exact observations: before it, while it works, after it and after
     cleanup. measure returns the host's bytes, or a dict of them under "bytes" with the parts it names,
     which the observation keeps: tmpfs_bytes, the memory-backed cargo target already in "bytes".
@@ -1670,17 +1670,21 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
 
     answer, when given, is the directory where a card in a container asks for the host (HOST): while the
     work runs, each question is answered with one of the stage's own observations, marked answered, so H
-    judges what any card was told as it judges the sampler's."""
+    judges what any card was told as it judges the sampler's.
+
+    observing, when given, receives before the work starts a function that records a measurement the work
+    made itself, in measure's shape and with its marks, as an in-flight observation of its own, so H judges it
+    as it judges a sample: in Docker, each container's final record, judged as it ends (ci/windows.py)."""
     h, warn = policy["hard_limit_bytes"], policy["warning_bytes"]
     interval = policy["observation"]["interval_seconds"] if interval is None else interval
     record = {"stage": name, "h_bytes": h, "warning_bytes": warn, "started": now(), "observations": [],
               "reclaimed": False, "problems": [], "pre_stage": None, "post_stage": None, "post_cleanup": None}
     interrupted = []
 
-    def observe(label, **marks):
+    def observe(label, got=None, **marks):
         start = time.perf_counter()
         try:
-            got = measure()
+            got = measure() if got is None else got
             parts = dict(got) if isinstance(got, dict) else {"bytes": got}
             value = int(parts.pop("bytes"))
         except Exception as error:  # a failed measurement is recorded, never read as zero
@@ -1737,6 +1741,8 @@ def stage(name, run, measure, policy, reclaim=None, cleanup=None, interval=None,
             observe("during")
             while interval and not stop.wait(interval):
                 observe("during")
+        if observing:
+            observing(lambda got, **marks: observe("during", got=got, **marks))
         threads = [threading.Thread(target=sample, daemon=True)]
         if answer is not None:
             threads.append(threading.Thread(target=answer_observations, args=(Path(answer), tell, stop), daemon=True))
@@ -1900,21 +1906,22 @@ def end_containers(slot, only=None):
                "may still write in its roots")
 
 
-def fetch_crates(cwd, env, wrap=list):
+def fetch_crates(cwd, env, run=None):
     """Before an offline build, fetch what the cargo cache cannot give offline: a platform switch empties
     the downloads of a platform while another builds. ci/check.py calls it before every card that
     builds, whoever took the slot; the runners (ci/suite.py --k16, ci/windows.py) call it before a
-    suite, and ci/windows.py before a card for each lock its prefetches() names. wrap gives the
-    command a container runs it in.
+    suite, and ci/windows.py before a card for each lock its prefetches() names. run runs each cargo
+    fetch as execute() does, which it is by default; in Docker each runs in a container of its own.
 
     cargo fetch unpacks every crate it fetches, and with no target every platform's: offline, where the
     downloads are already there, it asks for the host's alone (in the arm64 container, 184 of yuki-core's
     383 MB of unpacked crates; the rest are Windows and wasm crates nothing there builds). Online it still
     downloads every platform's. An offline cargo metadata after it lists the build's target alone
     (check.clean(), dist.sbom()), so the host's downloads are all it needs."""
-    if execute(wrap([*FETCH, "--offline", "--target", "host-tuple"]), cwd=cwd, env=env).returncode:
+    run = run or execute
+    if run([*FETCH, "--offline", "--target", "host-tuple"], cwd=cwd, env=env).returncode:
         online = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
-        execute(wrap(list(FETCH)), cwd=cwd, env=online, check=True)
+        run(list(FETCH), cwd=cwd, env=online).check_returncode()
 
 
 FETCH = ("cargo", "fetch", "--locked")

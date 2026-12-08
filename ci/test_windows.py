@@ -228,8 +228,6 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
         left = Path(value(command, 'contain')) / (value(command, '--name') + '.memory.json')
         if final is not None and not left.exists():
             left.write_text(final, encoding='utf-8')
-        if options.get('check') and done.returncode:
-            raise subprocess.CalledProcessError(done.returncode, command)
         return done
 
     written, source = checkout(cards or {'CORE-001': {}}, files)
