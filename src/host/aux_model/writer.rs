@@ -381,17 +381,44 @@ async fn selected_media(
     })
 }
 
-/// Why a walk stopped between its hops, recorded so a replay knows whether it may go on.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Why a walk stopped between its hops, recorded so a replay knows whether it may go on: one
+/// stopped for the foreground resumes, one ended by budget is terminal. Before its first hop a
+/// call keeps its error, as nothing has ended.
 fn stopped(
-    _between: bool,
-    _error: &(dyn std::error::Error + Send + Sync + 'static),
+    between: bool,
+    error: &(dyn std::error::Error + Send + Sync + 'static),
 ) -> Option<&'static str> {
-    None
+    if !between {
+        None
+    } else if error.is::<super::super::maintenance::ReflectionDeferred>() {
+        Some("deferred")
+    } else if error.is::<attempt::BudgetExhausted>() {
+        Some("budget")
+    } else {
+        None
+    }
 }
 
-/// The next hop of a call whose every attempt was a refusal proven unaccepted, built from its
-/// logical request on its frozen chain; None when the call may not move on.
+async fn stop(
+    db: &mut SqliteConnection,
+    id: &str,
+    between: bool,
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> Result<Value> {
+    let Some(why) = stopped(between, &*error) else {
+        return Err(error);
+    };
+    sqlx::query("UPDATE host_aux_requests SET stopped=? WHERE id=?")
+        .bind(why)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(json!({"dispatch_now":false,"stopped":why}))
+}
+
+/// The next hop of a call stopped for the foreground whose every attempt was a refusal proven
+/// unaccepted, built from its logical request on its frozen chain; None when the call may not
+/// move on.
 pub(super) async fn deferred(
     db: &mut SqliteConnection,
     logical: &str,
@@ -399,7 +426,8 @@ pub(super) async fn deferred(
     let row = sqlx::query(
         "SELECT r.ask_json,m.value AS profile,(SELECT max(hop) FROM model_attempts WHERE logical=r.id) AS last,
          NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=r.id AND (state!='rejected' OR NOT not_accepted OR ever_unknown)) AS refused
-         FROM model_requests r JOIN core_meta m ON m.key='aux-model-profile:'||r.id WHERE r.id=?",
+         FROM model_requests r JOIN core_meta m ON m.key='aux-model-profile:'||r.id
+         JOIN host_aux_requests q ON q.logical=r.id AND q.stopped='deferred' WHERE r.id=?",
     )
     .bind(logical)
     .fetch_optional(&mut *db)
@@ -521,17 +549,20 @@ async fn dispatch(
     let row = load(db, plugin, id).await?;
     let logical: &str = row.get("logical");
     let mut next = next.cloned();
-    if next.is_none()
-        && sqlx::query_scalar::<_, bool>(
+    // A dispatch after the call's first is between its hops, where what stops the walk is
+    // recorded (`stopped`).
+    let between = next.is_some()
+        || sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?)",
         )
         .bind(logical)
         .fetch_one(&mut *db)
-        .await?
-    {
+        .await?;
+    if next.is_none() && between {
         // The same call after a deferral between hops resumes at the fallback it never sent;
         // authority and the foreground are checked again below, and the dispatch itself
-        // checks that every earlier attempt was proven unaccepted.
+        // checks that every earlier attempt was proven unaccepted. Any other stop is terminal:
+        // the call answers with its receipt.
         let Some(hop) = deferred(db, logical).await? else {
             return Ok(json!({"dispatch_now":false}));
         };
@@ -551,7 +582,11 @@ async fn dispatch(
     let mut foreground_generation = None;
     if row.get::<&str, _>("purpose") == "reflect" && origin["maintenance"].is_string() {
         foreground_generation = foreground.map(|(active, _)| active.foreground_generation());
-        super::super::maintenance::check_reflection_foreground(db, foreground).await?;
+        if let Err(error) =
+            super::super::maintenance::check_reflection_foreground(db, foreground).await
+        {
+            return stop(db, id, between, error).await;
+        }
     }
     sqlx::query("UPDATE host_aux_requests SET dispatched_generation=? WHERE id=?")
         .bind(generation)
@@ -564,25 +599,49 @@ async fn dispatch(
         None => crate::model::chain::route(&route.profile, 0)?,
     };
     let attempt = format!("{logical}:http-{}", hop.index);
-    let mut permit = attempt::apply(
-        db,
-        &attempt::Action::Dispatch {
-            logical: logical.into(),
-            attempt: attempt.clone(),
-            next: Some(hop),
-        },
-    )
-    .await?;
+    // A budget denial rolls back the dispatch and its debit, and between hops ends the walk.
+    sqlx::query("SAVEPOINT aux_hop").execute(&mut *db).await?;
+    let granted = async {
+        let permit = attempt::apply(
+            db,
+            &attempt::Action::Dispatch {
+                logical: logical.into(),
+                attempt: attempt.clone(),
+                next: Some(hop),
+            },
+        )
+        .await?;
+        // Count the attempt using its recorded timestamp, including when this transaction
+        // crosses midnight.
+        if permit["dispatch_now"] == true
+            && let Some(budget) = reflection_budget
+        {
+            budget
+                .admit(db, &attempt, row.get("purpose"), &origin)
+                .await?;
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(permit)
+    }
+    .await;
+    let mut permit = match granted {
+        Ok(permit) => {
+            sqlx::query("RELEASE aux_hop").execute(&mut *db).await?;
+            permit
+        }
+        Err(error) => {
+            sqlx::query("ROLLBACK TO aux_hop").execute(&mut *db).await?;
+            sqlx::query("RELEASE aux_hop").execute(&mut *db).await?;
+            return stop(db, id, between, error).await;
+        }
+    };
     if permit["dispatch_now"] != true {
         return Ok(permit);
     }
-    // A quota denial rolls back the dispatch. Count the attempt using its
-    // recorded timestamp, including when this transaction crosses midnight.
-    if let Some(budget) = reflection_budget {
-        budget
-            .admit(db, &attempt, row.get("purpose"), &origin)
-            .await?;
-    }
+    // A resumed walk is under way again.
+    sqlx::query("UPDATE host_aux_requests SET stopped=NULL WHERE id=?")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
     permit["route"] = serde_json::to_value(&route)?;
     if let Some(generation) = foreground_generation {
         permit["foreground_generation"] = json!(generation);

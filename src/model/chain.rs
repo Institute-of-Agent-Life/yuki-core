@@ -410,7 +410,6 @@ where
     S: FnMut(Config, String, Value) -> SF,
     SF: Future<Output = Option<Exchange>>,
 {
-    let first = permit.clone();
     let mut index = usize::try_from(permit["hop"].as_i64().ok_or("missing hop")?)?;
     let ask: Option<Ask> = if caller.fixed || !permit["continuation"].is_null() {
         None
@@ -433,7 +432,9 @@ where
             .as_str()
             .ok_or("missing paid request bytes")?
             .to_owned();
-        let Some(exchange) = send(cfg.clone(), raw.clone(), first.clone()).await else {
+        // Each send is handed the permit its own hop was granted (a foreground generation is
+        // per grant).
+        let Some(exchange) = send(cfg.clone(), raw.clone(), permit.clone()).await else {
             attempt::invoke(store, Action::Unknown { attempt }).await?;
             return Ok(Walk::Interrupted);
         };

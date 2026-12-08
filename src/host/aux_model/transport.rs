@@ -23,7 +23,7 @@ pub(super) async fn run(
     }
     let foreground = super::super::maintenance::reflection_foreground(store);
     let dispatch = |next| {
-        write(
+        let granted = write(
             store,
             Change::Dispatch {
                 plugin: plugin.into(),
@@ -33,7 +33,15 @@ pub(super) async fn run(
                 foreground: foreground.clone(),
                 next,
             },
-        )
+        );
+        async move {
+            let permit = granted.await?;
+            // A walk stopped for the foreground answers as a deferral, and goes on when called again.
+            if permit["stopped"] == "deferred" {
+                return Err(super::super::maintenance::ReflectionDeferred.into());
+            }
+            Ok(permit)
+        }
     };
     let permit = dispatch(None).await?;
     if permit["dispatch_now"] != true {
@@ -44,9 +52,6 @@ pub(super) async fn run(
     let mut route: Route = serde_json::from_value(permit["route"].clone())?;
     crate::model::profile_store::runtime::ready(store, &mut route.profile)?;
     let task: Option<Task> = serde_json::from_value(permit["task"].clone())?;
-    let preempted = foreground
-        .clone()
-        .zip(permit["foreground_generation"].as_u64());
     let timeout = route.jev.as_ref().map(|jev| jev.timeout()).transpose()?;
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -66,9 +71,11 @@ pub(super) async fn run(
             incomplete: "auxiliary_incomplete_response",
         },
         |hop| dispatch(Some(hop)),
-        |hop, raw, _| {
+        |hop, raw, permit| {
             let client = &client;
-            let preempted = preempted.clone();
+            let preempted = foreground
+                .clone()
+                .zip(permit["foreground_generation"].as_u64());
             async move {
                 let physical = chain::send(client, chain::Proxy::Direct, &hop, &raw);
                 match preempted {

@@ -13,6 +13,10 @@ ALTER TABLE model_requests ADD COLUMN continuation INTEGER CHECK (continuation >
 -- The logical request each fallback hop builds its own body from; NULL when the request may
 -- not walk its chain. It is the request's content, erased with request_json.
 ALTER TABLE model_requests ADD COLUMN ask_json TEXT;
+-- Why an auxiliary call's walk stopped between its hops: one stopped for the foreground resumes
+-- when called again; one ended by budget, or stopped for no recorded reason, answers with its
+-- receipt and is never sent again.
+ALTER TABLE host_aux_requests ADD COLUMN stopped TEXT CHECK (stopped IN ('deferred','budget'));
 ALTER TABLE model_attempts ADD COLUMN hop INTEGER NOT NULL DEFAULT 0 CHECK (hop >= 0);
 ALTER TABLE model_attempts ADD COLUMN profile_id TEXT;
 ALTER TABLE model_attempts ADD COLUMN provider TEXT;
