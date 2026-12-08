@@ -55,16 +55,6 @@ def checkout(cards, extra=None):
     return files, record
 
 
-def snapshot(path, cards):
-    """A source snapshot as the launcher packs it: its files and the record that names them."""
-    files, record = checkout(cards)
-    with zipfile.ZipFile(path, 'w') as bundle:
-        for name, data in files.items():
-            bundle.writestr(name, data)
-        bundle.writestr('.yuki-source.json', json.dumps(record))
-    return path
-
-
 RECIPE = 'ci/v4/docker/linux-arm64.Dockerfile'
 TAG = windows.image_tag((windows.ROOT / RECIPE).read_bytes())
 IMAGE = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Config': {'User': 'ci', 'Volumes': None}}
@@ -164,8 +154,8 @@ NOTHING_HELD = json.dumps({'exit_code': 0, 'final': {'bytes': 0, 'mounts': {}}})
 
 
 def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
-          mode='card', growth=GROWTH, staging=None, final=NOTHING_HELD, launched=False, card='CORE-001', files=None,
-          settings_added=None, changed=None):
+          mode='card', growth=GROWTH, final=NOTHING_HELD, card='CORE-001', files=None, settings_added=None,
+          changed=None):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -175,12 +165,9 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
     what it raised. measure observes the host's disk, under policy. mode 'suite' runs the suite instead, with
     growth as the suite's planned growth (None: none planned). Each container that execute leaves no record of its
-    own leaves final as its record (None: none). launched: the run's source is the checkout under base/checkout,
-    holding files besides ci/checks.json, as the launch fixed its identity in the run's settings, to which
-    settings_added adds, and the checkout then has each of changed written ({path: bytes}, None: removed). card
-    names the card. With staging, the launcher stages the snapshot only
-    once the run holds the slot: staging(transfer, events) plays it, from the run's first word that it does
-    (r-held) on, with the snapshot set aside at r.zip.later; the run waits for it as long as this process runs."""
+    own leaves final as its record (None: none). The run's source is the checkout under base/checkout, holding
+    files besides ci/checks.json, as the launch fixed its identity in the run's settings, to which settings_added
+    adds; the checkout then has each of changed written ({path: bytes}, None: removed). card names the card."""
     events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -245,36 +232,20 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             raise subprocess.CalledProcessError(done.returncode, command)
         return done
 
-    zipped = snapshot(base / 'transfer' / 'r.zip', cards or {'CORE-001': {}})
-    settings = {'run_id': 'r', 'zip_sha256': digest(zipped.read_bytes()), 'host': 'mac',
-                'platform': 'linux-aarch64', 'snapshot': str(zipped), 'mode': mode,
-                'card': 'suite' if mode == 'suite' else card,
+    written, source = checkout(cards or {'CORE-001': {}}, files)
+    for name, data in written.items():
+        (base / 'checkout' / name).parent.mkdir(parents=True, exist_ok=True)
+        (base / 'checkout' / name).write_bytes(data)
+    for name, data in (changed or {}).items():  # once the launch fixed its identity
+        (base / 'checkout' / name).unlink() if data is None else (base / 'checkout' / name).write_bytes(data)
+    settings = {'run_id': 'r', 'zip_sha256': 'z' * 64, 'host': 'mac', 'platform': 'linux-aarch64',
+                'snapshot': str(base / 'transfer/r.zip'), 'source': source, 'repo': str(base / 'checkout'),
+                'mode': mode, 'card': 'suite' if mode == 'suite' else card,
                 'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
                 'runner': '', 'roots_path': str(base / 'transfer/r-roots.json'),
                 'policy_path': str(base / 'transfer/r-policy.json'), 'roots_sha256': 'r' * 64,
                 'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab',
-                'workspace': str(base)}
-    if launched:
-        zipped.unlink()
-        written, source = checkout(cards or {'CORE-001': {}}, files)
-        for name, data in written.items():
-            (base / 'checkout' / name).parent.mkdir(parents=True, exist_ok=True)
-            (base / 'checkout' / name).write_bytes(data)
-        settings.update(source=source, repo=str(base / 'checkout'), zip_sha256='z' * 64, **(settings_added or {}))
-        for name, data in (changed or {}).items():
-            (base / 'checkout' / name).unlink() if data is None else (base / 'checkout' / name).write_bytes(data)
-    launcher, done = None, threading.Event()
-    if staging:
-        zipped.rename(base / 'transfer/r.zip.later')
-        settings.update(zip_sha256=None, launcher=os.getppid(), staging_seconds=5)
-
-        def play():
-            while not (base / 'transfer/r-held').exists():
-                if done.wait(0.01):
-                    return
-            staging(base / 'transfer', list(events))
-        launcher = threading.Thread(target=play, daemon=True)
-        launcher.start()
+                'workspace': str(base), **(settings_added or {})}
     with patch.object(windows.budget, 'Lease', make), patch.object(windows.budget, 'execute', run), \
             patch.object(windows, 'docker', docker), patch.object(windows.budget, 'docker', docker), \
             patch.object(windows.budget.time, 'sleep'), patch('builtins.print'):
@@ -286,43 +257,10 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             outcome = windows.drive(settings, layout, policy, measure=measure)
         except Exception as error:
             outcome = error
-    done.set()
-    if launcher:
-        launcher.join()
     return events, started, outcome
 
 
 class Arm64Runner(unittest.TestCase):
-    def test_a_run_whose_snapshot_comes_once_it_holds_the_slot_asks_for_it_only_then_and_checks_it(self):
-        def launcher(sha=None, refused=None, silent=False):
-            def play(transfer, events):
-                seen.append(events)
-                if silent:
-                    return
-                if refused is None:
-                    (transfer / 'r.zip.later').rename(transfer / 'r.zip')
-                said = {'refused': refused} if refused else {'sha256': sha or digest((transfer / 'r.zip').read_bytes())}
-                (transfer / 'r-staged.json').write_text(json.dumps(said), encoding='utf-8')
-            return play
-
-        for label, play in [('staged', launcher()), ('refused', launcher(refused='the checkout changed')),
-                            ('another snapshot', launcher(sha='0' * 64)), ('no answer', launcher(silent=True))]:
-            with self.subTest(label), TemporaryDirectory() as tmp:
-                base = Path(tmp).resolve()
-                seen = []
-                events, started, outcome = drive(base, staging=play)
-                self.assertEqual(len(seen), 1, 'the run says it holds the slot')
-                self.assertEqual(seen[0][0], ('acquire', []), 'only once it holds the slot')
-                self.assertFalse([e for e in seen[0] if e[0] == 'execute'], 'and before anything runs')
-                if label == 'staged':
-                    self.assertEqual(outcome, 0, events)
-                    self.assertEqual(len(started), 1)
-                else:
-                    self.assertIsInstance(outcome, RuntimeError)
-                    self.assertEqual(started, [])
-                    self.assertFalse((base / 'transfer/r.zip').exists(), 'a snapshot it does not run goes')
-                self.assertEqual(events[-1], ('release',))
-
     def test_a_run_takes_the_mac_slot_first_and_runs_sealed_in_a_container(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
@@ -690,15 +628,10 @@ class Arm64Runner(unittest.TestCase):
     def test_a_run_whose_controlled_environment_cannot_be_made_leaves_no_snapshot_on_the_host(self):
         # Astra (ci-headroom r1, B3): the snapshot came once the driver held the slot; then controlled_env() failed,
         # and the driver's last step only released the slot, so the snapshot stayed where K16 counts it.
-        def launcher(transfer, events):  # stages the snapshot once the run says it holds the slot
-            (transfer / 'r.zip.later').rename(transfer / 'r.zip')
-            (transfer / 'r-staged.json').write_text(json.dumps({'sha256': digest((transfer / 'r.zip').read_bytes())}),
-                                                    encoding='utf-8')
-
         with TemporaryDirectory() as tmp, patch.object(windows.budget, 'controlled_env',
                                                        side_effect=OSError('the env root is a link')):
             base = Path(tmp).resolve()
-            _, started, outcome = drive(base, staging=launcher)
+            _, started, outcome = drive(base)
             left = sorted(str(p.relative_to(base)) for p in [*(base / 'transfer').iterdir(),
                                                               *(base / 'arm64').rglob('*')]
                           if p.suffix == '.zip' or 'runs' in p.parts)
@@ -720,7 +653,7 @@ class Arm64Runner(unittest.TestCase):
                     where = Path(value(command, '--workdir'))
                     seen.update({str(p.relative_to(where)): p.read_bytes() for p in where.rglob('*') if p.is_file()})
                     return subprocess.CompletedProcess(command, 0, b'', b'')
-                events, started, outcome = drive(base, execute=execute, launched=True, changed=changed)
+                events, started, outcome = drive(base, execute=execute, changed=changed)
                 record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
                 files, identity = checkout({'CORE-001': {}})
                 self.assertEqual(events[0], ('acquire', []), 'nothing is read or written before the slot is held')
@@ -748,7 +681,8 @@ class Arm64Runner(unittest.TestCase):
             git = ['git', '-C', str(core), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
             for line in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'tools']):
                 subprocess.run(git + line, check=True, capture_output=True)
-            commit = subprocess.run(git + ['rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+            commit = subprocess.run(git + ['rev-parse', 'HEAD'], check=True, capture_output=True,
+                                    text=True).stdout.strip()
             lock = {'commit': commit, 'files': {'ci/v4/budget.py': digest(b'# the pinned tool\n')}}
             runner = base / 'transfer/r-runner.zip'
             runner.parent.mkdir(parents=True)
@@ -763,7 +697,7 @@ class Arm64Runner(unittest.TestCase):
                 told.update(a.split('=', 1) for at, a in enumerate(command) if at and command[at - 1] == '--env')
                 return subprocess.CompletedProcess(command, 0, b'', b'')
             _, started, outcome = drive(
-                base, execute=execute, launched=True, card='EXT-001',
+                base, execute=execute, card='EXT-001',
                 files={'ci/v4/core-tools.lock.json': json.dumps(lock).encode()},
                 settings_added={'runner': windows.RUNNER, 'runner_zip': str(runner),
                                 'runner_sha256': digest(runner.read_bytes()), 'core': str(core)})
@@ -1033,7 +967,7 @@ class Arm64Launcher(unittest.TestCase):
             launch(base, ['CORE-001', '--linux-arm64', '--out', str(base / 'out')], driver=driver, identity=identity)
         self.assertEqual(packed, [], 'no snapshot packed by the launcher, before its driver ended or after')
 
-    def test_a_driver_whose_snapshot_comes_later_starts_from_the_runner_s_files_alone(self):
+    def test_a_driver_on_this_mac_starts_from_the_runner_s_files_alone(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             runner = base / 'r-runner.zip'
