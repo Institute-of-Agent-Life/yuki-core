@@ -280,13 +280,14 @@ def drive(S, roots, policy, measure=None):
         out = run / "out"
 
         def stage():
-            if S["mode"] == "suite" and sealed:
+            if sealed:
                 # The switch has run and no container has started: the host now plus the growth an arm64 suite
-                # was measured to add must stay within H, or the suite is refused before anything starts.
+                # was measured to add must stay within H, or the run is refused before anything starts. A card,
+                # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it.
                 growth = sealed.get("suite_growth", {}).get("bytes")
                 if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
-                    raise RuntimeError("the roots give this platform's suite no planned growth (docker.suite_growth), "
-                                       "so it cannot be checked against H and does not run")
+                    raise RuntimeError("the roots give this platform no planned growth (docker.suite_growth), "
+                                       "so a run cannot be checked against H and does not start")
                 try:
                     result["precheck"] = budget.precheck(cfg, growth, policy, measure=on_disk)
                 except budget.Refused as refused:
