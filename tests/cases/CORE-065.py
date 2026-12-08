@@ -1044,6 +1044,11 @@ def embedding_refusals(ctx, wire):
                 _, q = peer.receive()
                 q.put((body, missing, status))
                 query.result(timeout=30)
+            # A success that reports no usage is serialized by the same rule as a refusal.
+            query = pool.submit(vector_query, owner, exec_id, "q-silent", "silent success")
+            _, q = peer.receive()
+            q.put(({"data": [{"index": 0, "embedding": [1.0, 0.0]}]}, 0))
+            query.result(timeout=30)
             rows = owner.rows("SELECT t.state,t.refusal,t.not_accepted FROM model_attempts t JOIN embedding_requests e "
                               "ON e.logical=t.logical WHERE e.purpose='query' ORDER BY t.rowid")
             stored = owner.rows("SELECT t.usage_json FROM model_attempts t JOIN embedding_requests e "
@@ -1052,16 +1057,26 @@ def embedding_refusals(ctx, wire):
                               "WHERE e.purpose='query' LIMIT 1")[0][0]
             totals = owner.svc.command("operator", "model", "usage", root,
                                        name="command operator model usage <embedding root> succeeds")
+    # The shape a success without usage was stored in before this rule: an object whose counts are all null.
+    with closing(sqlite3.connect(owner.svc.data / "core.sqlite")) as db:
+        db.execute("UPDATE model_attempts SET usage_json='{\"input\":null}' WHERE id=(SELECT t.id FROM model_attempts t "
+                   "JOIN embedding_requests e ON e.logical=t.logical WHERE e.purpose='query' AND t.state='response')")
+        db.commit()
+    with owner.svc.running():
+        historical = owner.svc.command("operator", "model", "usage", root,
+                                       name="command operator model usage reads a historical all-null usage")
     ctx.write("embedding-refusals.json", {"rows": rows, "usage": stored})
     ctx.equal("an embedding refusal keeps its structured error and usage, and a cut body stays unknown", rows,
               [("rejected", "quota_exhausted", 1), ("rejected", "unavailable", 0), ("unknown", None, 0),
-               ("rejected", "unavailable", 1)])
-    ctx.equal("an embedding refusal that reports no usage stores none, and a reported zero stays zero",
+               ("rejected", "unavailable", 1), ("response", None, 0)])
+    ctx.equal("an embedding answer that reports no usage stores none, success or refusal, and a reported zero stays",
               [s[0] for s in stored], ["null", json.dumps({"input": 5}, separators=(",", ":")), None,
-                                       json.dumps({"input": 0}, separators=(",", ":"))])
-    ctx.equal("only refusals that reported usage count as attempts with usage",
+                                       json.dumps({"input": 0}, separators=(",", ":")), "null"])
+    ctx.equal("only answers that reported usage count as attempts with usage",
               (totals["usage_attempts"], totals["fields"]["input"]["reported"],
                totals["fields"]["input"]["known_subtotal"]), (2, 2, 5))
+    ctx.equal("a historical usage object whose counts are all null is no attempt with usage",
+              (historical["usage_attempts"], historical["fields"]["input"]["reported"]), (2, 2))
     wire["embedding"] = [{"label": label, "status": status, "body_sha256": sha(json.dumps(body)), "cut": bool(missing),
                           "state": row[0], "refusal": row[1], "not_accepted": row[2]}
                          for (label, body, missing, status), row in zip(REFUSED_EMBEDDINGS, rows)]
