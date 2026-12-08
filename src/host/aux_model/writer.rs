@@ -381,6 +381,15 @@ async fn selected_media(
     })
 }
 
+/// Why a walk stopped between its hops, recorded so a replay knows whether it may go on.
+#[cfg_attr(not(test), allow(dead_code))]
+fn stopped(
+    _between: bool,
+    _error: &(dyn std::error::Error + Send + Sync + 'static),
+) -> Option<&'static str> {
+    None
+}
+
 /// The next hop of a call whose every attempt was a refusal proven unaccepted, built from its
 /// logical request on its frozen chain; None when the call may not move on.
 pub(super) async fn deferred(
@@ -773,13 +782,31 @@ mod tests {
                 "profile":{"id":id,"provider":"fixture","timeout_seconds":10.0}}})
     }
 
+    #[test]
+    fn a_walk_stops_for_the_foreground_or_the_budget_only_between_hops() {
+        use crate::host::maintenance::ReflectionDeferred;
+        type Error = Box<dyn std::error::Error + Send + Sync>;
+        let deferred = || -> Error { ReflectionDeferred.into() };
+        let budget =
+            || -> Error { attempt::BudgetExhausted("reflection_daily_limit_reached").into() };
+        let other = || -> Error { "original parent has already settled".into() };
+        assert_eq!(stopped(true, &*deferred()), Some("deferred"));
+        assert_eq!(stopped(true, &*budget()), Some("budget"));
+        assert_eq!(stopped(true, &*other()), None);
+        // Before its first hop a call keeps its error: nothing was sent, so nothing ends.
+        assert_eq!(stopped(false, &*deferred()), None);
+        assert_eq!(stopped(false, &*budget()), None);
+    }
+
     #[tokio::test]
     async fn a_deferred_call_resumes_at_its_unsent_fallback_only_after_proven_refusals() {
         let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
             "CREATE TABLE model_requests(id TEXT PRIMARY KEY,ask_json TEXT);
              CREATE TABLE model_attempts(logical TEXT,hop INTEGER,state TEXT,not_accepted INTEGER,ever_unknown INTEGER);
-             CREATE TABLE core_meta(key TEXT PRIMARY KEY,value TEXT);",
+             CREATE TABLE core_meta(key TEXT PRIMARY KEY,value TEXT);
+             CREATE TABLE host_aux_requests(id TEXT PRIMARY KEY,logical TEXT,stopped TEXT);
+             INSERT INTO host_aux_requests VALUES('request','call','deferred');",
         )
         .execute(&mut db)
         .await
@@ -834,6 +861,21 @@ mod tests {
             .execute(&mut db)
             .await
             .unwrap();
+        // A call ended by budget is terminal, and so is one whose walk stopped for no recorded
+        // reason: a replay answers with its receipt, the next day too.
+        for stopped in [Some("budget"), None] {
+            sqlx::query("UPDATE host_aux_requests SET stopped=?")
+                .bind(stopped)
+                .execute(&mut db)
+                .await
+                .unwrap();
+            assert!(deferred(&mut db, "call").await.unwrap().is_none());
+        }
+        sqlx::query("UPDATE host_aux_requests SET stopped='deferred'")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(deferred(&mut db, "call").await.unwrap().is_some());
         // A call that may not walk its chain keeps no logical request.
         sqlx::query("UPDATE model_requests SET ask_json=NULL")
             .execute(&mut db)

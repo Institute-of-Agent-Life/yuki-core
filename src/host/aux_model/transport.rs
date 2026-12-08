@@ -66,7 +66,7 @@ pub(super) async fn run(
             incomplete: "auxiliary_incomplete_response",
         },
         |hop| dispatch(Some(hop)),
-        |hop, raw| {
+        |hop, raw, _| {
             let client = &client;
             let preempted = preempted.clone();
             async move {

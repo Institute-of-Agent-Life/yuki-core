@@ -497,7 +497,7 @@ pub async fn run(
                     },
                 )
             },
-            |hop, raw| {
+            |hop, raw, _| {
                 let mut cancel = cancel.clone();
                 async move {
                     tokio::select! {

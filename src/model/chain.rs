@@ -407,9 +407,10 @@ pub(crate) async fn walk<D, DF, S, SF>(
 where
     D: FnMut(Hop) -> DF,
     DF: Future<Output = Result<Value>>,
-    S: FnMut(Config, String) -> SF,
+    S: FnMut(Config, String, Value) -> SF,
     SF: Future<Output = Option<Exchange>>,
 {
+    let first = permit.clone();
     let mut index = usize::try_from(permit["hop"].as_i64().ok_or("missing hop")?)?;
     let ask: Option<Ask> = if caller.fixed || !permit["continuation"].is_null() {
         None
@@ -432,7 +433,7 @@ where
             .as_str()
             .ok_or("missing paid request bytes")?
             .to_owned();
-        let Some(exchange) = send(cfg.clone(), raw.clone()).await else {
+        let Some(exchange) = send(cfg.clone(), raw.clone(), first.clone()).await else {
             attempt::invoke(store, Action::Unknown { attempt }).await?;
             return Ok(Walk::Interrupted);
         };
@@ -616,6 +617,142 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(body["model"], "head-model");
+    }
+
+    #[tokio::test]
+    async fn each_send_is_handed_the_permit_its_own_hop_was_granted() {
+        use crate::model::attempt::Reservation;
+        use sqlx::Connection;
+        let data = std::env::temp_dir().join(format!("yuki-chain-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        crate::store::bootstrap(&data).await.unwrap();
+        {
+            let options =
+                sqlx::sqlite::SqliteConnectOptions::new().filename(data.join("core.sqlite"));
+            let mut conn = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO entries(id,scope,space) VALUES('walk','group','[\"qq\",\"walk\",\"1\"]');
+                 INSERT INTO main_origins(ref,kind,conversation) VALUES('embedding:walk','embedding','walk');
+                 INSERT INTO executions(id,origin,state) VALUES('walk','embedding:walk','running');",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            conn.close().await.unwrap();
+        }
+        let store = Store::open(&data).await.unwrap();
+        let head: Config = serde_json::from_value(profile(
+            "head",
+            "http://127.0.0.1:8/v1/chat/completions",
+            false,
+            vec![profile(
+                "backup",
+                "http://127.0.0.1:9/v1/chat/completions",
+                false,
+                vec![],
+            )],
+        ))
+        .unwrap();
+        let ask = Ask {
+            layout: json!({"stream":false,"messages":[{"role":"user","content":"reflect"}]}),
+            task: None,
+            native: false,
+            media: vec![],
+        };
+        let (body, _) = first(&head, &ask, finished).unwrap().unwrap();
+        for action in [
+            Action::Root {
+                execution: "walk".into(),
+                slots: 4,
+                units: 100_000,
+            },
+            Action::Activate {
+                execution: "walk".into(),
+                id: "walk-activation".into(),
+                profile: head.contract(),
+            },
+            Action::Reserve(Reservation {
+                activation: "walk-activation".into(),
+                logical: "walk-logical".into(),
+                input: 10,
+                output: 100,
+                safe_rate_limit_once: false,
+                native_tools: false,
+                request: body.to_string(),
+                kind: None,
+                chain: None,
+                task: None,
+                continuation: None,
+                ask: keep(&head, &ask).unwrap(),
+            }),
+        ] {
+            attempt::invoke(&store, action).await.unwrap();
+        }
+        let grant = |index: usize, hop: Hop, generation: u64| {
+            let store = store.clone();
+            async move {
+                let mut permit = attempt::invoke(
+                    &store,
+                    Action::Dispatch {
+                        logical: "walk-logical".into(),
+                        attempt: format!("walk-logical:{index}"),
+                        next: Some(hop),
+                    },
+                )
+                .await?;
+                permit["foreground_generation"] = json!(generation);
+                Ok::<_, Error>(permit)
+            }
+        };
+        // The foreground came and went between the hops: the fallback was granted later.
+        let permit = grant(0, route(&head, 0).unwrap(), 3).await.unwrap();
+        let seen = std::sync::Mutex::new(Vec::new());
+        let walked = walk(
+            &store,
+            &head,
+            permit,
+            Caller {
+                fixed: false,
+                finish: finished,
+                incomplete: "walk_incomplete",
+            },
+            |hop| grant(usize::try_from(hop.index).unwrap(), hop, 7),
+            |_, _, permit| {
+                let mut seen = seen.lock().unwrap();
+                seen.push((
+                    permit["attempt"].as_str().unwrap().to_owned(),
+                    permit["foreground_generation"].as_u64(),
+                ));
+                let (status, bytes) = if seen.len() == 1 {
+                    (503, br#"{"error":{"type":"server_error"}}"#.to_vec())
+                } else {
+                    (200, b"{}".to_vec())
+                };
+                async move {
+                    Some(Exchange::Answer {
+                        status,
+                        bytes,
+                        complete: true,
+                    })
+                }
+            },
+            |_, _| Value::Null,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(walked, Walk::Answer(_)));
+        assert_eq!(
+            seen.into_inner().unwrap(),
+            [
+                ("walk-logical:0".to_owned(), Some(3)),
+                ("walk-logical:1".to_owned(), Some(7))
+            ]
+        );
+        store.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

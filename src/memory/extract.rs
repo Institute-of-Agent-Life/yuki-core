@@ -164,29 +164,32 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
     if permit["dispatch_now"] != true {
         return Ok(());
     }
-    let walked = chain::walk(
-        store,
-        &profile,
-        permit,
-        chain::Caller {
-            fixed: false,
-            finish: writer::temperature,
-            incomplete: "extraction_incomplete",
-        },
-        |hop| {
-            attempt::invoke(
-                store,
-                attempt::Action::Dispatch {
-                    logical: logical.into(),
-                    attempt: format!("{logical}:http:{}", hop.index),
-                    next: Some(hop),
-                },
-            )
-        },
-        |hop, raw| async move { Some(chain::send(client, chain::Proxy::Direct, &hop, &raw).await) },
-        |hop, body| hop.protocol.usage(body),
-    )
-    .await?;
+    let walked =
+        chain::walk(
+            store,
+            &profile,
+            permit,
+            chain::Caller {
+                fixed: false,
+                finish: writer::temperature,
+                incomplete: "extraction_incomplete",
+            },
+            |hop| {
+                attempt::invoke(
+                    store,
+                    attempt::Action::Dispatch {
+                        logical: logical.into(),
+                        attempt: format!("{logical}:http:{}", hop.index),
+                        next: Some(hop),
+                    },
+                )
+            },
+            |hop, raw, _| async move {
+                Some(chain::send(client, chain::Proxy::Direct, &hop, &raw).await)
+            },
+            |hop, body| hop.protocol.usage(body),
+        )
+        .await?;
     let chain::Walk::Answer(answer) = walked else {
         return Ok(());
     };
