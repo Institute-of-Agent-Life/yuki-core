@@ -339,10 +339,13 @@ def drive(S, roots, policy, measure=None):
                 # each mount apart, at each observation. A fetch container runs one cargo at a time, the only
                 # one of the slot, so it writes the downloads to the bind mount, from which the cargo home of a
                 # card's container is copied (budget.seed()).
-                held = memory if card else {}
+                # What cargo fetch unpacks goes to a tmpfs (CARGO_SOURCES), so the bind mount keeps only the
+                # downloads, which each card's cargo home unpacks again (budget.SEED_SKIPS).
+                held = memory if card else {"CARGO_SOURCES": memory["CARGO_HOME"] + "/registry/src"}
+                caps = dict(sealed["tmpfs"], CARGO_SOURCES=sealed["tmpfs"]["CARGO_HOME"])
                 for path in dict.fromkeys(held.values()):
                     name = next(n for n, p in held.items() if p == path)
-                    line += ["--tmpfs", f"{path}:rw,exec,nosuid,size={sealed['tmpfs'][name]},mode=1777"]
+                    line += ["--tmpfs", f"{path}:rw,exec,nosuid,size={caps[name]},mode=1777"]
                 if "CARGO_HOME" in held:
                     line += ["--mount", f"type=bind,source={held['CARGO_HOME']},target={budget.CARGO_SEED},readonly"]
                 for path, writable in [(env_root, True), (checkout, False), (cfg["lock"], False),
@@ -427,6 +430,7 @@ def drive(S, roots, policy, measure=None):
             run's own, since the slot's others are that holder's, which ends what earlier ones left."""
             if started:
                 budget.end_containers(lease.slot, None if lease.still_held() else started)
+            docked.clear()  # Docker lists none of them: no tmpfs is left to ask for
 
         def cleanup():
             stopped()
