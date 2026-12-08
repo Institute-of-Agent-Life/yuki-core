@@ -80,6 +80,13 @@ def layout(frames):
     return [[segment["type"] for segment in frame["params"]["message"]] for frame in frames]
 
 
+def kind(stderr):
+    """The refusal kind in an operator's stderr; a running service's answer arrives as
+    `operator: "<kind>"`."""
+    error = json.loads(stderr)["error"]
+    return json.loads(error.removeprefix("operator: ")) if error.startswith("operator: ") else error
+
+
 def steps(*parts):
     """Run every part even when an earlier one fails, so a red run names each broken guard."""
     failures = []
@@ -416,7 +423,7 @@ def images(s):
         s.intent(execution, "file-quote", {"text": "文件说明", "file": {"artifact_id": "doc-g"}, "reply_to": event})
         unquotable = s.refuse("a quote the first part cannot carry is refused", "social", "deliver", execution,
                               "file-quote", o.actor)
-        ctx.equal("the refusal has its own kind", json.loads(unquotable)["error"], "reply_target_unquotable")
+        ctx.equal("the refusal has its own kind", kind(unquotable), "reply_target_unquotable")
         ctx.check("the refused quote sends nothing", quiet(peer))
     return {"text_image_text": {"layout": layout(wire), "parts": [p["state"] for p in receipt["parts"]]
                                 + [p["state"] for p in after["parts"]], "replay_sent": 0},
@@ -425,7 +432,7 @@ def images(s):
             "private_file": {"action": file["action"], "locator": private_receipt["parts"][0]["locator"]},
             "group_file": {"action": upload["action"], "file_id": "/core072-group-file"},
             "whole_batch_replay": {"children": 3, "sends_added": 0},
-            "file_caption_quote": json.loads(unquotable)["error"]}
+            "file_caption_quote": kind(unquotable)}
 
 
 def disabled(s):
