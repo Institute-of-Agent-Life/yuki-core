@@ -718,10 +718,12 @@ class Arm64Runner(unittest.TestCase):
 
     def test_the_tools_bytes_count_in_the_run_s_k16_stage_and_leave_with_the_run(self):
         # The stage observes the host as K16 does (budget.observe_host), the tools' folder included while the card
-        # runs; once the run is cleaned up they are gone. A random node keeps the archive as large as its file.
+        # runs; once the run is cleaned up they are gone. A random node keeps the archive as large as its file. The
+        # driver runs on the Mac, never under an outer holder: the fixture's host is measured where it is.
         quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
         node = os.urandom(8 << 20)
-        with TemporaryDirectory() as tmp:
+        outside = {k: v for k, v in os.environ.items() if k != budget.OBSERVER}
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, outside, clear=True):
             base = Path(tmp).resolve()
             for root in ('mac', 'yk41', 'arm64'):
                 (base / root).mkdir()
