@@ -190,7 +190,7 @@ def value(argv, option):
 
 
 def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
-          mode='card', growth=GROWTH, card='CORE-001', tools=None):
+          mode='card', growth=GROWTH, card='CORE-001', tools=None, card_growth=None):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -200,7 +200,7 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
     what it raised. measure observes the host's disk, under policy (None: budget.observe_host). mode 'suite' runs the
     suite instead, with growth as the suite's planned growth (None: none planned). card may be another repository's,
-    and tools the platform's docker.tools."""
+    tools the platform's docker.tools and card_growth its docker.card_growth."""
     events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -282,6 +282,8 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
                     'bytes': growth, 'from': 'a test'}
             if tools is not None:
                 layout['hosts']['mac']['platforms']['linux-aarch64']['docker']['tools'] = tools
+            if card_growth is not None:
+                layout['hosts']['mac']['platforms']['linux-aarch64']['docker']['card_growth'] = card_growth
             outcome = windows.drive(settings, layout, policy, measure=measure)
         except Exception as error:
             outcome = error
@@ -461,6 +463,36 @@ class Arm64Runner(unittest.TestCase):
                 self.assertNotEqual(outcome, 0)
                 self.assertTrue(any('over H with the planned output' in p for p in record['problems']),
                                 record['problems'])
+
+    def test_a_card_planned_on_its_own_is_checked_against_its_own_growth_and_any_other_against_the_suite_s(self):
+        # Another repository's card sends its whole checkout, EXT-073's a 290 MB zip that sits in the opening, and
+        # builds far less than the suite: once the roots plan its growth on its own, from its runs, the precheck
+        # takes that. A card the roots do not plan, and the suite, still take the suite's.
+        h = POLICY['hard_limit_bytes']
+        own, suite = 1024 << 20, 2240 << 20
+        for card, mode, opening, planned, status in [('EXT-073', 'card', h - own, own, 'pass'),
+                                                     ('EXT-073', 'card', h - own + 1, own, 'fail'),
+                                                     ('EXT-072', 'card', h - own, suite, 'fail'),
+                                                     ('EXT-073', 'suite', h - own, suite, 'fail')]:
+            with self.subTest(card=card, mode=mode, opening=opening), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, started, outcome = drive(base, card=card, mode=mode, growth=suite, measure=lambda: opening,
+                                            card_growth={'EXT-073': {'bytes': own, 'from': 'a test'}},
+                                            execute=summarised)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            checked = record.get('precheck', {})
+            self.assertEqual((checked.get('status'), checked.get('planned_bytes'), checked.get('pre_stage')),
+                             (status, planned, opening))
+            self.assertEqual((bool(started), outcome == 0), (status == 'pass', status == 'pass'))
+
+    def test_the_mac_plans_each_card_s_own_growth_in_whole_64_mib_and_says_where_it_came_from(self):
+        docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']
+        self.assertIn('EXT-073', docker['card_growth'])
+        for card, growth in docker['card_growth'].items():
+            self.assertEqual(growth['bytes'] % (64 << 20), 0, card)
+            self.assertLess(growth['bytes'], docker['suite_growth']['bytes'], card)
+            self.assertRegex(growth['from'], r'\b[0-9a-f]{7}\b', 'it names the commit whose runs it came from')
 
     def test_the_stage_counts_each_tmpfs_and_fails_once_together_they_take_the_host_over_h(self):
         # The tmpfs bytes sit in the container's memory, which no walk on the Mac reaches: the container answers
