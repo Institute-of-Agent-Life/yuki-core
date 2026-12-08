@@ -560,18 +560,31 @@ class Arm64Runner(unittest.TestCase):
 
     def test_a_container_that_leaves_no_final_record_leaves_the_measurement_incomplete(self):
         # What a container held after its last answer only its record tells: without one, or with one that cannot be
-        # read, K16 does not pass.
-        for label, final in [('none', None), ('unreadable', '{"final": {"bytes": 7'),
-                             ('no measurement', json.dumps({'exit_code': 0, 'final': {'error': 'unreadable entry'}}))]:
+        # read, K16 does not pass. Astra's reproduction (ci-headroom r3, B4): a record whose final carries an error
+        # beside mounts at zero was judged and passed, and the readable record of a container whose docker run raised
+        # was judged too, with nothing to say what it held to its end was not measured. Neither is evidence.
+        measured = {'exit_code': 0, 'final': {'bytes': 0, 'mounts': {'CARGO_TARGET_DIR': 0}}}
+
+        def raised(command, **options):  # the container left its record, and then docker's CLI failed
+            (Path(value(command, 'contain')) / (value(command, '--name') + '.memory.json')).write_text(
+                json.dumps(measured), encoding='utf-8')
+            raise RuntimeError('the docker CLI failed')
+        for label, final, execute in [
+                ('none', None, None), ('unreadable', '{"final": {"bytes": 7', None),
+                ('no measurement', json.dumps({'exit_code': 0, 'final': {'error': 'unreadable entry'}}), None),
+                ('an error beside its mounts', json.dumps({'exit_code': 0, 'final': dict(
+                    measured['final'], error='unreadable entry')}), None),
+                ('its docker run raised', None, raised)]:
             with self.subTest(label), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
-                _, started, outcome = drive(base, final=final)
+                _, started, outcome = drive(base, final=final, execute=execute)
                 record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
-            self.assertEqual(len(started), 1)
-            self.assertEqual((outcome, record['status']), (1, 'fail'))
-            name = value(started[0][0], '--name')
-            self.assertTrue(any('incomplete' in p and name in p for p in record['problems']), record['problems'])
-            self.assertEqual(record['validation'], [])
+                self.assertEqual(len(started), 1)
+                self.assertEqual((outcome, record['status']), (1, 'fail'))
+                name = value(started[0][0], '--name')
+                self.assertTrue(any('incomplete' in p and name in p for p in record['problems']), record['problems'])
+                self.assertEqual([o for o in record['observations'] if o.get('final')], [], 'no final is judged')
+                self.assertEqual(record['validation'], [])
 
     def test_what_a_container_measured_with_a_mount_unread_is_judged_and_leaves_the_measurement_incomplete(self):
         # B4 (ci-headroom r2): a mount the container could not read leaves its answer, or its final record, incomplete,
