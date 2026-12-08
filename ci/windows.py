@@ -23,10 +23,13 @@ platform: Docker stands in for SSH. Each command runs in a container of the imag
 recipe makes, removed when it ends, with its own filesystem and the source read-only; every byte it
 writes lands in the platform's env root here, bind-mounted at its own path, so K16 measures it. The
 lease names each container before it starts, so a card inside inherits the slot, and the driver
-measures the Mac for it. Each stage records Docker's disk before and after.
+measures the Mac for it. Each stage records Docker's disk before and after. Another repository's
+card also gets the tools the image does not carry (uv, Node and npm), from the archives roots.json
+pins, unpacked into the run's directory and mounted read-only.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -34,7 +37,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
+import urllib.request
 import uuid
 import zipfile
 from pathlib import Path
@@ -95,6 +100,9 @@ def prefetches(spec):
 
 
 RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inventory.py")  # drive()'s imports
+# In an arm64 container: the run's tools folder, read-only. A fixed path, since the run's own names its lease,
+# which a card refuses to hand its children on their PATH.
+TOOLS_AT = "/yuki-v41/tools"
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
 # "--distribution" is not an option, and wsl.exe runs the whole line in the default distribution.
@@ -156,10 +164,10 @@ def image_problems(info, platform):
 
 
 def accepted_image(sealed, recipe):
-    """The ID of the image the recipe's tag names, once docker image inspect shows it is for the
-    platform, declares no volume and is the one image.py made from this recipe and accepted: a failed
-    acceptance leaves the tag, and docker tag can point it at any image. Raises ValueError naming what
-    is wrong."""
+    """The image the recipe's tag names, as docker image inspect describes it, once that shows it is
+    for the platform, declares no volume and is the one image.py made from this recipe and accepted: a
+    failed acceptance leaves the tag, and docker tag can point it at any image. Raises ValueError naming
+    what is wrong."""
     tag = image_tag(recipe)
     try:
         info = json.loads(docker("image", "inspect", tag))[0]
@@ -174,7 +182,33 @@ def accepted_image(sealed, recipe):
         problems.append("it is not the image ci/v4/docker/image.py made from this recipe and accepted")
     if problems:
         raise ValueError(f"{tag} cannot run a card: " + "; ".join(problems))
-    return info["Id"]
+    return info
+
+
+def fetch_tools(tools, into):
+    """Each archive of tools (a platform's docker.tools in roots.json) downloaded into into, unpacked
+    under into/<name> once its SHA-256 is the one pinned there, and removed: nothing is opened, let
+    alone run, from an archive that is not. Returns the folders a container puts first on its PATH,
+    as it sees into at TOOLS_AT."""
+    budget.make_real_dir(into)
+    path = []
+    for name, tool in tools.items():
+        if not re.fullmatch(r"[a-z0-9-]+", name) or tool["bin"].startswith("/") or ".." in tool["bin"].split("/"):
+            raise ValueError(f"the tool {name} would unpack or run outside {into}")
+        archive, hashed = into / (name + ".download"), hashlib.sha256()
+        with urllib.request.urlopen(tool["archive"], timeout=300) as response, open(archive, "xb") as handle:
+            for block in iter(lambda: response.read(1 << 20), b""):
+                hashed.update(block)
+                handle.write(block)
+        if hashed.hexdigest() != tool["sha256"]:
+            archive.unlink()
+            raise RuntimeError(f"the {name} archive {tool['archive']} has the SHA-256 {hashed.hexdigest()}, not the "
+                               f"{tool['sha256']} roots.json pins: nothing of it is unpacked or run")
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(into / name, filter="data")  # nothing outside into/<name>, no device or owner
+        archive.unlink()
+        path.append(f"{TOOLS_AT}/{name}/{tool['bin']}")
+    return path
 
 
 def masked(argv, token):
@@ -229,11 +263,12 @@ def drive(S, roots, policy, measure=None):
     cfg = budget.host(roots, S["host"], workspace=S.get("workspace"), platform=S["platform"])
     spec = roots["hosts"][S["host"]]["platforms"][S["platform"]]
     sealed = spec.get("docker")  # the platform runs in Docker on this host, which holds the slot for it
+    kind = repository(S["card"])
+    tools = (sealed or {}).get("tools") if kind is not REPOS["CORE"] else None  # yuki-core's cards run none
     root = cfg["controlled_root"]
     env_root = cfg["env_root"]
     transfer = cfg["platforms"][S["platform"]]["transfer"]
     evidence = {"out": transfer / (S["run_id"] + "-out.zip"), "k16": transfer / (S["run_id"] + "-k16.json")}
-    kind = repository(S["card"])
     lease = budget.Lease(cfg["lock"], kind["slot"] + ":" + S["card"], policy, cfg)
     on_disk = measure or (lambda: budget.observe_host(cfg))
     result, started, disk, memory_left = {}, [], {}, {}
@@ -320,6 +355,10 @@ def drive(S, roots, policy, measure=None):
                 prepend += [str(Path(profile["cargo_home"]) / "bin"), profile["mingw_bin"]]
             if not sealed:
                 env["PATH"] = os.pathsep.join(prepend + [env.get("PATH", "")])
+            elif tools:  # in the run's directory, which K16 measures and the cleanup removes
+                if not S.get("image_path"):
+                    raise RuntimeError("the image names no PATH for the tools to go before")
+                env["PATH"] = ":".join(fetch_tools(tools, run / "tools") + [S["image_path"]])
             problems = budget.check_env(env, policy, root, env_root)
             if problems:
                 raise RuntimeError("; ".join(problems))
@@ -366,6 +405,8 @@ def drive(S, roots, policy, measure=None):
                     if "," in str(path):
                         raise ValueError(f"docker cannot bind-mount {budget.portable(str(path))}")
                     line += ["--mount", f"type=bind,source={path},target={path}" + ("" if writable else ",readonly")]
+                if tools:
+                    line += ["--mount", f"type=bind,source={run / 'tools'},target={TOOLS_AT},readonly"]
                 for key, value in sorted(env.items()):
                     line += ["--env", f"{key}={value}"]
                 contain = [python, str(checkout / S["runner"] / "ci/v4/budget.py"), "contain", str(run / "observer")]
@@ -614,8 +655,9 @@ def main():
                   "runner": RUNNER if foreign else "",
                   **{f"{name}_path": f"{here}/{run_id}-{name}.json" for name in sent},
                   **{f"{name}_sha256": digest(data) for name, data in sent.items()}}
-        if args.linux_arm64:
-            values.update(image=image, workspace=str(budget.inventory.workspace()))
+        if args.linux_arm64:  # with the image's own PATH, which a card's tools go before
+            configured = dict(e.partition("=")[::2] for e in (image.get("Config") or {}).get("Env") or [])
+            values.update(image=image["Id"], image_path=configured.get("PATH"), workspace=str(budget.inventory.workspace()))
         (local / inputs[1]).write_text("SETTINGS = " + repr(json.dumps(values)) + "\n" + DRIVER, encoding="utf-8")
         if args.linux:
             # systemd needs a moment after the distribution boots, and systemd-run --wait --pipe needs
