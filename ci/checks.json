@@ -392,6 +392,14 @@
       "rust": true,
       "capabilities": ["pinned-contract-41-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
     },
+    "CORE-068": {
+      "case": "tests/cases/CORE-068.py",
+      "artifact": "episode-index-state-machine.json",
+      "timeout_seconds": 1800,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["resident-prefix-by-audience", "episode-index-state-machine", "dream-watermark", "memory-migration-counts", "domain-source-review"]
+    },
     "CORE-074": {
       "case": "tests/cases/CORE-074.py",
       "artifact": "stable-1.4-contract-lock.json",

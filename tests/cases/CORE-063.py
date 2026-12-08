@@ -872,8 +872,10 @@ def reader63(ctx, source, name):
         tables = [r[0] for r in db.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name<>'_sqlx_migrations'"
                                            " AND sql NOT LIKE 'CREATE VIRTUAL%'")]
         for table in tables:
+            # Reader 63's own columns: a later reader may add one, as 67 adds memory_facts.title.
+            columns = ",".join('"' + r[1] + '"' for r in db.execute('PRAGMA main.table_info("' + table + '")'))
             db.execute('DELETE FROM main."' + table + '"')
-            db.execute('INSERT INTO main."' + table + '" SELECT * FROM a."' + table + '"')
+            db.execute('INSERT INTO main."' + table + '"(' + columns + ') SELECT ' + columns + ' FROM a."' + table + '"')
         for _, sql in triggers:
             db.execute(sql)
         for revision, body in db.execute("SELECT revision,body FROM tool_manifests").fetchall():

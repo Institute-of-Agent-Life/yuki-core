@@ -5,6 +5,7 @@ pub(crate) mod evidence;
 pub mod extract;
 pub mod facts;
 pub(crate) mod index;
+pub(crate) mod layers;
 mod metadata;
 mod rank;
 pub(crate) mod retrieve;
@@ -61,6 +62,21 @@ pub enum Action {
         #[arg(long)]
         admin: bool,
     },
+    /// P1 resident core sets of a group or of SELF.
+    Resident {
+        #[command(subcommand)]
+        command: layers::Resident,
+    },
+    /// P2.1 episode index of a conversation audience.
+    Episodes {
+        #[command(subcommand)]
+        command: layers::Episodes,
+    },
+    /// Dream run boundaries: the watermark moves only when a run finishes.
+    Dream {
+        #[command(subcommand)]
+        command: layers::Dream,
+    },
 }
 pub enum Change {
     Tool {
@@ -76,6 +92,7 @@ pub enum Change {
         admin: bool,
     },
     Reported(i64, String),
+    Layers(Box<layers::Change>),
 }
 pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
     match action {
@@ -116,6 +133,9 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
             )
             .await
         }
+        Action::Resident { command } => layers::resident(store, command).await,
+        Action::Episodes { command } => layers::episodes(store, command).await,
+        Action::Dream { command } => layers::dream(store, command).await,
         Action::Edit {
             execution,
             actor,
@@ -149,6 +169,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             let reader = scope::Reader::at(conn, exec, actor, *admin, true).await?;
             facts::edit(conn, &reader, exec, actor, key, edit, false).await
         }
+        Change::Layers(change) => layers::apply(conn, change).await,
         Change::Reported(event, state) => {
             sqlx::query("UPDATE memory_command_events SET reply_state=? WHERE event=? AND reply_state IS NULL").bind(state).bind(event).execute(conn).await?;
             Ok(json!({"event":event,"reply":state}))
