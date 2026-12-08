@@ -254,12 +254,14 @@ pub async fn dispatch(conn: &mut SqliteConnection, p: &Profile, id: &str) -> Res
     .await?;
     Ok(res)
 }
-/// The input count an embedding response reports, or null when it reports none.
-fn input_count(response: &Value) -> Option<u64> {
+/// The usage an embedding answer reports, success or refusal: its input count, or null when it
+/// reports none. A reported zero stays.
+fn usage(response: &Value) -> String {
     let usage = &response["usage"];
     usage["prompt_tokens"]
         .as_u64()
         .or(usage["total_tokens"].as_u64())
+        .map_or_else(|| "null".into(), |input| json!({"input":input}).to_string())
 }
 
 pub async fn settle(
@@ -275,7 +277,7 @@ pub async fn settle(
     let (raw, values) = match http {
         Outcome::Ok(raw) => {
             let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
-            let usage = json!({"input":input_count(&value)}).to_string();
+            let usage = usage(&value);
             let receipt = attempt::apply(
                 conn,
                 &attempt::Action::Response {
@@ -304,9 +306,7 @@ pub async fn settle(
                     status: *code,
                     unbilled_before_model: false,
                     body: raw.clone(),
-                    // A refusal without a count is no attempt with usage; a reported zero stays.
-                    usage: input_count(&value)
-                        .map_or_else(|| "null".into(), |input| json!({"input":input}).to_string()),
+                    usage: usage(&value),
                 },
             )
             .await?;

@@ -551,6 +551,14 @@ pub(crate) fn refusal(status: i64, raw: &str) -> (&'static str, bool) {
     (class, refused && !accepted(raw, "null"))
 }
 
+/// Whether a usage object reports any count. One whose counts are all null, as embedding
+/// answers once stored, reports none; a reported zero counts.
+fn reports(usage: &Value) -> bool {
+    usage
+        .as_object()
+        .is_some_and(|counts| counts.values().any(|v| v.as_i64().is_some_and(|n| n >= 0)))
+}
+
 fn usage_source(state: &str, refusal: Option<&str>, usage: Option<&str>) -> &'static str {
     if matches!(refusal, Some("connect_failed" | "not_sent")) {
         "not_sent"
@@ -558,8 +566,7 @@ fn usage_source(state: &str, refusal: Option<&str>, usage: Option<&str>) -> &'st
         "unknown"
     } else if usage
         .and_then(|raw| valid_json(raw).ok())
-        .and_then(|v| v.as_object().cloned())
-        .is_some_and(|counts| counts.values().any(|v| v.as_i64().is_some_and(|n| n >= 0)))
+        .is_some_and(|usage| reports(&usage))
     {
         "reported"
     } else {
@@ -1001,7 +1008,7 @@ async fn usage(conn: &mut SqliteConnection, root: &str) -> Result<Value> {
         json!({"root":root,"reserved_requests":budget.try_get::<i64,_>("reserved_requests")?,"reserved_units":budget.try_get::<i64,_>("reserved_units")?,
       "business_tool_calls":tools.as_ref().map(|t|t.0),"business_tool_limit":tools.and_then(|t|t.1),
       "max_requests":budget.try_get::<i64,_>("max_requests")?,"max_units":budget.try_get::<i64,_>("max_units")?,
-      "attempts":receipts.len(),"usage_attempts":receipts.iter().filter(|r|r["usage"].is_object()).count(),
+      "attempts":receipts.len(),"usage_attempts":receipts.iter().filter(|r|reports(&r["usage"])).count(),
       "cost_usd":micros.map(|n|format!("{}.{:06}",n/1_000_000,n%1_000_000)),"fields":fields,"physical_receipts":receipts}),
     )
 }
