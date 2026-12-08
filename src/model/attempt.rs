@@ -479,18 +479,50 @@ impl Route {
 /// `usage` or `usageMetadata`, nested ones included, or in the usage its adapter parsed. Both
 /// a fallback and the same-profile retry ask this, and any positive count forbids either.
 pub(crate) fn accepted(raw: &str, parsed: &str) -> bool {
-    fn positive(value: &Value) -> bool {
-        match value {
-            Value::Number(n) => n.as_f64().is_some_and(|n| n > 0.0),
-            Value::Array(items) => items.iter().any(positive),
-            Value::Object(fields) => fields.values().any(positive),
-            _ => false,
-        }
-    }
     let body = valid_json(raw).unwrap_or(Value::Null);
     positive(&body["usage"])
         || positive(&body["usageMetadata"])
         || positive(&valid_json(parsed).unwrap_or(Value::Null))
+}
+
+/// Whether a raw receipt reports any count beyond the input the provider read: every positive
+/// count outside the input fields, their details included, is output, reasoning, a total, a
+/// cost or a tool the provider ran.
+fn beyond_input(raw: &str) -> bool {
+    const INPUT: [&str; 13] = [
+        "prompt_tokens",
+        "prompt_tokens_details",
+        "input_tokens",
+        "input_tokens_details",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "cache_creation",
+        "promptTokenCount",
+        "promptTokensDetails",
+        "cachedContentTokenCount",
+        "cacheTokensDetails",
+        "toolUsePromptTokenCount",
+        "toolUsePromptTokensDetails",
+    ];
+    let body = valid_json(raw).unwrap_or(Value::Null);
+    [&body["usage"], &body["usageMetadata"]]
+        .iter()
+        .any(|usage| {
+            usage.as_object().is_some_and(|fields| {
+                fields
+                    .iter()
+                    .any(|(key, value)| !INPUT.contains(&key.as_str()) && positive(value))
+            })
+        })
+}
+
+fn positive(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => n.as_f64().is_some_and(|n| n > 0.0),
+        Value::Array(items) => items.iter().any(positive),
+        Value::Object(fields) => fields.values().any(positive),
+        _ => false,
+    }
 }
 
 /// A refusal's class, read from the status and the structured error identifiers only, never
@@ -617,11 +649,14 @@ async fn reject(
     .bind(attempt)
     .fetch_one(&mut *conn)
     .await?;
-    // Proven unbilled is accounting evidence; it does not by itself grant a retry.
+    // Proven unbilled is accounting evidence; it does not by itself grant a retry. Both the raw
+    // receipt and the normalized usage are evidence: output, reasoning, a total or a cost in
+    // either one is work the provider may bill (CORE-055 keeps input alone).
     let unbilled = body_valid
         && proof
         && status == 429
         && !old.try_get::<bool, _>("ever_unknown")?
+        && !beyond_input(raw)
         && ["billed_microusd", "output", "reasoning", "total"]
             .iter()
             .all(|f| {
