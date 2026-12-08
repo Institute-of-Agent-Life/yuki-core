@@ -878,7 +878,8 @@ def spellings(s):
     evidence = {}
 
     def frame(source, where, text, topic=None):
-        return json.dumps({"source": source, "native_id": source, "account": s.member["account"],
+        # The actor's own messages: a send from their execution is theirs to make.
+        return json.dumps({"source": source, "native_id": source, "account": o.user["account"],
                            "bot_stage": o.bot["assignment"], "space": where, "topic": topic, "reply_bot": BOT,
                            "occurred": 3000, "observed": 3000, "kind": "message",
                            "segments": [{"type": "text", "text": text}]}, ensure_ascii=False)
@@ -999,7 +1000,7 @@ def older_rows(s):
     ctx, o = s.ctx, s.o
     s.configure("env")
     source = json.dumps({"source": "core072-older-event", "native_id": "core072-older-event",
-                         "account": s.member["account"], "bot_stage": o.bot["assignment"],
+                         "account": o.user["account"], "bot_stage": o.bot["assignment"],
                          "space": space("qq", NAMESPACE, "712"), "topic": "core072-older", "reply_bot": BOT,
                          "occurred": 3100, "observed": 3100, "kind": "message",
                          "segments": [{"type": "text", "text": "旧事件"}]}, ensure_ascii=False)
