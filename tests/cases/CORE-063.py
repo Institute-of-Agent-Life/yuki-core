@@ -17,10 +17,12 @@ import sys
 import time
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
+from tests.harness.crash import kill_writer
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
@@ -1158,6 +1160,78 @@ def v63_reserved_request(ctx):
     return {"logical": logical, "sent_tools": names}
 
 
+PUBLIC_COMPACT, PRIVATE_COMPACT = "[Host 会话上下文压缩要求]", "[Host 上下文压缩要求]"
+
+
+def v63_compacted_turn(ctx):
+    """A turn v63 paid for, whose first step after the upgrade is a compaction, offers only
+    contract 41's tools on that compaction and on every request after it."""
+    owner = Owner(ctx, "v63-compacted", 63)
+    contract41 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-41.json").read_text(encoding="utf-8"))["tools"]}
+    base = (owner.svc.data / "yuki.toml").read_text(encoding="utf-8")
+    with Recorder() as model:
+        owner.config(model, "compact_soft_tokens=23000\n", binding=False)
+        configured = (owner.svc.data / "yuki.toml").read_text(encoding="utf-8")
+        with owner.svc.running():
+            seed = owner.human("升级前的一段公开记录")
+            _, answer = owner.wire(model)
+            reply(answer, "好")
+            owner.finished(seed)
+        # The paid turn's event is recorded with Main off; the owner that pays for it is killed
+        # once its long call is paired, before it looks at the turn again.
+        (owner.svc.data / "yuki.toml").write_text(base, encoding="utf-8")
+        with owner.svc.running():
+            event = owner.human("升级前付费的一次长查询")
+        (owner.svc.data / "yuki.toml").write_text(configured, encoding="utf-8")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            death = pool.submit(kill_writer, ctx, owner.svc.data, "compact_crash_child",
+                                "paired-before-normal-observation", {}, sample="v63")
+            _, answer = owner.wire(model)
+            reply(answer, calls=[call("v63-long", "read_chat", {"query": "升级前的长查询 " + "长" * 14_000})])
+            death.result()
+        execution = owner.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
+        ctx.equal("the paid v63 turn stops with its call paired and nothing more bought",
+                  owner.rows("SELECT count(*) FROM model_requests WHERE activation=?", "main:" + execution), [(1,)])
+        svc = reader63(ctx, owner.svc.data, "v63-compacted-upgraded")
+        with closing(sqlite3.connect(svc.data / "core.sqlite")) as db:
+            v63_names = v63_table(ctx, db, execution, "v63-compacted")
+            db.commit()
+            violations = db.execute("PRAGMA foreign_key_check").fetchall()
+        ctx.equal("the compacted v63 turn fixture has no foreign key violation", violations, [])
+        upgraded = object.__new__(Owner)
+        upgraded.ctx, upgraded.actor, upgraded.user, upgraded.bot = ctx, owner.actor, owner.user, owner.bot
+        upgraded.seq, upgraded.svc = owner.seq, svc
+        with upgraded.svc.running():
+            compactions = []
+            # Each compaction is answered with a summary until the turn's own next request arrives.
+            while len(compactions) < 4:
+                wire, answer = upgraded.wire(model)
+                last = str(wire["messages"][-1]["content"])
+                if PUBLIC_COMPACT not in last and PRIVATE_COMPACT not in last:
+                    break
+                compactions.append(wire)
+                reply(answer, "升级前的摘要")
+            names = wire_names(wire)
+            ctx.write("v63-compacted-turn.json", {"compactions": [wire_names(c) if "tools" in c else None for c in compactions],
+                                                  "next": names})
+            ctx.check("the paid v63 turn's first step after the upgrade is a compaction",
+                      bool(compactions) and PUBLIC_COMPACT in str(compactions[0]["messages"][-1]["content"]))
+            ctx.check("a paid v63 turn whose first step after the upgrade is a compaction sends only contract 41's tools on its next request",
+                      bool(names) and set(names) <= set(contract41))
+            ctx.equal("the next request after the compaction declares no name only v63 had",
+                      sorted(set(names) & (v63_names - set(contract41))), [])
+            ctx.equal("each compaction of the paid v63 turn declares no name only v63 had",
+                      [sorted(set(wire_names(c)) & (v63_names - set(contract41))) for c in compactions if "tools" in c],
+                      [[] for c in compactions if "tools" in c])
+            reply(answer, "")
+            upgraded.finished(event)
+        ctx.equal("the compacted v63 turn goes on under a frozen contract-41 manifest",
+                  [json.loads(b)["contract"] for (b,) in upgraded.rows(
+                      "SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?", execution)],
+                  [41])
+    return {"compactions": len(compactions), "next_tools": names}
+
+
 def canonical(value):
     """serde_json's compact form of a JSON value: keys sorted, no spaces, UTF-8 kept."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
@@ -1383,6 +1457,7 @@ def run(ctx):
     names["approved_v63_install"] = approved_install(ctx)
     names["v63_pending_send"] = v63_pending_send(ctx)
     names["v63_reserved_request"] = v63_reserved_request(ctx)
+    names["v63_compacted_turn"] = v63_compacted_turn(ctx)
     history = code_history(ctx)
     source = review(ctx)
     artifact = {
