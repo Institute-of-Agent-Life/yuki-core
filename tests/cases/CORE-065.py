@@ -847,19 +847,19 @@ def classes(ctx, wire):
         wire["retry"] = {"quota": {"refusal": "quota_exhausted", "retry_proof": False, "attempts": quota["attempts"]},
                          "rate_limit": {"refusal": "rate_limited", "retry_proof": True,
                                         "attempts": retried["attempts"]}}
-    # The shape these refusals had before 0065: a quota refusal could then carry retry authority.
+    # The shape these refusals had before 0068: a quota refusal could then carry retry authority.
     with closing(sqlite3.connect(svc.data / "core.sqlite")) as db:
         db.execute("UPDATE model_attempts SET retry_proof=1,refusal=NULL,not_accepted=0 "
                    "WHERE id IN ('quota-old:0','rate-old:0')")
         db.commit()
     with svc.running():
         op("model", "dispatch", "rate-old", "rate-old:1",
-           name="an unbilled rate limit stored before 0065 keeps its one retry after upgrade")
+           name="an unbilled rate limit stored before 0068 keeps its one retry after upgrade")
         op("model", "dispatch", "quota-old", "quota-old:1", ok=False,
-           name="a quota refusal stored before 0065 with retry authority earns no second attempt after upgrade")
+           name="a quota refusal stored before 0068 with retry authority earns no second attempt after upgrade")
         replay = op("model", "rejected", "quota-old:0", 429, "--unbilled-before-model", json.dumps(QUOTA),
                     json.dumps({"output": 0, "total": 0}),
-                    name="a quota receipt stored before 0065 replays as the same receipt, without a conflict")
+                    name="a quota receipt stored before 0068 replays as the same receipt, without a conflict")
         ctx.equal("the replayed quota receipt is judged by the original and still grants no retry",
                   (replay.get("refusal"), replay.get("retry_proof")), ("quota_exhausted", False))
         op("model", "dispatch", "quota-old", "quota-old:1", ok=False,

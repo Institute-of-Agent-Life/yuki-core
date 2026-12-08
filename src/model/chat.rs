@@ -59,22 +59,8 @@ pub struct Turn {
     pub result: Value,
 }
 pub fn intent(id: &str, name: &str, arguments: Value) -> Value {
-    // The caller validates the declaration saved with the request or composition.
-    // get/put also need a string target to construct their internal operation.
-    let (action, target) = if matches!(name, "get" | "put") {
-        let Some(target) = arguments["target"].as_str() else {
-            return super::tool_rejection::intent(
-                id,
-                name,
-                arguments,
-                super::tool_rejection::Rejection::InvalidToolArguments,
-            );
-        };
-        (name, target)
-    } else {
-        ("external", name)
-    };
-    json!({"call_id":id,"action":action,"target":target,"payload":arguments})
+    // The caller validates the declaration saved with the request; every model call is external.
+    json!({"call_id":id,"action":"external","target":name,"payload":arguments})
 }
 pub fn validate_result(task: &Task, value: Value) -> Result<Value> {
     if !value.is_object() || !jsonschema::validator_for(&task.schema)?.is_valid(&value) {

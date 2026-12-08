@@ -125,7 +125,7 @@ def run(ctx):
     ctx.rejects(
         "changed published bytes are rejected",
         ValueError,
-        lambda: verify_asset(asset_path(ctx.root, selected["stable"]), changed),
+        lambda: verify_asset(asset_path(selected["stable"]), changed),
     )
     candidate = (
         cargo_binary(ctx.root, profile="release")

@@ -204,7 +204,8 @@ def native_cases(ctx):
                 )
                 # Synthetic opaque bytes force a soft crossing only after the provider turn.
                 signed = "opaque-signature-" + "Q" * 92_000
-                args = {"target": "a"}
+                # Contract 41 retired get; a short note is the local call the native turn pairs.
+                args = {"slot": 1, "text": "a"}
                 if profile == "openai_responses":
                     block = {
                         "id": "provided-id",
@@ -217,7 +218,7 @@ def native_cases(ctx):
                             "type": "function_call",
                             "call_id": "original-call",
                             "id": "provider-item",
-                            "name": "get",
+                            "name": "set_short_note",
                             "arguments": json.dumps(args),
                         },
                     ]
@@ -233,7 +234,7 @@ def native_cases(ctx):
                         {
                             "type": "tool_use",
                             "id": "original-call",
-                            "name": "get",
+                            "name": "set_short_note",
                             "input": args,
                         },
                     ]
@@ -253,7 +254,7 @@ def native_cases(ctx):
                         "thoughtSignature": signed,
                         "functionCall": {
                             "id": "original-call",
-                            "name": "get",
+                            "name": "set_short_note",
                             "args": args,
                         },
                     }
@@ -373,8 +374,8 @@ def run(ctx):
                 calls=[
                     call(
                         "private-work",
-                        "task_control",
-                        {"action": "accept", "goal": "PRIVATE-WORK-SENTINEL"},
+                        "manage_task",
+                        {"action": "start", "goal": "PRIVATE-WORK-SENTINEL"},
                     ),
                     call("original-send", "send", {"text": "送" * 9_000}),
                 ],

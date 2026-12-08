@@ -152,22 +152,12 @@ def tested_contents(receipt, profile, personal=False, card=None):
         files["docs/memory-group-reports.md"] = (ROOT/"docs/memory-group-reports.md").read_bytes()
         proof=receipt('group-attribution.json')
         oracle=(ROOT/'fixtures/memory/v4-group-attribution.json').read_bytes()
-        if digest(oracle)!=json.loads(proof)['oracle_sha256'] or json.loads(oracle)['projection']!=json.loads(proof)['projection']:raise ValueError('group attribution differs from original transition')
+        projection=json.loads(proof)['projection']
+        # Contract 41 retired reassign; the explicit and third-party saves keep their original projection.
+        if digest(oracle)!=json.loads(proof)['oracle_sha256'] or sorted(projection)!=['created','direct'] or {k:json.loads(oracle)['projection'][k] for k in projection}!=projection:raise ValueError('group attribution differs from original transition')
         files['evidence/group-attribution.json']=proof
         files['evidence/v4-group-attribution.json']=oracle
         files['docs/group-attribution.md']=(ROOT/'docs/group-attribution.md').read_bytes()
-        proof=receipt('memory-contest.json')
-        oracle=(ROOT/'fixtures/memory/v4-contest.json').read_bytes()
-        if digest(oracle)!=json.loads(proof)['oracle_sha256'] or json.loads(oracle)['projection']!=json.loads(proof)['projection']:raise ValueError('memory contest differs from original transition')
-        files['evidence/memory-contest.json']=proof
-        files['evidence/v4-contest.json']=oracle
-        files['docs/memory-contest.md']=(ROOT/'docs/memory-contest.md').read_bytes()
-        proof=receipt('memory-merge.json')
-        original=(ROOT/'fixtures/memory/v4-merge.json').read_bytes()
-        if digest(original)!=json.loads(proof)['oracle_sha256']:raise ValueError('memory merge oracle differs from verified original')
-        files['evidence/memory-merge.json']=proof
-        files['evidence/v4-merge.json']=original
-        files['docs/memory-merge.md']=(ROOT/'docs/memory-merge.md').read_bytes()
         proof=receipt('memory-metadata.json')
         for name,expected in [('v4-metadata.json',json.loads(proof)['oracle_sha256']),('reader43-metadata.json',json.loads(proof)['upgrade']['fixture_sha256'])]:
             raw_fixture=(ROOT/'fixtures/memory'/name).read_bytes()
@@ -175,16 +165,7 @@ def tested_contents(receipt, profile, personal=False, card=None):
             files['evidence/'+name]=raw_fixture
         files['evidence/memory-metadata.json']=proof
         files['docs/memory-metadata.md']=(ROOT/'docs/memory-metadata.md').read_bytes()
-        proof=receipt('memory-selectors.json')
-        original=(ROOT/'fixtures/memory/v4-selectors.json').read_bytes()
-        if digest(original)!=json.loads(proof)['oracle_sha256']:raise ValueError('memory selector oracle differs from validated input')
-        files['evidence/v4-selectors.json']=original
-        files['evidence/memory-selectors.json']=proof
-        files['docs/memory-selectors.md']=(ROOT/'docs/memory-selectors.md').read_bytes()
         proof=receipt('memory-temporal.json')
-        original=(ROOT/'fixtures/memory/v4-temporal.json').read_bytes()
-        if digest(original)!=json.loads(proof)['oracle_sha256']:raise ValueError('memory temporal oracle differs from validated input')
-        files['evidence/v4-temporal.json']=original
         files['evidence/memory-temporal.json']=proof
         old=(ROOT/'fixtures/memory/reader44-temporal.json').read_bytes()
         if digest(old)!=json.loads(proof)['upgrade']['fixture_sha256']:raise ValueError('reader 44 temporal upgrade fixture differs from validated input')
@@ -252,12 +233,7 @@ def tested_contents(receipt, profile, personal=False, card=None):
         for path in ("protocol/control/README.md","protocol/plugin/control/methods.json","protocol/admin/capabilities.json","protocol/admin/person-capabilities.json"):
             files[path]=(ROOT/path).read_bytes()
     if control:
-        permissions=receipt('original-permission-directory.json')
-        original=(ROOT/'fixtures/control/v4-permissions.json').read_bytes()
-        if digest(original)!=json.loads(permissions)['permission_oracle_sha256']:raise ValueError('permission directory differs from verified original')
-        files['evidence/original-permission-directory.json']=permissions
-        files['evidence/v4-permissions.json']=original
-        files['docs/permission-directory.md']=(ROOT/'docs/permission-directory.md').read_bytes()
+        # Contract 41 retired get_my_capabilities; CORE-037 no longer proves a permission directory.
         for path,expected in [("protocol/plugin/control/methods.json","control_schema_sha256"),("protocol/baseline-v4/admin-openapi.json","admin_openapi_sha256")]:
             raw_contract=(ROOT/path).read_bytes()
             if digest(raw_contract)!=data[expected]:raise ValueError("control contract differs from verified source")
@@ -562,23 +538,17 @@ def build(manifest_path, out, development=False):
         candidate["validation"]["real_extension_consumers"]=False
     if memory:
         candidate['database_schema_revision']=m['schema_version']
-        candidate['validated_core_tools']=['memory_change','read_memory']
-        candidate['validated_memory_operations']=['create','correct','invalidate','restore','update_metadata','merge','contest','reassign']
-        candidate['validated_memory_selectors']=['current_speaker/person']
-        candidate['memory_selector_oracle_sha256']=json.loads(receipt('memory-selectors.json'))['oracle_sha256']
-        candidate['memory_temporal_oracle_sha256']=json.loads(receipt('memory-temporal.json'))['oracle_sha256']
-        candidate['validated_memory_temporal_fields']=['valid_from','valid_until']
+        candidate['validated_core_tools']=['save_memory','edit_memory','search_memory']
+        candidate['validated_memory_operations']=['save','correct','invalidate']
         candidate['memory_metadata_oracle_sha256']=json.loads(receipt('memory-metadata.json'))['oracle_sha256']
         candidate['memory_restore_oracle_sha256']=json.loads(receipt('memory-restore.json'))['oracle_sha256']
         candidate['group_attribution_oracle_sha256']=json.loads(receipt('group-attribution.json'))['oracle_sha256']
-        candidate['validated_group_attributions']=['create:current_speaker/person_group','create:one_mentioned_user/person_group','reassign:own_explicit_group_fact_to_one_mentioned_user']
-        candidate['memory_contest_oracle_sha256']=json.loads(receipt('memory-contest.json'))['oracle_sha256']
-        candidate['memory_merge_oracle_sha256']=json.loads(receipt('memory-merge.json'))['oracle_sha256']
+        candidate['validated_group_attributions']=['save:speaker/person_group','save:one_mentioned_or_replied_person/person_group']
         candidate['validation']['consumer']='physical Main, QQ command and original writer fixtures; SDK packages independently installed'
         candidate['validation']['real_extension_consumers']=False
     if observed_members:
         candidate['database_schema_revision']=m['schema_version']
-        candidate['validated_core_tools']=['get_group_members','recall_own_message','send']
+        candidate['validated_core_tools']=['get_members','recall_message','send']
         candidate['send_target_oracle_sha256']=json.loads(receipt('canonical-send-entry.json'))['oracle_sha256']
         candidate['model_send_receipt_scope']='confirmed QQ text or file plus caption, with original per-part events and visibility checks'
         candidate['model_send_receipt_oracle_sha256']=json.loads(receipt('canonical-send-entry.json'))['model_send_receipt']['oracle_sha256']
@@ -591,7 +561,7 @@ def build(manifest_path, out, development=False):
     if artifact:
         candidate["database_schema_revision"]=m["schema_version"]
         candidate["artifact_declaration_sha256"]=data["artifact_declaration_sha256"]
-        candidate["validated_core_tools"]=["read_tool_artifact","lookup_tools","time_get_current","update_short_state"]
+        candidate["validated_core_tools"]=["read_result","set_short_note","run_command"]
         candidate["tool_views_oracle_sha256"]=json.loads(receipt("original-tool-views.json"))["oracle_sha256"]
         candidate["validated_call_isolation_protocols"]=[p["protocol"] for p in json.loads(receipt("tool-call-isolation.json"))["protocols"]]
         candidate["validated_artifact_operations"]=data["validated_operations"]
@@ -601,7 +571,7 @@ def build(manifest_path, out, development=False):
     if history:
         candidate["database_schema_revision"]=m["schema_version"]
         candidate["history_declaration_sha256"]=data["history_declaration_sha256"]
-        candidate["validated_core_tools"]=["query_chat_history"]
+        candidate["validated_core_tools"]=["read_chat"]
         candidate["validation"]["consumer"]="physical Main Chat tool invocation and fixed v4 query fixtures; SDK packages independently installed"
         candidate["validation"]["real_extension_consumers"]=False
     if usage:
@@ -612,8 +582,6 @@ def build(manifest_path, out, development=False):
         candidate["validation"]["consumer"]="native Admin HTTP and original billing ledger fixtures"
         candidate["validation"]["real_extension_consumers"]="pending EXT-049"
     if control:
-        candidate['validated_core_tools']=['get_my_capabilities']
-        candidate['permission_oracle_sha256']=json.loads(receipt('original-permission-directory.json'))['permission_oracle_sha256']
         candidate["control_schema_revision"]=1
         candidate["control_schema_sha256"]=data["control_schema_sha256"]
         candidate["admin_openapi_sha256"]=data["admin_openapi_sha256"]

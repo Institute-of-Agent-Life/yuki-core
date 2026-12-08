@@ -809,8 +809,8 @@ def parent_call(ctx, sdk, segment=False):
                     calls=[
                         call(
                             "accept",
-                            "task_control",
-                            {"action": "accept", "goal": "original aux segment"},
+                            "manage_task",
+                            {"action": "start", "goal": "original aux segment"},
                         )
                     ],
                 )

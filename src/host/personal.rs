@@ -1,5 +1,5 @@
 mod artifacts;
-mod connector;
+pub(crate) mod connector;
 pub(crate) mod credentials;
 mod domains;
 mod http;

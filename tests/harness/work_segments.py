@@ -41,7 +41,7 @@ def run(ctx):
                     {},
                 )
                 _, q = o.wire(peer)
-                reply(q, calls=[call("accept", "task_control", {"action": "accept", "goal": "original segment Work"})])
+                reply(q, calls=[call("accept", "manage_task", {"action": "start", "goal": "original segment Work"})])
                 death.result()
             work, exec = o.rows("SELECT id,owner_execution FROM work_nodes")[0]
             original_requests = o.rows("SELECT id,activation,root FROM model_requests ORDER BY rowid")
@@ -52,7 +52,7 @@ def run(ctx):
                 ctx.check("cold original accept receipt survives", any(m.get("tool_call_id") == "accept" for m in body["messages"]))
                 reply(q, calls=[call("once", "send", {"text": "one segment delivery"})])
                 _, q = o.wire(peer)
-                reply(q, calls=[call("read", "find_contacts", {"kind": "person", "subject_ref": "current_speaker"})])
+                reply(q, calls=[call("read", "find_contacts", {"target": {"person_id": o.actor}})])
                 o.until(lambda: o.rows("SELECT id FROM work_nodes WHERE id=? AND status='queued'", work))
                 ctx.equal("segment exhausted after full original tools", o.rows("SELECT count(*) FROM model_tool_intents WHERE paired_receipt IS NULL"), [(0,)])
                 ctx.equal("one physical delivery across segment restart", len(peer.deliveries), 1)
@@ -62,8 +62,8 @@ def run(ctx):
             with o.svc.running():
                 body, q = o.wire(peer)
                 read = json.loads(next(m["content"] for m in body["messages"] if m.get("tool_call_id") == "read"))
-                ctx.equal("cold third segment sees exact original contact", read["result"]["target_id"], o.actor)
-                reply(q, calls=[call("finish", "task_control", {"action": "complete", "result": "original task finished"})])
+                ctx.equal("cold third segment sees exact original contact", read["target_id"], o.actor)
+                reply(q, calls=[call("finish", "manage_task", {"action": "finish", "result": "original task finished"})])
                 o.finished(original)
                 ctx.equal("terminal proposal settles before another request", o.rows("SELECT reserved_requests FROM root_budgets"), [(4,)])
                 ctx.equal("same Work and original execution complete", o.rows("SELECT id,owner_execution,status FROM work_nodes"), [(work, exec, "completed")])
@@ -81,12 +81,12 @@ def run(ctx):
             config.write_text(config.read_text().replace("root_slots=8", "root_slots=2") + "\n[work_segments]\nmodel_requests=1\nresume_delay_ms=1\n")
             with o.svc.running():
                 _, q = o.wire(peer)
-                reply(q, calls=[call("accept", "task_control", {"action": "accept", "goal": "keep root"})])
+                reply(q, calls=[call("accept", "manage_task", {"action": "start", "goal": "keep root"})])
                 _, q = o.wire(peer)
                 if failure == "unknown":
                     q.put((b'{"choices":[', 10))
                 else:
-                    reply(q, calls=[call("read", "find_contacts", {"kind": "person", "subject_ref": "current_speaker"})])
+                    reply(q, calls=[call("read", "find_contacts", {"target": {"person_id": o.actor}})])
                 o.until(lambda: o.rows("SELECT id FROM executions WHERE source=? AND state='held'", event))
                 before = o.rows("SELECT id,state FROM model_attempts ORDER BY rowid")
                 ctx.equal("two original reservations at failure", o.rows("SELECT reserved_requests FROM root_budgets"), [(2,)])
@@ -111,7 +111,7 @@ def run(ctx):
             token = post("/client/v1/pair", {"code": code, "device_label": "segment cancellation"})["token"]
             o.human("cancel this accepted queued Work")
             _, q = o.wire(peer)
-            reply(q, calls=[call("accept", "task_control", {"action": "accept", "goal": "cancel at original boundary"})])
+            reply(q, calls=[call("accept", "manage_task", {"action": "start", "goal": "cancel at original boundary"})])
             work = o.until(lambda: o.rows("SELECT id FROM work_nodes WHERE status='queued'"))[0][0]
             with urlopen(Request("http://" + o.svc.address + "/client/v1/works/" + work, headers={"Authorization": "Bearer " + token}), timeout=5) as response:
                 revision = json.load(response)["data"]["revision"]

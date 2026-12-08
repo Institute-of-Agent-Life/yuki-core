@@ -228,6 +228,7 @@ pub fn decode(v: &Value, task: Option<&Task>, paid: &Value) -> Result<Turn> {
                     .as_array()
                     .is_none_or(|v| v.iter().any(|n| n == name));
             let error = super::tool_rejection::validate(
+                name,
                 decl.map(|d| &d["parametersJsonSchema"]),
                 &args,
                 allowed,
@@ -244,7 +245,7 @@ pub fn decode(v: &Value, task: Option<&Task>, paid: &Value) -> Result<Turn> {
             } else {
                 let mut intent = chat::intent(&id, name, args);
                 if let Some(error) = error {
-                    super::tool_rejection::mark(&mut intent, error);
+                    super::tool_rejection::mark(&mut intent, &error);
                 }
                 intents.push(intent);
             }

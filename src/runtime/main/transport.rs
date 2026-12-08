@@ -8,6 +8,10 @@ use crate::{
     },
     runtime::effects::{self, Outcome},
     store::Store,
+    tools::{
+        contract::Builtin,
+        lower::{self, Request},
+    },
 };
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -72,7 +76,21 @@ impl Dispatch {
         if matches!(state.as_str(), "confirmed" | "failed") {
             return Ok(());
         }
-        crate::host::composition::check_runtime(&store, &exec, &id).await?;
+        // v63 kept a local get or put in `action` and its data key in `target`.
+        let name = if t.action == "external" {
+            t.target.as_str()
+        } else {
+            t.action.as_str()
+        };
+        if crate::tools::contract::retired(name) {
+            // A paid call under a retired name, v63's local get and put included, settles
+            // without running: judged by its original name before anything local runs.
+            let refusal = crate::tools::contract::Refusal::new(
+                "tool_contract_retired",
+                format!("{name} 已退役，未执行"),
+            );
+            return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
+        }
         if t.action != "external" {
             effects::invoke(
                 &store,
@@ -85,90 +103,91 @@ impl Dispatch {
             .await?;
             return Ok(());
         }
-        match t.target.as_str() {
-            "inspect_conversation_attachment" | "workspace_inspect" => {
-                crate::media::perform(&store, &cfg, &hub, &exec, &actor, &id).await?;
+        let Some(tool) = Builtin::from_name(&t.target) else {
+            // Plugin tools, and internal effects such as notification parts, keep their provider.
+            let args = serde_json::from_str(&t.payload)?;
+            return Effect {
+                store,
+                cfg,
+                client,
+                exec,
+                actor,
+                id,
             }
-            "search_memory" => {
-                crate::memory::search_tool::perform(&store, &exec, &actor, &id, &t.payload).await?;
+            .provide(&t.target, args)
+            .await;
+        };
+        let original: Value = serde_json::from_str(&t.payload)?;
+        let request = match lower::lower(tool, &original) {
+            Ok(request) => request,
+            Err(refusal) => {
+                return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
             }
-            "read_memory" | "memory_change" => {
-                crate::memory::tools::perform(&store, &exec, &actor, &id).await?
+        };
+        let effect = Effect {
+            store,
+            cfg,
+            client,
+            exec,
+            actor,
+            id,
+        };
+        let Effect {
+            store,
+            cfg,
+            exec,
+            actor,
+            id,
+            ..
+        } = &effect;
+        match request {
+            Request::View(_) => {
+                crate::media::perform(store, cfg, &hub, exec, actor, id).await?;
             }
-            "automation_query" | "automation_manage" | "task_control" | "subagent_start"
-            | "subagent_control" => {
-                crate::work::perform(&store, &cfg, &exec, &actor, &id).await?;
+            Request::SearchMemory(q) => {
+                crate::memory::search_tool::perform(store, exec, actor, id, &q).await?;
             }
-            "complete"
-                if sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM work_runs WHERE execution=?)",
-                )
-                .bind(&exec)
-                .fetch_one(store.readers())
-                .await? =>
-            {
-                crate::work::perform(&store, &cfg, &exec, &actor, &id).await?;
+            Request::Memory(_) => crate::memory::tools::perform(store, exec, actor, id).await?,
+            Request::Work(_) | Request::Schedule(_) => {
+                crate::work::perform(store, cfg, exec, actor, id).await?;
             }
-            "web_search" if cfg.bridge_search => {
-                crate::model::search::tool(
-                    &store,
-                    &exec,
-                    &actor,
-                    &id,
-                    &t.payload,
-                    cfg.bridge_search_limit,
-                )
-                .await?
+            Request::Search(q) if cfg.bridge_search => {
+                crate::model::search::tool(store, exec, actor, id, q, cfg.bridge_search_limit)
+                    .await?
             }
-            "query_chat_history" => {
-                if let Err(error) = crate::history::query::original::run(
-                    &store,
-                    &exec,
-                    &actor,
-                    &t.payload,
-                    Some(&id),
-                )
-                .await
-                {
-                    crate::tools::reject(&store, &exec, &actor, &id, error.to_string()).await?;
-                }
-            }
-            "history_query" => {
+            Request::Chat(q) => {
                 if let Err(error) =
-                    crate::history::query::run(&store, &exec, &actor, &t.payload, Some(&id)).await
+                    crate::history::query::original::run(store, exec, actor, q, Some(id.as_str()))
+                        .await
                 {
-                    crate::tools::reject(&store, &exec, &actor, &id, error.to_string()).await?;
+                    crate::tools::reject(store, exec, actor, id, error.to_string()).await?;
                 }
             }
-            "lookup_tools"
-            | "time_get_current"
-            | "history_directory"
-            | "get_group_members"
-            | "find_contacts"
-            | "find_conversations"
-            | "update_short_state"
-            | "get_my_capabilities"
-            | "read_tool_artifact" => {
-                crate::tools::perform(&store, &exec, &actor, &id, &t.target, &t.payload).await?;
+            request @ (Request::Members(_)
+            | Request::Contacts(_)
+            | Request::Conversations(_)
+            | Request::ShortNote(_)
+            | Request::ReadResult(_)) => {
+                crate::tools::perform(store, exec, actor, id, request).await?;
             }
-            "recall_own_message" => {
+            Request::Recall => {
                 if let Some(host) = &store.host
-                    && host.recall(&store, &exec, &actor, &id).await?
+                    && host.recall(store, exec, actor, id).await?
                 {
                     return Ok(());
                 }
-                crate::social::recall::perform(&store, &hub, &exec, &actor, &id).await?;
+                crate::social::recall::perform(store, &hub, exec, actor, id).await?;
             }
-            "send" if cfg.binding_endpoint.is_none() => {
+            Request::Send if cfg.binding_endpoint.is_none() => {
                 let delivery: Result<()> = async {
+                    crate::media::freeze_send_path(store, exec, actor, id, &t.payload).await?;
                     if let Some(host) = &store.host
-                        && host.deliver(&store, &exec, &actor, &id).await?.is_some()
+                        && host.deliver(store, exec, actor, id).await?.is_some()
                     {
                         return Ok(());
                     }
-
-                    crate::media::prepare_host_delivery(&store, &exec, &actor, &t.payload).await?;
-                    let result = crate::social::deliver(&store, &hub, &exec, &id, &actor).await?;
+                    crate::media::prepare_host_delivery(store, exec, actor, id, &t.payload).await?;
+                    let result = crate::social::deliver(store, &hub, exec, id, actor).await?;
                     if !matches!(
                         result["state"].as_str(),
                         Some("confirmed" | "failed" | "unknown")
@@ -179,160 +198,220 @@ impl Dispatch {
                 }
                 .await;
                 if let Err(err) = delivery {
-                    if !err.is::<crate::social::destination::Refused>() {
-                        return Err(err);
-                    }
+                    let refusal =
+                        if let Some(r) = err.downcast_ref::<crate::tools::contract::Refusal>() {
+                            r.clone()
+                        } else if err.is::<crate::social::destination::Refused>() {
+                            crate::tools::contract::Refusal::new(
+                                &err.to_string(),
+                                "无法送达这个目标，未发送。",
+                            )
+                        } else {
+                            return Err(err);
+                        };
                     let receipt =
-                        crate::tools::reject_receipt(&store, &exec, &actor, &id, err.to_string())
-                            .await?;
+                        crate::tools::refuse_receipt(store, exec, actor, id, &refusal).await?;
                     if receipt["state"] != "failed" {
                         return Err(err);
                     }
                 }
             }
-            _ => {
-                if let Some(host) = &store.host {
-                    let delegated = host
-                        .tool(
-                            &store,
-                            &exec,
-                            &id,
-                            &t.target,
-                            serde_json::from_str(&t.payload)?,
-                            cfg.vision_input,
-                        )
-                        .await;
-                    match delegated {
-                        Ok(Some(receipt)) => {
-                            if !matches!(
-                                receipt["state"].as_str(),
-                                Some("confirmed" | "failed" | "unknown")
-                            ) {
-                                return Err("original plugin effect pending".into());
-                            }
-                            return Ok(());
-                        }
-                        Err(error) => {
-                            let state: String = sqlx::query_scalar(
-                                "SELECT state FROM operations WHERE namespace=? AND operation_id=?",
-                            )
-                            .bind(&exec)
-                            .bind(&id)
-                            .fetch_one(store.readers())
-                            .await?;
-                            if state == "intent" {
-                                return crate::tools::reject(
-                                    &store,
-                                    &exec,
-                                    &actor,
-                                    &id,
-                                    error.to_string(),
-                                )
-                                .await;
-                            }
-                            return Err(error);
-                        }
-                        Ok(None) => {}
-                    }
-                }
-                let endpoint = cfg
-                    .binding_endpoint
-                    .as_ref()
-                    .ok_or("external binding unavailable")?;
-                let grant = effects::invoke(
-                    &store,
-                    effects::Action::Dispatch {
-                        execution: exec.clone(),
-                        id: id.clone(),
-                        actor,
-                    },
-                )
-                .await?;
-                if grant["dispatch_now"] == true {
-                    let call = json!({"execution":exec,"operation":id,"tool":t.target,"arguments":serde_json::from_str::<Value>(&t.payload)?});
-                    let response = client
-                        .post(endpoint)
-                        .header("Content-Type", "application/json")
-                        .body(call.to_string())
-                        .send()
-                        .await;
-                    let data = match response {
-                        Ok(r) if r.status().is_success() => r
-                            .text()
-                            .await
-                            .ok()
-                            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
-                        _ => None,
-                    };
-                    effects::invoke(
-                        &store,
-                        effects::Action::Settle {
-                            execution: exec,
-                            id,
-                            outcome: if data.is_some() {
-                                Outcome::Confirmed
-                            } else {
-                                Outcome::Unknown
-                            },
-                            result: data.unwrap_or(Value::Null).to_string(),
-                        },
+            Request::Sandbox(method, mut wire) => {
+                use crate::tools::contract::Method;
+                let provider = effect.provider(method.rpc()).await?;
+                // A sandbox tool runs as its Manager method from an installed plugin, or at the
+                // configured effect peer that stands in for one.
+                if provider.is_some() || cfg.binding_endpoint.is_some() {
+                    // A computer the call names must be the requester's own, proven before
+                    // anything is sent; the Manager is told whose it is.
+                    let devices = crate::host::devices::owner(
+                        &mut *store.readers().acquire().await?,
+                        exec,
+                        &wire,
                     )
                     .await?;
+                    match devices {
+                        crate::host::devices::Devices::None => {}
+                        crate::host::devices::Devices::Owned(person) => {
+                            wire["principal"] = json!(person)
+                        }
+                        crate::host::devices::Devices::Refused => {
+                            let refusal = crate::tools::contract::Refusal::new(
+                                "device_not_authorized",
+                                "这台电脑不属于本轮的请求者，未执行",
+                            );
+                            return crate::tools::refuse(store, exec, actor, id, &refusal).await;
+                        }
+                    }
                 }
+                // A Manager's terminal scope is the server's own. A command on the owner's
+                // computer runs only through the Manager holding an open connection to it.
+                if matches!(method, Method::Exec | Method::Read | Method::Control)
+                    && let Some(device) = wire["device_id"].as_str()
+                {
+                    let reached = match (&provider, method) {
+                        (Some(plugin), Method::Exec) => {
+                            crate::host::personal::connector::live(
+                                &mut *store.readers().acquire().await?,
+                                plugin,
+                                device,
+                            )
+                            .await?
+                        }
+                        _ => false,
+                    };
+                    if !reached {
+                        return effect.unavailable(tool).await;
+                    }
+                }
+                if provider.is_some() || cfg.binding_endpoint.is_some() {
+                    // A copied artifact is the version this execution may read, or nothing.
+                    if let Some(artifact) = wire["media"]["artifact_id"].as_str().map(str::to_owned)
+                    {
+                        let version: Option<String> = sqlx::query_scalar("SELECT v.digest FROM media_versions v JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=? AND v.digest IS NOT NULL")
+                            .bind(&artifact).bind(exec).fetch_optional(store.readers()).await?;
+                        let Some(version) = version else {
+                            let refusal = crate::tools::contract::Refusal::new(
+                                "artifact_unavailable",
+                                "这个文件不在本轮可读的范围内，未复制",
+                            );
+                            return crate::tools::refuse(store, exec, actor, id, &refusal).await;
+                        };
+                        wire["media"]["version"] = json!(version);
+                    }
+                    return effect.provide(method.rpc(), wire).await;
+                }
+                return effect.unavailable(tool).await;
+            }
+            Request::Send | Request::Search(_) => {
+                // Without its own backend here, the configured effect peer runs the model's call.
+                if cfg.binding_endpoint.is_some() {
+                    return effect.provide(tool.name(), original).await;
+                }
+                return effect.unavailable(tool).await;
             }
         }
         Ok(())
     }
 }
-pub(crate) async fn dispatch_child(
-    store: &Store,
-    exec: &str,
-    op: &str,
-    hub: &crate::gateway::qq::Hub,
-) -> Result<()> {
-    let profile: String = sqlx::query_scalar(
-        "SELECT w.profile FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=?",
-    )
-    .bind(exec)
-    .fetch_one(store.readers())
-    .await?;
-    let cfg: Config = serde_json::from_str(&profile)?;
-    let actor: String =
-        sqlx::query_scalar("SELECT coalesce(original_actor,origin) FROM executions WHERE id=?")
-            .bind(exec)
-            .fetch_one(store.readers())
-            .await?;
-    let row = sqlx::query(
-        "SELECT action,target,payload FROM operations WHERE namespace=? AND operation_id=?",
-    )
-    .bind(exec)
-    .bind(op)
-    .fetch_one(store.readers())
-    .await?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
-    Dispatch {
-        store: store.clone(),
-        cfg,
-        client,
-        exec: exec.into(),
-        actor,
-        hub: hub.clone(),
-    }
-    .one(Intent {
-        ordinal: 0,
-        operation_id: op.into(),
-        action: row.get("action"),
-        target: row.get("target"),
-        payload: row.get("payload"),
-    })
-    .await
+/// One effect handed to its provider: an installed plugin tool, or else the configured peer.
+struct Effect {
+    store: Store,
+    cfg: Config,
+    client: reqwest::Client,
+    exec: String,
+    actor: String,
+    id: String,
 }
-
+impl Effect {
+    async fn unavailable(self, tool: Builtin) -> Result<()> {
+        let refusal = crate::tools::contract::Refusal::new(
+            "not_supported",
+            format!("{} 在本部署没有提供者，未执行", tool.name()),
+        );
+        crate::tools::refuse(&self.store, &self.exec, &self.actor, &self.id, &refusal).await
+    }
+    /// The installed plugin the execution's frozen manifest names for a Manager method.
+    async fn provider(&self, name: &str) -> Result<Option<String>> {
+        let body: Option<String> = sqlx::query_scalar("SELECT m.body FROM tool_manifests m JOIN execution_tool_views v USING(revision) WHERE v.execution=?")
+            .bind(&self.exec)
+            .fetch_optional(self.store.readers())
+            .await?;
+        Ok(match body {
+            Some(body) => crate::tools::registry::frozen(&body)?
+                .method(name)
+                .and_then(|t| t.provider.as_ref())
+                .map(|p| p.id.clone()),
+            None => None,
+        })
+    }
+    async fn provide(self, name: &str, args: Value) -> Result<()> {
+        let Self {
+            store,
+            cfg,
+            client,
+            exec,
+            actor,
+            id,
+        } = self;
+        if let Some(host) = &store.host {
+            let delegated = host
+                .tool(&store, &exec, &id, name, args.clone(), cfg.vision_input)
+                .await;
+            match delegated {
+                Ok(Some(receipt)) => {
+                    if !matches!(
+                        receipt["state"].as_str(),
+                        Some("confirmed" | "failed" | "unknown")
+                    ) {
+                        return Err("original plugin effect pending".into());
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    let state: String = sqlx::query_scalar(
+                        "SELECT state FROM operations WHERE namespace=? AND operation_id=?",
+                    )
+                    .bind(&exec)
+                    .bind(&id)
+                    .fetch_one(store.readers())
+                    .await?;
+                    if state == "intent" {
+                        return crate::tools::reject(&store, &exec, &actor, &id, error.to_string())
+                            .await;
+                    }
+                    return Err(error);
+                }
+                Ok(None) => {}
+            }
+        }
+        let endpoint = cfg
+            .binding_endpoint
+            .as_ref()
+            .ok_or("external binding unavailable")?;
+        let grant = effects::invoke(
+            &store,
+            effects::Action::Dispatch {
+                execution: exec.clone(),
+                id: id.clone(),
+                actor,
+            },
+        )
+        .await?;
+        if grant["dispatch_now"] == true {
+            let call = json!({"execution":exec,"operation":id,"tool":name,"arguments":args});
+            let response = client
+                .post(endpoint)
+                .header("Content-Type", "application/json")
+                .body(call.to_string())
+                .send()
+                .await;
+            let data = match response {
+                Ok(r) if r.status().is_success() => r
+                    .text()
+                    .await
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+                _ => None,
+            };
+            effects::invoke(
+                &store,
+                effects::Action::Settle {
+                    execution: exec,
+                    id,
+                    outcome: if data.is_some() {
+                        Outcome::Confirmed
+                    } else {
+                        Outcome::Unknown
+                    },
+                    result: data.unwrap_or(Value::Null).to_string(),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
 async fn pair(
     store: &Store,
     cfg: &Config,
@@ -348,12 +427,12 @@ async fn pair(
     // Prior activations without a frozen execution revision retain their serial order.
     let frozen = frozen
         .as_deref()
-        .map(serde_json::from_str::<crate::tools::registry::Manifest>)
+        .map(crate::tools::registry::frozen)
         .transpose()?;
     let safe = |t: &Intent| {
         frozen
             .as_ref()
-            .and_then(|m| m.0.get(t.name()))
+            .and_then(|m| m.get(t.name()))
             .is_some_and(|entry| entry.parallel_read)
     };
     let dispatch = Dispatch {
@@ -393,6 +472,9 @@ async fn pair(
     crate::store::tests::commit_barrier("paired-before-normal-observation").await;
     Ok(())
 }
+
+/// How long a send waiting for its offline receiver sleeps before it looks again.
+const RECONNECT_MS: i64 = 500;
 
 pub async fn run(
     store: &Store,
@@ -442,7 +524,7 @@ pub async fn run(
             continue;
         }
         if let Some(logical) = step["pair"].as_str() {
-            pair(
+            let paired = pair(
                 store,
                 cfg,
                 client,
@@ -451,7 +533,16 @@ pub async fn run(
                 step["actor"].as_str().ok_or("missing original actor")?,
                 hub,
             )
-            .await?;
+            .await;
+            if let Err(error) = &paired
+                && error.is::<crate::social::Offline>()
+            {
+                // Main is not held: the turn comes back once its receiver may have reconnected.
+                let until = super::now()? + RECONNECT_MS;
+                write(store, cfg, Change::Reconnect(exec.to_owned(), until)).await?;
+                return Ok(());
+            }
+            paired?;
             continue;
         }
         let logical = step["logical"].as_str().ok_or("missing logical request")?;

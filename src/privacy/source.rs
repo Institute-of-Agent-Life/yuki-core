@@ -76,7 +76,8 @@ pub async fn execution_erased(
     }
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main_dependencies d JOIN invalidated_sources i ON i.source=d.event WHERE d.execution=?1)
         OR EXISTS(SELECT 1 FROM plugin_session_redactions WHERE execution=?1)
-        OR EXISTS(SELECT 1 FROM participation_mention_redactions WHERE execution=?1)")
+        OR EXISTS(SELECT 1 FROM participation_mention_redactions WHERE execution=?1)
+        OR EXISTS(SELECT 1 FROM memory_read_redactions WHERE execution=?1)")
       .bind(exec).fetch_one(conn).await?)
 }
 async fn check(conn: &mut SqliteConnection, owner: &str, source: i64) -> Result<()> {
@@ -213,7 +214,8 @@ pub async fn late_attempt(
     let row=sqlx::query("SELECT t.state,t.status_code,t.usage_json,
         EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.source OR source IN(SELECT event FROM main_dependencies WHERE execution=e.id))
         OR EXISTS(SELECT 1 FROM plugin_session_redactions WHERE execution=e.id)
-        OR EXISTS(SELECT 1 FROM participation_mention_redactions WHERE execution=e.id) AS revoked FROM model_attempts t
+        OR EXISTS(SELECT 1 FROM participation_mention_redactions WHERE execution=e.id)
+        OR EXISTS(SELECT 1 FROM memory_read_redactions WHERE execution=e.id) AS revoked FROM model_attempts t
         JOIN model_requests r ON r.id=t.logical JOIN activations a ON a.id=r.activation
         JOIN executions e ON e.id=a.execution WHERE t.id=?").bind(attempt).fetch_one(&mut *conn).await?;
     if !row.try_get::<bool, _>("revoked")? {
@@ -309,6 +311,66 @@ pub(super) async fn scrub_participation_mentions(
     for (id, usage) in attempts {
         sqlx::query(
             "UPDATE model_attempts SET response=NULL,hop_request=NULL,partial_bytes=NULL,intents_json=NULL,
+            retry_proof=0,usage_json=?,diagnostic='source_erased' WHERE id=?",
+        )
+        .bind(usage.as_deref().map(accounting_only))
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Clean each execution that showed a fact now erased, however the erasure reached the fact: its source, its
+/// person forgotten, or an event its writer came to depend on after the read. Reads are recorded by fact and
+/// version (`memory_reads`), not by the events behind the fact when it was read. An execution started from a
+/// cleaned one is cleaned with it, and each stays recorded so a late reply to it is held.
+pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()> {
+    let shown: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE shown(execution) AS (
+           SELECT r.execution FROM memory_reads r JOIN memory_facts f ON f.id=r.fact WHERE f.status='erased'
+           UNION
+           SELECT child.id FROM shown s JOIN main_origins o ON o.parent=s.execution JOIN executions child ON child.origin=o.ref
+         )
+         SELECT execution FROM shown WHERE execution NOT IN(SELECT execution FROM memory_read_redactions) ORDER BY execution",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    sqlx::query(
+        "DELETE FROM memory_reads WHERE fact IN(SELECT id FROM memory_facts WHERE status='erased')",
+    )
+    .execute(&mut *db)
+    .await?;
+    if shown.is_empty() {
+        return Ok(());
+    }
+    let list = serde_json::to_string(&shown)?;
+    for statement in [
+        "INSERT INTO memory_read_redactions(execution) SELECT value FROM json_each(?1)",
+        "UPDATE main_turns SET result=NULL,material=NULL,diagnostic='source_erased' WHERE execution IN(SELECT value FROM json_each(?1))",
+        "DELETE FROM internal_values WHERE execution IN(SELECT value FROM json_each(?1))",
+        "UPDATE host_aux_requests SET task=NULL WHERE logical IN(
+          SELECT r.id FROM model_requests r JOIN activations a ON a.id=r.activation WHERE a.execution IN(SELECT value FROM json_each(?1)))",
+        "UPDATE model_requests SET request_json='{}' WHERE activation IN(
+          SELECT id FROM activations WHERE execution IN(SELECT value FROM json_each(?1)))",
+        "UPDATE model_tool_intents SET paired_receipt='{\"erased\":true}' WHERE paired_receipt IS NOT NULL
+          AND execution IN(SELECT value FROM json_each(?1))",
+        "UPDATE operations SET payload='{}',target='erased',result=CASE WHEN result IS NULL THEN NULL ELSE '{\"erased\":true}' END
+          WHERE namespace IN(SELECT value FROM json_each(?1))",
+        "DELETE FROM local_effect_values WHERE source_execution IN(SELECT value FROM json_each(?1))",
+    ] {
+        sqlx::query(statement).bind(&list).execute(&mut *db).await?;
+    }
+    let attempts: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT t.id,t.usage_json FROM model_attempts t JOIN model_requests r ON r.id=t.logical
+         JOIN activations a ON a.id=r.activation WHERE a.execution IN(SELECT value FROM json_each(?))",
+    )
+    .bind(&list)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, usage) in attempts {
+        sqlx::query(
+            "UPDATE model_attempts SET response=NULL,partial_bytes=NULL,intents_json=NULL,
             retry_proof=0,usage_json=?,diagnostic='source_erased' WHERE id=?",
         )
         .bind(usage.as_deref().map(accounting_only))

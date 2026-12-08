@@ -307,7 +307,7 @@ async fn commit(conn: &mut SqliteConnection, id: &str, zone: &str, result: &Valu
                 "not_in_original_event"
             } else if let Some((kind, person, space)) = source::subject(conn, e, claim).await? {
                 let proof = evidence::event_proof(conn, e.id, quote).await?;
-                if proof.author != e.actor || proof.entry != e.entry {
+                if proof.author.as_deref() != Some(e.actor.as_str()) || proof.entry != e.entry {
                     return Err("original author or entry changed".into());
                 }
                 let subject = facts::Subject {

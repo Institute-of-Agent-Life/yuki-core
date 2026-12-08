@@ -298,8 +298,8 @@ pub async fn consider(
     // Whether Main needs P is judged with the limits of the hop it is sent to; P's own prefix
     // with those of the hop P is sent to.
     let chosen = if usable && !opaque && !structured {
-        let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
-        let mut frame = chat::frame(None, manifest.declarations(code));
+        let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
+        let mut frame = chat::frame(None, manifest.declarations());
         frame["stream"] = json!(false);
         if crate::model::chain::chained(cfg) {
             public_request(cfg, &frame, &leading, &items, focus)?

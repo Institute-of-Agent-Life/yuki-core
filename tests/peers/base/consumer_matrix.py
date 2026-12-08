@@ -1,18 +1,20 @@
 """Replay the installed Telegram package through the original public Host entry points."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import uuid
 
+from tests.harness import outcome
 from tests.peers.base.joint import exchange, free_address, wait_until, write
 
 
@@ -190,6 +192,21 @@ def replay(host, plugin, output, work, scenario):
                     proc.kill()
                     proc.wait()
 
+    def effect_of(receipt):
+        """A v4 Host hands the model its core receipt; contract 41 hands it only the payload,
+        and the store pairs the call with its effect key."""
+        if {"state", "namespace", "id"} <= receipt.keys():
+            return receipt
+        with closing(
+            sqlite3.connect((data / "core.sqlite").as_uri() + "?mode=ro", uri=True)
+        ) as db:
+            namespace, operation, paired = db.execute(
+                "SELECT execution,operation_id,paired_receipt FROM model_tool_intents "
+                "WHERE call_id='original-send'"
+            ).fetchone()
+        assert json.loads(paired) == receipt, paired
+        return {"state": outcome.state(receipt), "namespace": namespace, "id": operation}
+
     with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -279,7 +296,8 @@ def replay(host, plugin, output, work, scenario):
                     )
                 )
                 expected = "unknown" if scenario == "lost-second" else "confirmed"
-                assert receipt["state"] == expected, receipt
+                effect = effect_of(receipt)
+                assert effect["state"] == expected, receipt
                 wait_until(lambda: 42 in offsets)
 
                 def isolated():
@@ -295,17 +313,14 @@ def replay(host, plugin, output, work, scenario):
             before = len(native), len(models)
             position = len(offsets)
             with running():
-                assert (
-                    cli(
-                        "operator",
-                        "effect",
-                        "read",
-                        receipt["namespace"],
-                        receipt["id"],
-                        person,
-                    )
-                    == receipt
+                cold = cli(
+                    "operator", "effect", "read", effect["namespace"], effect["id"], person
                 )
+                if effect is receipt:
+                    assert cold == receipt
+                else:
+                    assert cold["state"] == expected, cold
+                    assert outcome.payload(cold) == receipt, cold
                 wait_until(lambda: offsets[position:].count(42) >= 2)
             assert before == (
                 len(native),

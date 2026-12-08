@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from tests.harness.compact import Owner, call, reply
+from tests.harness import outcome
 from tests.peers.chat.recorder import Recorder
 from tests.harness.personal import matches_reply
 from tests.harness.cargo_target import cargo_binary
@@ -307,13 +308,11 @@ def run(ctx):
             _, sched_q = o.wire(model)
             create = {
                 "action": "create",
-                "task": {
-                    "trigger": {"type": "after", "seconds": 7200},
-                    "goal": "later reminder",
-                    "name": "personal",
-                },
+                "trigger": {"type": "after", "seconds": 7200},
+                "goal": "later reminder",
+                "name": "personal",
             }
-            reply(sched_q, calls=[call("schedule", "automation_manage", create)])
+            reply(sched_q, calls=[call("schedule", "manage_schedule", create)])
             paid, sched_q = o.wire(model)
             delivered = json.loads(
                 next(
@@ -322,7 +321,7 @@ def run(ctx):
                     if m.get("tool_call_id") == "schedule"
                 )
             )
-            ctx.equal("real model created schedule", delivered["state"], "confirmed")
+            ctx.equal("real model created schedule", outcome.settled(o, "schedule", delivered), "confirmed")
             reply(sched_q, "scheduled")
             o.finished(sched_evt)
             schedules_url = "/client/v1/automations"
@@ -353,8 +352,8 @@ def run(ctx):
                 calls=[
                     call(
                         "accept",
-                        "task_control",
-                        {"action": "accept", "goal": "private handoff"},
+                        "manage_task",
+                        {"action": "start", "goal": "private handoff"},
                     )
                 ],
             )
@@ -366,7 +365,7 @@ def run(ctx):
                     if m.get("tool_call_id") == "accept"
                 )
             )
-            work = result["result"]["work_id"]
+            work = result["work_id"]
             work_url = "/client/v1/works/" + work
             http(work_url, visitor["token"], expected=404)
             snap = http(work_url, a["token"])
@@ -509,12 +508,9 @@ def run(ctx):
                     calls=[
                         call(
                             "need-" + str(idx),
-                            "task_control",
-                            {
-                                "action": "need_input",
-                                "work_id": work,
-                                "reason": "choose the original source",
-                            },
+                            # A root task waiting only for the next message is waiting for its user.
+                            "wait",
+                            {"for": [{"message": True}]},
                         )
                     ],
                 )

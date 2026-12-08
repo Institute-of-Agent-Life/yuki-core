@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.harness.personal import matches_reply
 from tests.peers.chat.recorder import Recorder
@@ -90,8 +91,8 @@ def observe(ctx, specs, routes, wire):
                 calls=[
                     call(
                         "accept",
-                        "task_control",
-                        {"action": "accept", "goal": "return original file"},
+                        "manage_task",
+                        {"action": "start", "goal": "return original file"},
                     )
                 ],
             )
@@ -102,7 +103,7 @@ def observe(ctx, specs, routes, wire):
                     for m in body["messages"]
                     if m.get("tool_call_id") == "accept"
                 )
-            )["result"]["work_id"]
+            )["work_id"]
             ex = o.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
             frozen = o.op(
                 "media",
@@ -124,7 +125,7 @@ def observe(ctx, specs, routes, wire):
                     call(
                         "physical-file",
                         "send",
-                        {"artifact_id": fid, "attachment_kind": "file", "name": name},
+                        {"file": {"artifact_id": fid, "name": name}, "as_file": True},
                     )
                 ],
             )
@@ -212,12 +213,9 @@ def observe(ctx, specs, routes, wire):
                 calls=[
                     call(
                         "wait",
-                        "task_control",
-                        {
-                            "action": "need_input",
-                            "work_id": work,
-                            "reason": "confirm file delivery",
-                        },
+                        # A root task waiting only for the next message is waiting for its user.
+                        "wait",
+                        {"for": [{"message": True}]},
                     )
                 ],
             )
@@ -252,7 +250,7 @@ def observe(ctx, specs, routes, wire):
                     call(
                         "continued-file",
                         "send",
-                        {"artifact_id": fid, "attachment_kind": "file", "name": name},
+                        {"file": {"artifact_id": fid, "name": name}, "as_file": True},
                     )
                 ],
             )
@@ -294,7 +292,7 @@ def observe(ctx, specs, routes, wire):
                     call(
                         "stolen-version",
                         "send",
-                        {"artifact_id": fid, "attachment_kind": "file", "name": name},
+                        {"file": {"artifact_id": fid, "name": name}, "as_file": True},
                     )
                 ],
             )
@@ -308,7 +306,7 @@ def observe(ctx, specs, routes, wire):
             )
             ctx.equal(
                 "a sibling execution cannot send a private Work version",
-                failed["state"],
+                outcome.state(failed),
                 "failed",
             )
             reply(q, "done")

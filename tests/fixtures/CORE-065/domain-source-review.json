@@ -23,7 +23,7 @@
       },
       "a1_behavior": "two nullable columns on model_invocations, request_kind String(32) and request_chain_id String(64); no index, no backfill; downgrade drops both",
       "rust": {
-        "producer": ["migrations/0065_model_fallback_attempts.sql", "src/runtime/main/step.rs", "src/context/compact_exec.rs", "src/context/compact_public/job.rs"],
+        "producer": ["migrations/0068_model_fallback_attempts.sql", "src/runtime/main/step.rs", "src/context/compact_exec.rs", "src/context/compact_public/job.rs"],
         "consumer": ["src/model/attempt.rs"],
         "test": ["tests/cases/CORE-065.py"]
       },

@@ -110,7 +110,6 @@ pub(super) async fn register(
     super::maintenance::configure(conn, install).await?;
     super::plugin_sessions::configure(conn, install).await?;
     super::notification::configure(conn, install).await?;
-    super::composition::configure(conn, install).await?;
     sqlx::query("INSERT INTO host_installations(plugin,namespace,platform,bot_stage,revision,grants,tools,enabled) VALUES(?,?,?,?,?,?,?,?)
           ON CONFLICT(plugin) DO UPDATE SET namespace=excluded.namespace,platform=excluded.platform,bot_stage=excluded.bot_stage,revision=excluded.revision,grants=excluded.grants,tools=excluded.tools,enabled=excluded.enabled")
           .bind(&install.id).bind(&install.namespace).bind(&install.platform).bind(&install.bot_stage).bind(install.revision()?).bind(serde_json::to_string(approved)?).bind(serde_json::to_string(&install.tools)?).bind(enabled).execute(&mut *conn).await?;
@@ -505,6 +504,5 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         Change::Participation(change) => super::participation::apply(conn, change).await,
         Change::AuxModel(change) => super::aux_model::apply(conn, change).await,
         Change::Call(call) => super::calls::apply(conn, call).await,
-        Change::Composition(change) => super::composition::apply(conn, change).await,
     }
 }

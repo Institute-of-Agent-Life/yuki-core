@@ -164,7 +164,7 @@ pub fn decode(raw: &str, task: Option<&Task>, cfg: &Config) -> Result<Turn> {
                     if !matches!(choice, "auto" | "required") && choice != name {
                         super::tool_rejection::mark(
                             &mut intent,
-                            super::tool_rejection::Rejection::ToolChoiceMismatch,
+                            &super::tool_rejection::choice_mismatch(),
                         );
                     }
                     intents.push(intent);

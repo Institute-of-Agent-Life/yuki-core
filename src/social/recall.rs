@@ -4,26 +4,11 @@ use crate::{
     gateway::qq::Hub,
     runtime::effects::{self, Action, Outcome},
     store::Store,
-    tools::registry::Tool,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
-pub(crate) fn declaration() -> Tool {
-    let fixture: Value = serde_json::from_str(include_str!("../../fixtures/social/v4-recall.json"))
-        .expect("fixed original recall contract");
-    let d = &fixture["declarations"][0];
-    Tool {
-        name: "recall_own_message".into(),
-        description: d["description"].as_str().unwrap().into(),
-        schema: d["parameters"].clone(),
-        parallel_read: false,
-        cacheable: false,
-        code_direct: false,
-        provider: None,
-    }
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -47,7 +32,7 @@ pub(crate) async fn original(
     op: &str,
 ) -> Result<Original> {
     effects::authorize(db, exec, actor, true).await?;
-    let raw:String=sqlx::query_scalar("SELECT payload FROM operations WHERE namespace=? AND operation_id=? AND action='external' AND target='recall_own_message'").bind(exec).bind(op).fetch_one(&mut *db).await?;
+    let raw:String=sqlx::query_scalar("SELECT payload FROM operations WHERE namespace=? AND operation_id=? AND action='external' AND target='recall_message'").bind(exec).bind(op).fetch_one(&mut *db).await?;
     let request: Request = serde_json::from_str(&raw)?;
     if request.event_id < 1 {
         return Err("invalid_event_id".into());

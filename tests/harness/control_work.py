@@ -26,10 +26,10 @@ def run(ctx, wire):
         with o.svc.running(environment=env):
             event=o.human('retain private-source-canary while administrating original Work')
             original,q=o.wire(peer)
-            reply(q,calls=[call('accept','task_control',{'action':'accept','goal':'original Work goal'})])
+            reply(q,calls=[call('accept','manage_task',{'action':'start','goal':'original Work goal'})])
             _,q=o.wire(peer)
             work,execution=o.rows('SELECT id,owner_execution FROM work_nodes')[0]
-            reply(q,calls=[call('wait','task_control',{'action':'need_input','work_id':work,'reason':'new original input required'})])
+            reply(q,calls=[call('wait','wait',{'for':[{'message':True}]})])
             o.until(lambda:o.rows("SELECT id FROM work_nodes WHERE id=? AND status='need_input'",work))
             o.until(lambda:o.rows("SELECT id FROM executions WHERE id=? AND state='completed'",execution))
             detail=api('works/'+work)
@@ -94,13 +94,13 @@ def faults(ctx, wire):
     def accept(peer, goal):
         event=o.human(goal)
         _,q=o.wire(peer)
-        reply(q,calls=[call('accept','task_control',{'action':'accept','goal':goal})])
+        reply(q,calls=[call('accept','manage_task',{'action':'start','goal':goal})])
         body,q=o.wire(peer)
         work,execution=o.rows('SELECT w.id,w.owner_execution FROM work_nodes w JOIN executions x ON x.id=w.owner_execution WHERE x.source=?',event)[0]
         return work,execution,body,q
     def waiting(peer, goal):
         work,execution,_,q=accept(peer,goal)
-        reply(q,calls=[call('wait','task_control',{'action':'need_input','work_id':work,'reason':'wait for original input'})])
+        reply(q,calls=[call('wait','wait',{'for':[{'message':True}]})])
         o.until(lambda:o.rows("SELECT id FROM executions WHERE id=? AND state='completed'",execution))
         return work,execution
     with Recorder() as peer:
@@ -119,14 +119,14 @@ def faults(ctx, wire):
             ctx.equal('denied resume leaves original paid count',api('/'+work)['model_requests'],2)
             action(work,'cancel')
             timed,timed_run,_,q=accept(peer,'resume original external wait')
-            reply(q,calls=[call('external-wait','task_control',{'action':'wait','conditions':[{'kind':'time_due','after_seconds':3600}]})])
+            reply(q,calls=[call('external-wait','wait',{'for':[{'seconds':3600}]})])
             o.until(lambda:o.rows("SELECT id FROM executions WHERE id=? AND state='completed'",timed_run))
             ctx.equal('actual armed wait projects external waiting',api('/'+timed)['state'],'waiting_external')
             action(timed,'resume')
             body,q=o.wire(peer)
             ctx.check('manual resume receives original wait and explicit signal','Resume the original Work' in str(body['messages']))
             ctx.equal('manual resume cancels only original armed wait',o.rows('SELECT state FROM work_waits WHERE work=?',timed),[('cancelled',)])
-            reply(q,calls=[call('immediate-wait','task_control',{'action':'wait','conditions':[{'kind':'time_due','after_seconds':0}]})])
+            reply(q,calls=[call('immediate-wait','wait',{'for':[{'seconds':0}]})])
             body,q=o.wire(peer)
             signal=api('/'+timed)['signal']
             ctx.check('actual wait delivery has observed timestamp',signal['delivered'] is not None)
@@ -134,7 +134,7 @@ def faults(ctx, wire):
             reply(q,'completed after original signal')
             o.until(lambda:o.rows("SELECT id FROM work_nodes WHERE id=? AND status='completed'",timed))
             parent,parent_run,_,q=accept(peer,'cancel complete parent and child family')
-            reply(q,calls=[call('child','subagent_start',{'goal':'retained child','context':'private child context'})])
+            reply(q,calls=[call('child','start_subtask',{'goal':'retained child','context':'private child context'})])
             a,qa=o.wire(peer);b,qb=o.wire(peer)
             child,child_run=o.rows('SELECT w.id,r.execution FROM work_nodes w JOIN work_runs r ON r.work=w.id WHERE w.parent=?',parent)[0]
             ctx.equal('delegated Work records original window',api('/'+child)['generation'],api('/'+parent)['generation'])
@@ -159,7 +159,7 @@ def faults(ctx, wire):
             ctx.equal('crash fixture owner ready',json.loads(process.stdout.readline())['status'],'ready')
             event=cold.human('unknown paid attempt at process death')
             _,q=cold.wire(peer)
-            reply(q,calls=[call('accept','task_control',{'action':'accept','goal':'survive process death'})])
+            reply(q,calls=[call('accept','manage_task',{'action':'start','goal':'survive process death'})])
             _,q=cold.wire(peer)
             work,execution=cold.rows('SELECT id,owner_execution FROM work_nodes')[0]
             before=cold.rows('SELECT id,request_json FROM model_requests ORDER BY id')

@@ -230,6 +230,7 @@ pub fn decode(v: &Value, task: Option<&Task>, cfg: &Config, paid: &Value) -> Res
                         .is_none_or(|selected| selected == name)
                     && (task.is_some() || matches!(choice, "auto" | "required") || choice == name);
                 let error = super::tool_rejection::validate(
+                    name,
                     declaration.map(|d| &d["input_schema"]),
                     &block["input"],
                     allowed,
@@ -246,7 +247,7 @@ pub fn decode(v: &Value, task: Option<&Task>, cfg: &Config, paid: &Value) -> Res
                 } else {
                     let mut intent = chat::intent(id, name, block["input"].clone());
                     if let Some(error) = error {
-                        super::tool_rejection::mark(&mut intent, error);
+                        super::tool_rejection::mark(&mut intent, &error);
                     }
                     intents.push(intent);
                 }

@@ -190,8 +190,8 @@ pub async fn consider(
         .collect();
     let chained = crate::model::chain::chained(cfg);
     let frame = if chained {
-        let (manifest, code) = crate::tools::registry::pinned(conn, exec, cfg).await?;
-        let mut frame = crate::model::chat::frame(None, manifest.declarations(code));
+        let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
+        let mut frame = crate::model::chat::frame(None, manifest.declarations());
         frame["stream"] = json!(false);
         frame
     } else {

@@ -5,6 +5,7 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.harness.gateway_text import recorded_wire
 from tests.peers.chat.recorder import Recorder
@@ -283,7 +284,7 @@ def run(ctx, sdk, profile="ci"):
                         if message.get("tool_call_id") == "send"
                     )
                 )
-                ctx.equal(mode + " original result", result["state"], expected)
+                ctx.equal(mode + " original result", outcome.settled(owner, "send", result), expected)
                 planned = json.loads(
                     (peer / ("planned-" + mode + ".json")).read_bytes()
                 )
@@ -361,7 +362,7 @@ def run(ctx, sdk, profile="ci"):
                 owner.finished(event)
                 observations[mode] = {
                     "event": event,
-                    "state": result["state"],
+                    "state": outcome.state(result),
                     "parts": len(sent),
                     "mentions": len(planned["mentions"]),
                 }
