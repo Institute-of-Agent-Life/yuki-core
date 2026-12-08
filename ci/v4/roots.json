@@ -20,7 +20,7 @@
             "platform": "linux/arm64",
             "memory": "6g",
             "tmpfs": {"CARGO_TARGET_DIR": "3g", "TMPDIR": "512m", "CARGO_HOME": "768m"},
-            "suite_growth": {"bytes": 2348810240, "from": "estimated from g-diag-2 (1b551bf) before any run with it: its peak with the switch emptying package caches, cards linking the cargo downloads and building one at a time, 3061092412, less its opening after the switch with those caches gone, 779051008; 2282041404 rounded up to 64 MiB"},
+            "suite_growth": {"bytes": 2348810240, "from": "measured by two arm64 suites at 3d85035 (k-suite-1, k-suite-2), each its peak less its opening after the switch: 2808012800 - 497233920 = 2310778880 and 2772242432 - 497233920 = 2275008512; the larger rounded up to 64 MiB"},
             "raw": "{home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
             "accepted": "{workspace}/.yuki-v41/mac/linux-arm64-image.json"
           }

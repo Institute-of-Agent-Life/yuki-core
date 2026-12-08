@@ -352,7 +352,7 @@ class Arm64Runner(unittest.TestCase):
         growth = docker['suite_growth']
         self.assertEqual(growth['bytes'] % (64 << 20), 0)
         self.assertLess(growth['bytes'], POLICY['hard_limit_bytes'])
-        self.assertIn('g-diag-2', growth['from'])
+        self.assertRegex(growth['from'], r'\b[0-9a-f]{7}\b', 'it names the commit whose runs it came from')
 
     def test_the_arm64_suite_builds_one_card_at_a_time(self):
         with TemporaryDirectory() as tmp:
