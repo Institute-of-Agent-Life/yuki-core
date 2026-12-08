@@ -1910,8 +1910,8 @@ def fetch_crates(cwd, env, wrap=list):
     cargo fetch unpacks every crate it fetches, and with no target every platform's: offline, where the
     downloads are already there, it asks for the host's alone (in the arm64 container, 184 of yuki-core's
     383 MB of unpacked crates; the rest are Windows and wasm crates nothing there builds). Online it still
-    downloads every platform's, so an offline step that reads every package, as cargo metadata does,
-    finds its download."""
+    downloads every platform's. An offline cargo metadata after it lists the build's target alone
+    (check.clean(), dist.sbom()), so the host's downloads are all it needs."""
     if execute(wrap([*FETCH, "--offline", "--target", "host-tuple"]), cwd=cwd, env=env).returncode:
         online = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
         execute(wrap(list(FETCH)), cwd=cwd, env=online, check=True)
