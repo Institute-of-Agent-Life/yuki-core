@@ -666,6 +666,45 @@ class MemoryMounts(unittest.TestCase):
         self.assertEqual(first['bytes'], (8 << 20) + (300 << 20))
         self.assertEqual(then['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 0}, 'since the previous answer only')
 
+    def test_what_a_sample_read_before_an_answer_is_in_that_answer_never_in_the_next(self):
+        # Astra's reproduction (ci-headroom r3, B1): a sample read the target at 2,565 MiB, and before it kept what it
+        # read an answer told the holder 1 MiB and opened the next interval, which the 2,565 MiB then fell into. The
+        # holder judged it with that interval's walks, the disk at 500 MiB, and passed at 3,065 MiB; with the 512 MiB
+        # walk of the interval it was read in, the host held 3,077 MiB, over H's 3,072. A sample reads the mounts and
+        # keeps what it read under the lock an answer opens the next interval under.
+        mib = 1 << 20
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
+            held, midway, answered = {target: 2565 * mib, temporaries: 0}, threading.Event(), threading.Event()
+
+            def sampled(path):  # the used blocks, as a sample reads them, the target first
+                if Path(path) == temporaries and not midway.is_set():
+                    held[target] = mib  # the target falls once the first sample has read it
+                    midway.set()
+                    answered.wait(2)  # an answer comes now, unless the sample holds it back
+                return held[Path(path)]
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
+            with patch.object(budget, 'blocks_used', sampled), \
+                    patch.object(budget, 'memory_backed', lambda path: held[Path(path)]):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                                  'mounts': mounts})
+                runner.start()
+                try:
+                    self.assertTrue(midway.wait(30))
+                    first = budget.ask(observer, budget.MEMORY, timeout=30)
+                finally:
+                    answered.set()
+                    go.write_text('')
+                    runner.join()
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+        self.assertEqual(first['mounts'], {'CARGO_TARGET_DIR': 2565 * mib, 'TMPDIR': 0}, 'read before this answer')
+        self.assertEqual(left['final']['mounts'], {'CARGO_TARGET_DIR': mib, 'TMPDIR': 0}, 'and never after it')
+
     def test_what_the_mounts_held_after_the_last_answer_is_in_the_record_the_container_leaves_as_it_ends(self):
         # A fetch container unpacks every crate at its end and exits before the holder asks again: suite-2's
         # sampled 384 MB in CARGO_SOURCES while no answer told more than 16 MB. The container waits for no question:
