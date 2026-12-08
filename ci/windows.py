@@ -205,7 +205,7 @@ def docker_disk(settings):
         return {"error": budget.portable(str(error))}
 
 
-def core_tools(repo, core=CORE):
+def core_tools(repo, core):
     """{path: bytes} of every yuki-core file repo's lock pins, read from the pinned commit's git objects
     in core, never from its working tree, each checked against the SHA-256 the lock states."""
     lock = json.loads((repo / "ci/v4/core-tools.lock.json").read_bytes())
@@ -668,7 +668,7 @@ def main():
     if args.linux and not all(UNQUOTED.fullmatch(value) for value in (spec["wsl_distribution"], here)):
         parser.exit(2, "the WSL distribution and transfer path must be plain text wsl.exe takes unquoted\n")
     try:
-        carried = core_tools(repo) if foreign else {}  # before any file: a lock that does not hold refuses here
+        carried = core_tools(repo, CORE) if foreign else {}  # before any file: a lock that does not hold refuses here
     except (OSError, ValueError) as error:
         parser.exit(2, f"the yuki-core files {repo} pins cannot be had: {error}\n")
     local = budget.host(roots, "mac", platform="macos")["controlled_root"] / "transfer"
