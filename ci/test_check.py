@@ -205,6 +205,15 @@ class PublicEvidence(unittest.TestCase):
         self.assertTrue(all(key.startswith(str(Path('{home}/.yk41a')) + '/') for key in switched), switched)
 
 
+class CaseWorkspace(unittest.TestCase):
+    def test_a_case_in_the_arm64_container_reads_the_workspace_its_container_names(self):
+        # A case runs from the run's snapshot, no checkout of the workspace, under the home directory: without the
+        # workspace its container names (YUKI_V4_WORKSPACE) it takes the run's directory for it, and writes a path
+        # beside that directory as one under {home} (CORE-060, "evidence paths are written as ...").
+        with patch.dict(os.environ, {'YUKI_V4_WORKSPACE': '/Volumes/sample/workspace'}):
+            self.assertEqual(check.clean_environment().get('YUKI_V4_WORKSPACE'), '/Volumes/sample/workspace')
+
+
 class WhatCasesRead(unittest.TestCase):
     def test_a_case_that_imports_check_reads_only_names_check_py_defines(self):
         # A name check.py imports inside one of its functions is not one of its attributes: a case reading
