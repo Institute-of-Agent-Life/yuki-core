@@ -182,10 +182,11 @@ def windows_change_time(path):
 
 def planned_change(info, touched):
     """The change time a plan saw for info's file, when the only change since is the one this run made by
-    removing other names of it: touched maps (device, inode) to (the change time the plan saw, and the
-    change time and link count the run's last removal left). None in any other case."""
+    removing other names of it: touched maps (device, inode) to (the change time the plan saw, the change
+    time and link count the run's last removal left, and then the digest of the bytes it left, which a claim
+    compares). None in any other case."""
     mark = (touched or {}).get((info.st_dev, info.st_ino))
-    return mark[0] if mark is not None and (info.st_ctime_ns, info.st_nlink) == mark[1:] else None
+    return mark[0] if mark is not None and (info.st_ctime_ns, info.st_nlink) == tuple(mark[1:3]) else None
 
 
 def fingerprint(m):
