@@ -42,7 +42,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from source import digest, source_identity
+from source import digest, head, listed, source_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ci/v4"))
@@ -232,21 +232,28 @@ def take_checkout(S, checkout):
     source identity the launch fixed in S["source"], read once from the launcher's checkout and written only when
     it has the SHA-256 that identity states, and the record naming them; for another repository also the runner's
     files, from the runner zip whose SHA-256 the launch fixed, and the yuki-core files its lock pins. Raises
-    ValueError at the first file the checkout no longer holds as the run started."""
+    ValueError naming what changed when the checkout no longer is what the identity says: the files git lists
+    (source.listed()), its commit, branch or dirtiness (source.head()), or a file's bytes."""
     def write(name, data):
         path = checkout / name
         if not path.resolve().is_relative_to(checkout.resolve()):
             raise ValueError("snapshot path escapes the run directory")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    for name, expected in S["source"]["files"].items():
+    repo, fixed = Path(S["repo"]), S["source"]
+    changed = [key for key, value in head(repo).items() if value != fixed[key]]
+    changed += sorted(set(listed(repo)) ^ set(fixed["files"]))
+    for name, expected in fixed["files"].items():
         try:
-            data = (Path(S["repo"]) / name).read_bytes()
+            data = (repo / name).read_bytes()
         except OSError:
             data = None
         if data is None or digest(data) != expected:
-            raise ValueError("the checkout changed while the run waited for the slot: " + name)
-        write(name, data)
+            changed.append(name)
+        else:
+            write(name, data)
+    if changed:
+        raise ValueError("the checkout changed while the run waited for the slot: " + ", ".join(dict.fromkeys(changed)))
     write(".yuki-source.json", json.dumps(S["source"], ensure_ascii=False).encode())
     if S["runner"]:  # another repository's: yuki-core's runner and tools travel with it
         runner = Path(S["runner_zip"]).read_bytes()
