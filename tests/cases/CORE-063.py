@@ -3,6 +3,7 @@ shapes refused before dispatch, two equal calls kept as two effects, legal calls
 backends and feed the next call, built-ins an installed Manager backs, reserved names, and retired
 Code history that stays readable and never runs."""
 
+import base64
 import hashlib
 import importlib.util
 import json
@@ -270,6 +271,26 @@ def live(ctx, pinned):
                           (alone[c["id"]].get("ok"), alone[c["id"]].get("error")), (False, "not_supported"))
             ctx.check("no unprovided call reached QQ", quiet(qq))
             evidence["unprovided"] = alone
+
+            # A file named by its path is frozen from the root view_file reads, and QQ receives the
+            # frozen version.
+            tea = owner.svc.data / "media-inputs" / "tea.png"
+            tea.write_bytes(PNG)
+            reply(answer, calls=[call("send-path", "send", {"file": {"path": "tea.png"}})])
+            ctx.check("a file named by its path reaches QQ", not quiet(qq, 8))
+            packet = qq.receive()
+            tea.write_bytes(b"changed after the send")
+            qq.send({"status": "ok", "retcode": 0, "data": {"message_id": 6310}, "echo": packet["echo"]})
+            ctx.check("QQ receives the file's bytes as they were when the send froze them",
+                      "base64://" + base64.b64encode(PNG).decode() in json.dumps(packet["params"]))
+            wire, answer = owner.wire(model)
+            by_path, _ = results(wire, {"send-path"})
+            ctx.check("the send by path succeeds as business data", by_path["send-path"].get("ok") is not False)
+            ctx.equal("the send keeps the version frozen from the path, not the file as it is now",
+                      owner.rows("SELECT v.digest,v.kind FROM media_versions v JOIN model_tool_intents i ON i.execution=v.execution"
+                                 " AND i.operation_id=v.operation WHERE i.call_id='send-path'"),
+                      [(hashlib.sha256(PNG).hexdigest(), "image")])
+            evidence["send_path"] = by_path["send-path"]
             evidence["chain"] = chain(ctx, owner, model, bridge, search, answer, first, space, qq)
             owner.finished(event)
             qq.close()
@@ -531,6 +552,16 @@ class Manager:
         out.with_suffix(".tmp").write_text(json.dumps({"id": frame["id"], "reply": {"ok": True, "data": data}}))
         out.with_suffix(".tmp").replace(out)
 
+    def rpc(self, method, params):
+        """One call the plugin makes to the Host; the Host's answer frame."""
+        self.seq += 1
+        out = self.folder / ("cmd-" + str(self.seq) + ".json")
+        out.with_suffix(".tmp").write_text(json.dumps({"id": self.seq, "method": method, "params": params}))
+        out.with_suffix(".tmp").replace(out)
+        answered = self.folder / ("out-" + str(self.seq) + ".json")
+        self.owner.until(answered.is_file)
+        return json.loads(answered.read_bytes())
+
 
 def manager(ctx):
     """Built-in tools whose backend is an installed Manager: the operation keeps the model's call, the
@@ -549,14 +580,16 @@ def manager(ctx):
     with Recorder() as model:
         owner.config(model, binding=False)
         with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
-            cfg.write(peer.config(ctx, METHODS))
+            cfg.write(peer.config(ctx, METHODS + ["terminal_exec"],
+                                  grants='["tool.call","forget.owner","device.connections"]'))
         with owner.svc.running():
             owner.until(lambda: (peer.folder / "ready.json").is_file())
-            # The owner's two computers and another person's, each paired as a connector device.
+            # The owner's three computers and another person's, each paired as a connector device.
             other = "00000000-0000-4000-8000-000000000063"
             owner.op("person", "create", other)
-            mine, second, theirs = (pair(owner, person)["device_id"] for person in (owner.actor, owner.actor, other))
-            for device in (mine, second, theirs):
+            paired = [pair(owner, person) for person in (owner.actor, owner.actor, owner.actor, other)]
+            mine, second, idle, theirs = (p["device_id"] for p in paired)
+            for device in (mine, second, idle, theirs):
                 (devices / device).mkdir(parents=True)
             (devices / mine / "a.txt").write_bytes(remote)
             (devices / theirs / "a.txt").write_bytes(remote)
@@ -678,9 +711,48 @@ def manager(ctx):
             ctx.equal("a refused cursor never reaches the provider", hosted_calls("bad-cursor"), [(0,)])
             ctx.equal("no refused file or device call reached the Manager",
                       len(list(peer.folder.glob("call-*.json"))), 7)
+
+            # The owner's computer connects to the Manager with a proof from its own device token;
+            # a command for it then runs there, and only there.
+            proof = http_json(owner, "/core/v1/entry/exchange", paired[0]["token"],
+                              {"purpose": "connector", "plugin": "manager"})["proof"]
+            connected = peer.rpc("device.connect", {"proof": proof})
+            ctx.equal("the owner's computer connects to the Manager under its own device",
+                      connected.get("result", {}).get("device_id"), mine)
+            commands = [call("device-run", "run_command", {"command": "cat a.txt", "device": mine}),
+                        call("unconnected-run", "run_command", {"command": "cat a.txt", "device": idle}),
+                        call("foreign-run", "run_command", {"command": "cat a.txt", "device": theirs})]
+            reply(answer, calls=commands)
+
+            def run_call():
+                return next((f for f in sorted(peer.folder.glob("call-*.json")) if f.name not in peer.seen), None)
+            owner.until(lambda: not model.wires.empty() or run_call())
+            ctx.check("a command for the owner's connected computer reaches the Manager holding its connection",
+                      run_call() is not None)
+            frame = peer.take()
+            run_args = frame["params"]["arguments"]
+            ctx.equal("the command reaches the Manager as terminal_exec with its computer and requester",
+                      (frame["params"]["name"], run_args),
+                      ("terminal_exec", {"command": "cat a.txt", "device_id": mine, "principal": owner.actor}))
+            # The Manager runs the command on that computer: here, in the folder that stands for it.
+            ran = subprocess.run(run_args["command"], shell=True, cwd=devices / run_args["device_id"],
+                                 capture_output=True, text=True, timeout=10)
+            peer.answer(frame, {"run_id": "device-run-1", "exit_code": ran.returncode, "output": ran.stdout})
+            wire, answer = owner.wire(model)
+            ran_on, _ = results(wire, {c["id"] for c in commands})
+            ctx.write("device-command-results.json", ran_on)
+            ctx.equal("the command's real output on the owner's computer comes back as the command view",
+                      ran_on["device-run"], {"id": "device-run-1", "exit_code": 0, "output": remote.decode()})
+            ctx.equal("a command for the owner's computer with no open connection has no provider",
+                      (ran_on["unconnected-run"].get("ok"), ran_on["unconnected-run"].get("error")), (False, "not_supported"))
+            ctx.equal("a command for another person's computer is refused as device_not_authorized",
+                      (ran_on["foreign-run"].get("ok"), ran_on["foreign-run"].get("error")), (False, "device_not_authorized"))
+            ctx.equal("only the command for the connected computer reached the Manager",
+                      len(list(peer.folder.glob("call-*.json"))), 8)
             reply(answer, "done")
             owner.finished(event)
-    return {"received": received, "results": seen, "copied_sha256": hashlib.sha256(copied).hexdigest()}
+    return {"received": received, "results": seen, "copied_sha256": hashlib.sha256(copied).hexdigest(),
+            "device_commands": ran_on}
 
 
 def registration(ctx):
