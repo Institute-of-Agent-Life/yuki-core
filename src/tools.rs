@@ -267,6 +267,10 @@ pub(crate) async fn finish_guarded(
                     Err(_) => output = Err(json!({"error":"artifact unavailable"})),
                     Ok(producer) => {
                         sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,id FROM events WHERE id IN (SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(exec).bind(producer).execute(&mut *conn).await?;
+                        // The images the stored result showed are shown again to the request
+                        // this read feeds, bound here where its handle and version were checked.
+                        sqlx::query("INSERT OR IGNORE INTO result_image_reads SELECT ?1,?2,p.handle,p.ordinal FROM tool_artifacts a JOIN host_calls h ON h.execution=a.execution AND h.operation=a.operation JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready' WHERE a.handle=?3 AND a.version=?4 AND a.body IS NOT NULL")
+                            .bind(exec).bind(op).bind(&r.handle).bind(artifact_version).execute(&mut *conn).await?;
                     }
                 }
             }
