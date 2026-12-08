@@ -254,8 +254,8 @@ class SwitchCaches(unittest.TestCase):
             self.assertEqual([p for p in caches if p.exists()], [])
             self.assertTrue(configuration.exists(), 'a cargo home keeps its configuration')
             self.assertEqual(switched['skipped'], {})
-            for folder in folders:
-                self.assertEqual(switched['emptied'].get(str(base / 'yk41' / folder)), 1, switched)
+            for folder in folders:  # written portably, as where the arm64 container runs this, under {home}
+                self.assertEqual(switched['emptied'].get(budget.portable(str(base / 'yk41' / folder))), 1, switched)
             self.assertEqual(switched['removed'], sum(switched['emptied'].values()))
 
 
