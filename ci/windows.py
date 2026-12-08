@@ -363,11 +363,14 @@ def drive(S, roots, policy, measure=None):
     def close(name, ended):
         """name's final record, what its mounts held since its last answer, judged with the largest walk since that
         answer, a walk taken now, right after it ended, included: an observation of its own, recorded at once. A
-        record that is missing or cannot be read, or a walk that fails, leaves K16 incomplete."""
+        docker run that raised, a record that carries an error, is missing or cannot be read, or a walk that
+        fails, leaves K16 incomplete, and nothing of that container's final record is judged."""
         with measuring:
+            if not ended:  # its docker run raised: its container may still run, so its record is not of its end
+                incomplete.append(f"{name}: its docker run raised, so its final record is not judged")
+                return
             most = running["most"]
-            if ended:
-                running.clear()
+            running.clear()
             try:
                 most = max(most, on_disk())
             except Exception as error:  # nothing is judged without the walk after its end
@@ -375,6 +378,8 @@ def drive(S, roots, policy, measure=None):
                 return
             try:
                 left = memory_left[name] = json.loads((run / "observer" / (name + ".memory.json")).read_bytes())
+                if "error" in left or "error" in left["final"]:  # what it could not measure, beside what it did
+                    raise ValueError(f"it carries an error: {left.get('error', left['final'].get('error'))}")
                 seen = judged(name, left["final"], most, final=name)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 incomplete.append(f"{name} left no final record of its memory mounts that can be judged: "
