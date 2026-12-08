@@ -482,15 +482,38 @@ def claim(targets, planned, host, slot, touched, claimed, pinned):
         claimed.append(Claimed(room / target.name, target, info, handle))
     for index, item in enumerate(claimed):
         shown = os.fstat(item.handle) if item.handle is not None else os.lstat(item.place)
-        claimed[index] = item = item._replace(changed=shown.st_ctime_ns, digest=digests[index])
+        try:
+            held = attributes(item.place, item.handle)
+        except OSError as error:
+            raise Skipped(f"its extended attributes cannot be read in quarantine: {item.target}: {error}")
+        claimed[index] = item = item._replace(changed=shown.st_ctime_ns, digest=digests[index], attributes=held)
         if not unchanged(item):
             raise Skipped(f"what moved into quarantine from {item.target} is another file or holds other bytes")
 
 
-class Claimed(collections.namedtuple("Claimed", "place target info handle changed digest",
-                                     defaults=(None, None, None))):
+class Claimed(collections.namedtuple("Claimed", "place target info handle changed digest attributes",
+                                     defaults=(None, None, None, None))):
     """A file claim() moved: where it is, where it was, its lstat before the move, and once checked in
-    the slot its handle (None on Windows), its change time after the move and its digest."""
+    the slot its handle (None on Windows), its change time after the move, its digest and its extended
+    attributes (attributes())."""
+
+
+def attributes(place, handle):
+    """A claimed file's extended attributes, each name with its value, read through its handle where one is
+    held; None where os lists none (macOS, Windows). A new attribute moves the change time, but Linux's tmpfs
+    moves it only at the kernel's clock tick, so a writer's attribute may leave the change time the claim saw.
+    A filesystem that keeps none shows none."""
+    if not hasattr(os, "listxattr"):
+        return None
+    try:
+        if handle is not None:
+            return {name: os.getxattr(handle, name) for name in sorted(os.listxattr(handle))}
+        return {name: os.getxattr(place, name, follow_symlinks=False)
+                for name in sorted(os.listxattr(place, follow_symlinks=False))}
+    except OSError as error:
+        if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            return {}
+        raise
 
 
 def claimed_digest(place, handle):
@@ -527,7 +550,8 @@ def unchanged(item, reread=True):
     left, which NTFS keeps across a rename; macOS's exFAT may give an empty file another made-up inode
     number at the rename, and its name and handle then show the same one. Both show the size and mtime it
     left with and the change time it had in the slot, which a write, a restored mtime or a new extended
-    attribute moves; and with reread its bytes still have the digest read before the move."""
+    attribute moves; where os lists them, the extended attributes it had in the slot, since a change time may
+    not move within a clock tick; and with reread its bytes still have the digest read before the move."""
     now = os.lstat(item.place)
     held = os.fstat(item.handle) if item.handle is not None else now
     anchor = held if item.handle is not None else item.info
@@ -536,6 +560,12 @@ def unchanged(item, reread=True):
             any((seen.st_size, seen.st_mtime_ns, seen.st_ctime_ns) !=
                 (item.info.st_size, item.info.st_mtime_ns, item.changed) for seen in (now, held)):
         return False
+    if item.attributes is not None:
+        try:
+            if attributes(item.place, item.handle) != item.attributes:
+                return False
+        except OSError:
+            return False
     return not reread or claimed_digest(item.place, item.handle) == item.digest
 
 
