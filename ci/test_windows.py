@@ -844,6 +844,31 @@ class Arm64Runner(unittest.TestCase):
                     self.assertTrue(any('checkout changed' in p and named in p for p in record['problems']),
                                     record['problems'])
 
+    def test_a_checkout_git_cannot_describe_is_refused_and_never_read_as_clean(self):
+        # Astra's reproduction (ci-headroom r3, B5): git status exited 128, and head() read the checkout as clean. As
+        # the run waited, only the index's executable bit of a file changed, while HEAD, the files and their bytes
+        # stayed, and the driver took the checkout. Each git command head() runs must answer, or the identity is
+        # refused, built at the launch or taken by the driver. A detached HEAD is git's answer that there is no branch.
+        def meanwhile(repo):
+            git(repo, 'update-index', '--chmod=+x', 'ci/checks.json')
+            git(repo, 'config', 'status.renames', 'bad')  # git status exits 128; ls-files still answers
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base, meanwhile=meanwhile)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            self.assertEqual((outcome, started), (1, []))
+            self.assertTrue(any('git status' in p for p in record['problems']), record['problems'])
+            with self.assertRaisesRegex(ValueError, 'git status'):
+                windows.source_identity(base / 'checkout')
+            git(base / 'checkout', 'config', '--unset', 'status.renames')
+            git(base / 'checkout', 'checkout', '-q', '--detach')
+            self.assertEqual(windows.head(base / 'checkout')['branch'], None)
+            unborn = base / 'unborn'
+            git(base, 'init', '-q', str(unborn))
+            (unborn / 'notes.txt').write_bytes(b'no commit yet\n')
+            with self.assertRaisesRegex(ValueError, 'git rev-parse'):
+                windows.source_identity(unborn)
+
     def test_another_repository_s_run_carries_the_runner_as_sent_and_the_yuki_core_files_its_lock_pins(self):
         # EXT-073 runs here too: its checkout gets this runner's files, from the runner zip the launch sent and its
         # settings fix, and the yuki-core files its lock pins, read from yuki-core's git objects and checked against
