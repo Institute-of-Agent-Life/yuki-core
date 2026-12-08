@@ -24,6 +24,7 @@ async fn reader(conn: &mut SqliteConnection, w: &Principal) -> Result<Reader> {
         root: w.root.clone(),
         actor: w.request_person.clone(),
         delegated: false,
+        myself: false,
         admin: false,
     })
 }

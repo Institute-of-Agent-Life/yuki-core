@@ -115,7 +115,7 @@ pub(super) async fn apply(
     patch: metadata::Patch,
 ) -> Result<Value> {
     let group_report = matches!(claim.subject, Reference::Group);
-    let source = tools::original_event(db, exec, claim.evidence).await?;
+    let source = tools::original_event(db, exec, op, claim.evidence).await?;
     let evidence::Source::Event { id: event, .. } = &source else {
         return Err("original_group_event_required".into());
     };

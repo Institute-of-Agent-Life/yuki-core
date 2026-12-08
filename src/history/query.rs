@@ -80,8 +80,25 @@ pub(crate) struct Scope {
     pub(crate) entries: Vec<String>,
     pub(crate) subject: String,
 }
+/// The conversation of a SELF turn: an operator-registered SELF origin with no parent run and no
+/// human source.
+pub(crate) async fn self_home(conn: &mut SqliteConnection, exec: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT o.conversation FROM executions x JOIN main_origins o ON o.ref=x.origin WHERE x.id=? AND x.source IS NULL AND o.kind='self' AND o.parent IS NULL")
+        .bind(exec)
+        .fetch_optional(conn)
+        .await?)
+}
 pub(crate) async fn scope(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Result<Scope> {
     effects::authorize(conn, exec, actor, false).await?;
+    // A SELF turn reads as Yuki herself, in the one conversation it was registered for; no person
+    // is its subject.
+    if let Some(home) = self_home(conn, exec).await? {
+        return Ok(Scope {
+            entries: vec![home.clone()],
+            home,
+            subject: String::new(),
+        });
+    }
     let home=sqlx::query("WITH RECURSIVE lineage(id) AS(SELECT ? UNION SELECT o.parent FROM lineage l JOIN executions x ON x.id=l.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
       SELECT e.raw_actor,e.entry_id,x.id FROM lineage l JOIN executions x ON x.id=l.id JOIN events e ON e.id=x.source")
       .bind(exec).fetch_optional(&mut *conn).await?.ok_or("no delegated human history sources")?;

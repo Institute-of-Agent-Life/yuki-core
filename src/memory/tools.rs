@@ -79,6 +79,7 @@ async fn fact(conn: &mut SqliteConnection, number: i64) -> Result<String> {
 pub(super) async fn original_event(
     conn: &mut SqliteConnection,
     exec: &str,
+    op: &str,
     evidence: &Evidence,
 ) -> Result<Source> {
     let trigger: Option<i64> = sqlx::query_scalar("SELECT source FROM executions WHERE id=?")
@@ -91,7 +92,7 @@ pub(super) async fn original_event(
         if trigger.is_some() {
             return Err("unsupported_evidence_reference".into());
         }
-        return tool_result(conn, exec, n, evidence.quote.as_deref()).await;
+        return tool_result(conn, exec, op, n, evidence.quote.as_deref()).await;
     }
     if trigger.is_none() {
         return Err("initiative_tool_evidence_required".into());
@@ -124,22 +125,29 @@ pub(super) async fn original_event(
     };
     Ok(Source::Event { id: event, quote })
 }
-/// This execution's N-th tool result, which must hold `quote` word for word.
+/// The N-th tool result this turn showed the model before the call `op` was made, which must hold
+/// `quote` word for word as the model saw it.
 async fn tool_result(
     conn: &mut SqliteConnection,
     exec: &str,
+    op: &str,
     n: u32,
     quote: Option<&str>,
 ) -> Result<Source> {
     let quote = quote
         .filter(|q| !q.trim().is_empty())
         .ok_or("initiative_tool_evidence_required")?;
+    // Only results paired into an earlier request were seen; a call answered alongside this one
+    // was not.
     let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT i.operation_id,o.state,o.result FROM model_tool_intents i JOIN model_requests r ON r.id=i.logical
+        "SELECT i.operation_id,o.state,i.paired_receipt FROM model_tool_intents i JOIN model_requests r ON r.id=i.logical
          JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id
-         WHERE i.execution=? ORDER BY r.ordinal,i.ordinal LIMIT 1 OFFSET ?",
+         WHERE i.execution=?1 AND i.paired_receipt IS NOT NULL AND r.ordinal<(SELECT q.ordinal FROM model_tool_intents c
+           JOIN model_requests q ON q.id=c.logical WHERE c.execution=?1 AND c.operation_id=?2)
+         ORDER BY r.ordinal,i.ordinal LIMIT 1 OFFSET ?3",
     )
     .bind(exec)
+    .bind(op)
     .bind(i64::from(n) - 1)
     .fetch_optional(&mut *conn)
     .await?;
@@ -209,6 +217,9 @@ async fn save(
     if body.is_empty() {
         return Err("memory_content_key_and_category_required".into());
     }
+    if r.myself && (s.about != About::Myself || s.group.is_some()) {
+        return Err("memory_target_scope_mismatch".into());
+    }
     let subject = match (&s.about, &s.group) {
         (About::Space(space), None) => {
             if !current_group(conn, r, space).await? {
@@ -273,7 +284,7 @@ async fn save(
         fact_key: label,
         body,
         confidence: None,
-        evidence: vec![original_event(conn, exec, &s.evidence).await?],
+        evidence: vec![original_event(conn, exec, op, &s.evidence).await?],
         metadata: Some(metadata),
     };
     commit(conn, r, exec, op, &edit).await
@@ -334,7 +345,7 @@ async fn act(
             confidence: None,
             metadata: Some(super::metadata::Patch::default()),
             evidence: if evidence.given() {
-                vec![original_event(conn, exec, evidence).await?]
+                vec![original_event(conn, exec, op, evidence).await?]
             } else {
                 vec![]
             },
