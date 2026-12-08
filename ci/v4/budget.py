@@ -2360,8 +2360,9 @@ def ask(directory, kind=HOST, timeout=1800, gone=None):
     """Bytes measured on the other side of a container's walls: a question of kind (HOST or MEMORY) left in
     directory, answered with {"bytes": N}, and for MEMORY each mount's bytes under "mounts", or with why they
     could not be measured, which this raises. gone, when given, says whether anyone is left to answer, asked
-    each second without an answer: once no one is, the answer is that nothing is held, since a container's
-    tmpfs ends with it."""
+    each second without an answer: once no one is, and no answer came while it asked, the answer is that nothing
+    is held, since a container's tmpfs ends with it; what it held after its last answer is in the record it
+    leaves (contain())."""
     asked = directory / (uuid.uuid4().hex + kind[0])
     answer = asked.with_suffix(kind[1])
     exclusive(asked, b"")
@@ -2371,7 +2372,7 @@ def ask(directory, kind=HOST, timeout=1800, gone=None):
         while not answer.exists():
             if gone and time.monotonic() - checked >= 1:
                 checked = time.monotonic()
-                if gone():
+                if gone() and not answer.exists():
                     return {"bytes": 0, "mounts": {}}
             if time.monotonic() > deadline:
                 raise OSError(f"{UNANSWERED[kind]} within {timeout} seconds")
@@ -2473,45 +2474,43 @@ def link_downloads(source, target):
     return done
 
 
-LINGER = 60  # seconds a container waits for its last answer: the holder asks every 5 s, after a walk of up to 10 s
-
-
 def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/self/mounts")):
     """In a linux-aarch64 container: run command and, until it exits, answer each MEMORY question its slot
     holder leaves in observer with the bytes of each tmpfs in memory ({name: path}), which no walk outside the
     container reaches; a container without one answers that it holds nothing. An answer holds each mount's bytes
     now, or, when they held more together at one sample since the previous answer, what each held then: the
-    holder asks every few seconds, and a card's temporaries rise and fall in between. Once the command ends, a
-    container whose mounts held more since the last answer than it told waits, at most LINGER seconds, for one
-    more question, so what it takes with it reaches the holder too. Each tmpfs named in
+    holder asks every few seconds, and a card's temporaries rise and fall in between. Each tmpfs named in
     downloads ({name: source}) is first made to reach the cargo downloads at source (link_downloads()). Returns
-    the command's exit code, and leaves <hostname>.memory.json in observer: that code, each mount's most bytes,
-    as answered and as sampled every tenth of a second, what each tmpfs linked and copied, and the container's
-    memory (cgroup_memory). A path that is not a tmpfs
-    runs nothing: the holder already walks it on disk, and answering too would count it twice."""
+    the command's exit code. On every way out but a kill it leaves <hostname>.memory.json in observer, written
+    whole: under "final", what one more answer would tell once the command has ended, so what the mounts held
+    since the last answer, which the holder judges once the container is gone; that code; each mount's most
+    bytes, as answered and as sampled every tenth of a second; what each tmpfs linked and copied; and the
+    container's memory (cgroup_memory). A path that is not a tmpfs runs nothing: the holder already walks it on
+    disk, and answering too would count it twice."""
     memory = {name: Path(path) for name, path in (memory or {}).items()}
     downloads = {name: Path(path) for name, path in (downloads or {}).items()}
+    left = Path(observer) / (socket.gethostname() + ".memory.json")
     refused = [name for name, path in memory.items() if mount_type(path, mounts) != "tmpfs"]
     refused += [name for name in downloads if name not in memory]
     if refused:
         print(f"budget.py contain: {', '.join(refused)} is not a tmpfs, so nothing runs", file=sys.stderr)
+        write_json(left, {"exit_code": 2, "final": {"bytes": 0, "mounts": {}}, "refused": refused})  # nothing ran
         return 2
     peaks = {name: {"answered_peak": 0, "sampled_peak": 0} for name in memory}
     since, lock = {}, threading.Lock()  # since the previous answer: the sample whose mounts held the most together
-    answered, told = threading.Condition(lock), {"bytes": 0, "answers": 0}
 
     def measure():
         parts = {name: memory_backed(path) for name, path in memory.items()}
         with lock:
             held = since.pop("mounts", {})
-        if sum(held.values()) > sum(parts.values()):
-            parts = held
-        for name, held in parts.items():
-            peaks[name]["answered_peak"] = max(peaks[name]["answered_peak"], held)
-        with answered:
-            told.update(bytes=sum(parts.values()), answers=told["answers"] + 1)
-            answered.notify_all()
+        parts = held if sum(held.values()) > sum(parts.values()) else parts
         return {"bytes": sum(parts.values()), "mounts": parts}
+
+    def answer():
+        told = measure()
+        for name, held in told["mounts"].items():
+            peaks[name]["answered_peak"] = max(peaks[name]["answered_peak"], held)
+        return told
 
     def sample():  # the used blocks only, which a walk between two answers could miss
         while not stop.wait(0.1):
@@ -2525,11 +2524,11 @@ def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/s
                 if len(now) == len(memory) and sum(now.values()) > sum(since.get("mounts", {}).values()):
                     since["mounts"] = now
     stop = threading.Event()
-    threads = [threading.Thread(target=answer_observations, args=(Path(observer), measure, stop, MEMORY),
+    threads = [threading.Thread(target=answer_observations, args=(Path(observer), answer, stop, MEMORY),
                                 daemon=True), threading.Thread(target=sample, daemon=True)]
     for thread in threads:
         thread.start()
-    forwarded, reached = {}, {}
+    forwarded, reached, code = {}, {}, None
     try:
         try:
             for name, source in downloads.items():
@@ -2545,19 +2544,19 @@ def contain(observer, command, memory=None, downloads=None, mounts=Path("/proc/s
                 for number in (signal.SIGINT, signal.SIGTERM):
                     forwarded[number] = signal.signal(number, lambda number, frame: child.send_signal(number))
             code = child.wait()
-            with answered:
-                if sum(since.get("mounts", {}).values()) > told["bytes"]:
-                    asked = told["answers"]
-                    answered.wait_for(lambda: told["answers"] > asked, timeout=LINGER)
+            code = code if code >= 0 else 128 - code
     finally:
         for number, handler in forwarded.items():
             signal.signal(number, handler)
         stop.set()
         for thread in threads:
             thread.join()
-    code = code if code >= 0 else 128 - code
-    write_json(Path(observer) / (socket.gethostname() + ".memory.json"),
-               {"exit_code": code, "mounts": peaks, "downloads": reached, "cgroup": cgroup_memory()})
+        try:  # no answer comes now: what an answer would tell is the holder's to judge
+            final = measure()
+        except OSError as error:  # the holder's measurement is then incomplete, never zero
+            final = {"error": portable(str(error))}
+        write_json(left, {"exit_code": code, "final": final, "mounts": peaks, "downloads": reached,
+                          "cgroup": cgroup_memory()})
     return code
 
 

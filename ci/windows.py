@@ -267,6 +267,11 @@ def drive(S, roots, policy, measure=None):
     on_disk = measure or (lambda: budget.observe_host(cfg))
     result, started, disk, memory_left = {}, [], {}, {}
     docked = threading.Event()  # from a docker run's start until it returns: its container may hold a tmpfs
+    # A container's tmpfs value covers the time since its previous one, from one walk of the disk to another: most is
+    # the largest walk since the walk that opened that time, last the latest walk; judged, the final records judged
+    # since the last observation; incomplete, why a container's final record could not be judged.
+    walks = {"most": None, "last": None, "judged": [], "incomplete": []}
+    measuring = threading.Lock()  # one walk and the question after it at a time
 
     def gone():  # no container this run started is left, nor its tmpfs; one may outlive a docker run that raised
         try:
@@ -274,27 +279,74 @@ def drive(S, roots, policy, measure=None):
         except (OSError, RuntimeError):
             return False
 
+    def walked():
+        total = walks["last"] = on_disk()
+        walks["most"] = max(total, walks["most"] if walks["most"] is not None else total)
+        return total
+
+    def observation(mounts, disk, **marks):
+        parts = {name: 0 for name in sealed["tmpfs"]}
+        parts.update({name: int(bytes_) for name, bytes_ in mounts.items()})
+        return {"bytes": disk + sum(parts.values()), "tmpfs_bytes": sum(parts.values()), "tmpfs": parts, **marks}
+
     def observe():
         """The host, and in Docker what the running container holds in memory, each tmpfs apart, which only the
-        container can measure: K16 counts it as it counts the disk."""
-        total = on_disk()
+        container can measure: K16 counts it as it counts the disk. The container answers with the most its mounts
+        held since its previous answer, judged with the larger of the walks at either end of that time; a final
+        record judged since (docked_run()) counts when it held more."""
         if not sealed:
-            return total
-        held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone) if docked.is_set() else {}
-        parts = {name: 0 for name in sealed["tmpfs"]}
-        parts.update({name: int(bytes_) for name, bytes_ in held.get("mounts", {}).items()})
-        return {"bytes": total + sum(parts.values()), "tmpfs_bytes": sum(parts.values()), "tmpfs": parts}
+            return on_disk()
+        with measuring:
+            total = walked()
+            held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone) if docked.is_set() else {}
+            held = held.get("mounts", {}) if held else {}
+            seen = observation(held, walks["most"] if held else total)
+            if held:  # the time the next answer covers opens at this walk
+                walks["most"] = total
+            if walks["judged"]:
+                seen = max([seen] + walks["judged"], key=lambda o: o["bytes"])
+                seen["finals"] = {o["final"]: o["bytes"] for o in walks["judged"]}
+                walks["judged"].clear()
+            return seen
+
+    def judge(names):
+        """Each of names, containers that just ended, by its final record: what its mounts held since its last
+        answer, judged with the largest walk since that answer's, the walk taken now, right after it ended, included."""
+        with measuring:
+            try:
+                walked()
+            except Exception as error:  # nothing is judged without the walk after its end
+                walks["incomplete"] += [f"{name}: the disk could not be walked once it ended: {error}"
+                                        for name in names]
+                return
+            for name in names:
+                try:
+                    left = memory_left[name] = json.loads((run / "observer" / (name + ".memory.json")).read_bytes())
+                    final = left["final"]
+                    if "error" in final:
+                        raise ValueError(final["error"])
+                    mounts = {key: int(value) for key, value in final["mounts"].items()}
+                    if sum(mounts.values()) != final["bytes"] or min(mounts.values(), default=0) < 0:
+                        raise ValueError("its mounts do not add up to its bytes")
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                    walks["incomplete"].append(f"{name} left no final record of its memory mounts that can be "
+                                               f"judged: {type(error).__name__}: {error}")
+                    continue
+                walks["judged"].append(observation(mounts, walks["most"], final=name))
+            walks["most"] = walks["last"]
 
     def docked_run(start):
         """start() runs containers: until it returns, each one's memory mounts are asked for, and once it has,
-        each one's memory record is kept, read before the cleanup removes the run directory."""
-        docked.set()
-        done = start()
-        docked.clear()  # docker run --rm returns once its container is removed
-        for name in started:
-            left = run / "observer" / (name + ".memory.json")
-            if name not in memory_left and left.is_file():
-                memory_left[name] = json.loads(left.read_bytes())
+        each one's final record is judged (judge()) and kept, read before the cleanup removes the run directory."""
+        with measuring:  # a container's first answer covers the time since the latest walk
+            walks["most"] = walks["last"]
+            docked.set()
+        ran = len(started)
+        try:
+            done = start()
+            docked.clear()  # docker run --rm returns once its container is removed
+        finally:
+            judge(started[ran:])
         return done
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
@@ -495,6 +547,11 @@ def drive(S, roots, policy, measure=None):
                         record["problems"].append(f"evidence not packed, since the build slot was lost: the run's "
                                                   f"files stay in {run}")
                         record["status"] = "fail"
+            incomplete = walks["incomplete"] + [f"{o['final']} was judged after the stage's last observation"
+                                                for o in walks["judged"]]
+            if incomplete:  # what a container held after its last answer did not reach the H judgment
+                record["problems"] += ["the K16 measurement is incomplete: " + why for why in incomplete]
+                record["status"] = "fail"
             record["problems"] = [budget.public(problem, lease.token, S.get("workspace"))
                                   for problem in record["problems"]]
             summary = out / "suite.json"  # binds the record to this run for the merge gate
