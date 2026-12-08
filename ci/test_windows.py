@@ -562,6 +562,41 @@ class Arm64Runner(unittest.TestCase):
             self.assertTrue(any('incomplete' in p and name in p for p in record['problems']), record['problems'])
             self.assertEqual(record['validation'], [])
 
+    def test_what_a_container_measured_with_a_mount_unread_is_judged_and_leaves_the_measurement_incomplete(self):
+        # B4 (ci-headroom r2): a mount the container could not read leaves its answer, or its final record, incomplete,
+        # with what the other mounts held. H judges what it holds, and K16 does not pass: the unread mount's bytes
+        # are unknown. Here the disk and the target together stay under H.
+        mib = 1 << 20
+        quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
+        partial = {'bytes': 1000 * mib, 'mounts': {'CARGO_TARGET_DIR': 1000 * mib},
+                   'incomplete': 'TMPDIR: [Errno 5] Input/output error'}
+        for way in ('answer', 'final'):
+            def execute(command, way=way, **options):
+                if way == 'final':
+                    (Path(value(command, 'contain')) / (value(command, '--name') + '.memory.json')).write_text(
+                        json.dumps({'exit_code': 0, 'final': partial}), encoding='utf-8')
+                    return subprocess.CompletedProcess(command, 0, b'', b'')
+                answered, stop = threading.Event(), threading.Event()
+                server = threading.Thread(target=budget.answer_observations,
+                                          args=(Path(value(command, 'contain')), lambda: answered.set() or partial, stop,
+                                                budget.MEMORY), daemon=True)
+                server.start()
+                answered.wait(30)
+                stop.set()
+                server.join()
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            with self.subTest(way), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, started, outcome = drive(base, execute=execute, measure=lambda: 500 * mib, policy=quick)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((record['status'], record['over_h'], record['peak_observed'], outcome),
+                                 ('fail', False, 1500 * mib, 1))
+                name = value(started[0][0], '--name')
+                self.assertTrue(any('incomplete' in p and name in p and 'TMPDIR' in p for p in record['problems']),
+                                record['problems'])
+                self.assertEqual(record['validation'], [])
+
     def test_a_tmpfs_answer_is_judged_with_the_larger_of_the_walks_at_either_end_of_the_time_it_covers(self):
         # Astra (ci-headroom r1, B2): the mounts held 2,520 MiB at a sample while the disk held 560 MiB, which fell to
         # 540 MiB by the walk before the holder's next question. Together they held 3,080 MiB, over H's 3,072 MiB;

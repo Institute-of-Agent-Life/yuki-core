@@ -706,6 +706,92 @@ class MemoryMounts(unittest.TestCase):
                                              'mounts': {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 300 << 20}})
             self.assertEqual(left['exit_code'], 0)
 
+    def test_a_mount_a_sample_could_not_read_leaves_the_final_incomplete_and_keeps_what_the_others_held(self):
+        # Astra's reproduction (ci-headroom r2, B4): at one sample the target held 2,684,358,656 bytes, 4 KiB more than
+        # H leaves beside a 512 MiB disk, while the temporaries could not be read; both were empty by the end. The
+        # sample was dropped whole, and the record the container left said its mounts held nothing.
+        held = (2560 << 20) + 4096
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
+            used, unreadable, sampled = {target: held, temporaries: 0}, [True], threading.Semaphore(0)
+
+            def statvfs(path):
+                if Path(path) == temporaries and unreadable[0]:
+                    sampled.release()  # the target was read first, in the same sample
+                    raise OSError(5, 'Input/output error', str(path))
+                return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                            'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
+            with patch.object(budget.os, 'statvfs', statvfs, create=True):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                                  'mounts': mounts}, daemon=True)
+                runner.start()
+                try:
+                    for _ in range(2):  # a whole sample has read the target high and failed on the temporaries
+                        self.assertTrue(sampled.acquire(timeout=30))
+                    used[target], unreadable[0] = 0, False  # both empty, and both readable, before the command ends
+                finally:
+                    go.write_text('')
+                    runner.join(timeout=90)
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+        self.assertEqual((left['final']['bytes'], left['final']['mounts'].get('CARGO_TARGET_DIR')), (held, held),
+                         left['final'])
+        self.assertIn('TMPDIR', left['final'].get('incomplete', ''), 'the unread mount leaves the final incomplete')
+
+    def test_an_answer_whose_write_failed_reaches_the_holder_in_a_later_answer_or_the_final_record(self):
+        # Astra's reproduction (ci-headroom r2, B5): an answer held what the target held at a sample, 2,684,358,656
+        # bytes, and its write failed once; the target was empty by the end, and the final record said 0. What an
+        # answer holds stays the container's to tell until that answer has been written.
+        held = (2560 << 20) + 4096
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, observer, go = base / 'target', base / 'observer', base / 'go'
+            for folder in (target, observer):
+                folder.mkdir()
+            used, sampled, refused, told = {target: held}, threading.Semaphore(0), threading.Event(), []
+
+            def statvfs(path):
+                if used[Path(path)]:
+                    sampled.release()
+                return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                            'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
+            written = budget.write_json
+
+            def write_json(path, value):  # the first answer's write fails, as on a full disk
+                if path.name.endswith(budget.MEMORY[1]) and not refused.is_set():
+                    refused.set()
+                    raise OSError(28, 'No space left on device', str(path))
+                return written(path, value)
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs'})
+            with patch.object(budget.os, 'statvfs', statvfs, create=True), \
+                    patch.object(budget, 'write_json', write_json), patch('sys.stderr'):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target}, 'mounts': mounts},
+                                          daemon=True)
+                runner.start()
+                asker = threading.Thread(target=lambda: told.append(budget.ask(
+                    observer, budget.MEMORY, timeout=60, gone=lambda: not runner.is_alive())), daemon=True)
+                try:
+                    for _ in range(2):  # a sample has seen the target high
+                        self.assertTrue(sampled.acquire(timeout=30))
+                    asker.start()
+                    self.assertTrue(refused.wait(30))
+                    used[target] = 0  # empty before the next answer, and before the command ends
+                finally:
+                    go.write_text('')
+                    runner.join(timeout=90)
+                    if asker.ident:  # started
+                        asker.join(timeout=90)
+            left = json.loads((observer / (socket.gethostname() + '.memory.json')).read_text(encoding='utf-8'))
+        self.assertEqual(len(told), 1, 'the holder had its answer, or learned the container was gone')
+        self.assertEqual(max(told[0]['bytes'], left['final']['bytes']), held, (told, left['final']))
+
     def test_a_container_leaves_its_final_record_on_every_way_out_it_controls(self):
         # The holder judges each container by the record it leaves, and a container that left none has its
         # measurement incomplete: refused before its command, its downloads out of reach, or its command unable to
