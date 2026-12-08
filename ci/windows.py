@@ -35,6 +35,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -241,9 +242,10 @@ def take_checkout(S, checkout):
     it has the SHA-256 that identity states, and the record naming them; for another repository also the runner's
     files, from the runner zip whose SHA-256 the launch fixed, and the yuki-core files its LOCK pins, as the bytes
     read here fix it. Raises ValueError naming what changed when the checkout no longer is what the identity says:
-    the files git lists (source.listed()), its commit, branch or dirtiness (source.head()), or a file's bytes; and
-    when the files written are not the snapshot whose SHA-256 the launch announced (S["zip_sha256"]), which the
-    card is told."""
+    the files git lists (source.listed()) or its commit, branch or dirtiness (source.head()), before any file is
+    read; else the first file that is no longer a regular file, opened without following a link or waiting for a
+    FIFO's writer, or whose bytes differ; and when the files written are not the snapshot whose SHA-256 the launch
+    announced (S["zip_sha256"]), which the card is told."""
     taken = {}  # {path: sha256} of each file written but the record
 
     def write(name, data):
@@ -257,8 +259,11 @@ def take_checkout(S, checkout):
     changed = [key for key, value in head(repo).items() if value != fixed[key]]
     changed += sorted(set(listed(repo)) ^ set(fixed["files"]))
     for name, expected in fixed["files"].items():
-        try:
-            data = (repo / name).read_bytes()
+        if changed:  # refused at the first difference, before another file is read
+            break
+        try:  # never through a link, nor waiting for a writer: read only once fstat says it is a regular file
+            with open(os.open(repo / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+                data = file.read() if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else None
         except OSError:
             data = None
         if data is None or digest(data) != expected:
