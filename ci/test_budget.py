@@ -626,6 +626,43 @@ class MemoryMounts(unittest.TestCase):
                              {'bytes': 0, 'mounts': {}})
             self.assertEqual(sorted(p.name for p in observer.iterdir()), [socket.gethostname() + '.memory.json'])
 
+    def test_what_the_mounts_held_together_between_two_questions_reaches_the_holder(self):
+        # The holder asks about every five seconds, and a card's temporaries rise and fall between two questions:
+        # suite-165's container sampled its TMPDIR at 277 MB while no answer told more than 205 MB. Each answer holds
+        # the most the mounts held together at one sample since the previous answer, when that is more than now.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target, temporaries, observer, go = base / 'target', base / 'tmp', base / 'observer', base / 'go'
+            for folder in (target, temporaries, observer):
+                folder.mkdir()
+            used = {temporaries: 300 << 20, target: 8 << 20}  # the blocks each tmpfs uses, as statvfs says
+            high = threading.Semaphore(0)
+
+            def statvfs(path):
+                if Path(path) == temporaries and used[temporaries]:
+                    high.release()
+                return type('statvfs', (), {'f_frsize': 4096, 'f_blocks': (1 << 40) // 4096,
+                                            'f_bfree': ((1 << 40) - used[Path(path)]) // 4096})()
+            child = [sys.executable, '-c', f'import os, time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)']
+            mounts = self.table(tmp, {target: 'tmpfs', temporaries: 'tmpfs'})
+            with patch.object(budget.os, 'statvfs', statvfs):
+                runner = threading.Thread(target=budget.contain, args=(observer, child),
+                                          kwargs={'memory': {'CARGO_TARGET_DIR': target, 'TMPDIR': temporaries},
+                                                  'mounts': mounts})
+                runner.start()
+                try:
+                    for _ in range(2):  # a whole sample has seen them high
+                        self.assertTrue(high.acquire(timeout=30))
+                    used[temporaries] = 0  # the card's temporaries are gone before the holder asks
+                    first = budget.ask(observer, budget.MEMORY, timeout=30)
+                    then = budget.ask(observer, budget.MEMORY, timeout=30)
+                finally:
+                    go.write_text('')
+                    runner.join()
+        self.assertEqual(first['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 300 << 20})
+        self.assertEqual(first['bytes'], (8 << 20) + (300 << 20))
+        self.assertEqual(then['mounts'], {'CARGO_TARGET_DIR': 8 << 20, 'TMPDIR': 0}, 'since the previous answer only')
+
     def test_a_container_without_memory_mounts_answers_that_it_holds_none(self):
         with TemporaryDirectory() as tmp:
             observer, go = Path(tmp), Path(tmp) / 'go'
@@ -645,6 +682,25 @@ class MemoryMounts(unittest.TestCase):
         record = {'observations': [observation], 'pre_stage': 300, 'post_stage': 300, 'post_cleanup': 300,
                   'peak_observed': 300, 'over_h': False, 'status': 'pass', 'problems': [], 'work': {'start': 0, 'end': 1}}
         self.assertIn('tmpfs', ' '.join(budget.validate(record, POLICY)))
+
+
+class HostCrates(unittest.TestCase):
+    def test_an_offline_fetch_unpacks_the_host_s_crates_alone_and_an_online_one_downloads_every_platform_s(self):
+        # cargo fetch unpacks every crate it fetches, and with no target every platform's: in the arm64 container the
+        # cargo home's tmpfs held all 312 crates of yuki-core's lock unpacked, 383 MB, 199 MB of them Windows and
+        # wasm crates nothing there builds (suite-165). An offline fetch, which finds the downloads, asks for the
+        # host's alone; an online one still downloads every platform's, so an offline step that reads every package,
+        # as cargo metadata does, finds its download.
+        offline = ['cargo', 'fetch', '--locked', '--offline', '--target', 'host-tuple']
+        for code, expected in [(0, [offline]), (101, [offline, ['cargo', 'fetch', '--locked']])]:
+            issued = []
+
+            def execute(command, check=False, **options):
+                issued.append(list(command))
+                return subprocess.CompletedProcess(command, code if '--offline' in command else 0, b'', b'')
+            with self.subTest(offline_code=code), patch.object(budget, 'execute', execute):
+                budget.fetch_crates(Path('.'), {'CARGO_NET_OFFLINE': 'true'})
+                self.assertEqual(issued, expected)
 
 
 class Precheck(unittest.TestCase):

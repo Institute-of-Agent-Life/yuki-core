@@ -85,6 +85,49 @@ class OneBuilder(unittest.TestCase):
                     self.assertTrue(building, 'under a lease two cards that build run together, as before')
 
 
+class WhatACardBuildsForItself(unittest.TestCase):
+    def test_in_the_arm64_suite_a_card_s_own_build_leaves_the_shared_target_before_the_next_card_starts(self):
+        # CORE-074 builds the Rust SDK's probes into the shared target, 111 MB that stayed to the end of suite-165;
+        # each later card that built for itself would have added its own on top. Under the suite's lease, with the
+        # cards that build one at a time, a card starts on the prepared build alone. Where two cards may build at
+        # once, or each takes the slot itself, the suite empties nothing.
+        cards = {'CORE-001': {'builds': True, 'rust': True, 'footprint': True}, 'CORE-002': {'builds': True},
+                 'CORE-003': {'builds': True, 'rust': True}, 'CORE-004': {'builds': False}}
+        for one_builder, lease, shed in [(True, 'l' * 32, True), (False, 'l' * 32, False), (True, None, False)]:
+            with self.subTest(one_builder=one_builder, lease=bool(lease)), TemporaryDirectory() as tmp:
+                root, target = Path(tmp) / 'repo', Path(tmp) / 'cargo-target'
+                (root / 'ci').mkdir(parents=True)
+                (root / 'ci/checks.json').write_text(json.dumps({'cards': cards}))
+                seen = {}
+
+                def check(args, prepared):
+                    seen[args.card] = sorted(str(p.relative_to(target)) for p in target.rglob('*') if p.is_file())
+                    if args.card == 'CORE-001':  # the anchor prepares the shared build under its key
+                        for built in ('ci/deps/libyuki.rlib', 'ci/yuki-core', 'release/yuki-core'):
+                            (target / built).parent.mkdir(parents=True, exist_ok=True)
+                            (target / built).write_bytes(b'b')
+                        args.out.mkdir(parents=True)
+                        (args.out / 'manifest.json').write_text(json.dumps({
+                            'status': 'verified', 'card': 'CORE-001',
+                            'build_key': {'target': {'triple': 'aarch64-unknown-linux-gnu', 'explicit': False}}}))
+                    else:
+                        (target / 'debug' / args.card).mkdir(parents=True)
+                        (target / 'debug' / args.card / 'probe').write_bytes(b'p')
+                    return 0
+                environment = {'CARGO_TARGET_DIR': str(target)} | ({'YUKI_V4_LEASE': lease} if lease else {})
+                clean = {k: v for k, v in os.environ.items() if k not in ('YUKI_V4_LEASE', 'CARGO_TARGET_DIR')}
+                with patch.dict(os.environ, clean | environment, clear=True), patch.object(suite, 'ROOT', root), \
+                        patch.object(suite, 'run_card', check):
+                    self.assertEqual(suite.run(root / 'out', one_builder=one_builder), 0)
+                prepared = ['ci/deps/libyuki.rlib', 'ci/yuki-core', 'release/yuki-core']
+                if shed:
+                    self.assertEqual(seen, {'CORE-001': [], 'CORE-002': prepared, 'CORE-003': prepared,
+                                            'CORE-004': prepared})
+                else:
+                    self.assertIn('debug/CORE-002/probe', seen['CORE-004'] if one_builder else
+                                  sorted(str(p.relative_to(target)) for p in target.rglob('*') if p.is_file()))
+
+
 class UnderAnOuterHolder(unittest.TestCase):
     def test_the_unit_tests_pass_where_an_outer_holder_measures_the_host(self):
         # In the Mac's linux-aarch64 container the suite runs them first with what its holder outside hands down:

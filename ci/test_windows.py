@@ -453,6 +453,45 @@ class Arm64Runner(unittest.TestCase):
                              (status, status == 'fail', int(status == 'fail')))
             self.assertEqual(record['validation'], [])
 
+    def test_what_the_holder_tells_a_card_of_the_host_is_one_of_the_run_s_observations(self):
+        # A card in the container measures the host through its holder, whose answer counts the container's tmpfs:
+        # EXT-073's own stages were told 2.19 GB while the run's record, sampled every five seconds, held 1.89 GB.
+        # Here the tmpfs takes the host over H only while the card asks; the stage samples at the start and then
+        # every five seconds, after the container has gone. H judges what the card was told as it judges a sample.
+        h = POLICY['hard_limit_bytes']
+        told = {}
+
+        def execute(command, **options):
+            if '--tmpfs' in command:  # the card's container
+                observer = Path(next(a.split('=', 1)[1] for a in command if a.startswith('YUKI_V4_OBSERVER=')))
+                asking, stop = threading.Event(), threading.Event()
+
+                def measure():
+                    held = h if asking.is_set() else 0
+                    return {'bytes': held, 'mounts': {'CARGO_TARGET_DIR': held, 'TMPDIR': 0, 'CARGO_HOME': 0}}
+                server = threading.Thread(target=budget.answer_observations,
+                                          args=(observer, measure, stop, budget.MEMORY), daemon=True)
+                server.start()
+                asking.set()
+                try:
+                    told.update(budget.ask(observer, budget.HOST, timeout=30))
+                finally:
+                    asking.clear()
+                    stop.set()
+                    server.join()
+            return subprocess.CompletedProcess(command, 0, b'', b'')
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, _, outcome = drive(base, execute=execute, measure=lambda: 1000)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(told['bytes'], 1000 + h)
+        answered = [o for o in record['observations'] if o.get('answered')]
+        self.assertEqual([(o['at'], o['bytes'], o['tmpfs_bytes']) for o in answered], [('during', 1000 + h, h)])
+        self.assertEqual((record['peak_observed'], record['over_h'], record['status'], outcome),
+                         (1000 + h, True, 'fail', 1))
+        self.assertEqual(record['validation'], [])
+
     def test_a_run_starts_nothing_while_docker_cannot_say_no_container_of_the_slot_is_left(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()

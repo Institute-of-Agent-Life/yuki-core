@@ -3159,9 +3159,11 @@ def fetch_tests(ctx, root, budget, policy, base):
         results[card] = (code, seen)
     code, seen = results["CORE-005"]
     cargo = [c for c in seen if c[0] == "cargo"]
+    # Offline, cargo fetch unpacks the host's crates alone; online, it downloads every platform's.
     ctx.check("a Rust card on the test host fetches what its offline cargo cache cannot give, before it runs",
-              code == 0 and [tuple(c) for c in cargo] == [("cargo", "fetch", "--locked", "--offline"),  # tuples: the
-                                                          ("cargo", "fetch", "--locked")]  # card runs no cargo itself
+              code == 0 and [tuple(c) for c in cargo] == [("cargo", "fetch", "--locked", "--offline", "--target",
+                                                           "host-tuple"),  # tuples: the card runs no cargo itself
+                                                          ("cargo", "fetch", "--locked")]
               and seen.index(cargo[-1]) < next((i for i, c in enumerate(seen) if "ci/check.py" in c), -1))
     code, seen = results["CORE-060"]
     ctx.check("a card without Rust fetches nothing", code == 0 and not [c for c in seen if c[0] == "cargo"])
