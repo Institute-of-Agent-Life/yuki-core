@@ -142,8 +142,11 @@ impl Ask {
 }
 
 fn plain(turn: &Value) -> bool {
+    // An empty answer has no text part for an opening encoder to write (assistant()).
     matches!(turn["role"].as_str(), Some("system" | "user" | "assistant"))
-        && turn["content"].is_string()
+        && turn["content"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty() || turn["role"] != "assistant")
         && turn["tool_calls"].is_null()
 }
 
@@ -282,6 +285,8 @@ fn user_part(p: Protocol, body: &mut Value, part: &Value) -> Result<()> {
 }
 
 fn assistant(p: Protocol, body: &mut Value, text: Option<&str>, calls: &[Value]) -> Result<()> {
+    // An empty answer is no text: no protocol takes an empty text part.
+    let text = text.filter(|text| !text.is_empty());
     let call = |c: &Value| -> Result<(String, String, Value)> {
         let function = &c["function"];
         let arguments = function["arguments"]
@@ -312,7 +317,10 @@ fn assistant(p: Protocol, body: &mut Value, text: Option<&str>, calls: &[Value])
             let (id, name, input) = call(c)?;
             blocks.push(json!({"type":"tool_use","id":id,"name":name,"input":input}));
         }
-        messages::append(body, "assistant", &blocks)?;
+        // Messages takes no message without content.
+        if !blocks.is_empty() {
+            messages::append(body, "assistant", &blocks)?;
+        }
     } else {
         let items = items(p, body)?;
         if let Some(text) = text {
@@ -402,13 +410,17 @@ fn portable(p: Protocol, part: &Value) -> Option<Value> {
             "model" => "assistant",
             _ => return None,
         };
-        let [single] = part["parts"].as_array()?.as_slice() else {
-            return None;
-        };
-        if !only(single, &["text"]) {
-            return None;
+        // A STOP answer may carry any number of plain text parts, or none (gemini::replay); the
+        // answer read from it is their text joined (gemini::decode).
+        let parts = part["parts"].as_array()?;
+        let mut joined = String::new();
+        for single in parts {
+            if !only(single, &["text"]) {
+                return None;
+            }
+            joined.push_str(single["text"].as_str()?);
         }
-        return text(role, &single["text"]);
+        return Some(json!({"role":role,"content":joined}));
     }
     // Responses: only an untyped role and text item is portable.
     if !only(part, &["role", "content"])
