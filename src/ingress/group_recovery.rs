@@ -119,14 +119,16 @@ pub enum Replay {
     Conflict,
 }
 
+/// `enable` is the switch this control asks for; a receipt's action is the switch its after
+/// state holds, since an enable always leaves the group on and a disable off.
 pub async fn replay(
     conn: &mut SqliteConnection,
     s: &Source,
     actor: &str,
     person: &str,
-    action: &str,
+    enable: bool,
 ) -> Result<Replay> {
-    let prior=sqlx::query("SELECT actor_stage,person,action FROM group_recovery_receipts WHERE namespace=? AND native_group=? AND stage=? AND native_message=?")
+    let prior=sqlx::query("SELECT actor_stage,person,json_extract(after_state,'$[2]') AS enabled FROM group_recovery_receipts WHERE namespace=? AND native_group=? AND stage=? AND native_message=?")
         .bind(&s.namespace).bind(&s.group).bind(&s.stage).bind(&s.native).fetch_optional(conn).await?;
     let Some(row) = prior else {
         return Ok(Replay::Fresh);
@@ -136,7 +138,7 @@ pub async fn replay(
     {
         return Err("source control identity conflict".into());
     }
-    Ok(if row.try_get::<String, _>("action")? == action {
+    Ok(if row.try_get::<bool, _>("enabled")? == enable {
         Replay::Same
     } else {
         Replay::Conflict
@@ -148,7 +150,7 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
     if principal(conn, s).await?.as_ref() != Some(&(r.actor_stage.clone(), r.person.clone())) {
         return Ok(json!("denied"));
     }
-    match replay(conn, s, &r.actor_stage, &r.person, "enable").await? {
+    match replay(conn, s, &r.actor_stage, &r.person, true).await? {
         Replay::Same => return Ok(json!("enabled")),
         Replay::Conflict => return Ok(json!("conflict")),
         Replay::Fresh => {}
@@ -169,8 +171,8 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
       WHERE recovered_groups.stage IS NOT excluded.stage OR NOT recovered_groups.enabled")
       .bind(&s.namespace).bind(&s.group).bind(&pin).execute(&mut *conn).await?;
     let after = route(conn, &s.namespace, &s.group).await?;
-    sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state,action)
-      VALUES(?,?,?,?,?,?,?,?,?,'enable')").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&r.actor_stage)
+    sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
+      VALUES(?,?,?,?,?,?,?,?,?)").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&r.actor_stage)
       .bind(&r.person).bind(s.session).bind(serde_json::to_string(&r.before)?).bind(serde_json::to_string(&after)?).execute(conn).await?;
     Ok(json!("enabled"))
 }
@@ -182,7 +184,7 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
     let Some((actor_stage, person)) = principal(conn, s).await? else {
         return Ok(json!("denied"));
     };
-    match replay(conn, s, &actor_stage, &person, "disable").await? {
+    match replay(conn, s, &actor_stage, &person, false).await? {
         Replay::Same => return Ok(json!("disabled")),
         Replay::Conflict => return Ok(json!("conflict")),
         Replay::Fresh => {}
@@ -195,8 +197,8 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
       ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,revision=recovered_groups.revision+1 WHERE recovered_groups.enabled")
       .bind(&s.namespace).bind(&s.group).bind(&pin).execute(&mut *conn).await?;
     let after = route(conn, &s.namespace, &s.group).await?;
-    sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state,action)
-      VALUES(?,?,?,?,?,?,?,?,?,'disable')").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&actor_stage)
+    sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
+      VALUES(?,?,?,?,?,?,?,?,?)").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&actor_stage)
       .bind(&person).bind(s.session).bind(serde_json::to_string(&r.before)?).bind(serde_json::to_string(&after)?).execute(conn).await?;
     Ok(json!("disabled"))
 }

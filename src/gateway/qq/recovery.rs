@@ -142,7 +142,7 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
     let Some((actor_stage, person)) = domain::principal(&mut tx, &s).await? else {
         return Ok("denied");
     };
-    match domain::replay(&mut tx, &s, &actor_stage, &person, "enable").await? {
+    match domain::replay(&mut tx, &s, &actor_stage, &person, true).await? {
         domain::Replay::Same => return Ok("enabled"),
         domain::Replay::Conflict => return Ok("conflict"),
         domain::Replay::Fresh => {}

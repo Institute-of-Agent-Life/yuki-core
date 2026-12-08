@@ -1,7 +1,6 @@
 -- Reader 72. A group's one switch is apart from the Bot that answers it. A configured group the
 -- switch found unpinned keeps no pin (stage NULL) and is routed by configuration, on or off. A
--- switch receipt records its action, so a replay under the same native message answers only the
--- same action. A plugin command its group closed before dispatch settles as refused, unsent.
+-- plugin command its group closed before dispatch settles as refused, unsent.
 PRAGMA defer_foreign_keys=ON;
 PRAGMA legacy_alter_table=ON;
 CREATE TABLE unpinned_recovered_groups (
@@ -26,6 +25,3 @@ CREATE TEMP TABLE validated_group_switch_refs(count INTEGER CHECK(count=0));
 INSERT INTO validated_group_switch_refs SELECT count(*) FROM pragma_foreign_key_check;
 DROP TABLE validated_group_switch_refs;
 PRAGMA defer_foreign_keys=OFF;
-
-ALTER TABLE group_recovery_receipts ADD COLUMN action TEXT NOT NULL DEFAULT 'enable' CHECK(action IN('enable','disable'));
-UPDATE group_recovery_receipts SET action='disable' WHERE json_extract(after_state,'$[2]')=0;
