@@ -14,6 +14,8 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.request
+import uuid
 from contextlib import closing
 
 from tests.harness import outcome
@@ -488,6 +490,21 @@ def plugin_tool(name):
             'parallel_read=false\nschema={type="object"}\n')
 
 
+def http_json(owner, path, token=None, body=None):
+    """One call to the owner's HTTP API, as a paired device makes it."""
+    headers = {"Content-Type": "application/json", **({"Authorization": "Bearer " + token} if token else {})}
+    request = urllib.request.Request("http://" + owner.svc.address + path, data=json.dumps(body).encode(), headers=headers)
+    with urllib.request.urlopen(request, timeout=8) as r:
+        value = json.load(r)
+    return value.get("data", value)
+
+
+def pair(owner, person):
+    """A connector device paired over HTTP for `person`: the owner's record of whose computer it is."""
+    code = owner.op("personal", "issue", person, str(uuid.uuid4()), "connector")["code"]
+    return http_json(owner, "/agents/v1/pair", body={"code": code, "device_label": "tea computer"})
+
+
 class Manager:
     """A Manager plugin the test answers: each Host tool.call lands as call-<handle>.json."""
 
@@ -525,10 +542,7 @@ def manager(ctx):
     source = "原始茶单\n".encode() * 64 + PNG
     (env / "notes/a.txt").write_bytes(source)
     devices = ctx.working / "manager-devices"
-    (devices / "dev-1").mkdir(parents=True)
-    (devices / "dev-2").mkdir()
     remote = "电脑上的茶单\n".encode() * 32
-    (devices / "dev-1/a.txt").write_bytes(remote)
 
     def on_device(device, path):
         return devices / device / path.split(":", 1)[-1].lstrip("/")
@@ -538,19 +552,40 @@ def manager(ctx):
             cfg.write(peer.config(ctx, METHODS))
         with owner.svc.running():
             owner.until(lambda: (peer.folder / "ready.json").is_file())
+            # The owner's two computers and another person's, each paired as a connector device.
+            other = "00000000-0000-4000-8000-000000000063"
+            owner.op("person", "create", other)
+            mine, second, theirs = (pair(owner, person)["device_id"] for person in (owner.actor, owner.actor, other))
+            for device in (mine, second, theirs):
+                (devices / device).mkdir(parents=True)
+            (devices / mine / "a.txt").write_bytes(remote)
+            (devices / theirs / "a.txt").write_bytes(remote)
             event = owner.human("用一下电脑")
             wire, answer = owner.wire(model)
             names = wire_names(wire)
             ctx.equal("a Manager's RPC methods back built-ins and are never declared themselves",
                       [n for n in names if n in METHODS], [])
             ctx.equal("with a Manager installed the wire still declares the other 25", len(names), 25)
+            foreign = [
+                call("cross-copy", "copy_file", {"path": "C:/a.txt", "device": theirs, "destination": "b.txt"}),
+                call("cross-to-device", "copy_file", {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": theirs}),
+                call("cross-view", "view_file", {"path": "C:/a.txt", "device": theirs}),
+                call("unknown-device", "copy_file", {"path": "C:/a.txt", "device": "dev-unpaired", "destination": "b.txt"}),
+            ]
+            reply(answer, calls=foreign)
+            owner.until(lambda: not model.wires.empty() or list(peer.folder.glob("call-*.json")))
+            ctx.equal("a call naming a device that is not the requester's own never reaches the Manager",
+                      len(list(peer.folder.glob("call-*.json"))), 0)
+            wire, answer = owner.wire(model)
+            refused_devices, _ = results(wire, {c["id"] for c in foreign})
             calls = [
                 call("environment", "get_environment", {}),
                 call("screen", "computer", {"action": "screenshot"}),
                 call("copy", "copy_file", {"path": "notes/a.txt", "destination": "/workspace/b.txt"}),
-                call("device-copy", "copy_file", {"path": "C:/a.txt", "device": "dev-1", "destination": "b.txt"}),
-                call("to-device", "copy_file", {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": "dev-2"}),
-                call("device-view", "view_file", {"path": "C:/a.txt", "device": "dev-1"}),
+                call("device-copy", "copy_file", {"path": "C:/a.txt", "device": mine, "destination": "b.txt"}),
+                call("to-device", "copy_file", {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": second}),
+                call("device-view", "view_file", {"path": "C:/a.txt", "device": mine}),
+                call("revoked-view", "view_file", {"path": "D:/a.txt", "device": second}),
             ]
             calls += [call(key, "copy_file", args) for key, args, _ in COPY_REFUSED]
             calls.append(call("bad-cursor", "read_command", {"id": "run-7", "cursor": "next"}))
@@ -562,8 +597,10 @@ def manager(ctx):
                 ("copy", "workspace_copy", None),
                 ("device-copy", "workspace_copy", None),
                 ("to-device", "workspace_copy", None),
-                ("device-view", "workspace_media_read", {"path": "C:/a.txt", "device_id": "dev-1", "mime": "text/plain",
+                ("device-view", "workspace_media_read", {"path": "C:/a.txt", "device_id": mine, "mime": "text/plain",
                                                          "text": remote.decode()}),
+                ("revoked-view", "workspace_media_read", {"path": "D:/a.txt", "device_id": second, "mime": "text/plain",
+                                                          "text": "撤销后读到的内容"}),
             ]:
                 frame = peer.take()
                 received[key] = frame["params"]
@@ -576,10 +613,13 @@ def manager(ctx):
                     target.write_bytes(origin.read_bytes())
                     copied = target.read_bytes()
                     data = {"path": args["destination"], "size": len(copied), "sha256": hashlib.sha256(copied).hexdigest()}
+                if key == "revoked-view":
+                    # The owner revokes the computer while the Manager is reading from it.
+                    owner.op("personal", "revoke", second)
                 peer.answer(frame, data)
             wire, answer = owner.wire(model)
             seen, _ = results(wire, {c["id"] for c in calls})
-            ctx.write("manager-results.json", seen)
+            ctx.write("manager-results.json", {**seen, **refused_devices})
             ctx.equal("copy_file sends the Manager the source path and the destination",
                       {k: received["copy"]["arguments"].get(k) for k in ("path", "destination")},
                       {"path": "notes/a.txt", "destination": "/workspace/b.txt"})
@@ -606,23 +646,30 @@ def manager(ctx):
                       hosted, [("computer", "tool.call"), ("copy_file", "tool.call"), ("get_environment", "tool.call")])
             ctx.equal("each direction reaches the Manager with its device, path and destination",
                       {k: received[k]["arguments"] for k in ("device-copy", "to-device", "device-view")},
-                      {"device-copy": {"path": "C:/a.txt", "device_id": "dev-1", "destination": "b.txt",
-                                       "source_key": "device:dev-1:C:/a.txt"},
-                       "to-device": {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": "dev-2",
-                                     "source_key": "path:notes/a.txt"},
-                       "device-view": {"path": "C:/a.txt", "device_id": "dev-1"}})
+                      {"device-copy": {"path": "C:/a.txt", "device_id": mine, "destination": "b.txt",
+                                       "source_key": "device:" + mine + ":C:/a.txt", "principal": owner.actor},
+                       "to-device": {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": second,
+                                     "source_key": "path:notes/a.txt", "principal": owner.actor},
+                       "device-view": {"path": "C:/a.txt", "device_id": mine, "principal": owner.actor}})
             ctx.equal("copy_file from the owner's computer copies the bytes", (env / "b.txt").read_bytes(), remote)
-            ctx.equal("copy_file to the owner's computer copies the bytes", on_device("dev-2", "D:/a.txt").read_bytes(), source)
+            ctx.equal("copy_file to the owner's computer copies the bytes", on_device(second, "D:/a.txt").read_bytes(), source)
             ctx.equal("each direction returns the Manager's business data",
                       [seen[k].get("ok") is not False and "sha256" in seen[k] for k in ("device-copy", "to-device")]
-                      + [seen["device-view"] == {"path": "C:/a.txt", "device_id": "dev-1", "mime": "text/plain", "text": remote.decode()}],
+                      + [seen["device-view"] == {"path": "C:/a.txt", "device_id": mine, "mime": "text/plain", "text": remote.decode()}],
                       [True] * 3)
+            ctx.equal("what the Manager read from a computer revoked meanwhile is never shown",
+                      seen["revoked-view"], {"unavailable": True})
 
             execution = owner.rows("SELECT execution FROM model_tool_intents WHERE call_id='copy'")[0][0]
 
             def hosted_calls(key):
                 return owner.rows("SELECT count(*) FROM host_calls WHERE execution=? AND operation=?",
                                   execution, outcome.effect(owner, execution, key))
+            for c in foreign:
+                key = c["id"]
+                ctx.equal(key + " is refused as device_not_authorized",
+                          (refused_devices[key].get("ok"), refused_devices[key].get("error")), (False, "device_not_authorized"))
+                ctx.equal(key + " never reaches the effect provider", hosted_calls(key), [(0,)])
             for key, _, error in COPY_REFUSED:
                 ctx.equal(key + " is refused as " + error, (seen[key].get("ok"), seen[key].get("error")), (False, error))
                 ctx.equal(key + " never reaches the effect provider", hosted_calls(key), [(0,)])
@@ -630,7 +677,7 @@ def manager(ctx):
                       (seen["bad-cursor"].get("ok"), seen["bad-cursor"].get("error")), (False, "invalid_cursor"))
             ctx.equal("a refused cursor never reaches the provider", hosted_calls("bad-cursor"), [(0,)])
             ctx.equal("no refused file or device call reached the Manager",
-                      len(list(peer.folder.glob("call-*.json"))), 6)
+                      len(list(peer.folder.glob("call-*.json"))), 7)
             reply(answer, "done")
             owner.finished(event)
     return {"received": received, "results": seen, "copied_sha256": hashlib.sha256(copied).hexdigest()}
