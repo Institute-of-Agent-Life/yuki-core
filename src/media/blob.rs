@@ -5,6 +5,11 @@ use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(test)]
+thread_local! {
+    /// Fails the directory sync that follows a rename on this thread, as a lost device would.
+    pub(crate) static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 pub struct Snapshot {
     pub data: Vec<u8>,
     pub digest: String,
@@ -203,6 +208,14 @@ mod platform {
     }
     pub fn replace(parent: &File, staged: &str, destination: &str) -> Result<()> {
         rustix::fs::renameat(parent, staged, parent, destination)?;
+        synced(parent)
+    }
+    /// The directory's entries, on disk.
+    pub fn synced(parent: &File) -> Result<()> {
+        #[cfg(test)]
+        if super::FAIL_DIRECTORY_SYNC.get() {
+            return Err("injected directory sync failure".into());
+        }
         parent.sync_all()?;
         Ok(())
     }

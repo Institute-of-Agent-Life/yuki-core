@@ -906,6 +906,33 @@ mod switch_tests {
         .await;
     }
 
+    /// r2 B12: an old peer that stops reading blocks the connection's next write. An ACK it sends for a
+    /// request it already took still settles while the connection drains.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ack_that_arrives_while_a_write_is_blocked_still_settles() {
+        let f = fixture().await;
+        let (mut old, replaced) = online(&f, FIRST).await;
+        let hub = f.hub.clone();
+        let request =
+            tokio::spawn(async move { hub.request(STAGE, "get_status", json!({})).await });
+        let asked = old.receive().await.expect("the request reaches the old connection");
+        assert_eq!(asked["action"], "get_status");
+        let _queued = fill(&f.hub, 24);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        rotate(&f).await;
+        let _new = candidate(&f).await;
+        until("the switch registers", Duration::from_secs(5), || {
+            f.hub.session(STAGE).is_some_and(|s| s != replaced)
+        })
+        .await;
+        old.answer(&asked, json!({"online":true})).await;
+        let settled = tokio::time::timeout(Duration::from_secs(3), request).await;
+        assert!(
+            matches!(settled, Ok(Ok(Ok(_)))),
+            "an ACK that arrived while a write was blocked was dropped: {settled:?}"
+        );
+    }
+
     /// B2: a candidate that never says who it is is refused by the deadline counted from its
     /// admission, and the Bot stays where it was.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

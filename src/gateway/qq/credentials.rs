@@ -284,3 +284,157 @@ impl Credentials {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Round 2: where a switch writes the key (B11), how long its temporary name is (B14), and what it
+    //! reports when the directory sync after the rename fails (B10).
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const FIRST: &str = "credentials-first-synthetic-key";
+    const SECOND: &str = "credentials-second-synthetic-key";
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Data(std::path::PathBuf);
+    impl Drop for Data {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A data directory whose key file holds the first key, with the second key staged beside it.
+    fn data(file: &str) -> Data {
+        let data = Data(std::env::temp_dir().join(format!(
+            "yuki-qq-credentials-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        )));
+        std::fs::create_dir_all(data.0.join("qq-keys")).unwrap();
+        std::fs::write(data.0.join(file), format!("{FIRST}\n")).unwrap();
+        std::fs::write(data.0.join("qq-keys/100.next"), format!("{SECOND}\n")).unwrap();
+        data
+    }
+
+    fn load(data: &Data, file: &str) -> Credentials {
+        Credentials::load(
+            &data.0,
+            &[Bot {
+                self_id: "100".into(),
+                stage: "stage".into(),
+                token_env: None,
+                token_file: Some(file.into()),
+                typing_private: false,
+            }],
+        )
+        .unwrap()
+    }
+
+    /// Stage the second key; the rotate number a candidate connection would be admitted under.
+    fn rotate(credentials: &Credentials) -> u64 {
+        credentials.stage("100", "qq-keys/100.next").unwrap();
+        credentials.slots.lock().unwrap().rotations
+    }
+
+    fn visible(data: &Data, file: &str) -> String {
+        std::fs::read_to_string(data.0.join(file))
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    /// The operator replaces the key directory with a new one holding the same files.
+    fn replace_directory(data: &Data) {
+        std::fs::rename(data.0.join("qq-keys"), data.0.join("qq-keys-replaced")).unwrap();
+        std::fs::create_dir(data.0.join("qq-keys")).unwrap();
+        std::fs::write(data.0.join("qq-keys/100.key"), format!("{FIRST}\n")).unwrap();
+        std::fs::write(data.0.join("qq-keys/100.next"), format!("{SECOND}\n")).unwrap();
+    }
+
+    /// B14: the temporary file's name does not grow with the key file's, so a 231-byte name rotates.
+    #[test]
+    fn a_key_file_with_a_231_byte_name_rotates() {
+        let file = format!("qq-keys/{}", "k".repeat(231));
+        let data = data(&file);
+        let credentials = load(&data, &file);
+        let rotate = rotate(&credentials);
+        assert_eq!(
+            credentials.promote("100", rotate).ok(),
+            Some(2),
+            "a key file with a 231-byte name could not rotate"
+        );
+        assert_eq!(visible(&data, &file), SECOND);
+    }
+
+    /// B10: once the rename has happened the new key is the one on disk. A directory sync that fails
+    /// after it still switches the Bot, and is reported as a durability warning.
+    #[test]
+    fn a_failed_directory_sync_after_the_rename_still_switches_to_the_key_on_disk() {
+        let file = "qq-keys/100.key";
+        let data = data(file);
+        let credentials = load(&data, file);
+        let rotate = rotate(&credentials);
+        crate::media::blob::FAIL_DIRECTORY_SYNC.set(true);
+        let promoted = credentials.promote("100", rotate);
+        crate::media::blob::FAIL_DIRECTORY_SYNC.set(false);
+        assert_eq!(visible(&data, file), SECOND, "the rename did not happen");
+        assert_eq!(
+            promoted.ok(),
+            Some(2),
+            "the key on disk switched while the Bot stayed on the old one"
+        );
+        let status = credentials.status("100").unwrap();
+        assert_eq!(
+            (
+                &status["generation"],
+                &status["last_switch"],
+                &status["durability_warning"]
+            ),
+            (&json!(2), &json!("switched"), &json!("key_directory_not_synced"))
+        );
+        assert!(matches!(
+            credentials.admit("100", SECOND),
+            Admission::Current(2)
+        ));
+    }
+
+    /// B11: a key directory replaced while the service runs. The switch writes the key file the data
+    /// directory names now, not the one in the directory opened at startup.
+    #[test]
+    fn a_switch_writes_the_key_directory_the_data_directory_names_now() {
+        let file = "qq-keys/100.key";
+        let data = data(file);
+        let credentials = load(&data, file);
+        replace_directory(&data);
+        let rotate = rotate(&credentials);
+        assert_eq!(credentials.promote("100", rotate).ok(), Some(2));
+        assert_eq!(
+            visible(&data, file),
+            SECOND,
+            "the switch wrote the key directory opened at startup"
+        );
+        assert_eq!(visible(&data, "qq-keys-replaced/100.key"), FIRST);
+    }
+
+    /// B11: a key directory that changed hands after the candidate was read refuses the switch, and
+    /// nothing moves.
+    #[test]
+    fn a_key_directory_replaced_after_the_stage_refuses_the_switch() {
+        let file = "qq-keys/100.key";
+        let data = data(file);
+        let credentials = load(&data, file);
+        let rotate = rotate(&credentials);
+        replace_directory(&data);
+        assert!(
+            credentials.promote("100", rotate).is_err(),
+            "a switch wrote a key directory that changed hands after the stage"
+        );
+        let status = credentials.status("100").unwrap();
+        assert_eq!(
+            (&status["generation"], &status["last_switch"]),
+            (&json!(1), &json!("key_directory_changed"))
+        );
+        assert_eq!(visible(&data, file), FIRST);
+        assert_eq!(visible(&data, "qq-keys-replaced/100.key"), FIRST);
+    }
+}

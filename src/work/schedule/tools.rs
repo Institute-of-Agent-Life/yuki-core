@@ -316,3 +316,122 @@ pub(crate) async fn state_change(
     }
     Ok(q.execute(&mut *conn).await?.rows_affected() > 0)
 }
+
+#[cfg(test)]
+mod receiver_tests {
+    //! r2 B4: a SELF schedule in a configured group that a switch reopened without a pin routes by the
+    //! group's configuration, at creation and when it falls due, by the rule replies use.
+    use super::*;
+    use sqlx::Connection;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Data(std::path::PathBuf);
+    impl Drop for Data {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn database() -> (Data, SqliteConnection) {
+        let data = Data(std::env::temp_dir().join(format!(
+            "yuki-schedule-receiver-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        )));
+        std::fs::create_dir_all(&data.0).unwrap();
+        crate::store::bootstrap(&data.0).await.unwrap();
+        let conn = SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(data.0.join("core.sqlite")),
+        )
+        .await
+        .unwrap();
+        (data, conn)
+    }
+
+    #[tokio::test]
+    async fn a_self_schedule_in_a_reopened_configured_group_routes_by_configuration() {
+        let (_data, mut conn) = database().await;
+        // Bot a is the group's configured receiver; a disable and enable by a left it unpinned.
+        sqlx::raw_sql(
+            "INSERT INTO accounts(id,platform,namespace,native) VALUES('bot-a','qq','compact','100'),('bot-b','qq','compact','101');
+             INSERT INTO assignments(id,account_id,kind,status,first_observed) VALUES('a','bot-a','self','active',0),('b','bot-b','self','active',0);
+             INSERT INTO entries(id,scope,space) VALUES('group','group','[\"qq\",\"compact\",\"700\"]');
+             INSERT INTO participation_qq_receivers VALUES('a'),('b');
+             INSERT INTO participation_qq_groups VALUES('compact','700','a',1);
+             INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('compact','700',NULL,1,2);
+             INSERT INTO main_origins(ref,kind,conversation) VALUES('self-origin','self','group');
+             INSERT INTO executions(id,origin,state) VALUES('creator','self-origin','running');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9",
+            "model":"fixture","name":"Yuki","merge_ms":1,"root_slots":1,"max_input_units":1000}))
+        .unwrap();
+        let scope = Scope {
+            principal: "self-origin".into(),
+            entry: "group".into(),
+            work: None,
+            child: false,
+        };
+        let task = Task {
+            goal: Some("report".into()),
+            trigger: Some(Trigger::After { seconds: 60 }),
+            ..Default::default()
+        };
+        create(&mut conn, &cfg, &scope, "creator", task, 1_700_000_000_000)
+            .await
+            .unwrap();
+        let (id, receiver): (i64, Option<String>) =
+            sqlx::query_as("SELECT id,self_receiver FROM schedules")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        assert_eq!(
+            receiver.as_deref(),
+            Some("a"),
+            "the schedule kept no receiver for its reopened configured group"
+        );
+        sqlx::raw_sql(&format!(
+            "BEGIN;
+             INSERT INTO main_origins(ref,kind,conversation) VALUES('run-origin','schedule','group');
+             INSERT INTO schedule_occurrences(schedule,version,planned_utc,execution,owner,entry,status,profile)
+             VALUES({id},1,1,'due','self-origin','group','running','fixture');
+             INSERT INTO executions(id,origin,state,source_occurrence)
+             VALUES('due','run-origin','running',(SELECT id FROM schedule_occurrences WHERE execution='due'));
+             INSERT INTO main_windows VALUES('group',1);
+             INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('due','group',1,0);
+             COMMIT;"
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let route = super::super::due::self_group_route(&mut conn, "due")
+            .await
+            .expect("a due schedule in the reopened group has its configured receiver")
+            .expect("a SELF group route");
+        assert_eq!((route.stage.as_str(), route.target), ("a", 700));
+        sqlx::query("UPDATE recovered_groups SET enabled=0,revision=3")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(
+            super::super::due::self_group_route(&mut conn, "due")
+                .await
+                .is_err(),
+            "a due schedule sent to its closed group"
+        );
+        sqlx::query("UPDATE recovered_groups SET enabled=1,stage='b',revision=4")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(
+            super::super::due::self_group_route(&mut conn, "due")
+                .await
+                .is_err(),
+            "a due schedule sent through a Bot the group no longer routes to it"
+        );
+    }
+}
