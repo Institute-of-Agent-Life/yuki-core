@@ -10,10 +10,17 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def git(root, *args):
+def git(root, *args, none=None):
+    """What git args says of root, or None when it exits with none, its own answer that there is nothing to say.
+    Any other failure raises: what git could not say is never read as empty."""
     # --no-optional-locks: reading the identity must not refresh and rewrite .git/index.
     result = subprocess.run(["git", "--no-optional-locks", "-C", str(root), *args], capture_output=True)
-    return result.stdout.decode("utf-8").strip() if result.returncode == 0 else None
+    if none is not None and result.returncode == none:
+        return None
+    if result.returncode:
+        raise ValueError(f"git {' '.join(args)} exited {result.returncode} in {root}: "
+                         + result.stderr.decode("utf-8", errors="replace").strip())
+    return result.stdout.decode("utf-8").strip()
 
 
 def source_identity(root):
@@ -50,9 +57,10 @@ def listed(root):
 
 
 def head(root):
-    """root's commit, its branch, and whether the checkout differs from it: the rest of its source identity."""
+    """root's commit, its branch (None for a detached HEAD), and whether the checkout differs from it: the rest of its
+    source identity. A git command here that fails raises, so a checkout git cannot describe has no identity."""
     return {
         "commit": git(root, "rev-parse", "--verify", "HEAD"),
-        "branch": git(root, "symbolic-ref", "--short", "HEAD"),
+        "branch": git(root, "symbolic-ref", "-q", "--short", "HEAD", none=1),  # 1: HEAD is detached
         "dirty": bool(git(root, "status", "--porcelain", "--untracked-files=normal")),
     }
