@@ -292,6 +292,16 @@ def drive(S, roots, policy, measure=None):
         parts.update({name: int(bytes_) for name, bytes_ in mounts.items()})
         return {"bytes": disk + sum(parts.values()), "tmpfs_bytes": sum(parts.values()), "tmpfs": parts, **marks}
 
+    def judged(name, held, disk, **marks):
+        """held, what name's mounts held (an answer, or its final record), with disk: an observation. What a value
+        with a mount the container could not read holds is judged, and K16 is incomplete (budget.larger())."""
+        mounts = {key: int(part) for key, part in held["mounts"].items()}
+        if sum(mounts.values()) != held["bytes"] or min(mounts.values(), default=0) < 0:
+            raise ValueError("its mounts do not add up to its bytes")
+        if held.get("incomplete"):
+            incomplete.append(f"{name} could not measure its memory mounts whole: {held['incomplete']}")
+        return observation(mounts, disk, **marks)
+
     def observe():
         """The host, and in Docker what the running container holds in memory, each tmpfs apart, which only the
         container can measure: K16 counts it as it counts the disk. The container answers with the most its mounts
@@ -303,10 +313,10 @@ def drive(S, roots, policy, measure=None):
             if not running:
                 return observation({}, total)
             running["most"] = max(running["most"], total)
-            held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone).get("mounts", {})
-            if not held:  # gone without an answer: what it held since its last one is in its final record
-                return observation({}, total)
-            seen = observation(held, running["most"])
+            held = budget.ask(run / "observer", budget.MEMORY, timeout=900, gone=gone)
+            if not held["mounts"]:  # gone without an answer: what it held since its last one is in its final record
+                return judged(running["name"], held, total)
+            seen = judged(running["name"], held, running["most"])
             running["most"] = total  # the time its next value covers opens at this walk
             return seen
 
@@ -342,17 +352,12 @@ def drive(S, roots, policy, measure=None):
                 return
             try:
                 left = memory_left[name] = json.loads((run / "observer" / (name + ".memory.json")).read_bytes())
-                final = left["final"]
-                if "error" in final:
-                    raise ValueError(final["error"])
-                mounts = {key: int(value) for key, value in final["mounts"].items()}
-                if sum(mounts.values()) != final["bytes"] or min(mounts.values(), default=0) < 0:
-                    raise ValueError("its mounts do not add up to its bytes")
+                seen = judged(name, left["final"], most, final=name)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 incomplete.append(f"{name} left no final record of its memory mounts that can be judged: "
                                   f"{type(error).__name__}: {error}")
                 return
-            recording[0](observation(mounts, most), final=name)
+            recording[0](seen)
     try:
         lease.acquire(timeout=S.get("wait_seconds", 6 * 3600))
         if sealed:  # acquire() removed every container an earlier holder of the slot started, or could not say
@@ -553,8 +558,8 @@ def drive(S, roots, policy, measure=None):
                         record["problems"].append(f"evidence not packed, since the build slot was lost: the run's "
                                                   f"files stay in {run}")
                         record["status"] = "fail"
-            if incomplete:  # what a container held after its last answer did not reach the H judgment
-                record["problems"] += ["the K16 measurement is incomplete: " + why for why in incomplete]
+            if incomplete:  # what a container held is unknown in part, or did not reach the H judgment
+                record["problems"] += ["the K16 measurement is incomplete: " + why for why in dict.fromkeys(incomplete)]
                 record["status"] = "fail"
             record["problems"] = [budget.public(problem, lease.token, S.get("workspace"))
                                   for problem in record["problems"]]
