@@ -40,6 +40,7 @@ def roots(base):
 
 # What a card's container keeps in memory, by controlled variable, and each tmpfs's size cap.
 MEMORY = {'CARGO_TARGET_DIR': '3g', 'TMPDIR': '1280m', 'CARGO_HOME': '768m'}
+GROWTH = 64 << 20  # the most an arm64 suite is planned to add to the host
 
 
 def size(text):
@@ -116,6 +117,15 @@ def launch(base, argv, image=IMAGE, accepted=ACCEPTED, driver=None):
     return code, printed.getvalue(), errors.getvalue(), started
 
 
+def summarised(command, **options):
+    """A docker run line answered as it ran: the suite's container leaves its summary in the run's output."""
+    if 'ci/suite.py' in command:
+        out = Path(value(command, '--out'))
+        out.mkdir(parents=True, exist_ok=True)
+        (out / 'suite.json').write_text('{"verified": true}', encoding='utf-8')
+    return subprocess.CompletedProcess(command, 0, b'', b'')
+
+
 def staged(base):
     """The files the launcher left in the Mac's transfer directory."""
     transfer = base / 'mac/transfer'
@@ -136,7 +146,8 @@ def value(argv, option):
     return argv[argv.index(option) + 1]
 
 
-def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY):
+def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
+          mode='card', growth=GROWTH):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -144,7 +155,8 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     once the first command ran, and starts SUCCESSOR, which Docker lists under the slot's label, as it lists the
     run's own container until docker rm --force names it. Returns the events in order (each docker call with its
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
-    what it raised. measure observes the host's disk, under policy."""
+    what it raised. measure observes the host's disk, under policy. mode 'suite' runs the suite instead, with
+    growth as the suite's planned growth (None: none planned)."""
     events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -208,7 +220,8 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
 
     zipped = snapshot(base / 'transfer' / 'r.zip', cards or {'CORE-001': {}})
     settings = {'run_id': 'r', 'zip_sha256': digest(zipped.read_bytes()), 'host': 'mac',
-                'platform': 'linux-aarch64', 'snapshot': str(zipped), 'mode': 'card', 'card': 'CORE-001',
+                'platform': 'linux-aarch64', 'snapshot': str(zipped), 'mode': mode,
+                'card': 'suite' if mode == 'suite' else 'CORE-001',
                 'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
                 'runner': '', 'roots_path': str(base / 'transfer/r-roots.json'),
                 'policy_path': str(base / 'transfer/r-policy.json'), 'roots_sha256': 'r' * 64,
@@ -218,7 +231,11 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             patch.object(windows, 'docker', docker), patch.object(windows.budget, 'docker', docker), \
             patch.object(windows.budget.time, 'sleep'), patch('builtins.print'):
         try:
-            outcome = windows.drive(settings, roots(base), policy, measure=measure)
+            layout = roots(base)
+            if growth is not None:
+                layout['hosts']['mac']['platforms']['linux-aarch64']['docker']['suite_growth'] = {
+                    'bytes': growth, 'from': 'a test'}
+            outcome = windows.drive(settings, layout, policy, measure=measure)
         except Exception as error:
             outcome = error
     return events, started, outcome
@@ -328,6 +345,53 @@ class Arm64Runner(unittest.TestCase):
         for name in ('TMPDIR', 'CARGO_HOME'):  # each the most measured, times 1.25, rounded up to 256 MiB
             self.assertLessEqual(size(docker['tmpfs'][name]), 2 << 30, name)
             self.assertEqual(size(docker['tmpfs'][name]) % (256 << 20), 0, name)
+
+    def test_the_mac_plans_its_arm64_suite_s_growth_in_whole_64_mib_and_says_where_it_came_from(self):
+        docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']
+        growth = docker['suite_growth']
+        self.assertEqual(growth['bytes'] % (64 << 20), 0)
+        self.assertLess(growth['bytes'], POLICY['hard_limit_bytes'])
+        self.assertIn('g-diag-2', growth['from'])
+
+    def test_the_arm64_suite_builds_one_card_at_a_time(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base, mode='suite', execute=summarised)
+        self.assertEqual(outcome, 0)
+        line = started[-1][0]
+        command = line[line.index('--', line.index('contain')) + 1:]
+        self.assertEqual(command[1:3], ['ci/suite.py', '--out'])
+        self.assertIn('--one-builder', command)
+
+    def test_the_arm64_suite_is_refused_before_its_first_container_when_opening_and_planned_growth_cross_h(self):
+        # Every card of the suite shares the Mac's one H: once the switch has run, the host now plus the growth a
+        # suite was measured to add must fit, or nothing starts. A suite with no planned growth never starts.
+        h = POLICY['hard_limit_bytes']
+        growth = 2240 << 20
+        for opening, planned, status in [(h - growth, growth, 'pass'), (h - growth + 1, growth, 'fail'),
+                                         (0, None, 'fail')]:
+            with self.subTest(opening=opening, planned=planned), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, started, outcome = drive(base, mode='suite', growth=planned, measure=lambda: opening,
+                                            execute=summarised)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            if status == 'pass':
+                self.assertEqual(outcome, 0)
+                self.assertTrue(started)
+            else:
+                self.assertEqual(started, [], 'no container started')
+                self.assertEqual(record['status'], 'fail')
+                self.assertNotEqual(outcome, 0)
+            if planned is None:
+                self.assertTrue(any('planned growth' in p for p in record['problems']), record['problems'])
+                continue
+            checked = record['precheck']
+            self.assertEqual((checked['status'], checked['planned_bytes'], checked['pre_stage']),
+                             (status, growth, opening))
+            if status == 'fail':
+                self.assertTrue(any('over H with the planned output' in p for p in record['problems']),
+                                record['problems'])
 
     def test_the_stage_counts_each_tmpfs_and_fails_once_together_they_take_the_host_over_h(self):
         # The tmpfs bytes sit in the container's memory, which no walk on the Mac reaches: the container answers

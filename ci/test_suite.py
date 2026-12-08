@@ -54,6 +54,37 @@ class Scheduling(unittest.TestCase):
                     self.assertEqual(set(called), set(cards))
 
 
+class OneBuilder(unittest.TestCase):
+    def test_in_the_mac_s_docker_the_cards_that_build_run_one_at_a_time_even_under_a_lease(self):
+        # Every card of the arm64 suite shares one container's tmpfs, and two cards that built together held both
+        # cards' temporaries at once (ci-arm64 g-diag-2). Elsewhere under a lease two still run together.
+        cards = {f'CORE-{n:03}': {'builds': n <= 4} for n in range(1, 7)}
+        for one_builder in (True, False):
+            with self.subTest(one_builder=one_builder), TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, {'YUKI_V4_LEASE': 'l' * 32}):
+                root = Path(tmp)
+                (root / 'ci').mkdir()
+                (root / 'ci/checks.json').write_text(json.dumps({'cards': cards}))
+                lock, running, together = threading.Lock(), set(), []
+
+                def check(args, prepared):
+                    with lock:
+                        running.add(args.card)
+                        together.append(frozenset(running))
+                    threading.Event().wait(0.05)
+                    with lock:
+                        running.discard(args.card)
+                    return 0
+                with patch.object(suite, 'ROOT', root), patch.object(suite, 'run_card', check):
+                    self.assertEqual(suite.run(root / 'out', one_builder=one_builder), 0)
+                building = [s for s in together if len(s) > 1 and any(cards[c]['builds'] for c in s)]
+                if one_builder:
+                    self.assertEqual(building, [])
+                    self.assertIn(2, [len(s) for s in together], 'the cards that do not build still run two at once')
+                else:
+                    self.assertTrue(building, 'under a lease two cards that build run together, as before')
+
+
 class UnderAnOuterHolder(unittest.TestCase):
     def test_the_unit_tests_pass_where_an_outer_holder_measures_the_host(self):
         # In the Mac's linux-aarch64 container the suite runs them first with what its holder outside hands down:
