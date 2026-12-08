@@ -47,11 +47,17 @@ def size(text):
     return int(text[:-1]) << {'m': 20, 'g': 30}[text[-1]]
 
 
-def snapshot(path, cards):
-    """A source snapshot as the launcher packs it: its files and the record that names them."""
-    files = {'ci/checks.json': json.dumps({'cards': cards}).encode()}
+def checkout(cards, extra=None):
+    """A checkout's files, {path: bytes}, as a run of its cards needs them, and the source identity naming them."""
+    files = {'ci/checks.json': json.dumps({'cards': cards}).encode(), **(extra or {})}
     record = {'commit': 'c' * 40, 'dirty': False, 'files': {name: digest(data) for name, data in files.items()}}
     record['tree_sha256'] = digest(json.dumps(record['files'], sort_keys=True).encode())
+    return files, record
+
+
+def snapshot(path, cards):
+    """A source snapshot as the launcher packs it: its files and the record that names them."""
+    files, record = checkout(cards)
     with zipfile.ZipFile(path, 'w') as bundle:
         for name, data in files.items():
             bundle.writestr(name, data)
@@ -65,13 +71,18 @@ IMAGE = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Co
 ACCEPTED = {'image': TAG, 'id': IMAGE['Id'], 'recipe_sha256': digest((windows.ROOT / RECIPE).read_bytes())}
 
 
-def launch(base, argv, image=IMAGE, accepted=ACCEPTED, driver=None, identities=None):
+# yuki-core's checkout as a launch here finds it: the runner's own files as they are
+IDENTITY = {'files': {name: digest((windows.ROOT / name).read_bytes()) for name in windows.RUNNER_FILES},
+            'dirty': False, 'commit': 'c' * 40, 'branch': 'b', 'tree_sha256': 't' * 64}
+
+
+def launch(base, argv, image=IMAGE, accepted=ACCEPTED, driver=None, identities=None, identity=None):
     """windows.main() with argv on a Mac whose roots are all under base, as `ci/windows.py --linux-arm64`
     starts a run there: Docker describing the recipe's tag as image (None: no such image), image.py's
     acceptance record holding accepted (None: none), and the driver, should it start, played by
     driver(settings, transfer), which returns what it prints. The checkout's source identity is each of
-    identities in turn, the last one from then on. Returns the exit code, what main() printed and wrote to
-    stderr, and the settings of each driver started."""
+    identities in turn, the last one from then on, or identity(repo). Returns the exit code, what main() printed
+    and wrote to stderr, and the settings of each driver started."""
     layout = {'format': 1, 'hosts': {'mac': {
         'platforms': {'macos': {'controlled_root': str(base / 'mac'), 'env_root': str(base / 'yk41')},
                       'linux-aarch64': {'controlled_root': str(base / 'arm64'), 'transfer': str(base / 'mac/transfer'),
@@ -105,10 +116,8 @@ def launch(base, argv, image=IMAGE, accepted=ACCEPTED, driver=None, identities=N
         return subprocess.CompletedProcess(command, 1, said, '')
 
     printed, errors = io.StringIO(), io.StringIO()
-    identities = list(identities or [{'files': [], 'dirty': False, 'commit': 'c' * 40, 'tree_sha256': 't' * 64}])
-
-    def identity(repo):
-        return identities.pop(0) if len(identities) > 1 else identities[0]
+    identities = list(identities or [IDENTITY])
+    identity = identity or (lambda repo: identities.pop(0) if len(identities) > 1 else identities[0])
 
     with patch.dict(os.environ, {'YUKI_V4_ROOTS_PATH': str(base / 'roots.json'), 'YUKI_V4_WORKSPACE': str(base)}), \
             patch.object(sys, 'argv', ['windows.py', *argv]), patch.object(windows, 'docker', docker), \
@@ -155,7 +164,8 @@ NOTHING_HELD = json.dumps({'exit_code': 0, 'final': {'bytes': 0, 'mounts': {}}})
 
 
 def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
-          mode='card', growth=GROWTH, staging=None, final=NOTHING_HELD):
+          mode='card', growth=GROWTH, staging=None, final=NOTHING_HELD, launched=False, card='CORE-001', files=None,
+          settings_added=None, changed=None):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -165,7 +175,10 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
     what it raised. measure observes the host's disk, under policy. mode 'suite' runs the suite instead, with
     growth as the suite's planned growth (None: none planned). Each container that execute leaves no record of its
-    own leaves final as its record (None: none). With staging, the launcher stages the snapshot only
+    own leaves final as its record (None: none). launched: the run's source is the checkout under base/checkout,
+    holding files besides ci/checks.json, as the launch fixed its identity in the run's settings, to which
+    settings_added adds, and the checkout then has each of changed written ({path: bytes}, None: removed). card
+    names the card. With staging, the launcher stages the snapshot only
     once the run holds the slot: staging(transfer, events) plays it, from the run's first word that it does
     (r-held) on, with the snapshot set aside at r.zip.later; the run waits for it as long as this process runs."""
     events, started, leases, listed = [], [], [], []
@@ -235,12 +248,21 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     zipped = snapshot(base / 'transfer' / 'r.zip', cards or {'CORE-001': {}})
     settings = {'run_id': 'r', 'zip_sha256': digest(zipped.read_bytes()), 'host': 'mac',
                 'platform': 'linux-aarch64', 'snapshot': str(zipped), 'mode': mode,
-                'card': 'suite' if mode == 'suite' else 'CORE-001',
+                'card': 'suite' if mode == 'suite' else card,
                 'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
                 'runner': '', 'roots_path': str(base / 'transfer/r-roots.json'),
                 'policy_path': str(base / 'transfer/r-policy.json'), 'roots_sha256': 'r' * 64,
                 'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab',
                 'workspace': str(base)}
+    if launched:
+        zipped.unlink()
+        written, source = checkout(cards or {'CORE-001': {}}, files)
+        for name, data in written.items():
+            (base / 'checkout' / name).parent.mkdir(parents=True, exist_ok=True)
+            (base / 'checkout' / name).write_bytes(data)
+        settings.update(source=source, repo=str(base / 'checkout'), zip_sha256='z' * 64, **(settings_added or {}))
+        for name, data in (changed or {}).items():
+            (base / 'checkout' / name).unlink() if data is None else (base / 'checkout' / name).write_bytes(data)
     launcher, done = None, threading.Event()
     if staging:
         zipped.rename(base / 'transfer/r.zip.later')
@@ -665,6 +687,92 @@ class Arm64Runner(unittest.TestCase):
                                  ('fail', True, 3080 * mib, 1))
                 self.assertEqual(record['validation'], [])
 
+    def test_a_run_whose_controlled_environment_cannot_be_made_leaves_no_snapshot_on_the_host(self):
+        # Astra (ci-headroom r1, B3): the snapshot came once the driver held the slot; then controlled_env() failed,
+        # and the driver's last step only released the slot, so the snapshot stayed where K16 counts it.
+        def launcher(transfer, events):  # stages the snapshot once the run says it holds the slot
+            (transfer / 'r.zip.later').rename(transfer / 'r.zip')
+            (transfer / 'r-staged.json').write_text(json.dumps({'sha256': digest((transfer / 'r.zip').read_bytes())}),
+                                                    encoding='utf-8')
+
+        with TemporaryDirectory() as tmp, patch.object(windows.budget, 'controlled_env',
+                                                       side_effect=OSError('the env root is a link')):
+            base = Path(tmp).resolve()
+            _, started, outcome = drive(base, staging=launcher)
+            left = sorted(str(p.relative_to(base)) for p in [*(base / 'transfer').iterdir(),
+                                                              *(base / 'arm64').rglob('*')]
+                          if p.suffix == '.zip' or 'runs' in p.parts)
+        self.assertIsInstance(outcome, OSError)
+        self.assertEqual(started, [])
+        self.assertEqual(left, [], 'nothing of the snapshot stays on the host')
+
+    def test_a_run_takes_its_checkout_as_the_launch_fixed_it_once_it_holds_the_slot_or_refuses_it(self):
+        # B4: the launch fixes the checkout's source identity in the run's settings. Once the run holds the slot the
+        # driver reads each file of it once and writes those bytes into its own run directory only when they have the
+        # identity's SHA-256; a checkout that changed meanwhile is refused, and nothing it read stays.
+        for label, changed in [('as launched', None), ('changed', {'ci/checks.json': b'{"cards": {}}'}),
+                               ('gone', {'ci/checks.json': None})]:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                seen = {}
+
+                def execute(command, **options):
+                    where = Path(value(command, '--workdir'))
+                    seen.update({str(p.relative_to(where)): p.read_bytes() for p in where.rglob('*') if p.is_file()})
+                    return subprocess.CompletedProcess(command, 0, b'', b'')
+                events, started, outcome = drive(base, execute=execute, launched=True, changed=changed)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                files, identity = checkout({'CORE-001': {}})
+                self.assertEqual(events[0], ('acquire', []), 'nothing is read or written before the slot is held')
+                self.assertEqual(sorted(p.name for p in (base / 'transfer').iterdir()), ['r-k16.json', 'r-out.zip'])
+                self.assertFalse((base / 'arm64/runs').exists() and any((base / 'arm64/runs').iterdir()),
+                                 'the run directory, the checkout it took included, goes with the run')
+                if changed is None:
+                    self.assertEqual(outcome, 0, record['problems'])
+                    self.assertEqual(json.loads(seen.pop('.yuki-source.json', b'null')), identity)
+                    self.assertEqual(seen, files)
+                else:
+                    self.assertEqual((outcome, started), (1, []))
+                    self.assertTrue(any('changed' in p and 'ci/checks.json' in p for p in record['problems']),
+                                    record['problems'])
+
+    def test_another_repository_s_run_carries_the_runner_as_sent_and_the_yuki_core_files_its_lock_pins(self):
+        # EXT-073 runs here too: its checkout gets this runner's files, from the runner zip the launch sent and its
+        # settings fix, and the yuki-core files its lock pins, read from yuki-core's git objects and checked against
+        # the lock. The card is told the snapshot's SHA-256 the launch fixed.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            core = base / 'core'
+            (core / 'ci/v4').mkdir(parents=True)
+            (core / 'ci/v4/budget.py').write_bytes(b'# the pinned tool\n')
+            git = ['git', '-C', str(core), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
+            for line in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'tools']):
+                subprocess.run(git + line, check=True, capture_output=True)
+            commit = subprocess.run(git + ['rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+            lock = {'commit': commit, 'files': {'ci/v4/budget.py': digest(b'# the pinned tool\n')}}
+            runner = base / 'transfer/r-runner.zip'
+            runner.parent.mkdir(parents=True)
+            with zipfile.ZipFile(runner, 'w') as bundle:
+                for name in windows.RUNNER_FILES:
+                    bundle.writestr(windows.RUNNER + name, (windows.ROOT / name).read_bytes())
+            seen, told = {}, {}
+
+            def execute(command, **options):
+                where = Path(value(command, '--workdir'))
+                seen.update({str(p.relative_to(where)): p.read_bytes() for p in where.rglob('*') if p.is_file()})
+                told.update(a.split('=', 1) for at, a in enumerate(command) if at and command[at - 1] == '--env')
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+            _, started, outcome = drive(
+                base, execute=execute, launched=True, card='EXT-001',
+                files={'ci/v4/core-tools.lock.json': json.dumps(lock).encode()},
+                settings_added={'runner': windows.RUNNER, 'runner_zip': str(runner),
+                                'runner_sha256': digest(runner.read_bytes()), 'core': str(core)})
+        self.assertEqual(len(started), 1)
+        for name in windows.RUNNER_FILES:
+            self.assertEqual(seen.get(windows.RUNNER + name), (windows.ROOT / name).read_bytes(), name)
+        self.assertEqual(seen.get(windows.TOOLS + '/ci/v4/budget.py'), b'# the pinned tool\n')
+        self.assertEqual(told.get('YUKI_SOURCE_SNAPSHOT_SHA256'), 'z' * 64)
+
     def test_a_run_starts_nothing_while_docker_cannot_say_no_container_of_the_slot_is_left(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
@@ -863,48 +971,67 @@ class Arm64Launcher(unittest.TestCase):
             self.assertEqual(sorted(reported.get('local_evidence', [])), sorted(evidence), reported)
 
 
-    def test_a_queued_run_stages_its_snapshot_only_once_its_driver_holds_the_slot(self):
-        def answer(path):
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                try:
-                    return json.loads(path.read_text(encoding='utf-8'))
-                except (OSError, ValueError):
-                    time.sleep(0.02)
-            return None
-
+    def test_a_queued_run_puts_only_its_runner_on_the_host_and_fixes_its_source_in_its_settings(self):
+        # Every byte in this Mac's transfer directory counts in K16, whoever holds the slot: a run queued behind
+        # another leaves there only what its driver starts from. The launch fixes the checkout's source identity in
+        # the run's settings, and the runner's own files, which the driver runs, are that identity's.
         def driver(settings, transfer):
-            run_id = settings['run_id']
             seen['before'] = sorted(p.name for p in transfer.iterdir())
-            with zipfile.ZipFile(transfer / f'{run_id}-runner.zip') as runner:
-                seen['runner'] = runner.namelist()
-            seen['runner_sha256'] = digest((transfer / f'{run_id}-runner.zip').read_bytes())
-            (transfer / f'{run_id}-held').write_bytes(b'')
-            seen['staged'] = answer(transfer / f'{run_id}-staged.json')
-            snapshot = transfer / f'{run_id}.zip'
-            seen['zip'] = digest(snapshot.read_bytes()) if snapshot.exists() else None
+            runner = transfer / f"{settings['run_id']}-runner.zip"
+            with zipfile.ZipFile(runner) as bundle:
+                seen['runner'] = {name: bundle.read(name) for name in bundle.namelist()}
+            seen['runner_sha256'] = digest(runner.read_bytes())
             return ''
 
-        identity = {'files': [], 'dirty': False, 'commit': 'c' * 40, 'tree_sha256': 't' * 64}
-        for label, identities in [('unchanged', [identity]), ('changed', [identity, dict(identity, commit='d' * 40)])]:
+        changed = dict(IDENTITY, files=dict(IDENTITY['files'], **{'ci/windows.py': '0' * 64}))
+        for label, identity in [('as it is', IDENTITY), ('its runner changed as it started', changed)]:
             with self.subTest(label), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 seen = {}
-                _, _, _, started = launch(base, ['CORE-001', '--linux-arm64', '--out', str(base / 'out')],
-                                          driver=driver, identities=identities)
+                code, _, said, started = launch(base, ['CORE-001', '--linux-arm64', '--out', str(base / 'out')],
+                                                driver=driver, identities=[identity])
+                self.assertEqual(staged(base), [], 'every file of the run goes once it ends')
+                if identity is changed:
+                    self.assertEqual((code, started, seen), (2, [], {}), said)
+                    continue
                 run_id = started[0]['run_id']
-                self.assertIsNone(started[0]['zip_sha256'], 'no snapshot is staged before the slot is held')
                 self.assertEqual(seen['before'], sorted(run_id + name for name in
                                                         ('-driver.py', '-policy.json', '-roots.json', '-runner.zip')))
-                self.assertEqual(seen['runner'], list(windows.RUNNER_FILES), 'the driver starts from these alone')
+                self.assertEqual(seen['runner'], {name: (windows.ROOT / name).read_bytes()
+                                                  for name in windows.RUNNER_FILES}, 'the driver starts from these')
                 self.assertEqual(started[0]['runner_sha256'], seen['runner_sha256'])
-                if label == 'unchanged':
-                    self.assertIsNotNone(seen['zip'])
-                    self.assertEqual(seen['staged'], {'sha256': seen['zip']})
-                else:  # the run is of the checkout as it was when it started
-                    self.assertIn('changed', (seen['staged'] or {}).get('refused', ''), seen['staged'])
-                    self.assertIsNone(seen['zip'])
-                self.assertEqual(staged(base), [], 'every file of the run goes once it ends')
+                self.assertEqual((started[0]['source'], started[0]['repo']), (IDENTITY, str(windows.ROOT)))
+
+    def test_a_launcher_packs_no_snapshot_before_its_driver_ends_or_after(self):
+        # Astra's reproduction (ci-headroom r1, B3): the driver said it held the slot, then gave up and released it
+        # while the launcher read the checkout again; the launcher then packed the snapshot into a transfer directory
+        # K16 counts against the slot's next holder. On this Mac the driver reads the checkout itself, once it holds
+        # the slot, into its own run directory: the launcher packs nothing.
+        checking, ended, packed, calls = threading.Event(), threading.Event(), [], []
+        real = zipfile.ZipFile
+
+        def identity(repo):
+            calls.append(repo)
+            if len(calls) > 1:  # the checkout read again once the driver said it held the slot
+                checking.set()
+                ended.wait(10)
+            return IDENTITY
+
+        def driver(settings, transfer):  # says it holds the slot, as round a's driver did, then gives up
+            (transfer / f"{settings['run_id']}-held").write_bytes(b'')
+            checking.wait(1)
+            ended.set()
+            return ''
+
+        def spy(file, mode='r', *args, **kwargs):
+            if mode == 'w' and not str(file).endswith('-runner.zip'):
+                packed.append((Path(file).name, ended.is_set()))
+            return real(file, mode, *args, **kwargs)
+
+        with TemporaryDirectory() as tmp, patch.object(windows.zipfile, 'ZipFile', spy):
+            base = Path(tmp).resolve()
+            launch(base, ['CORE-001', '--linux-arm64', '--out', str(base / 'out')], driver=driver, identity=identity)
+        self.assertEqual(packed, [], 'no snapshot packed by the launcher, before its driver ended or after')
 
     def test_a_driver_whose_snapshot_comes_later_starts_from_the_runner_s_files_alone(self):
         with TemporaryDirectory() as tmp:
