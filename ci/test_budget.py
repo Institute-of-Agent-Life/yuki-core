@@ -592,6 +592,18 @@ class MemoryMounts(unittest.TestCase):
         self.assertIn('tmpfs', ' '.join(budget.validate(record, POLICY)))
 
 
+class Precheck(unittest.TestCase):
+    def test_a_stage_whose_planned_output_takes_the_host_over_h_is_refused_and_recorded(self):
+        # budget.py precheck, DESK-005's packaging entry point; CORE-060 checks it end to end.
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'refused.json'
+            with self.assertRaises(budget.Refused):
+                budget.precheck({'name': HOST}, POLICY['hard_limit_bytes'], POLICY, out=out, measure=lambda: 1)
+            record = json.loads(out.read_text(encoding='utf-8'))
+        self.assertEqual((record['status'], record['pre_stage'], record['planned_bytes']),
+                         ('fail', 1, POLICY['hard_limit_bytes']))
+
+
 class Sockets(unittest.TestCase):
     def test_the_longest_owner_socket_a_card_makes_fits_sun_path_on_each_platform_of_the_mac(self):
         # The Mac's roots as roots.json registers them, under a home as long as the Mac's, whichever host runs the
