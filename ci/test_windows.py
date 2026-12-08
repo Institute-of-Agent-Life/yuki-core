@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -43,8 +44,49 @@ MEMORY = {'CARGO_TARGET_DIR': '3g', 'TMPDIR': '1280m', 'CARGO_HOME': '768m'}
 GROWTH = 64 << 20  # the most an arm64 suite is planned to add to the host
 
 
+IMAGE_PATH = '/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin'  # the image's own PATH, from its configuration
+
+
 def size(text):
     return int(text[:-1]) << {'m': 20, 'g': 30}[text[-1]]
+
+
+def tool_archives(base, node=b'node'):
+    """uv's and Node's release archives in small, under base: upstream's names, layout and npm's link, node's bytes
+    given. Returns the docker.tools entry that pins them, each by its file URL and SHA-256, and each archive's
+    files by their path in it."""
+    files = {'uv': {'uv-aarch64-unknown-linux-gnu/uv': b'uv', 'uv-aarch64-unknown-linux-gnu/uvx': b'uvx'},
+             'node': {'node-v22.17.1-linux-arm64/bin/node': node,
+                      'node-v22.17.1-linux-arm64/lib/node_modules/npm/bin/npm-cli.js': b"require('../lib/cli.js')"}}
+    links = {'node-v22.17.1-linux-arm64/bin/npm': '../lib/node_modules/npm/bin/npm-cli.js'}
+    tools = {}
+    for name, suffix, mode, folder in [('uv', 'tar.gz', 'w:gz', 'uv-aarch64-unknown-linux-gnu'),
+                                       ('node', 'tar.xz', 'w:xz', 'node-v22.17.1-linux-arm64/bin')]:
+        archive = base / f'{name}.{suffix}'
+        with tarfile.open(archive, mode) as bundle:
+            for path, data in files[name].items():
+                info = tarfile.TarInfo(path)
+                info.size, info.mode = len(data), 0o755
+                bundle.addfile(info, io.BytesIO(data))
+            for path, target in links.items() if name == 'node' else ():
+                info = tarfile.TarInfo(path)
+                info.type, info.linkname = tarfile.SYMTYPE, target
+                bundle.addfile(info)
+        tools[name] = {'archive': archive.as_uri(), 'sha256': digest(archive.read_bytes()), 'bin': folder}
+    return tools, files
+
+
+def found_on_path(command, name):
+    """Where a container started by command finds name on its PATH, as the Mac holds it: the first PATH folder,
+    under a mount of the line, whose file of that name exists, through the mount's source. None if none does."""
+    path = next(a.partition('=')[2] for at, a in enumerate(command) if command[at - 1] == '--env' and
+                a.startswith('PATH='))
+    for folder in path.split(':'):
+        for mount in mounts(command):
+            if folder.startswith(mount['target'] + '/') and (Path(mount['source'] + folder[len(mount['target']):])
+                                                            / name).exists():
+                return Path(mount['source'] + folder[len(mount['target']):]) / name
+    return None
 
 
 def snapshot(path, cards):
@@ -61,7 +103,8 @@ def snapshot(path, cards):
 
 RECIPE = 'ci/v4/docker/linux-arm64.Dockerfile'
 TAG = windows.image_tag((windows.ROOT / RECIPE).read_bytes())
-IMAGE = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Config': {'User': 'ci', 'Volumes': None}}
+IMAGE = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64',
+         'Config': {'User': 'ci', 'Volumes': None, 'Env': ['PATH=' + IMAGE_PATH, 'LANG=C.UTF-8']}}
 ACCEPTED = {'image': TAG, 'id': IMAGE['Id'], 'recipe_sha256': digest((windows.ROOT / RECIPE).read_bytes())}
 
 
@@ -147,7 +190,7 @@ def value(argv, option):
 
 
 def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
-          mode='card', growth=GROWTH):
+          mode='card', growth=GROWTH, card='CORE-001', tools=None):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -155,8 +198,9 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     once the first command ran, and starts SUCCESSOR, which Docker lists under the slot's label, as it lists the
     run's own container until docker rm --force names it. Returns the events in order (each docker call with its
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
-    what it raised. measure observes the host's disk, under policy. mode 'suite' runs the suite instead, with
-    growth as the suite's planned growth (None: none planned)."""
+    what it raised. measure observes the host's disk, under policy (None: budget.observe_host). mode 'suite' runs the
+    suite instead, with growth as the suite's planned growth (None: none planned). card may be another repository's,
+    and tools the platform's docker.tools."""
     events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -221,11 +265,12 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     zipped = snapshot(base / 'transfer' / 'r.zip', cards or {'CORE-001': {}})
     settings = {'run_id': 'r', 'zip_sha256': digest(zipped.read_bytes()), 'host': 'mac',
                 'platform': 'linux-aarch64', 'snapshot': str(zipped), 'mode': mode,
-                'card': 'suite' if mode == 'suite' else 'CORE-001',
+                'card': 'suite' if mode == 'suite' else card,
                 'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
-                'runner': '', 'roots_path': str(base / 'transfer/r-roots.json'),
+                'runner': '' if card.startswith('CORE-') else '.yuki-runner/',
+                'roots_path': str(base / 'transfer/r-roots.json'),
                 'policy_path': str(base / 'transfer/r-policy.json'), 'roots_sha256': 'r' * 64,
-                'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab',
+                'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab', 'image_path': IMAGE_PATH,
                 'workspace': str(base)}
     with patch.object(windows.budget, 'Lease', make), patch.object(windows.budget, 'execute', run), \
             patch.object(windows, 'docker', docker), patch.object(windows.budget, 'docker', docker), \
@@ -235,6 +280,8 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             if growth is not None:
                 layout['hosts']['mac']['platforms']['linux-aarch64']['docker']['suite_growth'] = {
                     'bytes': growth, 'from': 'a test'}
+            if tools is not None:
+                layout['hosts']['mac']['platforms']['linux-aarch64']['docker']['tools'] = tools
             outcome = windows.drive(settings, layout, policy, measure=measure)
         except Exception as error:
             outcome = error
@@ -598,6 +645,110 @@ class Arm64Runner(unittest.TestCase):
                 server.join()
             self.assertEqual(sorted(p.name for p in directory.iterdir()), [], 'each question and answer is gone')
 
+    def test_another_repository_s_card_runs_uv_node_and_npm_from_the_pinned_archives_mounted_read_only(self):
+        # The image has no uv or Node, and Docker.raw has no room for a layer that would carry them: the runner
+        # unpacks the archives roots.json pins into the run's directory and mounts it read-only, its folders first
+        # on the card's PATH. What the card finds there is each archive's own bytes, npm the npm-cli.js of the
+        # same Node. yuki-core's cards need none of them and get none.
+        for card in ('EXT-001', 'CORE-001'):
+            with self.subTest(card), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, files = tool_archives(base)
+                seen = {}
+
+                def execute(command, **options):
+                    for name in ('uv', 'node', 'npm'):
+                        found = found_on_path(command, name) if any(a.startswith('PATH=') for a in command) else None
+                        seen[name] = found and (found.resolve(), found.resolve().read_bytes())
+                    seen['mounts'] = mounts(command)
+                    seen['path'] = next((a[len('PATH='):] for a in command if a.startswith('PATH=')), None)
+                    seen['read-only'] = '--read-only' in command
+                    return subprocess.CompletedProcess(command, 0, b'', b'')
+
+                events, started, outcome = drive(base, card=card, tools=tools, execute=execute)
+                self.assertEqual(outcome, 0)
+                self.assertEqual(len(started), 1)
+                if card.startswith('CORE-'):
+                    self.assertEqual((seen['uv'], seen['node'], seen['npm'], seen['path']), (None, None, None, None))
+                    continue
+                node, uv = files['node'], files['uv']
+                self.assertEqual({name: seen[name] and seen[name][1] for name in ('uv', 'node', 'npm')},
+                                 {'uv': uv['uv-aarch64-unknown-linux-gnu/uv'],
+                                  'node': node['node-v22.17.1-linux-arm64/bin/node'],
+                                  'npm': node['node-v22.17.1-linux-arm64/lib/node_modules/npm/bin/npm-cli.js']})
+                self.assertEqual(seen['npm'][0].parents[3], seen['node'][0].parents[1] / 'lib',
+                                 'npm is the npm-cli.js of the same Node install')
+                held = [m for m in seen['mounts'] if seen['node'][0].is_relative_to(Path(m['source']).resolve())
+                        and Path(m['source']).resolve() != base / 'arm64']
+                self.assertEqual(len(held), 1, seen['mounts'])
+                self.assertIn('readonly', held[0], 'the card cannot change the tools it runs')
+                self.assertTrue(Path(held[0]['source']).is_relative_to(base / 'arm64'), 'they lie in a root K16 measures')
+                self.assertNotIn(TOKEN, seen['path'], 'the PATH a card gives its children names no lease')
+                self.assertTrue(seen['path'].endswith(':' + IMAGE_PATH), 'the image\'s own PATH follows them')
+                # Nothing goes into the image: the container's own filesystem is read-only, and no docker command
+                # builds, commits, tags, pulls, loads or copies anything, nor makes a volume.
+                self.assertTrue(seen['read-only'])
+                writes = {'build', 'commit', 'tag', 'pull', 'load', 'import', 'cp', 'volume', 'create'}
+                self.assertEqual([e for e in events if e[0] == 'docker' and writes & set(e[1:3])], [])
+
+    def test_an_archive_that_is_not_the_pinned_one_is_refused_before_anything_of_it_is_unpacked_or_run(self):
+        # A changed archive or a changed pin: its SHA-256 is checked before it is opened, so no file of it is ever
+        # unpacked, and no container starts. The record names the tool and both digests.
+        for label in ('a tampered archive', 'another pin'):
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _ = tool_archives(base)
+                pinned = tools['node']['sha256']
+                if label == 'a tampered archive':
+                    archive = base / 'node.tar.xz'  # still a whole archive: tar reads past the bytes appended
+                    archive.write_bytes(archive.read_bytes() + bytes(1024))
+                else:
+                    tools['node']['sha256'] = pinned = '0' * 64
+                unpacked = []
+
+                def measure():
+                    runs = base / 'arm64/runs'
+                    unpacked.extend(str(p) for p in runs.rglob('*') if p.name in ('node', 'npm-cli.js') and p.is_file())
+                    return 0
+
+                _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            self.assertEqual((outcome, started, unpacked), (1, [], []))
+            self.assertTrue(any('node' in p and pinned in p for p in record['problems']), record['problems'])
+
+    def test_the_tools_bytes_count_in_the_run_s_k16_stage_and_leave_with_the_run(self):
+        # The stage observes the host as K16 does (budget.observe_host), the tools' folder included while the card
+        # runs; once the run is cleaned up they are gone. A random node keeps the archive as large as its file.
+        quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
+        node = os.urandom(8 << 20)
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            for root in ('mac', 'yk41', 'arm64'):
+                (base / root).mkdir()
+            tools, _ = tool_archives(base, node=node)
+            during = []
+
+            def execute(command, **options):
+                during.append(budget.observe_host(budget.host(roots(base), 'mac', platform='linux-aarch64')))
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            _, _, outcome = drive(base, card='EXT-001', tools=tools, execute=execute, measure=None, policy=quick)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(outcome, 0, record['problems'])
+        self.assertGreaterEqual(min(during), len(node))
+        self.assertGreaterEqual(record['peak_observed'], len(node))
+        self.assertLess(record['post_cleanup'], len(node))
+
+    def test_the_mac_pins_uv_0_12_0_and_node_22_17_1_by_their_upstream_archives(self):
+        tools = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']['tools']
+        self.assertEqual(tools['uv']['archive'],
+                         'https://github.com/astral-sh/uv/releases/download/0.12.0/uv-aarch64-unknown-linux-gnu.tar.gz')
+        self.assertEqual(tools['node']['archive'], 'https://nodejs.org/dist/v22.17.1/node-v22.17.1-linux-arm64.tar.xz')
+        for name, tool in tools.items():
+            self.assertRegex(tool['sha256'], r'^[0-9a-f]{64}$', name)
+            self.assertIn('sha256', tool['from'].lower(), 'it says where upstream publishes the digest')
+
 
 class Arm64Launcher(unittest.TestCase):
     def test_a_desktop_card_is_refused_on_linux_arm64_whose_image_has_no_node(self):
@@ -627,6 +778,8 @@ class Arm64Launcher(unittest.TestCase):
                                                 **given)
                 if label == 'accepted':
                     self.assertEqual([s['image'] for s in started], [IMAGE['Id']], 'it runs the image by its ID')
+                    self.assertEqual([s['image_path'] for s in started], [IMAGE_PATH],
+                                     "and tells the driver its PATH, which a card's tools go before")
                 else:
                     self.assertEqual((code, started), (2, []), said)
                     self.assertIn(TAG, said)
