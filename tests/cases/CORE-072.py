@@ -593,13 +593,22 @@ def credentials(s):
             "environment_key": "restart-only", "after_restart": {"credential": restarted["credential"]}}
 
 
-def switch(s, address, key, generation):
-    """A connection with a staged key that proves it is Bot 100; returns once the Bot has switched."""
+def switch(s, address, key, generation, name=None):
+    """A connection with a staged key that proves it is Bot 100; returns once the Bot has switched. Given a
+    name, a switch that never lands fails under that name rather than as the owner's wait."""
     peer = Peer(address, BOT, key)
     login = peer.receive()
     s.ctx.equal("a candidate is first asked who it is", login["action"], "get_login_info")
     ack(peer, login, {"user_id": int(BOT), "nickname": "Yuki"})
-    s.until(lambda: s.status()["generation"] == generation)
+    try:
+        s.until(lambda: s.status()["generation"] == generation)
+    except AssertionError:
+        if name is None:
+            raise
+        peer.close()
+        s.ctx.check(name, False)
+    if name is not None:
+        s.ctx.check(name, True)
     return peer
 
 
@@ -629,7 +638,8 @@ def keyfile(s):
         def private_file():
             generation = s.status()["generation"]
             s.op("qq", "rotate", BOT, "qq-keys/100.third")
-            stack.callback(switch(s, address, KEYS["third"], generation + 1).close)
+            stack.callback(switch(s, address, KEYS["third"], generation + 1,
+                                  "a file at the old temporary name does not stop the switch").close)
             mode = stat.S_IMODE((keys / "100.key").stat().st_mode)
             evidence["mode"] = oct(mode)
             ctx.equal("a switched key file is readable by its owner alone", mode, 0o600)
