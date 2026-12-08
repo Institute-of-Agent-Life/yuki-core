@@ -362,3 +362,51 @@ pub(crate) async fn authorize_artifact(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    #[tokio::test]
+    async fn a_short_audio_clip_reaches_neither_a_trace_nor_its_export() {
+        // A few bytes of WAV header: far below every size bound.
+        let clip = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE model_requests(id TEXT,request_json TEXT);
+             CREATE TABLE model_attempts(id TEXT,logical TEXT,hop_request TEXT,response TEXT,
+                usage_json TEXT,status_code INTEGER);",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        // The Gemini head's body, and the Chat fallback's own body for the same clip.
+        let head = json!({"contents":[{"role":"user","parts":[{"text":"hear"},
+            {"inlineData":{"mimeType":"audio/wav","data":clip}}]}]});
+        let chat = json!({"model":"backup-model","messages":[{"role":"user","content":[
+            {"type":"text","text":"hear"},{"type":"input_audio","input_audio":{"data":clip,"format":"wav"}}]}]});
+        sqlx::query("INSERT INTO model_requests VALUES('call',?)")
+            .bind(head.to_string())
+            .execute(&mut db)
+            .await
+            .unwrap();
+        for (attempt, sent) in [("call:0", None), ("call:1", Some(chat.to_string()))] {
+            sqlx::query("INSERT INTO model_attempts VALUES(?,'call',?,'{}','null',200)")
+                .bind(attempt)
+                .bind(sent)
+                .execute(&mut db)
+                .await
+                .unwrap();
+            let read = payload(&mut db, "x", "model", None, Some(attempt), "response")
+                .await
+                .unwrap()
+                .unwrap();
+            let export = redact(&read["data"], "$", &mut Vec::new(), 0, true);
+            for view in [&read, &export] {
+                assert!(!view.to_string().contains(clip), "{attempt}: {view}");
+            }
+            assert!(read.to_string().contains("transport_media"), "{read}");
+        }
+    }
+}
