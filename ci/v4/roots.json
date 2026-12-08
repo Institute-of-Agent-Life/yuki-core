@@ -27,12 +27,14 @@
             "tools": {
               "uv": {"archive": "https://github.com/astral-sh/uv/releases/download/0.12.0/uv-aarch64-unknown-linux-gnu.tar.gz",
                      "sha256": "2c5d6e3092cc5223b10ff403880cc75121bf64e84644e7a0c69f643b0d89ac95",
+                     "bytes": 20108854, "unpacked": 47004848,
                      "bin": "uv-aarch64-unknown-linux-gnu",
-                     "from": "the release's uv-aarch64-unknown-linux-gnu.tar.gz.sha256, read 2026-12-08"},
+                     "from": "the release's uv-aarch64-unknown-linux-gnu.tar.gz.sha256, read 2026-12-08; bytes, the archive's length, and unpacked, the sum of its regular files' sizes, from the archive with that SHA-256, read 2026-12-08"},
               "node": {"archive": "https://nodejs.org/dist/v22.17.1/node-v22.17.1-linux-arm64.tar.xz",
                        "sha256": "a5bb879af2fe70e7b5dc5e0bbadecba88e87f45bd8e62c0c57b5c815a4cbbaa6",
+                       "bytes": 29164396, "unpacked": 184072845,
                        "bin": "node-v22.17.1-linux-arm64/bin",
-                       "from": "the sha256 nodejs.org/dist/v22.17.1/SHASUMS256.txt lists, read 2026-12-08; it bundles npm 10.9.2"}
+                       "from": "the sha256 nodejs.org/dist/v22.17.1/SHASUMS256.txt lists, read 2026-12-08; it bundles npm 10.9.2; bytes, the archive's length, and unpacked, the sum of its regular files' sizes, from the archive with that SHA-256, read 2026-12-08"}
             },
             "raw": "{home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
             "accepted": "{workspace}/.yuki-v41/mac/linux-arm64-image.json"

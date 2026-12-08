@@ -29,6 +29,7 @@ pins, unpacked into the run's directory and mounted read-only.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -39,6 +40,8 @@ import subprocess
 import sys
 import tarfile
 import threading
+import time
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
@@ -103,6 +106,8 @@ RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inven
 # In an arm64 container: the run's tools folder, read-only. A fixed path, since the run's own names its lease,
 # which a card refuses to hand its children on their PATH.
 TOOLS_AT = "/yuki-v41/tools"
+# Each tool's download: the longest one connect or read may block, the deadline for all of it, and its read size.
+TOOL_WAIT, TOOL_SECONDS, TOOL_BLOCK = 30, 600, 1 << 16
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
 # "--distribution" is not an option, and wsl.exe runs the whole line in the default distribution.
@@ -185,30 +190,85 @@ def accepted_image(sealed, recipe):
     return info
 
 
-def fetch_tools(tools, into):
-    """Each archive of tools (a platform's docker.tools in roots.json) downloaded into into, unpacked
-    under into/<name> once its SHA-256 is the one pinned there, and removed: nothing is opened, let
-    alone run, from an archive that is not. Returns the folders a container puts first on its PATH,
-    as it sees into at TOOLS_AT."""
-    budget.make_real_dir(into)
-    path = []
+def tool_pins(tools):
+    """tools (a platform's docker.tools in roots.json), each checked: a name and bin folder that stay in the
+    tools' folder, and its archive's SHA-256, length and regular files' unpacked bytes pinned. Raises
+    ValueError at the first that is not."""
     for name, tool in tools.items():
         if not re.fullmatch(r"[a-z0-9-]+", name) or tool["bin"].startswith("/") or ".." in tool["bin"].split("/"):
-            raise ValueError(f"the tool {name} would unpack or run outside {into}")
-        archive, hashed = into / (name + ".download"), hashlib.sha256()
-        with urllib.request.urlopen(tool["archive"], timeout=300) as response, open(archive, "xb") as handle:
-            for block in iter(lambda: response.read(1 << 20), b""):
+            raise ValueError(f"the tool {name} would unpack or run outside the tools' folder")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(tool.get("sha256"))) or not all(
+                type(tool.get(key)) is int and tool[key] > 0 for key in ("bytes", "unpacked")):
+            raise ValueError(f"roots.json pins no SHA-256, length and unpacked bytes for the tool {name}")
+    return tools
+
+
+class HttpsOnly(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another HTTPS address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != "https":
+            raise RuntimeError(f"{req.full_url} redirects to {newurl}, which is not HTTPS: it is not followed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download(name, tool, path):
+    """path, made here and open at its start, holding tool's archive once its bytes are the length and
+    SHA-256 roots.json pins: fetched over HTTPS alone, each redirect included, within TOOL_SECONDS, and
+    never written past that length. Whatever stops it short closes and removes the file."""
+    if urllib.parse.urlsplit(tool["archive"]).scheme != "https":
+        raise RuntimeError(f"the {name} archive {tool['archive']} is not at an HTTPS address: nothing is fetched")
+    deadline = time.monotonic() + TOOL_SECONDS
+    handle = open(path, "x+b")  # nothing was there, a link included
+    try:
+        hashed, written = hashlib.sha256(), 0
+        with urllib.request.build_opener(HttpsOnly).open(tool["archive"], timeout=TOOL_WAIT) as response:
+            while True:
+                block = response.read1(TOOL_BLOCK)
+                if time.monotonic() > deadline:  # after every read, the one that ends the download included
+                    raise RuntimeError(f"the {name} archive {tool['archive']} was not fetched within "
+                                       f"{TOOL_SECONDS} seconds")
+                if not block:
+                    break
+                if written + len(block) > tool["bytes"]:
+                    raise RuntimeError(f"the {name} archive {tool['archive']} runs past the {tool['bytes']} bytes "
+                                       "roots.json pins")
+                written += len(block)
                 hashed.update(block)
                 handle.write(block)
-        if hashed.hexdigest() != tool["sha256"]:
-            archive.unlink()
-            raise RuntimeError(f"the {name} archive {tool['archive']} has the SHA-256 {hashed.hexdigest()}, not the "
-                               f"{tool['sha256']} roots.json pins: nothing of it is unpacked or run")
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(into / name, filter="data")  # nothing outside into/<name>, no device or owner
-        archive.unlink()
-        path.append(f"{TOOLS_AT}/{name}/{tool['bin']}")
-    return path
+        if (written, hashed.hexdigest()) != (tool["bytes"], tool["sha256"]):
+            raise RuntimeError(f"the {name} archive {tool['archive']} has {written} bytes with the SHA-256 "
+                               f"{hashed.hexdigest()}, not the {tool['bytes']} with the {tool['sha256']} roots.json "
+                               "pins: nothing of it is unpacked or run")
+        handle.seek(0)
+        return handle
+    except BaseException:
+        handle.close()
+        path.unlink(missing_ok=True)
+        raise
+
+
+def fetch_tools(tools, into):
+    """Each archive of tools (as tool_pins() passed them) downloaded into into and verified, and only once
+    every one is, each unpacked from the very file it verified, whatever its name holds by then, into
+    into/<name>, a folder made here; the archives go once all are unpacked. Nothing is opened, let alone
+    run, from an archive that is not the one pinned. Returns the folders a container puts first on its
+    PATH, as it sees into at TOOLS_AT."""
+    budget.make_real_dir(into)
+    with contextlib.ExitStack() as held:
+        archives = {name: held.enter_context(download(name, tool, into / (name + ".download")))
+                    for name, tool in tools.items()}
+        for name, archive in archives.items():
+            (into / name).mkdir()  # anything there already, a link included, is refused
+            with tarfile.open(fileobj=archive) as bundle:
+                bundle.extractall(into / name, filter="data")  # nothing outside into/<name>, no device or owner
+                unpacked = sum(member.size for member in bundle.getmembers() if member.isreg())
+            if unpacked != tools[name]["unpacked"]:  # the precheck counted the pin
+                raise RuntimeError(f"the {name} archive unpacks {unpacked} bytes of files, not the "
+                                   f"{tools[name]['unpacked']} roots.json pins")
+    for name in tools:
+        (into / (name + ".download")).unlink()
+    return [f"{TOOLS_AT}/{name}/{tool['bin']}" for name, tool in tools.items()]
 
 
 def masked(argv, token):
@@ -320,17 +380,25 @@ def drive(S, roots, policy, measure=None):
                 # was measured to add must stay within H, or the run is refused before anything starts. A card,
                 # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it,
                 # unless the roots plan the card's own (docker.card_growth): another repository's card sends its
-                # whole checkout, which sits in the opening, and builds far less than the suite.
+                # whole checkout, which sits in the opening, and builds far less than the suite. Either plan is
+                # raised to what is known now the run will add: its snapshot's files as they unpack, and each tool's
+                # archive beside its unpacked files, all on the host at once before the card starts.
                 own = (sealed.get("card_growth") or {}).get(S["card"]) if S["mode"] == "card" else None
                 growth = (own or sealed.get("suite_growth") or {}).get("bytes")
                 if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
                     raise RuntimeError("the roots give this platform no planned growth (docker.suite_growth), "
                                        "so a run cannot be checked against H and does not start")
+                with zipfile.ZipFile(snapshot) as bundle:
+                    unpacks = sum(member.file_size for member in bundle.infolist() if not member.is_dir())
+                fetched = sum(tool["bytes"] + tool["unpacked"] for tool in tool_pins(tools or {}).values())
                 try:
-                    result["precheck"] = budget.precheck(cfg, growth, policy, measure=on_disk)
+                    checked = budget.precheck(cfg, max(growth, unpacks + fetched), policy, measure=on_disk)
                 except budget.Refused as refused:
-                    result["precheck"] = refused.record
-                    raise
+                    checked = refused.record
+                result["precheck"] = dict(checked, planned_from={"roots": growth, "snapshot": unpacks,
+                                                                 "tools": fetched})
+                if checked["status"] != "pass":
+                    raise budget.Refused(result["precheck"])
             budget.make_real_dir(checkout)
             with zipfile.ZipFile(snapshot) as bundle:
                 for member in bundle.infolist():
@@ -374,9 +442,10 @@ def drive(S, roots, policy, measure=None):
                 """The docker run line for one command: removed when it ends, named and with the hostname
                 the lease names before it starts, labelled with the slot so the slot's next holder finds it
                 should it outlive this one, its own filesystem read-only, never pulling or logging to
-                Docker's disk, the source read-only, and only the env root writable. Each bind mount has
-                its path here, so every path the run names is the same on both sides. A card's container
-                keeps sealed["tmpfs"] in memory; a fetch container writes the downloads to the env root."""
+                Docker's disk, the source and the tools read-only, and only the env root writable. Each bind
+                mount has its path here, so every path the run names is the same on both sides; the tools
+                also have TOOLS_AT. A card's container keeps sealed["tmpfs"] in memory; a fetch container
+                writes the downloads to the env root."""
                 name = "yuki-v41-" + S["card"].lower() + "-" + uuid.uuid4().hex
                 lease.vouch(name)
                 started.append(name)
@@ -403,8 +472,12 @@ def drive(S, roots, policy, measure=None):
                     line += ["--tmpfs", f"{path}:rw,exec,nosuid,size={caps[name]},mode=1777"]
                 if "CARGO_HOME" in held:
                     line += ["--mount", f"type=bind,source={held['CARGO_HOME']},target={budget.CARGO_SEED},readonly"]
-                for path, writable in [(env_root, True), (checkout, False), (cfg["lock"], False),
-                                       (S["roots_path"], False), (S["policy_path"], False)]:
+                binds = [(env_root, True), (checkout, False), (cfg["lock"], False), (S["roots_path"], False),
+                         (S["policy_path"], False)]
+                # The source and the tools lie in the writable env root: each is mounted read-only at its own
+                # path too, and Docker lays the deeper mount over the env root's.
+                binds += [(run / "tools", False)] if tools else []
+                for path, writable in binds:
                     if "," in str(path):
                         raise ValueError(f"docker cannot bind-mount {budget.portable(str(path))}")
                     line += ["--mount", f"type=bind,source={path},target={path}" + ("" if writable else ",readonly")]

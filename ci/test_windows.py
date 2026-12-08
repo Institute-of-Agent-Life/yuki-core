@@ -836,7 +836,8 @@ class Arm64Runner(unittest.TestCase):
                 self.assertTrue(held, seen['mounts'])
                 for mount in held:
                     self.assertIn('readonly', mount, 'the card cannot change the tools it runs')
-                    self.assertTrue(Path(mount['source']).is_relative_to(base / 'arm64'), 'they lie in a root K16 measures')
+                    self.assertTrue(Path(mount['source']).is_relative_to(base / 'arm64'),
+                                    'they lie in a root K16 measures')
                 self.assertNotIn(TOKEN, seen['path'], 'the PATH a card gives its children names no lease')
                 self.assertTrue(seen['path'].endswith(':' + IMAGE_PATH), 'the image\'s own PATH follows them')
                 # Nothing goes into the image: the container's own filesystem is read-only, and no docker command
