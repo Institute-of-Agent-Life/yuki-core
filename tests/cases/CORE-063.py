@@ -761,6 +761,68 @@ def manager(ctx):
             "device_commands": ran_on}
 
 
+def images(wire):
+    """Every image a chat-protocol request shows the model, as its data URI."""
+    return [part["image_url"]["url"] for m in wire["messages"] if isinstance(m.get("content"), list)
+            for part in m["content"] if part.get("type") == "image_url"]
+
+
+def image_result(ctx):
+    """read_result on a stored result that holds an image shows the image to the request it feeds,
+    once its handle and version are checked; after the result's source is erased the same handle
+    shows no pixels."""
+    owner = Owner(ctx, "image-result", 63)
+    peer = Manager(owner, ctx.working / "image-peer")
+    shown = "data:image/png;base64," + base64.b64encode(PNG).decode()
+    with Recorder() as model:
+        owner.config(model, "vision_input=true\nresult_page_budget=600\n", binding=False)
+        with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
+            cfg.write(peer.config(ctx, ["computer_action"], grants='["tool.call","forget.owner","media.publish"]'))
+        with owner.svc.running():
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            shot_event = owner.human("截个屏")
+            _, answer = owner.wire(model)
+            reply(answer, calls=[call("shot", "computer", {"action": "screenshot"})])
+            frame = peer.take()
+            published = peer.rpc("media.publish", {
+                "handle": frame["params"]["handle"], "key": "screen", "filename": "screen.png", "mime": "image/png",
+                "kind": "image", "size": len(PNG), "digest": hashlib.sha256(PNG).hexdigest(), "offset": 0,
+                "bytes": base64.b64encode(PNG).decode()})["result"]
+            # The window list makes the result too large for one page, so it is stored behind a handle.
+            peer.answer(frame, {"images": [{"artifact_id": published["artifact_id"], "version": published["version"]}],
+                                "windows": ["茶单窗口 " + str(n) for n in range(80)]})
+            wire, answer = owner.wire(model)
+            shot = results(wire, {"shot"})[0]["shot"]
+            handle = (shot.get("read_more") or {}).get("handle")
+            ctx.check("a screenshot result too large for its page is stored behind a handle", bool(handle))
+            ctx.equal("the screenshot is shown to the request its call feeds", images(wire), [shown])
+            reply(answer, "")
+            owner.finished(shot_event)
+
+            read_event = owner.human("再看看刚才的截图")
+            wire, answer = owner.wire(model)
+            ctx.equal("a later turn starts without the earlier screenshot", images(wire), [])
+            reply(answer, calls=[call("look", "read_result", {"handle": handle})])
+            wire, answer = owner.wire(model)
+            looked = results(wire, {"look"})[0]["look"]
+            ctx.check("read_result reads the stored screenshot result", looked.get("ok") is not False)
+            ctx.equal("read_result shows the stored screenshot to the request it feeds", images(wire), [shown])
+            reply(answer, "")
+            owner.finished(read_event)
+
+            owner.op("privacy", "erase", "erase-shot", owner.actor, json.dumps([shot_event]))
+            again_event = owner.human("那张截图还在吗")
+            _, answer = owner.wire(model)
+            reply(answer, calls=[call("again", "read_result", {"handle": handle})])
+            wire, answer = owner.wire(model)
+            again = results(wire, {"again"})[0]["again"]
+            ctx.equal("the same handle is not readable once the screenshot's source is erased", again.get("ok"), False)
+            ctx.equal("the same handle shows no pixels once the screenshot's source is erased", images(wire), [])
+            reply(answer, "")
+            owner.finished(again_event)
+    return {"shot": shot, "read": looked, "after_erasure": again}
+
+
 def registration(ctx):
     """Retired names stay reserved at plugin registration; old non-Code settings still load."""
     svc = Service(ctx, ctx.working / "registration")
@@ -1126,6 +1188,7 @@ def run(ctx):
     evidence, retired = live(ctx, pinned)
     evidence["self_memory"] = self_memory(ctx)
     hosted = manager(ctx)
+    evidence["image_result"] = image_result(ctx)
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)
     names["v63_pending_send"] = v63_pending_send(ctx)
