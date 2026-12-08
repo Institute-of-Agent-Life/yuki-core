@@ -48,11 +48,14 @@ def size(text):
 
 
 def checkout(cards, extra=None):
-    """A checkout's files, {path: bytes}, as a run of its cards needs them, and the source identity naming them."""
-    files = {'ci/checks.json': json.dumps({'cards': cards}).encode(), **(extra or {})}
-    record = {'commit': 'c' * 40, 'dirty': False, 'files': {name: digest(data) for name, data in files.items()}}
-    record['tree_sha256'] = digest(json.dumps(record['files'], sort_keys=True).encode())
-    return files, record
+    """A checkout's files, {path: bytes}, as a run of its cards needs them."""
+    return {'ci/checks.json': json.dumps({'cards': cards}).encode(), **(extra or {})}
+
+
+def git(repo, *args):
+    """git in repo, as a fixture's own author; its output."""
+    return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                           '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True, text=True).stdout
 
 
 RECIPE = 'ci/v4/docker/linux-arm64.Dockerfile'
@@ -155,7 +158,7 @@ NOTHING_HELD = json.dumps({'exit_code': 0, 'final': {'bytes': 0, 'mounts': {}}})
 
 def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
           mode='card', growth=GROWTH, final=NOTHING_HELD, card='CORE-001', files=None, settings_added=None,
-          changed=None):
+          meanwhile=None):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -165,9 +168,9 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
     what it raised. measure observes the host's disk, under policy. mode 'suite' runs the suite instead, with
     growth as the suite's planned growth (None: none planned). Each container that execute leaves no record of its
-    own leaves final as its record (None: none). The run's source is the checkout under base/checkout, holding
-    files besides ci/checks.json, as the launch fixed its identity in the run's settings, to which settings_added
-    adds; the checkout then has each of changed written ({path: bytes}, None: removed). card names the card."""
+    own leaves final as its record (None: none). The run's source is the git checkout under base/checkout, one
+    commit holding files besides ci/checks.json, as the launch fixed its identity in the run's settings, to which
+    settings_added adds; meanwhile(checkout), when given, then changes the checkout. card names the card."""
     events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -230,14 +233,17 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             left.write_text(final, encoding='utf-8')
         return done
 
-    written, source = checkout(cards or {'CORE-001': {}}, files)
-    for name, data in written.items():
-        (base / 'checkout' / name).parent.mkdir(parents=True, exist_ok=True)
-        (base / 'checkout' / name).write_bytes(data)
-    for name, data in (changed or {}).items():  # once the launch fixed its identity
-        (base / 'checkout' / name).unlink() if data is None else (base / 'checkout' / name).write_bytes(data)
+    repo = base / 'checkout'
+    for name, data in checkout(cards or {'CORE-001': {}}, files).items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(data)
+    for line in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'the run\'s source']):
+        git(repo, *line)
+    source = windows.source_identity(repo)
+    if meanwhile:  # once the launch fixed its identity
+        meanwhile(repo)
     settings = {'run_id': 'r', 'zip_sha256': 'z' * 64, 'host': 'mac', 'platform': 'linux-aarch64',
-                'snapshot': str(base / 'transfer/r.zip'), 'source': source, 'repo': str(base / 'checkout'),
+                'snapshot': str(base / 'transfer/r.zip'), 'source': source, 'repo': str(repo),
                 'mode': mode, 'card': 'suite' if mode == 'suite' else card,
                 'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
                 'runner': '', 'roots_path': str(base / 'transfer/r-roots.json'),
@@ -728,11 +734,24 @@ class Arm64Runner(unittest.TestCase):
         self.assertEqual(left, [], 'nothing of the snapshot stays on the host')
 
     def test_a_run_takes_its_checkout_as_the_launch_fixed_it_once_it_holds_the_slot_or_refuses_it(self):
-        # B4: the launch fixes the checkout's source identity in the run's settings. Once the run holds the slot the
-        # driver reads each file of it once and writes those bytes into its own run directory only when they have the
-        # identity's SHA-256; a checkout that changed meanwhile is refused, and nothing it read stays.
-        for label, changed in [('as launched', None), ('changed', {'ci/checks.json': b'{"cards": {}}'}),
-                               ('gone', {'ci/checks.json': None})]:
+        # B4 (ci-headroom r1): the launch fixes the checkout's source identity in the run's settings. Once the run holds
+        # the slot the driver reads each file of it once and writes those bytes into its own run directory only when
+        # they have the identity's SHA-256; a checkout that changed meanwhile is refused, and nothing it read stays.
+        # Astra's reproduction (ci-headroom r2, B6): a file added meanwhile, another commit of the same files, another
+        # branch at the same commit, or the same files made dirty passed, since each listed file held its bytes. The
+        # driver compares the whole identity: the files git lists, HEAD, its branch and whether the checkout is dirty.
+        cases = [('as launched', None, None),
+                 ('changed', lambda repo: (repo / 'ci/checks.json').write_bytes(b'{"cards": {}}'), 'ci/checks.json'),
+                 ('gone', lambda repo: (repo / 'ci/checks.json').unlink(), 'ci/checks.json'),
+                 ('a file added', lambda repo: (repo / 'notes.txt').write_bytes(b'added as the run waited\n'),
+                  'notes.txt'),
+                 ('another commit of the same files',
+                  lambda repo: git(repo, 'commit', '-q', '--allow-empty', '-m', 'the same files'), 'commit'),
+                 ('another branch at the same commit', lambda repo: git(repo, 'checkout', '-q', '-b', 'other'),
+                  'branch'),
+                 ('the same files made dirty',
+                  lambda repo: git(repo, 'update-index', '--chmod=+x', 'ci/checks.json'), 'dirty')]
+        for label, meanwhile, named in cases:
             with self.subTest(label), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 seen = {}
@@ -741,20 +760,20 @@ class Arm64Runner(unittest.TestCase):
                     where = Path(value(command, '--workdir'))
                     seen.update({str(p.relative_to(where)): p.read_bytes() for p in where.rglob('*') if p.is_file()})
                     return subprocess.CompletedProcess(command, 0, b'', b'')
-                events, started, outcome = drive(base, execute=execute, changed=changed)
+                events, started, outcome = drive(base, execute=execute, meanwhile=meanwhile)
                 record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
-                files, identity = checkout({'CORE-001': {}})
                 self.assertEqual(events[0], ('acquire', []), 'nothing is read or written before the slot is held')
                 self.assertEqual(sorted(p.name for p in (base / 'transfer').iterdir()), ['r-k16.json', 'r-out.zip'])
                 self.assertFalse((base / 'arm64/runs').exists() and any((base / 'arm64/runs').iterdir()),
                                  'the run directory, the checkout it took included, goes with the run')
-                if changed is None:
+                if meanwhile is None:
                     self.assertEqual(outcome, 0, record['problems'])
-                    self.assertEqual(json.loads(seen.pop('.yuki-source.json', b'null')), identity)
-                    self.assertEqual(seen, files)
+                    self.assertEqual(json.loads(seen.pop('.yuki-source.json', b'null')),
+                                     windows.source_identity(base / 'checkout'))
+                    self.assertEqual(seen, checkout({'CORE-001': {}}))
                 else:
                     self.assertEqual((outcome, started), (1, []))
-                    self.assertTrue(any('changed' in p and 'ci/checks.json' in p for p in record['problems']),
+                    self.assertTrue(any('checkout changed' in p and named in p for p in record['problems']),
                                     record['problems'])
 
     def test_another_repository_s_run_carries_the_runner_as_sent_and_the_yuki_core_files_its_lock_pins(self):
