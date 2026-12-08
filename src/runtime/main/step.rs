@@ -91,15 +91,16 @@ pub async fn prepare(
                     // The turn keeps its v63 manifest, so a later try is refused the same way.
                     return hold(conn, exec, "v63_request_not_carried").await;
                 };
-                let declarations = crate::tools::registry::refreeze(conn, exec, cfg)
+                let declarations = crate::tools::registry::pinned(conn, exec, cfg)
                     .await?
-                    .ok_or("turn left its v63 manifest")?;
+                    .declarations();
                 retool(cfg, soul, &material, &mut body, declarations)?;
                 sqlx::query("UPDATE model_requests SET request_json=? WHERE id=?")
                     .bind(body.to_string())
                     .bind(&logical)
                     .execute(&mut *conn)
                     .await?;
+                crate::tools::registry::refreeze(conn, exec, cfg).await?;
             }
             return Ok(json!({"logical":logical,"actor":actor,"task":material.structured}));
         }
@@ -256,11 +257,13 @@ pub async fn prepare(
             .protocol
             .request(layout, cfg, material.structured.as_ref())?;
     }
-    if original_logical.is_some()
-        && let Some(declarations) = crate::tools::registry::refreeze(conn, exec, cfg).await?
-    {
+    if original_logical.is_some() && crate::tools::registry::under_v63(conn, exec).await? {
         // A turn paid under v63 goes on under contract 41: its old tool table is never offered
-        // again, and its history stays as it was paid.
+        // again, and its history stays as it was paid. The turn keeps its v63 manifest until this
+        // body is reserved, so a step that returns first, such as a compaction, comes back here.
+        let declarations = crate::tools::registry::pinned(conn, exec, cfg)
+            .await?
+            .declarations();
         retool(cfg, soul, &material, &mut body, declarations)?;
     }
     if cfg.protocol.is_messages() {
@@ -336,6 +339,7 @@ pub async fn prepare(
         }),
     )
     .await?;
+    crate::tools::registry::refreeze(conn, exec, cfg).await?;
     sqlx::query("UPDATE main_inputs SET consumed=1 WHERE execution=?")
         .bind(exec)
         .execute(&mut *conn)
