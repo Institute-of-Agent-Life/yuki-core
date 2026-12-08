@@ -2,6 +2,7 @@
 the Mac's one K16 slot, with the source read-only and every byte it writes under the platform's env root."""
 import ast
 import contextlib
+import email.message
 import io
 import json
 import os
@@ -9,11 +10,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
 from unittest.mock import patch
+import urllib.request
+import urllib.response
 import zipfile
 
 import windows
@@ -43,8 +47,123 @@ MEMORY = {'CARGO_TARGET_DIR': '3g', 'TMPDIR': '1280m', 'CARGO_HOME': '768m'}
 GROWTH = 64 << 20  # the most an arm64 suite is planned to add to the host
 
 
+IMAGE_PATH = '/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin'  # the image's own PATH, from its configuration
+
+
 def size(text):
     return int(text[:-1]) << {'m': 20, 'g': 30}[text[-1]]
+
+
+def allocated(size, unit):
+    """What a file of size bytes takes on a volume that allocates whole units of unit bytes."""
+    return -(-size // unit) * unit
+
+
+def tool_archives(node=b'node', uv=b'uv'):
+    """uv's and Node's release archives in small: upstream's names, layout and npm's link, node's and uv's bytes
+    given. Returns the docker.tools entry that pins them, each by its HTTPS address, length, SHA-256 and the bytes
+    of its regular files; each archive's files by their path in it; and the pages served() answers from, where
+    uv's address redirects to another HTTPS host, as GitHub's release downloads do."""
+    files = {'uv': {'uv-aarch64-unknown-linux-gnu/uv': uv, 'uv-aarch64-unknown-linux-gnu/uvx': b'uvx'},
+             'node': {'node-v22.17.1-linux-arm64/bin/node': node,
+                      'node-v22.17.1-linux-arm64/lib/node_modules/npm/bin/npm-cli.js': b"require('../lib/cli.js')"}}
+    links = {'node-v22.17.1-linux-arm64/bin/npm': '../lib/node_modules/npm/bin/npm-cli.js'}
+    tools, pages = {}, {}
+    for name, suffix, mode, folder in [('uv', 'tar.gz', 'w:gz', 'uv-aarch64-unknown-linux-gnu'),
+                                       ('node', 'tar.xz', 'w:xz', 'node-v22.17.1-linux-arm64/bin')]:
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode=mode) as bundle:
+            for path, data in files[name].items():
+                info = tarfile.TarInfo(path)
+                info.size, info.mode = len(data), 0o755
+                bundle.addfile(info, io.BytesIO(data))
+            for path, target in links.items() if name == 'node' else ():
+                info = tarfile.TarInfo(path)
+                info.type, info.linkname = tarfile.SYMTYPE, target
+                bundle.addfile(info)
+        data, address = archive.getvalue(), f'https://releases.test/{name}.{suffix}'
+        tools[name] = {'archive': address, 'sha256': digest(data), 'bytes': len(data),
+                       'unpacked': sum(len(d) for d in files[name].values()), 'bin': folder}
+        pages[address] = data
+    pages['https://assets.test/uv'], pages[tools['uv']['archive']] = pages[tools['uv']['archive']], (
+        'redirect', 'https://assets.test/uv')
+    return tools, files, pages
+
+
+class Body(io.BytesIO):
+    """A response's body: before(body), when given, runs ahead of each read, a read returns at most most bytes,
+    and sent counts the bytes read."""
+
+    def __init__(self, data, before=None, most=None):
+        super().__init__(data)
+        self.before, self.most, self.sent = before, most, 0
+
+    def read(self, size=-1):
+        block = super().read(self.ahead(size))
+        self.sent += len(block)
+        return block
+
+    def read1(self, size=-1):
+        block = super().read1(self.ahead(size))
+        self.sent += len(block)
+        return block
+
+    def ahead(self, size):
+        if self.before:
+            self.before(self)
+        if self.most is None:
+            return size
+        return self.most if size is None or size < 0 else min(size, self.most)
+
+    def at_end(self):
+        return self.tell() == len(self.getbuffer())
+
+
+@contextlib.contextmanager
+def served(pages):
+    """urllib's HTTP and HTTPS transports answering from pages instead of the network: by address, bytes or a Body
+    as a 200 response, ('redirect', address) as a 302 to it, with the Body given third as its own body, if any. A
+    page that is a function is called when its address is asked for, which may block as a connection or its headers
+    may, and answers with the page it returns. Yields the addresses asked for, in order."""
+    asked = []
+
+    def answer(handler, request):
+        asked.append(request.full_url)
+        page = pages[request.full_url]
+        page = page() if callable(page) else page
+        headers = email.message.Message()
+        if isinstance(page, tuple):
+            headers['Location'] = page[1]
+            body, code, message = (page[2] if len(page) > 2 else Body(b'')), 302, 'Found'
+        else:
+            body, code, message = page if isinstance(page, Body) else Body(page), 200, 'OK'
+        response = urllib.response.addinfourl(body, headers, request.full_url, code)
+        response.msg = message
+        return response
+
+    with patch.object(urllib.request.HTTPSHandler, 'https_open', answer), \
+            patch.object(urllib.request.HTTPHandler, 'http_open', answer):
+        yield asked
+
+
+def governing(found, at):
+    """The mount a container sees at the path at: of the bind mounts found, the one with the deepest target that is
+    at or holds it, since Docker mounts a deeper target over a shallower one."""
+    holding = [m for m in found if Path(at).is_relative_to(m['target'])]
+    return max(holding, key=lambda m: len(Path(m['target']).parts), default=None)
+
+
+def found_on_path(command, name):
+    """Where a container started by command finds name on its PATH, as the Mac holds it: the first PATH folder,
+    under a mount of the line, whose file of that name exists, through the mount's source. None if none does."""
+    path = next(a.partition('=')[2] for at, a in enumerate(command) if command[at - 1] == '--env' and
+                a.startswith('PATH='))
+    for folder in path.split(':'):
+        for mount in mounts(command):
+            if folder.startswith(mount['target'] + '/') and (Path(mount['source'] + folder[len(mount['target']):])
+                                                            / name).exists():
+                return Path(mount['source'] + folder[len(mount['target']):]) / name
+    return None
 
 
 def checkout(cards, extra=None):
@@ -63,9 +182,20 @@ def git(repo, *args):
                            '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True, text=True).stdout
 
 
+def committed(repo, files):
+    """repo made a git checkout of files, {path: bytes}, in one commit on main; its source identity."""
+    for name, data in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(data)
+    for line in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'the run\'s source']):
+        git(repo, *line)
+    return windows.source_identity(repo)
+
+
 RECIPE = 'ci/v4/docker/linux-arm64.Dockerfile'
 TAG = windows.image_tag((windows.ROOT / RECIPE).read_bytes())
-IMAGE = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Config': {'User': 'ci', 'Volumes': None}}
+IMAGE = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'arm64',
+         'Config': {'User': 'ci', 'Volumes': None, 'Env': ['PATH=' + IMAGE_PATH, 'LANG=C.UTF-8']}}
 ACCEPTED = {'image': TAG, 'id': IMAGE['Id'], 'recipe_sha256': digest((windows.ROOT / RECIPE).read_bytes())}
 
 
@@ -163,7 +293,7 @@ NOTHING_HELD = json.dumps({'exit_code': 0, 'final': {'bytes': 0, 'mounts': {}}})
 
 def drive(base, cards=None, containers=None, execute=None, stays=False, measure=lambda: 0, lost=False, policy=POLICY,
           mode='card', growth=GROWTH, final=NOTHING_HELD, card='CORE-001', files=None, settings_added=None,
-          meanwhile=None):
+          meanwhile=None, tools=None, card_growth=None):
     """windows.drive() for CORE-001 on the Mac's linux-aarch64 platform under base, with a stand-in slot whose
     acquire() records containers, what Lease.acquire() found of earlier holders' containers, Docker listing none
     of the slot's containers, or, with stays, listing each container the run started whatever docker rm --force
@@ -171,11 +301,13 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
     once the first command ran, and starts SUCCESSOR, which Docker lists under the slot's label, as it lists the
     run's own container until docker rm --force names it. Returns the events in order (each docker call with its
     arguments), each command with the names the lease had vouched for when it started, and drive()'s exit code or
-    what it raised. measure observes the host's disk, under policy. mode 'suite' runs the suite instead, with
-    growth as the suite's planned growth (None: none planned). Each container that execute leaves no record of its
-    own leaves final as its record (None: none). The run's source is the git checkout under base/checkout, one
-    commit holding files besides ci/checks.json, as the launch fixed its identity in the run's settings, to which
-    settings_added adds; meanwhile(checkout), when given, then changes the checkout. card names the card."""
+    what it raised. measure observes the host's disk, under policy (None: budget.observe_host). mode 'suite' runs the
+    suite instead, with growth as the suite's planned growth (None: none planned). Each container that execute
+    leaves no record of its own leaves final as its record (None: none). The run's source is the git checkout under
+    base/checkout, one commit holding files besides ci/checks.json, as the launch fixed its identity and each file's
+    length in the run's settings, to which settings_added adds; meanwhile(checkout), when given, then changes the
+    checkout. card names the card, which may be another repository's, tools the platform's docker.tools and
+    card_growth its docker.card_growth."""
     events, started, leases, listed = [], [], [], []
     env_root = base / 'arm64'
     (base / 'transfer').mkdir(exist_ok=True)
@@ -239,22 +371,19 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
         return done
 
     repo = base / 'checkout'
-    for name, data in checkout(cards or {'CORE-001': {}}, files).items():
-        (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_bytes(data)
-    for line in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'the run\'s source']):
-        git(repo, *line)
-    source = windows.source_identity(repo)
+    source = committed(repo, checkout(cards or {'CORE-001': {}}, files))
+    sizes = {name: (repo / name).stat().st_size for name in source['files']}  # as the launch fixes them
     if meanwhile:  # once the launch fixed its identity
         meanwhile(repo)
     settings = {'run_id': 'r', 'zip_sha256': snapshot(source['files']), 'host': 'mac', 'platform': 'linux-aarch64',
                 'snapshot': str(base / 'transfer/r.zip'), 'source': source, 'repo': str(repo),
                 'mode': mode, 'card': 'suite' if mode == 'suite' else card,
                 'fault': None, 'host_candidate': False, 'release_candidate': False, 'dirty': False,
-                'runner': '', 'roots_path': str(base / 'transfer/r-roots.json'),
+                'runner': '',
+                'roots_path': str(base / 'transfer/r-roots.json'),
                 'policy_path': str(base / 'transfer/r-policy.json'), 'roots_sha256': 'r' * 64,
-                'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab',
-                'workspace': str(base), **(settings_added or {})}
+                'policy_sha256': 'p' * 64, 'image': 'yuki-v41/linux-arm64:0123456789ab', 'image_path': IMAGE_PATH,
+                'sizes': sizes, 'workspace': str(base), **(settings_added or {})}
     with patch.object(windows.budget, 'Lease', make), patch.object(windows.budget, 'execute', run), \
             patch.object(windows, 'docker', docker), patch.object(windows.budget, 'docker', docker), \
             patch.object(windows.budget.time, 'sleep'), patch('builtins.print'):
@@ -263,6 +392,10 @@ def drive(base, cards=None, containers=None, execute=None, stays=False, measure=
             if growth is not None:
                 layout['hosts']['mac']['platforms']['linux-aarch64']['docker']['suite_growth'] = {
                     'bytes': growth, 'from': 'a test'}
+            if tools is not None:
+                layout['hosts']['mac']['platforms']['linux-aarch64']['docker']['tools'] = tools
+            if card_growth is not None:
+                layout['hosts']['mac']['platforms']['linux-aarch64']['docker']['card_growth'] = card_growth
             outcome = windows.drive(settings, layout, policy, measure=measure)
         except Exception as error:
             outcome = error
@@ -448,6 +581,159 @@ class Arm64Runner(unittest.TestCase):
                 self.assertNotEqual(outcome, 0)
                 self.assertTrue(any('over H with the planned output' in p for p in record['problems']),
                                 record['problems'])
+
+    def test_a_card_planned_on_its_own_is_checked_against_its_own_growth_and_any_other_against_the_suite_s(self):
+        # Another repository's card builds far less than the suite: once the roots plan its growth on its own, from
+        # its runs, the precheck takes that, smaller or larger than the suite's. A card the roots do not plan, and the
+        # suite, still take the suite's. A card's own growth that is no positive whole number of bytes plans nothing:
+        # nothing starts.
+        h = POLICY['hard_limit_bytes']
+        small, large, suite = 1024 << 20, 2560 << 20, 2240 << 20
+        for card, mode, own, opening, planned, status in [('EXT-073', 'card', small, h - small, small, 'pass'),
+                                                          ('EXT-073', 'card', small, h - small + 1, small, 'fail'),
+                                                          ('EXT-073', 'card', large, h - large, large, 'pass'),
+                                                          ('EXT-073', 'card', large, h - large + 1, large, 'fail'),
+                                                          ('EXT-072', 'card', small, h - small, suite, 'fail'),
+                                                          ('EXT-073', 'suite', small, h - small, suite, 'fail'),
+                                                          ('EXT-073', 'card', 0, 0, None, 'fail'),
+                                                          ('EXT-073', 'card', -1, 0, None, 'fail'),
+                                                          ('EXT-073', 'card', True, 0, None, 'fail'),
+                                                          ('EXT-073', 'card', 1.5, 0, None, 'fail')]:
+            with self.subTest(card=card, mode=mode, own=own, opening=opening), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                _, started, outcome = drive(base, card=card, mode=mode, growth=suite, measure=lambda: opening,
+                                            card_growth={'EXT-073': {'bytes': own, 'from': 'a test'}},
+                                            execute=summarised)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                checked = record.get('precheck', {})
+                self.assertEqual((checked.get('status'), checked.get('planned_bytes'), checked.get('pre_stage')),
+                                 (None, None, None) if planned is None else (status, planned, opening))
+                self.assertEqual((bool(started), outcome == 0), (status == 'pass', status == 'pass'))
+
+    def test_the_mac_plans_each_card_s_own_growth_in_whole_64_mib_within_h_and_says_where_it_came_from(self):
+        # A card's own growth is a positive whole number of bytes no larger than H, past which no host could
+        # start it; it may be larger than the suite's, should the card's runs measure it so.
+        docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']
+        self.assertIn('EXT-073', docker['card_growth'])
+        for card, growth in docker['card_growth'].items():
+            self.assertIs(type(growth['bytes']), int, card)
+            self.assertGreater(growth['bytes'], 0, card)
+            self.assertLessEqual(growth['bytes'], POLICY['hard_limit_bytes'], card)
+            self.assertEqual(growth['bytes'] % (64 << 20), 0, card)
+            self.assertRegex(growth['from'], r'\b[0-9a-f]{7}\b', 'it names the commit whose runs it came from')
+
+    def test_a_run_s_planned_growth_is_at_least_what_its_checkout_and_tools_put_on_the_mac(self):
+        # Before anything starts the runner knows what the run must add: the files take_checkout() writes, at the
+        # lengths the launch fixed for them (it refuses a file of another length), with the record beside them, and
+        # each tool's archive and unpacked files, all of them on the Mac at once. K16 counts a file by what the
+        # volume allocates for it, whole units, so the precheck rounds each file up the same way: each file of the
+        # checkout, each archive, and each tool's files, as a whole until its archive's member table is read. It
+        # takes that or the roots' plan, whichever is larger. EXT-073 planned at its 1,677,721,600 bytes, opening at
+        # 1 GiB, with a checkout of 2 GiB and 1 byte, would reach H + 1 by its copy alone: it is refused before a
+        # file of it is read. With the card's own plan at one byte, so that the checkout and the tools decide: a
+        # checkout whose files' lengths fit under H but whose allocation does not is refused too, and once the member
+        # tables are read, before anything of the tools unpacks, each of their files rounds up: what no longer fits
+        # is refused then, with no container started.
+        h = POLICY['hard_limit_bytes']
+        docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']
+        planned = docker['card_growth']['EXT-073']['bytes']
+        tools, files, pages = tool_archives()
+        extra = {'large.bin': b'\0' * 100}
+        taken = {name: len(data) for name, data in checkout({'CORE-001': {}}, extra).items()}
+        declared = dict(taken, **{'large.bin': (2 << 30) + 1})
+        with TemporaryDirectory() as tmp:
+            unit = windows.allocation_unit(tmp)
+            named = len(json.dumps(committed(Path(tmp) / 'probe', checkout({'CORE-001': {}}, extra)),
+                                   ensure_ascii=False).encode())
+        lengths = sum(taken.values()) + named
+        copied = sum(allocated(size, unit) for size in [*taken.values(), named])
+        huge = sum(allocated(size, unit) for size in [*declared.values(), named])
+        archives = sum(allocated(tool['bytes'], unit) for tool in tools.values())
+        known = archives + sum(allocated(tool['unpacked'], unit) for tool in tools.values())
+        members = sum(allocated(len(data), unit) for archive in files.values() for data in archive.values())
+        self.assertGreater(copied, allocated(lengths, unit), 'each file rounds up, not only their sum')
+        self.assertGreater(archives + members, known, 'each file rounds up, not only their sum')
+        for label, sizes, tooled, own, opening, least, status, runs in [
+                ('the 2 GiB + 1 checkout', declared, None, planned, 1 << 30, huge, 'fail', False),
+                ('a checkout whose length fits and allocation does not', None, None, 1, h - lengths, copied, 'fail',
+                 False),
+                ('a checkout at H by allocation', None, None, 1, h - copied, copied, 'pass', True),
+                ('a checkout and the tools at H by allocation', None, tools, 1, h - copied - archives - members,
+                 copied + known, 'pass', True),
+                ('a byte more, seen once the tools\' member tables are read', None, tools, 1,
+                 h - copied - archives - members + 1, copied + known, 'pass', False),
+                ('the roots plan more', None, tools, planned, h - planned, planned, 'pass', True)]:
+            with self.subTest(label), TemporaryDirectory() as tmp, served(pages), \
+                    patch.object(windows, 'take_checkout', wraps=windows.take_checkout) as took:
+                base = Path(tmp).resolve()
+                _, started, outcome = drive(base, card='EXT-073', tools=tooled, files=extra, measure=lambda: opening,
+                                            settings_added={'sizes': sizes} if sizes else None,
+                                            card_growth={'EXT-073': {'bytes': own, 'from': 'roots.json'}})
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                checked = record.get('precheck', {})
+                self.assertEqual((checked.get('status'), checked.get('planned_bytes'), checked.get('pre_stage')),
+                                 (status, least, opening))
+                self.assertEqual(checked.get('planned_from'), {'roots': own, 'snapshot': huge if sizes else copied,
+                                                               'tools': known if tooled else 0})
+                self.assertEqual((bool(started), outcome == 0), (runs, runs))
+                self.assertEqual(took.called, status == 'pass', 'a refused run reads no file of its checkout')
+                if status == 'pass' and not runs:
+                    self.assertTrue(any(str(members) in p for p in record['problems']), record['problems'])
+
+    def test_the_tools_fit_what_h_leaves_when_they_unpack_not_what_the_precheck_measured(self):
+        # Between the precheck and the tools' unpacking the host grows by more than the checkout and the archives
+        # the precheck counted: its own record in the lease log, anything else written meanwhile. The room the
+        # tools' files must fit is measured again once their archives are on disk, and the larger use wins. At
+        # an opening where the precheck's arithmetic leaves the tools exactly their files, one unit more on disk
+        # by then refuses them, with nothing of them unpacked and no container started.
+        h = POLICY['hard_limit_bytes']
+        tools, files, pages = tool_archives()
+        with TemporaryDirectory() as tmp:
+            unit = windows.allocation_unit(tmp)
+            source = committed(Path(tmp) / 'probe', checkout({'CORE-001': {}}))
+        copied = sum(allocated(size, unit) for size in [*map(len, checkout({'CORE-001': {}}).values()),
+                                                        len(json.dumps(source, ensure_ascii=False).encode())])
+        archives = sum(allocated(tool['bytes'], unit) for tool in tools.values())
+        members = sum(allocated(len(data), unit) for archive in files.values() for data in archive.values())
+        opening = h - copied - archives - members
+        with TemporaryDirectory() as tmp, served(pages):
+            base = Path(tmp).resolve()
+
+            def measure():  # the opening, and one unit more than the precheck counted once the archives are down
+                fetched = any(base.rglob('*.download'))
+                return opening + (copied + archives + unit if fetched else 0)
+            _, started, outcome = drive(base, card='EXT-073', tools=tools, measure=measure,
+                                        card_growth={'EXT-073': {'bytes': 1, 'from': 'a test'}})
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+            self.assertEqual(record.get('precheck', {}).get('status'), 'pass')
+            self.assertEqual((bool(started), outcome == 0), (False, False))
+            self.assertTrue(any(str(members) in p for p in record['problems']), record['problems'])
+            self.assertFalse(any((base / 'runs').rglob('uv*/uv')) if (base / 'runs').exists() else False)
+
+    def test_a_file_the_run_takes_at_another_length_than_its_launch_fixed_is_refused_before_it_is_written(self):
+        # The precheck counts each file take_checkout() writes at the length the launch fixed for it: a file the run
+        # would take at another length, or one the launch fixed none for, is refused before it is written, so the
+        # copy never puts on the Mac a byte the precheck did not count. The record beside them is counted as written.
+        files = checkout({'CORE-001': {}})
+        for label, sizes in [('as the launch fixed them', {name: len(data) for name, data in files.items()}),
+                             ('a byte shorter', {name: len(data) - 1 for name, data in files.items()}),
+                             ('none fixed', {})]:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                source = committed(base / 'checkout', files)
+                fixed = {'repo': str(base / 'checkout'), 'source': source, 'runner': '', 'sizes': sizes,
+                         'zip_sha256': snapshot(source['files'])}
+                if label == 'as the launch fixed them':
+                    windows.take_checkout(fixed, base / 'taken')
+                    self.assertEqual({str(p.relative_to(base / 'taken')): p.stat().st_size
+                                      for p in (base / 'taken').rglob('*') if p.is_file()},
+                                     dict(sizes, **{'.yuki-source.json': len(windows.source_record(source))}))
+                    continue
+                with self.assertRaisesRegex(ValueError, 'ci/checks.json'):
+                    windows.take_checkout(fixed, base / 'taken')
+                self.assertFalse((base / 'taken/ci/checks.json').exists(), 'nothing uncounted is written')
 
     def test_the_stage_counts_each_tmpfs_and_fails_once_together_they_take_the_host_over_h(self):
         # The tmpfs bytes sit in the container's memory, which no walk on the Mac reaches: the container answers
@@ -948,10 +1234,10 @@ class Arm64Runner(unittest.TestCase):
             lock = {'commit': git(core, 'rev-parse', 'HEAD').strip(),
                     'files': {'ci/v4/budget.py': digest(b'# the pinned tool\n')}}
             files = {'ci/v4/core-tools.lock.json': json.dumps(lock).encode()}
-            taken = {name: digest(data) for name, data in checkout({'CORE-001': {}}, files).items()}
-            taken.update({windows.RUNNER + name: digest((windows.ROOT / name).read_bytes())
-                          for name in windows.RUNNER_FILES})
-            taken[windows.TOOLS + '/ci/v4/budget.py'] = digest(b'# the pinned tool\n')
+            given = {**checkout({'CORE-001': {}}, files), windows.TOOLS + '/ci/v4/budget.py': b'# the pinned tool\n',
+                     **{windows.RUNNER + name: (windows.ROOT / name).read_bytes() for name in windows.RUNNER_FILES}}
+            taken = {name: digest(data) for name, data in given.items()}
+            sizes = {name: len(data) for name, data in given.items()}  # as the launch fixes them
             runner = base / 'transfer/r-runner.zip'
             runner.parent.mkdir(parents=True)
             with zipfile.ZipFile(runner, 'w') as bundle:
@@ -967,7 +1253,7 @@ class Arm64Runner(unittest.TestCase):
             _, started, outcome = drive(
                 base, execute=execute, card='EXT-001', files=files,
                 settings_added={'runner': windows.RUNNER, 'runner_zip': str(runner), 'zip_sha256': snapshot(taken),
-                                'runner_sha256': digest(runner.read_bytes()), 'core': str(core)})
+                                'runner_sha256': digest(runner.read_bytes()), 'core': str(core), 'sizes': sizes})
         self.assertEqual(len(started), 1)
         for name in windows.RUNNER_FILES:
             self.assertEqual(seen.get(windows.RUNNER + name), (windows.ROOT / name).read_bytes(), name)
@@ -1129,6 +1415,364 @@ class Arm64Runner(unittest.TestCase):
                 server.join()
             self.assertEqual(sorted(p.name for p in directory.iterdir()), [], 'each question and answer is gone')
 
+    def test_another_repository_s_card_runs_uv_node_and_npm_from_the_pinned_archives_mounted_read_only(self):
+        # The image has no uv or Node, and Docker.raw has no room for a layer that would carry them: the runner
+        # unpacks the archives roots.json pins into the run's directory and mounts it read-only, its folders first
+        # on the card's PATH. What the card finds there is each archive's own bytes, npm the npm-cli.js of the
+        # same Node; uv's archive came through a redirect, as GitHub serves it. yuki-core's cards need none of
+        # them, get none and fetch nothing.
+        for card in ('EXT-001', 'CORE-001'):
+            with self.subTest(card), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, files, pages = tool_archives()
+                seen = {}
+
+                def execute(command, **options):
+                    for name in ('uv', 'node', 'npm'):
+                        found = found_on_path(command, name) if any(a.startswith('PATH=') for a in command) else None
+                        seen[name] = found and (found.resolve(), found.resolve().read_bytes())
+                    seen['mounts'] = mounts(command)
+                    seen['path'] = next((a[len('PATH='):] for a in command if a.startswith('PATH=')), None)
+                    seen['read-only'] = '--read-only' in command
+                    return subprocess.CompletedProcess(command, 0, b'', b'')
+
+                with served(pages) as asked:
+                    events, started, outcome = drive(base, card=card, tools=tools, execute=execute)
+                self.assertEqual(outcome, 0)
+                self.assertEqual(len(started), 1)
+                if card.startswith('CORE-'):
+                    self.assertEqual((seen['uv'], seen['node'], seen['npm'], seen['path'], asked),
+                                     (None, None, None, None, []))
+                    continue
+                self.assertEqual(asked, [tools['uv']['archive'], 'https://assets.test/uv', tools['node']['archive']])
+                node, uv = files['node'], files['uv']
+                self.assertEqual({name: seen[name] and seen[name][1] for name in ('uv', 'node', 'npm')},
+                                 {'uv': uv['uv-aarch64-unknown-linux-gnu/uv'],
+                                  'node': node['node-v22.17.1-linux-arm64/bin/node'],
+                                  'npm': node['node-v22.17.1-linux-arm64/lib/node_modules/npm/bin/npm-cli.js']})
+                self.assertEqual(seen['npm'][0].parents[3], seen['node'][0].parents[1] / 'lib',
+                                 'npm is the npm-cli.js of the same Node install')
+                held = [m for m in seen['mounts'] if seen['node'][0].is_relative_to(Path(m['source']).resolve())
+                        and Path(m['source']).resolve() != base / 'arm64']
+                self.assertTrue(held, seen['mounts'])
+                for mount in held:
+                    self.assertIn('readonly', mount, 'the card cannot change the tools it runs')
+                    self.assertTrue(Path(mount['source']).is_relative_to(base / 'arm64'),
+                                    'they lie in a root K16 measures')
+                self.assertNotIn(TOKEN, seen['path'], 'the PATH a card gives its children names no lease')
+                self.assertTrue(seen['path'].endswith(':' + IMAGE_PATH), 'the image\'s own PATH follows them')
+                # Nothing goes into the image: the container's own filesystem is read-only, and no docker command
+                # builds, commits, tags, pulls, loads or copies anything, nor makes a volume.
+                self.assertTrue(seen['read-only'])
+                writes = {'build', 'commit', 'tag', 'pull', 'load', 'import', 'cp', 'volume', 'create'}
+                self.assertEqual([e for e in events if e[0] == 'docker' and writes & set(e[1:3])], [])
+
+    def test_no_writable_mount_reaches_the_tools_a_card_runs(self):
+        # The env root is writable in the container, and the run's directory, the tools' folder in it, lies in the
+        # env root: wherever a writable mount reaches the tools, the container sees there a read-only mount of
+        # them, which Docker lays over the writable one as the deeper target. No writable mount lies within them.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            tools, _, pages = tool_archives()
+            with served(pages):
+                _, started, outcome = drive(base, card='EXT-001', tools=tools)
+        self.assertEqual(outcome, 0)
+        line = started[0][0]
+        found = mounts(line)
+        path = next(a[len('PATH='):] for at, a in enumerate(line) if line[at - 1] == '--env' and a.startswith('PATH='))
+        # The tools: on the Mac, what each mount that carries a folder of the card's PATH holds.
+        trees = {Path(m['source']) for m in (governing(found, folder) for folder in path.split(':')) if m}
+        self.assertTrue(trees)
+        writable = [m for m in found if 'readonly' not in m]
+        self.assertTrue(writable)
+        for tree, mount in [(tree, mount) for tree in trees for mount in writable]:
+            self.assertTrue(tree.is_relative_to(base / 'arm64'), tree)
+            source = Path(mount['source'])
+            self.assertFalse(source.is_relative_to(tree), mount)
+            if not tree.is_relative_to(source):
+                continue
+            at = Path(mount['target']) / tree.relative_to(source)
+            over = governing(found, at)
+            self.assertIn('readonly', over, f'{at} is writable through {mount}')
+            self.assertEqual(Path(over['source']) / at.relative_to(over['target']), tree)
+            self.assertEqual([m for m in writable if Path(m['target']).is_relative_to(at)], [])
+
+    def test_a_tool_s_folder_already_there_is_refused_and_nothing_unpacks_through_it(self):
+        # Each tool's folder is made by the run, alone: an entry already where it goes, a link out of the roots or
+        # a folder, is refused, so no archive unpacks through a link to where K16 does not measure and the cleanup
+        # does not reach. No container starts.
+        for label in ('a link out of the roots', 'a folder'):
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                elsewhere = base / 'elsewhere'
+                elsewhere.mkdir()
+                planted = base / 'arm64/runs' / TOKEN / 'tools/node'
+                planted.parent.mkdir(parents=True)
+                if label == 'a folder':
+                    planted.mkdir()
+                else:
+                    planted.symlink_to(elsewhere, target_is_directory=True)
+                tools, _, pages = tool_archives()
+                with served(pages):
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools)
+                landed = sorted(str(p.relative_to(elsewhere)) for p in elsewhere.rglob('*'))
+                self.assertEqual((outcome, started, landed), (1, [], []))
+
+    def test_a_download_whose_file_is_replaced_before_it_unpacks_is_refused(self):
+        # Another process on the Mac able to write the run replaces every file in the tools' folder once Node's last
+        # byte has come, with an archive of other files under the same names. Under POSIX the run then refuses: an
+        # archive whose name no longer holds the file its download wrote and verified is closed, never unpacked, so
+        # no file K16 cannot see stays held open, and no container starts. Windows refuses the replacement itself
+        # while the download holds the file, and the card runs the pinned archives' own files.
+        names = {Path(path).name for archive in tool_archives()[1].values() for path in archive}
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            tools, files, pages = tool_archives()
+            other = io.BytesIO()
+            with tarfile.open(fileobj=other, mode='w:gz') as bundle:
+                for archive in tool_archives(node=b'not node', uv=b'not uv')[1].values():
+                    for path, data in archive.items():
+                        info = tarfile.TarInfo(path)
+                        info.size, info.mode = len(data), 0o755
+                        bundle.addfile(info, io.BytesIO(data))
+            folder = base / 'arm64/runs' / TOKEN / 'tools'
+            refused, unpacked, seen = [], [], {}
+
+            def replace(body):
+                if body.at_end():
+                    for entry in [e for e in folder.iterdir() if e.is_file() and not e.is_symlink()]:
+                        (base / 'other').write_bytes(other.getvalue())
+                        try:
+                            os.replace(base / 'other', entry)
+                        except PermissionError:  # Windows: the download holds it open
+                            refused.append(entry.name)
+
+            def measure():  # the stage observes the host once more after it fails, before the cleanup
+                runs = base / 'arm64/runs'
+                unpacked.extend(str(p) for p in runs.rglob('*') if p.name in names and p.is_file())
+                return 0
+
+            def execute(command, **options):
+                seen.update({name: found_on_path(command, name).read_bytes() for name in ('uv', 'node')})
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            pages[tools['node']['archive']] = Body(pages[tools['node']['archive']], before=replace)
+            with served(pages):
+                _, started, outcome = drive(base, card='EXT-001', tools=tools, execute=execute, measure=measure)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        if os.name == 'nt':
+            self.assertEqual(sorted(refused), ['node.download', 'uv.download'])
+            self.assertEqual((outcome, len(started)), (0, 1))
+            self.assertEqual(seen, {'uv': files['uv']['uv-aarch64-unknown-linux-gnu/uv'],
+                                    'node': files['node']['node-v22.17.1-linux-arm64/bin/node']})
+            return
+        self.assertEqual((refused, outcome, started, unpacked), ([], 1, [], []))
+        self.assertTrue(any('replaced' in p for p in record['problems']), record['problems'])
+
+    def test_a_download_stops_before_the_block_that_would_take_it_past_its_pinned_length(self):
+        # A source that sends more than the length roots.json pins: the runner never writes past that length, so
+        # the K16 stage holds no more of the archive than the pin, and the archive is refused. No container starts.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            tools, _, pages = tool_archives()
+            folder = base / 'arm64/runs' / TOKEN / 'tools'
+            held = []
+
+            def weigh(body):
+                held.append(sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) if folder.is_dir() else 0)
+
+            address = tools['node']['archive']
+            pages[address] = Body(pages[address] + bytes(4 << 20), before=weigh)
+            with served(pages):
+                _, started, outcome = drive(base, card='EXT-001', tools=tools)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual((outcome, started), (1, []))
+        self.assertLessEqual(max(held), sum(tool['bytes'] for tool in tools.values()))
+        self.assertTrue(any('node' in p and str(tools['node']['bytes']) in p for p in record['problems']),
+                        record['problems'])
+
+    def test_a_download_still_coming_at_its_deadline_is_refused(self):
+        # One deadline holds for each download as a whole, however its bytes trickle in: a source too slow for it
+        # is cut off before it is done and its archive refused, though each read returns well within the time one
+        # may block. No container starts.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            tools, _, pages = tool_archives()
+            address = tools['node']['archive']
+            whole = len(pages[address])
+            # drive() stubs time.sleep for the stage's waits: the source waits on an event instead.
+            slow = pages[address] = Body(pages[address], before=lambda body: threading.Event().wait(0.1),
+                                         most=whole // 10 + 1)
+            with served(pages), patch.object(windows, 'TOOL_SECONDS', 0.3, create=True):
+                _, started, outcome = drive(base, card='EXT-001', tools=tools)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual((outcome, started), (1, []))
+        self.assertLess(slow.sent, whole, 'the source was not read to its end')
+        self.assertTrue(any('node' in p for p in record['problems']), record['problems'])
+
+    def test_the_deadline_holds_from_the_first_request_through_every_redirect_and_read(self):
+        # The deadline holds for the download as a whole, not only between its reads: a connection or its headers
+        # that do not come, at roots.json's address or at the one a redirect names, and a read that blocks past the
+        # time left, each stop the download at its deadline, though none blocks as long as one step may (TOOL_WAIT).
+        # The archive is refused and no container starts.
+        for label in ('the first address does not answer', 'the redirect\'s address does not answer',
+                      'a read blocks past the deadline'):
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = tool_archives()
+                release = threading.Event()  # drive() stubs time.sleep: the source waits on an event instead
+                name, address = {'the first address does not answer': ('uv', tools['uv']['archive']),
+                                 'the redirect\'s address does not answer': ('uv', 'https://assets.test/uv'),
+                                 'a read blocks past the deadline': ('node', tools['node']['archive'])}[label]
+                page = pages[address]
+                if label == 'a read blocks past the deadline':
+                    pages[address] = Body(page, before=lambda body: release.wait(5))
+                else:
+                    pages[address] = lambda page=page: (release.wait(5), page)[1]
+                began = time.monotonic()
+                with served(pages), patch.object(windows, 'TOOL_SECONDS', 0.5):
+                    try:
+                        _, started, outcome = drive(base, card='EXT-001', tools=tools)
+                    finally:
+                        took = time.monotonic() - began
+                        release.set()
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started), (1, []))
+                self.assertLess(took, 3, 'the run did not wait for the source')
+                self.assertTrue(any(name in p and 'seconds' in p for p in record['problems']), record['problems'])
+
+    def test_a_redirect_is_followed_with_its_own_body_closed_unread(self):
+        # A redirect's own body says nothing the runner needs, however long it runs: it is closed unread, and the
+        # download goes on at the address the redirect names.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            tools, files, pages = tool_archives()
+            endless = Body(bytes(16 << 20), before=lambda body: threading.Event().wait(0.01), most=1 << 10)
+            pages[tools['uv']['archive']] += (endless,)
+            seen = {}
+
+            def execute(command, **options):
+                seen['uv'] = found_on_path(command, 'uv').read_bytes()
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            with served(pages) as asked:
+                _, started, outcome = drive(base, card='EXT-001', tools=tools, execute=execute)
+        self.assertEqual((outcome, len(started)), (0, 1))
+        self.assertEqual(asked[:2], [tools['uv']['archive'], 'https://assets.test/uv'])
+        self.assertEqual((endless.sent, seen['uv']), (0, files['uv']['uv-aarch64-unknown-linux-gnu/uv']))
+
+    def test_a_tool_is_fetched_over_https_alone_from_its_first_request_through_every_redirect(self):
+        # roots.json's address must be HTTPS, and so must every address a redirect leads to: one that is not is
+        # never asked for, the archive is refused and no container starts.
+        for label in ('a plain HTTP pin', 'a redirect to plain HTTP'):
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = tool_archives()
+                address = tools['node']['archive']
+                plain = 'http://' + address.removeprefix('https://')
+                pages[plain] = pages[address]
+                if label == 'a plain HTTP pin':
+                    tools['node']['archive'] = plain
+                else:
+                    pages[address] = ('redirect', plain)
+                with served(pages) as asked:
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools)
+                self.assertEqual((outcome, started), (1, []))
+                self.assertEqual([a for a in asked if not a.startswith('https://')], [])
+
+    def test_an_archive_that_is_not_the_pinned_one_is_refused_before_any_archive_is_unpacked_or_run(self):
+        # A changed archive or a changed pin: every archive is downloaded and checked against its SHA-256 before
+        # any is opened, so no file of either is ever unpacked, uv's no more than Node's, and no container starts.
+        # The record names the tool and both digests.
+        names = {Path(path).name for archive in tool_archives()[1].values() for path in archive}
+        for label in ('a tampered archive', 'another pin'):
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = tool_archives()
+                pinned = tools['node']['sha256']
+                if label == 'a tampered archive':  # as long as the pinned one
+                    tampered = bytearray(pages[tools['node']['archive']])
+                    tampered[-1] ^= 1
+                    pages[tools['node']['archive']] = bytes(tampered)
+                else:
+                    tools['node']['sha256'] = pinned = '0' * 64
+                unpacked = []
+
+                def measure():
+                    runs = base / 'arm64/runs'
+                    unpacked.extend(str(p) for p in runs.rglob('*') if p.name in names and p.is_file())
+                    return 0
+
+                with served(pages):
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started, unpacked), (1, [], []))
+                self.assertTrue(any('node' in p and pinned in p for p in record['problems']), record['problems'])
+
+    def test_a_tool_whose_files_are_not_its_pinned_bytes_is_refused_before_any_archive_unpacks(self):
+        # The precheck counts each tool's unpacked files by the bytes roots.json pins: once every archive's SHA-256 is
+        # checked, every archive's member table is read before any unpacks, so a pin the archive does not bear out,
+        # uv's or Node's, larger or smaller, is refused with nothing of either written. A wrong pin cannot shrink the
+        # plan unseen and then write past it. No container starts.
+        names = {Path(path).name for archive in tool_archives()[1].values() for path in archive}
+        for name, change in [('uv', 1), ('node', -1), ('node', 1)]:
+            with self.subTest(name=name, change=change), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = tool_archives()
+                tools[name]['unpacked'] += change
+                unpacked = []
+
+                def measure():  # the stage observes the host once more after it fails, before the cleanup
+                    runs = base / 'arm64/runs'
+                    unpacked.extend(str(p) for p in runs.rglob('*') if p.name in names and p.is_file())
+                    return 0
+
+                with served(pages):
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started, unpacked), (1, [], []))
+                self.assertTrue(any(name in p and str(tools[name]['unpacked']) in p for p in record['problems']),
+                                record['problems'])
+
+    def test_the_tools_bytes_count_in_the_run_s_k16_stage_and_leave_with_the_run(self):
+        # The stage observes the host as K16 does (budget.observe_host), the tools' folder included while the card
+        # runs; once the run is cleaned up they are gone. A random node keeps the archive as large as its file. The
+        # driver runs on the Mac, never under an outer holder: the fixture's host is measured where it is.
+        quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
+        node = os.urandom(8 << 20)
+        outside = {k: v for k, v in os.environ.items() if k != budget.OBSERVER}
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, outside, clear=True):
+            base = Path(tmp).resolve()
+            for root in ('mac', 'yk41', 'arm64'):
+                (base / root).mkdir()
+            tools, _, pages = tool_archives(node=node)
+            during = []
+
+            def execute(command, **options):
+                during.append(budget.observe_host(budget.host(roots(base), 'mac', platform='linux-aarch64')))
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            with served(pages):
+                _, _, outcome = drive(base, card='EXT-001', tools=tools, execute=execute, measure=None, policy=quick)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual(outcome, 0, record['problems'])
+        self.assertGreaterEqual(min(during), len(node))
+        self.assertGreaterEqual(record['peak_observed'], len(node))
+        self.assertLess(record['post_cleanup'], len(node))
+
+    def test_the_mac_pins_uv_0_12_0_and_node_22_17_1_by_their_upstream_archives(self):
+        tools = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']['tools']
+        self.assertEqual(tools['uv']['archive'],
+                         'https://github.com/astral-sh/uv/releases/download/0.12.0/uv-aarch64-unknown-linux-gnu.tar.gz')
+        self.assertEqual(tools['node']['archive'], 'https://nodejs.org/dist/v22.17.1/node-v22.17.1-linux-arm64.tar.xz')
+        for name, tool in tools.items():
+            self.assertRegex(tool['sha256'], r'^[0-9a-f]{64}$', name)
+            self.assertIn('sha256', tool['from'].lower(), 'it says where upstream publishes the digest')
+            for key in ('bytes', 'unpacked'):  # what the precheck counts before anything is fetched
+                self.assertIs(type(tool[key]), int, (name, key))
+                self.assertGreater(tool[key], 0, (name, key))
+
 
 class Arm64Launcher(unittest.TestCase):
     def test_a_desktop_card_is_refused_on_linux_arm64_whose_image_has_no_node(self):
@@ -1158,6 +1802,8 @@ class Arm64Launcher(unittest.TestCase):
                                                 **given)
                 if label == 'accepted':
                     self.assertEqual([s['image'] for s in started], [IMAGE['Id']], 'it runs the image by its ID')
+                    self.assertEqual([s['image_path'] for s in started], [IMAGE_PATH],
+                                     "and tells the driver its PATH, which a card's tools go before")
                 else:
                     self.assertEqual((code, started), (2, []), said)
                     self.assertIn(TAG, said)
@@ -1212,6 +1858,8 @@ class Arm64Launcher(unittest.TestCase):
                                                   for name in windows.RUNNER_FILES}, 'the driver starts from these')
                 self.assertEqual(started[0]['runner_sha256'], seen['runner_sha256'])
                 self.assertEqual((started[0]['source'], started[0]['repo']), (IDENTITY, str(windows.ROOT)))
+                self.assertEqual(started[0]['sizes'], {name: len((windows.ROOT / name).read_bytes())
+                                                       for name in windows.RUNNER_FILES}, 'the length of each file')
 
     def test_a_launcher_packs_no_snapshot_before_its_driver_ends_or_after(self):
         # Astra's reproduction (ci-headroom r1, B3): the driver said it held the slot, then gave up and released it
@@ -1282,7 +1930,10 @@ class Arm64Launcher(unittest.TestCase):
                                                     '--out', str(base / 'out')], driver=driver, identity=identity)
             taken = {str(p.relative_to(into)).replace(os.sep, '/'): digest(p.read_bytes())
                      for p in into.rglob('*') if p.is_file()} if into.is_dir() else {}
+            lengths = {str(p.relative_to(into)).replace(os.sep, '/'): p.stat().st_size
+                       for p in into.rglob('*') if p.is_file() and p.name != '.yuki-source.json'}
         self.assertEqual(len(started), 1, said)
+        self.assertEqual(started[0]['sizes'], lengths, 'the launch fixes the length of each file the driver takes')
         record = taken.pop('.yuki-source.json', None)
         self.assertEqual(taken.get(windows.TOOLS + '/ci/v4/budget.py'), digest(b'# the tool lock B pins\n'))
         self.assertEqual(snapshot(taken), started[0]['zip_sha256'], 'the launch announces what the driver took')
