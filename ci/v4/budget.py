@@ -1863,7 +1863,8 @@ def fetch_crates(cwd, env, wrap=list):
     """Before an offline build, fetch what the cargo cache cannot give offline: a platform switch empties
     the downloads of a platform while another builds. ci/check.py calls it before every card that
     builds, whoever took the slot; the runners (ci/suite.py --k16, ci/windows.py) call it before a
-    suite or a Rust card starts. wrap gives the command a container runs it in."""
+    suite, and ci/windows.py before a card for each lock its prefetches() names. wrap gives the
+    command a container runs it in."""
     if execute(wrap([*FETCH, "--offline"]), cwd=cwd, env=env).returncode:
         online = {k: v for k, v in env.items() if k != "CARGO_NET_OFFLINE"}
         execute(wrap(list(FETCH)), cwd=cwd, env=online, check=True)

@@ -1250,16 +1250,36 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
     environment = clean_environment()
     if spec.get("rust"):
         environment["YUKI_RUST_BUILD"] = str(out / "rust-build.json")
-    try:
-        process = budget.execute(command, cwd=ROOT, env=environment,
-                                 capture_output=True, timeout=spec["timeout_seconds"])
-        manifest["exit_code"] = process.returncode
-        (out / "stdout.txt").write_bytes(process.stdout)
-        (out / "stderr.txt").write_bytes(process.stderr)
-    except subprocess.TimeoutExpired as error:
-        (out / "stdout.txt").write_bytes(error.stdout or b"")
-        (out / "stderr.txt").write_bytes(error.stderr or b"")
-        raise RuntimeError("case timeout") from error
+    deadline = time.monotonic() + spec["timeout_seconds"]  # one timeout for a released fetch and the case together
+    with contextlib.ExitStack() as fetched:
+        if spec.get("released_host"):
+            # The released 1.4 Host and the released plugin zips no record ran here, fetched from their fixed
+            # release URLs into a new folder of the controlled TMPDIR and verified against the signed SHA256SUMS
+            # and GitHub's digests before the case's loopback guard, by a child process stopped at the deadline.
+            # The folder goes with the run; a removal that fails is recorded here, and fails a run that had not
+            # failed already.
+            from released_host import fetched as fetching
+
+            manifest["network"] = "fixed-public-inputs-then-python-loopback-only"
+            named, inputs = fetched.enter_context(fetching(
+                ROOT, deadline, lambda text: manifest.update(released_cleanup=budget.portable(text))))
+            manifest["released_inputs"] = {
+                "host": {key: inputs["host"][key] for key in ("sha256", "target", "emulation", "package")},
+                "plugins": {tag: {"asset": entry["asset"], "sha256": entry["sha256"]}
+                            for tag, entry in inputs["plugins"].items()}}
+            environment["YUKI_RELEASED_HOST"] = str(named)
+        if deadline <= time.monotonic():
+            raise RuntimeError("the released fetch took the card's whole timeout")
+        try:
+            process = budget.execute(command, cwd=ROOT, env=environment,
+                                     capture_output=True, timeout=deadline - time.monotonic())
+            manifest["exit_code"] = process.returncode
+            (out / "stdout.txt").write_bytes(process.stdout)
+            (out / "stderr.txt").write_bytes(process.stderr)
+        except subprocess.TimeoutExpired as error:
+            (out / "stdout.txt").write_bytes(error.stdout or b"")
+            (out / "stderr.txt").write_bytes(error.stderr or b"")
+            raise RuntimeError("case timeout") from error
 
 
 if __name__ == "__main__":

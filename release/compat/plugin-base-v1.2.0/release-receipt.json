@@ -1,0 +1,92 @@
+{
+  "status": "verified_release_candidate",
+  "published": false,
+  "release": "plugin-base-v1.2.0",
+  "source_commit": "4ca980df2748591994df14cad40a17c551bfab30",
+  "source_tree_sha256": "825f16977f2b95144ed0bc5649257fc5e9cda2e944effc81e5735b5af19c3361",
+  "surface_sha256": "874e008e58618d0cbc4ffee0430e10d467a500eefe3e509fb160862e93c65061",
+  "handshake_sha256": "8a4a1d2cd3619fcdc75ed0af3c71629320ac7c4924ccbdb01ae5ba772fe8648d",
+  "database_reader": 60,
+  "wire_min_reader": "1.0.0",
+  "sdk_versions": {
+    "python": "1.2.0",
+    "rust": "1.2.0"
+  },
+  "methods": [
+    "forget.request",
+    "gateway.dispatch_part",
+    "gateway.inbound",
+    "gateway.media",
+    "gateway.plan_send",
+    "gateway.prepare_part",
+    "gateway.read_mentions",
+    "gateway.read_text",
+    "gateway.recall",
+    "initialize",
+    "maintenance.audit",
+    "maintenance.audit.apply",
+    "maintenance.reembed",
+    "media.open",
+    "tool.call",
+    "tool.status"
+  ],
+  "selection": {
+    "forget.request": {
+      "fields": [
+        [
+          "params",
+          "properties",
+          "erasure_refs"
+        ]
+      ]
+    },
+    "maintenance.audit": {
+      "new_method": true
+    },
+    "maintenance.audit.apply": {
+      "new_method": true
+    },
+    "maintenance.reembed": {
+      "new_method": true
+    }
+  },
+  "evidence_sha256": "2b7ea57c4440f6c0837dae2ae13fe9b4e1168c35870c65a9f7befebd6cbf6986",
+  "qualification_cells": 36,
+  "platforms": {
+    "macos": {
+      "status": "PASS",
+      "receipt_sha256": "42bf7aacadb7446edfddd2c4e6e5f179e8ed045db956fbf531c70b0c8cc27709",
+      "host_binary_sha256": "37755215fdba660ead307801cde5012f65eb5e6a0d52afc9aa0875f155cc4d89",
+      "paid_calls": 0
+    },
+    "linux": {
+      "status": "PASS",
+      "receipt_sha256": "dd9c7ca6503d5dfbb8814a85e850191d379fb568716961685564771efe1b3e1e",
+      "host_binary_sha256": "1ece3571c5976dd882dc50bcc574739d8678d3de3d1da9c39a91a39d39ce3988",
+      "paid_calls": 0
+    },
+    "windows": {
+      "status": "PASS",
+      "receipt_sha256": "60df6ae92c80fde9804a082946070fa33022bb3f73e0ac09a774cbe448189ec4",
+      "host_binary_sha256": "24a402cd05777365b76da0bed5e748399228fab28d4b71d5b2e03cf69be9a470",
+      "paid_calls": 0
+    }
+  },
+  "parent": {
+    "release": "plugin-base-v1.1.0",
+    "stable_digest": "28e37974c394cc6ba9caca61175c8c41f7d8dc56f674970d10bab7d948cbcc86",
+    "publication_receipt_sha256": "f7255fddaa9e37101b799b271590b8867e7131f6972ffa0581d1aabebf0979d4",
+    "release_receipt_sha256": "7260957118eb5f60df6a0178410a9c891629d7a9d6977a9da86dbdb2ccb1bde8",
+    "source_commit": "09bdd7382de41343767960c0aa0e279db2b618dc"
+  },
+  "signer": {
+    "fingerprint": "SHA256:w7Fl6F4/IQvNgx1BifimjNU+k47VGksKp+qtxIMlpGQ",
+    "pubkey_sha256": "7c68fbe206dfc8b1d654a68c056f1bab0194023c0e16c5747ef1c564eb391f8e",
+    "scope": "1.2.0 distribution"
+  },
+  "assets": {
+    "manifest.json": "3c0e3a9444a3bdeb14c3a2cba8a94870544dcbe40d9f0a1d0cc4a76e1dea35f3",
+    "yuki-plugin-base-1.2.0.zip": "c7d4790b19827e9cbd9a2629fa605c417b42700255060cb7eeeb71f24b8df145",
+    "yuki-plugin-base-1.2.0-support.zip": "84b2a223d313e67778eddeb0c1f7a162850a9f194eb24cb18c3becd0b41e66dc"
+  }
+}

@@ -85,6 +85,15 @@ def undelivered(out, declared):
     return [name for name, expected in declared.items()
             if not (out / name).resolve().is_relative_to(out.resolve()) or (out / name).is_symlink()
             or not (out / name).is_file() or digest((out / name).read_bytes()) != expected]
+
+
+def prefetches(spec):
+    """The Cargo.lock files, by path in the checkout, whose crates the runner fetches before a card's run builds
+    offline: the root lock for a Rust card, and the lock a card names in "prefetch" for what its case builds, as
+    CORE-074's probes build the SDK crates from sdk/rust/Cargo.lock. Any other card fetches nothing."""
+    return (["Cargo.lock"] if spec.get("rust") else []) + ([spec["prefetch"]] if spec.get("prefetch") else [])
+
+
 RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inventory.py")  # drive()'s imports
 MARK = "YUKI-V4-RUN "  # prefixes the driver's last line: its result and evidence digests
 # wsl.exe matches its options and values on the raw command line, so they go unquoted: a quoted
@@ -272,7 +281,7 @@ def drive(S, roots, policy, measure=None):
             if problems:
                 raise RuntimeError("; ".join(problems))
 
-            def container(command):
+            def container(command, workdir=checkout):
                 """The docker run line for one command: removed when it ends, named and with the hostname
                 the lease names before it starts, labelled with the slot so the slot's next holder finds it
                 should it outlive this one, its own filesystem read-only, never pulling or logging to
@@ -283,7 +292,7 @@ def drive(S, roots, policy, measure=None):
                 started.append(name)
                 line = ["docker", "run", "--rm", "--init", "--read-only", "--pull=never", "--log-driver=none",
                         "--platform", sealed["platform"], "--memory", sealed["memory"], "--name", name,
-                        "--hostname", name, "--label", f"{budget.SLOT_LABEL}={lease.slot}", "--workdir", str(checkout)]
+                        "--hostname", name, "--label", f"{budget.SLOT_LABEL}={lease.slot}", "--workdir", str(workdir)]
                 for path, writable in [(env_root, True), (checkout, False), (cfg["lock"], False),
                                        (S["roots_path"], False), (S["policy_path"], False)]:
                     if "," in str(path):
@@ -294,8 +303,10 @@ def drive(S, roots, policy, measure=None):
                 return [*line, S["image"], *command]
 
             # The switch may have emptied this platform's cargo downloads while another one built: what
-            # the offline cache cannot give is fetched before the run, which then builds offline.
+            # the offline cache cannot give is fetched before the run, which then builds offline. Cargo
+            # fetches in each lock's folder, where it takes the manifest beside the lock.
             cards = json.loads((checkout / "ci/checks.json").read_bytes())["cards"] if kind is REPOS["CORE"] else {}
+            locks = ["Cargo.lock"] if S["mode"] == "suite" else prefetches(cards.get(S["card"], {}))
             if S["mode"] == "suite":
                 command = [python, "ci/suite.py", "--out", str(out)]
             elif kind is not REPOS["CORE"]:
@@ -304,8 +315,8 @@ def drive(S, roots, policy, measure=None):
                 command = [python, "ci/check.py", S["card"], "--out", str(out)]
                 command += ["--fault", S["fault"]] if S["fault"] else []
             if not sealed:
-                if S["mode"] == "suite" or cards.get(S["card"], {}).get("rust"):
-                    budget.fetch_crates(checkout, env)
+                for lock in locks:
+                    budget.fetch_crates(checkout / Path(lock).parent, env)
                 result["exit_code"] = budget.execute(command, cwd=checkout, env=env).returncode
             else:
                 # A card in the container measures the host through this driver, which can see it.
@@ -315,9 +326,10 @@ def drive(S, roots, policy, measure=None):
                                              daemon=True)
                 answering.start()
                 try:
-                    if S["mode"] == "suite" or cards.get(S["card"], {}).get("rust"):
+                    for lock in locks:
                         try:
-                            budget.fetch_crates(None, dict(os.environ), wrap=container)
+                            budget.fetch_crates(None, dict(os.environ),
+                                                wrap=lambda line, lock=lock: container(line, checkout / Path(lock).parent))
                         except subprocess.CalledProcessError as error:  # the stage records its text
                             raise RuntimeError(f"{masked(error.cmd, lease.token)} exited {error.returncode}") from None
                     result["exit_code"] = budget.execute(container(command)).returncode

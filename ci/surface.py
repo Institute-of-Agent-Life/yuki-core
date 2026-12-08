@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import copy
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -111,9 +112,16 @@ def latest(registry):
     return current, digest
 
 
+def idl_paths(root):
+    """The IDL files as the checkout's own generator lists them, so the contract and both SDKs read one list."""
+    spec = importlib.util.spec_from_file_location("yuki_wire_generator", root / "protocol/plugin/generate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.idl_paths(root)
+
+
 def canonical(root):
-    paths = [root / "protocol/plugin/gateway/host-preview.json"]
-    paths += sorted((root / "protocol/plugin").glob("*/methods.json"))
+    paths = idl_paths(root)
     result = read(paths[0])
     for path in paths[1:]:
         for name, spec in read(path)["methods"].items():
