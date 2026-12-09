@@ -39,6 +39,26 @@ impl Protocol {
         } else {
             responses::request(layout, cfg, task)?
         };
+        // The oracle asks for text_json in the prompt alone (structured.py); only a profile that
+        // declares structured output also gets the protocol's native JSON format.
+        if task.is_some_and(|task| task.mode == chat::Mode::TextJson)
+            && cfg
+                .profile_binding
+                .as_ref()
+                .is_some_and(|binding| !binding.declares("structured_output"))
+        {
+            // Responses carries nothing else in `text` (responses::request).
+            let (fields, field) = if self.is_gemini() {
+                (&mut body["generationConfig"], "responseMimeType")
+            } else if self.is_chat() {
+                (&mut body, "response_format")
+            } else {
+                (&mut body, "text")
+            };
+            if let Some(fields) = fields.as_object_mut() {
+                fields.remove(field);
+            }
+        }
         super::profile_store::wire::configure(cfg, &mut body)?;
         Ok(body)
     }

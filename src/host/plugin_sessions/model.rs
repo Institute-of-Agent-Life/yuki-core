@@ -254,10 +254,10 @@ pub(super) async fn invalidate(
                 .bind(exec)
                 .execute(&mut *db)
                 .await?;
-            sqlx::query("UPDATE model_requests SET request_json='{}' WHERE activation IN(SELECT id FROM activations WHERE execution=?)").bind(exec).execute(&mut *db).await?;
+            sqlx::query("UPDATE model_requests SET request_json='{}',ask_json=NULL WHERE activation IN(SELECT id FROM activations WHERE execution=?)").bind(exec).execute(&mut *db).await?;
             let attempts:Vec<(String,Option<String>)>=sqlx::query_as("SELECT a.id,a.usage_json FROM model_attempts a JOIN model_requests r ON r.id=a.logical JOIN activations v ON v.id=r.activation WHERE v.execution=?").bind(exec).fetch_all(&mut *db).await?;
             for (attempt, usage) in attempts {
-                sqlx::query("UPDATE model_attempts SET response=NULL,partial_bytes=NULL,intents_json=NULL,retry_proof=0,usage_json=?,diagnostic=? WHERE id=?")
+                sqlx::query("UPDATE model_attempts SET response=NULL,hop_request=NULL,partial_bytes=NULL,intents_json=NULL,retry_proof=0,usage_json=?,diagnostic=? WHERE id=?")
                     .bind(usage.as_deref().map(source::accounting_only)).bind(reason).bind(attempt).execute(&mut *db).await?;
             }
         }

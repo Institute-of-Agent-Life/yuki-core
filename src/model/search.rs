@@ -106,6 +106,7 @@ pub fn start(cfg: Option<Config>) -> Result<Option<Arc<Engine>>> {
         Ok(Arc::new(Engine {
             cfg,
             client: reqwest::Client::builder()
+                .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
                 .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,

@@ -7,7 +7,7 @@ fn ephemeral() -> Value {
     json!({"type":"ephemeral"})
 }
 
-fn append(body: &mut Value, role: &str, blocks: &[Value]) -> Result<()> {
+pub(crate) fn append(body: &mut Value, role: &str, blocks: &[Value]) -> Result<()> {
     let messages = body["messages"]
         .as_array_mut()
         .ok_or("missing Messages history")?;
@@ -279,8 +279,9 @@ pub fn decode(v: &Value, task: Option<&Task>, cfg: &Config, paid: &Value) -> Res
             .tool_choice
             .as_deref()
             .is_some_and(|s| !matches!(s, "auto" | "none"));
-        if !calls && (required || text.is_empty() && native.is_empty()) {
-            return Err("expected Messages tool or visible result".into());
+        // An end_turn with no text and no call is a legal empty answer (oracle #631).
+        if !calls && required {
+            return Err("expected Messages tool".into());
         }
         json!({"text":text,"native_events":native,"citations":citations})
     };

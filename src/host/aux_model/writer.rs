@@ -3,7 +3,10 @@ use crate::host::participation::retained_review_reply;
 use crate::{
     Result,
     identity::new_id,
-    model::{attempt, chat},
+    model::{
+        ask::{Ask, Media},
+        attempt, chat,
+    },
     privacy::source,
     runtime::execution,
 };
@@ -61,15 +64,12 @@ async fn chat_body(
         messages = super::super::plugin_sessions::model_input(db, plugin, generation, turn, params)
             .await?;
     }
-    let mut layout = json!({"model":profile.model,"max_tokens":profile.max_output,"stream":false,"messages":messages});
+    let mut layout = json!({"stream":false,"messages":messages});
     chat::configure(&mut layout, task.as_ref(), vec![]);
     if task.is_none() {
         layout["tool_choice"] = json!("none");
     }
-    Ok((
-        profile.protocol.request(layout, profile, task.as_ref())?,
-        task,
-    ))
+    Ok((layout, task))
 }
 
 async fn request(
@@ -108,12 +108,18 @@ async fn request(
         route.validate()?;
     }
     let profile = &route.profile;
-    let (mut body, task) = match (route.jev.is_some(), params.get("jev")) {
+    let (jev, layout, task) = match (route.jev.is_some(), params.get("jev")) {
         (true, Some(input)) => (
-            json!({"model":profile.model,"state":input["state"],"questions":input["questions"]}),
+            Some(
+                json!({"model":profile.model,"state":input["state"],"questions":input["questions"]}),
+            ),
+            Value::Null,
             None,
         ),
-        (false, None) => chat_body(db, plugin, generation, params, profile).await?,
+        (false, None) => {
+            let (layout, task) = chat_body(db, plugin, generation, params, profile).await?;
+            (None, layout, task)
+        }
         _ => return Err("auxiliary input does not match the installed wire".into()),
     };
     let contract = route.contract();
@@ -124,18 +130,42 @@ async fn request(
     } else {
         None
     };
+    let mut media = vec![];
     if has_media {
-        append_media(
-            db,
-            plugin,
-            text(&params["origin"], "handle")?,
-            &route,
-            purpose,
-            params.get("media"),
-            &mut body,
-        )
-        .await?;
+        media.push(
+            selected_media(
+                db,
+                plugin,
+                text(&params["origin"], "handle")?,
+                &route,
+                purpose,
+                params.get("media"),
+            )
+            .await?,
+        );
     }
+    // Every hop builds its body from this logical request and admits it by the same rule; a head
+    // that does not is the call's local error, before anything is reserved.
+    let (body, ask) = match jev {
+        Some(body) => (body, None),
+        None => {
+            let ask = Ask {
+                layout,
+                task: task.clone(),
+                // A structured request never carries native tools (responses::request).
+                native: profile.native_web_search && task.is_none(),
+                media,
+            };
+            let (body, _) =
+                crate::model::chain::first(profile, &ask, crate::model::chain::finished)?
+                    .map_err(crate::model::chain::Refusal::diagnostic)?;
+            (body, Some(ask))
+        }
+    };
+    let ask = ask
+        .map(|ask| crate::model::chain::keep(profile, &ask))
+        .transpose()?
+        .flatten();
     let raw = body.to_string();
     let task = task
         .map(|value| serde_json::to_string(&value))
@@ -220,6 +250,11 @@ async fn request(
             safe_rate_limit_once: false,
             native_tools: false,
             request: raw,
+            kind: None,
+            chain: None,
+            task: profile.profile_task.clone(),
+            continuation: None,
+            ask,
         }),
     )
     .await?;
@@ -282,15 +317,16 @@ async fn transcript_source(
     Ok((event, segment))
 }
 
-async fn append_media(
+/// The selected attachment, checked against the route's own media and protocol; each hop
+/// encodes it in its own protocol (`ask::attach`).
+async fn selected_media(
     db: &mut SqliteConnection,
     plugin: &str,
     handle: &str,
     route: &Route,
     purpose: &str,
     reference: Option<&Value>,
-    body: &mut Value,
-) -> Result<()> {
+) -> Result<Media> {
     let row = if let Some(reference) = reference {
         sqlx::query(
             "SELECT v.mime,s.purpose,b.bytes FROM host_media_uploads u
@@ -328,27 +364,90 @@ async fn append_media(
     }
     let encoded = STANDARD.encode(&bytes);
     if mime.starts_with("image/") && route.media.contains("image") {
-        return crate::media::append_native_image(route.profile.protocol, body, mime, &encoded);
+        return Ok(Media {
+            mime: mime.into(),
+            data: encoded,
+        });
     }
     if !mime.starts_with("audio/") || !route.media.contains("audio") {
         return Err("selected media outside route capability".into());
     }
-    if route.profile.protocol.is_gemini() {
-        body["contents"]
-            .as_array_mut()
-            .ok_or("missing Gemini contents")?
-            .push(json!({"role":"user","parts":[{"inlineData":{"mimeType":mime,"data":encoded}}]}));
-    } else {
-        let format = match mime {
-            "audio/wav" | "audio/x-wav" => "wav",
-            "audio/mpeg" => "mp3",
-            _ => return Err("audio MIME unavailable on Chat route".into()),
-        };
-        body["messages"].as_array_mut().ok_or("missing Chat messages")?.push(
-            json!({"role":"user","content":[{"type":"input_audio","input_audio":{"data":encoded,"format":format}}]}),
-        );
+    if !crate::model::ask::carries_audio(route.profile.protocol, mime) {
+        return Err("audio MIME unavailable on Chat route".into());
     }
-    Ok(())
+    Ok(Media {
+        mime: mime.into(),
+        data: encoded,
+    })
+}
+
+/// Why a walk stopped between its hops, recorded so a replay knows whether it may go on: one
+/// stopped for the foreground resumes, one ended by budget is terminal. Before its first hop a
+/// call keeps its error, as nothing has ended.
+fn stopped(
+    between: bool,
+    error: &(dyn std::error::Error + Send + Sync + 'static),
+) -> Option<&'static str> {
+    if !between {
+        None
+    } else if error.is::<super::super::maintenance::ReflectionDeferred>() {
+        Some("deferred")
+    } else if error.is::<attempt::BudgetExhausted>() {
+        Some("budget")
+    } else {
+        None
+    }
+}
+
+async fn stop(
+    db: &mut SqliteConnection,
+    id: &str,
+    between: bool,
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> Result<Value> {
+    let Some(why) = stopped(between, &*error) else {
+        return Err(error);
+    };
+    sqlx::query("UPDATE host_aux_requests SET stopped=? WHERE id=?")
+        .bind(why)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(json!({"dispatch_now":false,"stopped":why}))
+}
+
+/// The next hop of a call stopped for the foreground whose every attempt was a refusal proven
+/// unaccepted, built from its logical request on its frozen chain; None when the call may not
+/// move on.
+pub(super) async fn deferred(
+    db: &mut SqliteConnection,
+    logical: &str,
+) -> Result<Option<attempt::Hop>> {
+    let row = sqlx::query(
+        "SELECT r.ask_json,m.value AS profile,(SELECT max(hop) FROM model_attempts WHERE logical=r.id) AS last,
+         NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=r.id AND (state!='rejected' OR NOT not_accepted OR ever_unknown)) AS refused
+         FROM model_requests r JOIN core_meta m ON m.key='aux-model-profile:'||r.id
+         JOIN host_aux_requests q ON q.logical=r.id AND q.stopped='deferred' WHERE r.id=?",
+    )
+    .bind(logical)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let (Some(ask), true) = (
+        row.try_get::<Option<String>, _>("ask_json")?,
+        row.try_get::<bool, _>("refused")?,
+    ) else {
+        return Ok(None);
+    };
+    let head: crate::runtime::main::Config = serde_json::from_str(row.try_get("profile")?)?;
+    let last = usize::try_from(row.try_get::<i64, _>("last")?)?;
+    Ok(crate::model::chain::next(
+        &head,
+        last,
+        &serde_json::from_str::<Ask>(&ask)?,
+        crate::model::chain::finished,
+    )?
+    .map(|(hop, _)| hop))
 }
 
 async fn load(
@@ -444,16 +543,30 @@ async fn dispatch(
     id: &str,
     reflection_budget: Option<&crate::host::maintenance::ReflectionBudget>,
     foreground: Option<&(crate::runtime::main::activity::Active, u32)>,
+    next: Option<&attempt::Hop>,
 ) -> Result<Value> {
     super::super::domain::active(db, plugin, generation, "llm.complete").await?;
     let row = load(db, plugin, id).await?;
     let logical: &str = row.get("logical");
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?)")
+    let mut next = next.cloned();
+    // A dispatch after the call's first is between its hops, where what stops the walk is
+    // recorded (`stopped`).
+    let between = next.is_some()
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?)",
+        )
         .bind(logical)
         .fetch_one(&mut *db)
-        .await?
-    {
-        return Ok(json!({"dispatch_now":false}));
+        .await?;
+    if next.is_none() && between {
+        // The same call after a deferral between hops resumes at the fallback it never sent;
+        // authority and the foreground are checked again below, and the dispatch itself
+        // checks that every earlier attempt was proven unaccepted. Any other stop is terminal:
+        // the call answers with its receipt.
+        let Some(hop) = deferred(db, logical).await? else {
+            return Ok(json!({"dispatch_now":false}));
+        };
+        next = Some(hop);
     }
     let route = authorized_route(db, &row, plugin, generation, true).await?;
     if route.jev.is_some()
@@ -469,29 +582,66 @@ async fn dispatch(
     let mut foreground_generation = None;
     if row.get::<&str, _>("purpose") == "reflect" && origin["maintenance"].is_string() {
         foreground_generation = foreground.map(|(active, _)| active.foreground_generation());
-        super::super::maintenance::check_reflection_foreground(db, foreground).await?;
+        if let Err(error) =
+            super::super::maintenance::check_reflection_foreground(db, foreground).await
+        {
+            return stop(db, id, between, error).await;
+        }
     }
     sqlx::query("UPDATE host_aux_requests SET dispatched_generation=? WHERE id=?")
         .bind(generation)
         .bind(id)
         .execute(&mut *db)
         .await?;
-    let attempt = format!("{logical}:http-0");
-    let mut permit = attempt::apply(
-        db,
-        &attempt::Action::Dispatch {
-            logical: logical.into(),
-            attempt: attempt.clone(),
-        },
-    )
-    .await?;
-    // A quota denial rolls back the dispatch. Count the attempt using its
-    // recorded timestamp, including when this transaction crosses midnight.
-    if let Some(budget) = reflection_budget {
-        budget
-            .admit(db, &attempt, row.get("purpose"), &origin)
-            .await?;
+    // The first attempt names the route's own frozen profile.
+    let hop = match next {
+        Some(hop) => hop,
+        None => crate::model::chain::route(&route.profile, 0)?,
+    };
+    let attempt = format!("{logical}:http-{}", hop.index);
+    // A budget denial rolls back the dispatch and its debit, and between hops ends the walk.
+    sqlx::query("SAVEPOINT aux_hop").execute(&mut *db).await?;
+    let granted = async {
+        let permit = attempt::apply(
+            db,
+            &attempt::Action::Dispatch {
+                logical: logical.into(),
+                attempt: attempt.clone(),
+                next: Some(hop),
+            },
+        )
+        .await?;
+        // Count the attempt using its recorded timestamp, including when this transaction
+        // crosses midnight.
+        if permit["dispatch_now"] == true
+            && let Some(budget) = reflection_budget
+        {
+            budget
+                .admit(db, &attempt, row.get("purpose"), &origin)
+                .await?;
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(permit)
     }
+    .await;
+    let mut permit = match granted {
+        Ok(permit) => {
+            sqlx::query("RELEASE aux_hop").execute(&mut *db).await?;
+            permit
+        }
+        Err(error) => {
+            sqlx::query("ROLLBACK TO aux_hop").execute(&mut *db).await?;
+            sqlx::query("RELEASE aux_hop").execute(&mut *db).await?;
+            return stop(db, id, between, error).await;
+        }
+    };
+    if permit["dispatch_now"] != true {
+        return Ok(permit);
+    }
+    // A resumed walk is under way again.
+    sqlx::query("UPDATE host_aux_requests SET stopped=NULL WHERE id=?")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
     permit["route"] = serde_json::to_value(&route)?;
     if let Some(generation) = foreground_generation {
         permit["foreground_generation"] = json!(generation);
@@ -529,7 +679,8 @@ async fn result(
     } else {
         Some(authorized_route(db, &row, plugin, generation, false).await?)
     };
-    let attempt=sqlx::query("SELECT state,response,usage_json FROM model_attempts WHERE logical=? ORDER BY ordinal DESC LIMIT 1")
+    let attempt=sqlx::query("SELECT t.state,t.response,t.usage_json,t.hop,coalesce(t.hop_request,r.request_json) AS paid
+        FROM model_attempts t JOIN model_requests r ON r.id=t.logical WHERE t.logical=? ORDER BY t.ordinal DESC LIMIT 1")
         .bind(row.get::<&str,_>("logical")).fetch_optional(&mut *db).await?;
     let state = attempt
         .as_ref()
@@ -552,15 +703,12 @@ async fn result(
             .get::<Option<&str>, _>("task")
             .map(serde_json::from_str)
             .transpose()?;
-        let paid: String = sqlx::query_scalar("SELECT request_json FROM model_requests WHERE id=?")
-            .bind(row.get::<&str, _>("logical"))
-            .fetch_one(&mut *db)
-            .await?;
         serde_json::to_vec(&decode_result(
             &route,
             attempt.get("response"),
             task.as_ref(),
-            &paid,
+            attempt.get("paid"),
+            attempt.get("hop"),
         )?)?
     } else {
         vec![]
@@ -590,6 +738,7 @@ pub(in crate::host) async fn apply(db: &mut SqliteConnection, change: &Change) -
             request,
             reflection_budget,
             foreground,
+            next,
         } => {
             dispatch(
                 db,
@@ -598,6 +747,7 @@ pub(in crate::host) async fn apply(db: &mut SqliteConnection, change: &Change) -
                 request,
                 reflection_budget.as_ref(),
                 foreground.as_ref(),
+                next.as_ref(),
             )
             .await
         }
@@ -647,13 +797,10 @@ async fn decoded_receipt(
     if structured && task.is_none() {
         return Err("structured paid result required".into());
     }
-    let response:String=sqlx::query_scalar("SELECT response FROM model_attempts WHERE logical=? AND state IN('response','paired') ORDER BY ordinal DESC LIMIT 1")
+    let (response,request,hop):(String,String,i64)=sqlx::query_as("SELECT t.response,coalesce(t.hop_request,r.request_json),t.hop
+        FROM model_attempts t JOIN model_requests r ON r.id=t.logical WHERE t.logical=? AND t.state IN('response','paired') ORDER BY t.ordinal DESC LIMIT 1")
         .bind(row.get::<&str,_>("logical")).fetch_one(&mut *db).await?;
-    let request: String = sqlx::query_scalar("SELECT request_json FROM model_requests WHERE id=?")
-        .bind(row.get::<&str, _>("logical"))
-        .fetch_one(&mut *db)
-        .await?;
-    let decoded = decode_result(&route, &response, task.as_ref(), &request)?;
+    let decoded = decode_result(&route, &response, task.as_ref(), &request, hop)?;
     let result = if serde_json::from_str::<Value>(row.get("origin"))?["session"].is_string() {
         json!(super::super::plugin_sessions::visible_text(&decoded))
     } else {
@@ -664,18 +811,135 @@ async fn decoded_receipt(
     )
 }
 
+/// A paid answer, read as the hop that was sent it against the bytes it was sent.
 fn decode_result(
     route: &Route,
     response: &str,
     task: Option<&chat::Task>,
     paid: &str,
+    hop: i64,
 ) -> Result<Value> {
     if let Some(jev) = &route.jev {
         return jev.result(response);
     }
-    Ok(route
-        .profile
+    let answering = crate::model::chain::hop(&route.profile, usize::try_from(hop)?)?;
+    Ok(answering
         .protocol
-        .decode(response, task, &route.profile, &serde_json::from_str(paid)?)?
+        .decode(response, task, &answering, &serde_json::from_str(paid)?)?
         .result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    fn profile(id: &str, port: u16, fallbacks: Vec<Value>) -> Value {
+        json!({"endpoint":format!("http://127.0.0.1:{port}/v1/chat/completions"),"model":format!("{id}-model"),
+            "name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":10000,"max_output":100,
+            "profile_binding":{"id":id,"credential_hash":id,"fallbacks":fallbacks,
+                "profile":{"id":id,"provider":"fixture","timeout_seconds":10.0}}})
+    }
+
+    #[test]
+    fn a_walk_stops_for_the_foreground_or_the_budget_only_between_hops() {
+        use crate::host::maintenance::ReflectionDeferred;
+        type Error = Box<dyn std::error::Error + Send + Sync>;
+        let deferred = || -> Error { ReflectionDeferred.into() };
+        let budget =
+            || -> Error { attempt::BudgetExhausted("reflection_daily_limit_reached").into() };
+        let other = || -> Error { "original parent has already settled".into() };
+        assert_eq!(stopped(true, &*deferred()), Some("deferred"));
+        assert_eq!(stopped(true, &*budget()), Some("budget"));
+        assert_eq!(stopped(true, &*other()), None);
+        // Before its first hop a call keeps its error: nothing was sent, so nothing ends.
+        assert_eq!(stopped(false, &*deferred()), None);
+        assert_eq!(stopped(false, &*budget()), None);
+    }
+
+    #[tokio::test]
+    async fn a_deferred_call_resumes_at_its_unsent_fallback_only_after_proven_refusals() {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE model_requests(id TEXT PRIMARY KEY,ask_json TEXT);
+             CREATE TABLE model_attempts(logical TEXT,hop INTEGER,state TEXT,not_accepted INTEGER,ever_unknown INTEGER);
+             CREATE TABLE core_meta(key TEXT PRIMARY KEY,value TEXT);
+             CREATE TABLE host_aux_requests(id TEXT PRIMARY KEY,logical TEXT,stopped TEXT);
+             INSERT INTO host_aux_requests VALUES('request','call','deferred');",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        let head = profile("head", 8, vec![profile("backup", 9, vec![])]);
+        let ask = Ask {
+            layout: json!({"stream":false,"messages":[{"role":"user","content":"reflect"}]}),
+            task: None,
+            native: false,
+            media: vec![],
+        };
+        sqlx::query("INSERT INTO model_requests VALUES('call',?)")
+            .bind(serde_json::to_string(&ask).unwrap())
+            .execute(&mut db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO core_meta VALUES('aux-model-profile:call',?)")
+            .bind(head.to_string())
+            .execute(&mut db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO model_attempts VALUES('call',0,'rejected',1,0)")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        let hop = deferred(&mut db, "call").await.unwrap().unwrap();
+        assert_eq!((hop.index, hop.profile_id.as_deref()), (1, Some("backup")));
+        // It is the fallback's own body, built from the logical request.
+        let sent: Value = serde_json::from_str(hop.request.as_deref().unwrap()).unwrap();
+        assert_eq!(sent["model"], "backup-model");
+        // A refusal the provider may have accepted, or a cut that was once unknown, never moves on.
+        for (accepted, unknown) in [(1, 0), (0, 1)] {
+            sqlx::query("UPDATE model_attempts SET not_accepted=?,ever_unknown=?")
+                .bind(1 - accepted)
+                .bind(unknown)
+                .execute(&mut db)
+                .await
+                .unwrap();
+            assert!(deferred(&mut db, "call").await.unwrap().is_none());
+        }
+        sqlx::query("UPDATE model_attempts SET not_accepted=1,ever_unknown=0")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        // The fallback itself refused: nothing is left to send.
+        sqlx::query("INSERT INTO model_attempts VALUES('call',1,'rejected',1,0)")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(deferred(&mut db, "call").await.unwrap().is_none());
+        sqlx::query("DELETE FROM model_attempts WHERE hop=1")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        // A call ended by budget is terminal, and so is one whose walk stopped for no recorded
+        // reason: a replay answers with its receipt, the next day too.
+        for stopped in [Some("budget"), None] {
+            sqlx::query("UPDATE host_aux_requests SET stopped=?")
+                .bind(stopped)
+                .execute(&mut db)
+                .await
+                .unwrap();
+            assert!(deferred(&mut db, "call").await.unwrap().is_none());
+        }
+        sqlx::query("UPDATE host_aux_requests SET stopped='deferred'")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(deferred(&mut db, "call").await.unwrap().is_some());
+        // A call that may not walk its chain keeps no logical request.
+        sqlx::query("UPDATE model_requests SET ask_json=NULL")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(deferred(&mut db, "call").await.unwrap().is_none());
+    }
 }

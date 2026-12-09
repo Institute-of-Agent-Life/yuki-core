@@ -1,6 +1,6 @@
 use crate::Result;
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::LazyLock};
 use toml_edit::{DocumentMut, Item};
 
 pub(super) const TASKS: [&str; 6] = [
@@ -41,6 +41,8 @@ pub(super) struct Catalog {
     pub original: DocumentMut,
     pub public: Value,
     pub raw: Value,
+    /// Each task's ordered fallback profiles, empty unless configured (oracle #713).
+    pub fallbacks: BTreeMap<String, Vec<String>>,
 }
 
 fn shape(mut schema: &Value) -> &Value {
@@ -116,10 +118,12 @@ impl Catalog {
                 .collect(),
         );
         validate_document(&public)?;
+        let fallbacks = fallbacks(&raw, &public)?;
         Ok(Self {
             original,
             public,
             raw,
+            fallbacks,
         })
     }
 
@@ -324,6 +328,47 @@ fn validate_document(document: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The fixed v4 Admin document has no field for a chain, so it lives in the TOML's own
+/// `[fallbacks]` table, which an Admin save keeps as it keeps every unknown table.
+fn fallbacks(raw: &Value, public: &Value) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut chains = BTreeMap::new();
+    let Some(table) = raw.get("fallbacks") else {
+        return Ok(chains);
+    };
+    let profiles = public["profiles"].as_object().ok_or("validation_error")?;
+    for (task, chain) in table.as_object().ok_or("validation_error")? {
+        // The retired compaction route stays readable, and so does its chain.
+        if task == "conversation_compaction" {
+            continue;
+        }
+        if !TASKS.contains(&task.as_str()) {
+            return Err("validation_error".into());
+        }
+        let head = public["routes"][task].as_str().ok_or("validation_error")?;
+        let mut ids: Vec<String> = Vec::new();
+        for id in chain.as_array().ok_or("validation_error")? {
+            let id = id.as_str().ok_or("validation_error")?;
+            let profile = profiles.get(id).ok_or("validation_error")?;
+            if id == head || ids.iter().any(|seen| seen == id) {
+                return Err("validation_error".into());
+            }
+            // A tool-calling task cannot fall back to a profile that cannot call its tools.
+            if matches!(task.as_str(), "chat_agent" | "plugin_agent_session")
+                && !profile["capabilities"]
+                    .as_array()
+                    .is_some_and(|caps| caps.contains(&json!("tools")))
+            {
+                return Err("validation_error".into());
+            }
+            ids.push(id.to_owned());
+        }
+        if !ids.is_empty() {
+            chains.insert(task.clone(), ids);
+        }
+    }
+    Ok(chains)
+}
+
 #[cfg(test)]
 pub(super) const ORIGINAL: &str = r#"schema_version = 3
 # deployment annotation remains owned by the operator
@@ -384,6 +429,72 @@ mod tests {
             assert!(saved.contains(fragment), "lost {fragment}");
         }
         assert_eq!(Catalog::parse(&saved).unwrap().public, public);
+    }
+
+    #[test]
+    fn fallbacks_stay_outside_the_admin_document_and_survive_its_save() {
+        let chained = ORIGINAL.replace(
+            "[routes]",
+            "[profiles.backup]\nprovider = 'fixture'\nbase_url = 'http://127.0.0.1:12002/v1'\nmodel = 'backup'\ntimeout_seconds = 30.0\nmax_retries = 0\ndefault_temperature = 0.1\ndefault_max_output_tokens = 128\ncapabilities = ['tools']\n\n[fallbacks]\nchat_agent = ['backup'] # chain annotation\n\n[routes]",
+        );
+        let original = Catalog::parse(&chained).unwrap();
+        assert!(original.public.get("fallbacks").is_none());
+        assert_eq!(original.fallbacks["chat_agent"], ["backup"]);
+        let mut public = original.public.clone();
+        public["profiles"]["primary"]["model"] = json!("after");
+        let saved = original.patch(&public).unwrap();
+        assert!(saved.contains("chat_agent = ['backup'] # chain annotation"));
+        // Removing a profile a chain names is refused, not silently dropped from the chain.
+        let original = Catalog::parse(&chained).unwrap();
+        let mut public = original.public.clone();
+        public["profiles"].as_object_mut().unwrap().remove("backup");
+        assert!(original.patch(&public).is_err());
+        assert!(Catalog::parse(ORIGINAL).unwrap().fallbacks.is_empty());
+    }
+
+    #[test]
+    fn fallbacks_reject_unknown_tasks_missing_repeated_head_and_toolless_profiles() {
+        let backup = "[profiles.backup]\nprovider = 'fixture'\nbase_url = 'http://127.0.0.1:12002/v1'\nmodel = 'backup'\ntimeout_seconds = 30.0\nmax_retries = 0\ndefault_temperature = 0.1\ndefault_max_output_tokens = 128\n";
+        for (tools, chain, ok) in [
+            (
+                "capabilities = ['tools']",
+                "memory_dream = ['backup']",
+                true,
+            ),
+            (
+                "capabilities = ['tools']",
+                "conversation_compaction = ['gone']",
+                true,
+            ),
+            (
+                "capabilities = ['tools']",
+                "unknown_task = ['backup']",
+                false,
+            ),
+            (
+                "capabilities = ['tools']",
+                "memory_dream = ['missing']",
+                false,
+            ),
+            (
+                "capabilities = ['tools']",
+                "memory_dream = ['primary']",
+                false,
+            ),
+            (
+                "capabilities = ['tools']",
+                "memory_dream = ['backup','backup']",
+                false,
+            ),
+            ("capabilities = []", "chat_agent = ['backup']", false),
+            ("capabilities = []", "memory_dream = ['backup']", true),
+        ] {
+            let text = ORIGINAL.replace(
+                "[routes]",
+                &format!("{backup}{tools}\n\n[fallbacks]\n{chain}\n\n[routes]"),
+            );
+            assert_eq!(Catalog::parse(&text).is_ok(), ok, "{chain} with {tools}");
+        }
     }
 
     #[test]

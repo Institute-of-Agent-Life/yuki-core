@@ -13,6 +13,18 @@ pub(crate) struct Binding {
     pub credential_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_profile: Option<Box<Config>>,
+    /// The route's ordered fallback profiles. Serialized only when present, so a route
+    /// without fallbacks freezes the same contract it did before chains existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<Config>,
+}
+
+impl Binding {
+    pub(crate) fn declares(&self, capability: &str) -> bool {
+        self.profile["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == capability))
+    }
 }
 
 #[derive(Serialize)]
@@ -230,15 +242,61 @@ pub(super) fn compile(
         let id = catalog.public["routes"][task]
             .as_str()
             .ok_or("validation_error")?;
-        routes.insert(
-            task.to_owned(),
-            profiles.get(id).ok_or("validation_error")?.clone(),
-        );
+        let mut route = profiles.get(id).ok_or("validation_error")?.clone();
+        for fallback in catalog.fallbacks.get(task).into_iter().flatten() {
+            // A fallback only answers the head's request; search stays the head's.
+            let fallback = original.get(fallback).ok_or("validation_error")?.clone();
+            fits(&route, &fallback)?;
+            route
+                .profile_binding
+                .as_mut()
+                .ok_or("validation_error")?
+                .fallbacks
+                .push(fallback);
+        }
+        routes.insert(task.to_owned(), route);
     }
     for (id, profile) in profiles {
         routes.insert(format!("profile:{id}"), profile);
     }
     Ok(routes)
+}
+
+/// A fallback must offer what every request of its route is built to need, or it could never
+/// be sent and the route is refused when it is installed: the tools or the structured output
+/// the head's structured mode asks for (oracle profiles.py), and a format for a plain JSON
+/// mode. Each hop builds its own body for its own protocol from the logical request, so a
+/// fallback of another protocol carries the same request; what a single request needs beyond
+/// this (a schema mode its purpose sets, native search, media) skips the hop before it is
+/// reserved.
+fn fits(head: &Config, fallback: &Config) -> Result<()> {
+    let profile = |cfg: &Config| -> Result<Value> {
+        Ok(cfg
+            .profile_binding
+            .as_ref()
+            .ok_or("validation_error")?
+            .profile
+            .clone())
+    };
+    let mode = profile(head)?["structured_output_mode"]
+        .as_str()
+        .unwrap_or("function_tool")
+        .to_owned();
+    let needed = match mode.as_str() {
+        "function_tool" => Some("tools"),
+        "json_schema" => Some("structured_output"),
+        _ => None,
+    };
+    let offered = profile(fallback)?["capabilities"].clone();
+    if needed.is_some_and(|needed| {
+        !offered
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == needed))
+    }) || mode == "text_json" && fallback.protocol.is_messages()
+    {
+        return Err("validation_error".into());
+    }
+    Ok(())
 }
 
 fn compile_profile(
@@ -372,6 +430,18 @@ pub(super) fn compile_connection(
         reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| "validation_error")?;
         reqwest::header::HeaderValue::from_str(value).map_err(|_| "validation_error")?;
     }
+    // Bounds only the connect phase, never past the whole request (oracle #697). The fixed
+    // v4 profile document has no such field, so it is read from the profile's own TOML.
+    if let Some(connect) = catalog.raw["profiles"][id].get("connect_timeout_seconds") {
+        let connect = connect
+            .as_f64()
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .ok_or("validation_error")?;
+        let timeout = profile["timeout_seconds"]
+            .as_f64()
+            .ok_or("validation_error")?;
+        profile["connect_timeout_seconds"] = json!(connect.min(timeout));
+    }
     let credentials = Arc::new(Credentials { key, headers });
     let hash = super::digest(&serde_json::to_vec(&*credentials)?);
     if retain_credentials {
@@ -388,6 +458,7 @@ pub(super) fn compile_connection(
         profile,
         credential_hash: hash,
         search_profile: None,
+        fallbacks: Vec::new(),
     });
     cfg.validate()?;
     // Validate the complete provider request before accepting an editable profile.
@@ -400,7 +471,10 @@ pub(super) fn compile_connection(
 }
 
 pub(crate) fn hydrate(service: &Service, cfg: &mut Config) -> Result<()> {
-    if let Some(binding) = &cfg.profile_binding {
+    if let Some(binding) = &mut cfg.profile_binding {
+        for fallback in &mut binding.fallbacks {
+            hydrate(service, fallback)?;
+        }
         cfg.credentials = service
             .credentials
             .read()
@@ -437,7 +511,7 @@ pub(crate) async fn select(
     project(baseline, selected)
 }
 
-fn project(baseline: &Config, selected: &Config) -> Result<Config> {
+pub(crate) fn project(baseline: &Config, selected: &Config) -> Result<Config> {
     let mut cfg = baseline.clone();
     cfg.protocol = selected.protocol;
     cfg.endpoint = selected.endpoint.clone();
@@ -602,4 +676,82 @@ pub(crate) async fn original(
         hydrate(service, &mut cfg)?;
     }
     Ok(Arc::new(cfg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(id: &str, model: &str, port: u16, temperature: f64) -> Config {
+        serde_json::from_value(json!({"model":model,"endpoint":format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            "name":"Yuki","merge_ms":0,"max_input_units":200000,"max_output":128,"root_slots":5,
+            "profile_binding":{"id":id,"credential_hash":id,"profile":{"id":id,"model":model,"provider":"fixture",
+                "base_url":format!("http://127.0.0.1:{port}/v1"),"timeout_seconds":10.0,"default_temperature":temperature,
+                "capabilities":["tools"]}}}))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_empty_chain_freezes_the_contract_it_had_before() {
+        let head = profile("head", "head-model", 1, 0.4);
+        let value = serde_json::to_value(&head).unwrap();
+        assert!(value["profile_binding"].get("fallbacks").is_none());
+        let mut chained = head.clone();
+        let fallback = profile("backup", "backup-model", 2, 0.4);
+        fits(&chained, &fallback).unwrap();
+        chained
+            .profile_binding
+            .as_mut()
+            .unwrap()
+            .fallbacks
+            .push(fallback);
+        assert_ne!(chained.contract(), head.contract());
+    }
+
+    #[test]
+    fn a_capable_head_may_fall_back_to_a_profile_of_another_protocol() {
+        let head = profile("head", "head-model", 1, 0.4);
+        let mut responses = profile("responses", "responses-model", 2, 0.9);
+        responses.protocol = Protocol::OpenaiResponses;
+        responses.max_output = 256;
+        fits(&head, &responses).unwrap();
+        // Each hop builds its own body from the logical request, so a Chat fallback serves a
+        // Gemini head's stateless requests, and the head rebuilds what a plain answer leaves.
+        let mut gemini = head.clone();
+        gemini.protocol = Protocol::Gemini;
+        fits(&gemini, &head).unwrap();
+        // Messages has no plain JSON format: a text_json head cannot fall back to it.
+        let mut plain = head.clone();
+        plain.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
+            json!("text_json");
+        let mut messages = profile("messages", "messages-model", 4, 0.4);
+        messages.protocol = Protocol::AnthropicMessages;
+        assert!(fits(&plain, &messages).is_err());
+        fits(&plain, &responses).unwrap();
+        // A head that builds its structured requests with tools needs a fallback with tools.
+        let mut bare = profile("bare", "bare-model", 3, 0.4);
+        bare.profile_binding.as_mut().unwrap().profile["capabilities"] = json!([]);
+        assert!(fits(&head, &bare).is_err());
+        let mut schema = head.clone();
+        schema.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
+            json!("json_schema");
+        assert!(fits(&schema, &responses).is_err());
+        responses.profile_binding.as_mut().unwrap().profile["capabilities"] =
+            json!(["structured_output"]);
+        fits(&schema, &responses).unwrap();
+    }
+
+    #[test]
+    fn a_contract_frozen_before_chains_reads_and_hashes_the_same() {
+        // Main's binding as be53e33 froze it, before a chain had a field to serialize.
+        let frozen =
+            include_str!("../../../tests/fixtures/CORE-065/binding-be53e33.json").trim_end();
+        let cfg: Config = serde_json::from_str(frozen).unwrap();
+        assert!(cfg.profile_binding.as_ref().unwrap().fallbacks.is_empty());
+        assert_eq!(serde_json::to_string(&cfg).unwrap(), frozen);
+        assert_eq!(
+            cfg.contract(),
+            "chat-v1:e6886aec2046cfe490ed4106c3c05b15c78f653cc9d974c211ac45c22c3f4a29"
+        );
+    }
 }
