@@ -90,62 +90,101 @@ def tool_archives(node=b'node', uv=b'uv'):
     return tools, files, pages
 
 
-def deb(data, links=None, scripts=None):
-    """A Debian binary package as dpkg-deb lays it out: an ar archive of debian-binary, control.tar.xz (its control
-    file, and scripts, {name: text}, as its maintainer scripts) and data.tar.xz (data, {path: bytes}, and links,
-    {path: target}, with every folder above them), each path under ./ as Debian writes them."""
-    def tar(entries, executable=()):
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode='w:xz', preset=0) as bundle:
-            for folder in ['.', *sorted({str(p) for path in entries for p in Path(path).parents} - {'.'})]:
-                info = tarfile.TarInfo('./' if folder == '.' else './' + folder + '/')
-                info.type, info.mode = tarfile.DIRTYPE, 0o755
-                bundle.addfile(info)
-            for path, content in entries.items():
-                info = tarfile.TarInfo('./' + path)
-                if path in (links or {}):
-                    info.type, info.linkname = tarfile.SYMTYPE, content
-                    bundle.addfile(info)
-                    continue
-                info.size, info.mode = len(content), 0o755 if path in executable else 0o644
-                bundle.addfile(info, io.BytesIO(content))
-        return archive.getvalue()
-
-    scripts = {name: text.encode() for name, text in (scripts or {}).items()}
+def ar(members):
+    """An ar archive as dpkg-deb writes a Debian package: each of members, (name, bytes), or (name, bytes, size) with
+    size the length its header gives in place of the bytes' own, then a newline after an odd length."""
     package = b'!<arch>\n'
-    for name, member in [('debian-binary', b'2.0\n'),
-                         ('control.tar.xz', tar(dict({'control': b'Package: p\nArchitecture: arm64\n'}, **scripts),
-                                                executable=scripts)),
-                         ('data.tar.xz', tar(dict(data, **(links or {}))))]:
-        package += f'{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(member):<10}`\n'.encode() + member
-        package += b'\n' if len(member) % 2 else b''
+    for name, member, *size in members:
+        package += f'{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{size[0] if size else len(member):<10}`\n'.encode()
+        package += member + (b'\n' if len(member) % 2 else b'')
     return package
 
 
-def openssl_packages(crypto=b'!<arch>\nlibcrypto.a', marker=None):
+def debian_tar(entries, links=None, extra=(), compression='xz', executable=()):
+    """A tar archive as dpkg-deb packs a package's member: ./ and every folder above entries, {path: bytes}, and links,
+    {path: target}, then each of them, its path under ./ as Debian writes it, executable's 0755; then extra,
+    (TarInfo, bytes or None) pairs, laid in as they are. compression '' leaves it a plain tar."""
+    entries = dict(entries, **(links or {}))
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode='w:' + compression, **({'preset': 0} if compression == 'xz' else {})
+                      ) as bundle:
+        for folder in ['.', *sorted({str(p) for path in entries for p in Path(path).parents} - {'.'})]:
+            info = tarfile.TarInfo('./' if folder == '.' else './' + folder + '/')
+            info.type, info.mode = tarfile.DIRTYPE, 0o755
+            bundle.addfile(info)
+        for path, content in entries.items():
+            info = tarfile.TarInfo('./' + path)
+            if path in (links or {}):
+                info.type, info.linkname = tarfile.SYMTYPE, content
+                bundle.addfile(info)
+                continue
+            info.size, info.mode = len(content), 0o755 if path in executable else 0o644
+            bundle.addfile(info, io.BytesIO(content))
+        for info, content in extra:
+            bundle.addfile(info, None if content is None else io.BytesIO(content))
+    return archive.getvalue()
+
+
+def deb(data, links=None, scripts=None, extra=(), compression='xz', members=None):
+    """A Debian binary package as dpkg-deb lays it out: an ar archive (ar()) of debian-binary, control.tar.xz (its
+    control file, and scripts, {name: text}, as its maintainer scripts) and its data member, data.tar.xz, or data.tar
+    with compression '', of data, links and extra (debian_tar()). members, when given, turns the ar archive's
+    [(name, bytes)] into what it holds."""
+    scripts = {name: text.encode() for name, text in (scripts or {}).items()}
+    parts = [('debian-binary', b'2.0\n'),
+             ('control.tar.xz', debian_tar(dict({'control': b'Package: p\nArchitecture: arm64\n'}, **scripts),
+                                           executable=scripts)),
+             ('data.tar' + ('.' + compression if compression else ''), debian_tar(data, links, extra, compression))]
+    return ar(members(parts) if members else parts)
+
+
+def repin(tools, pages, name, package, unpacked):
+    """The tool name's address answers package, which tools pins by its own SHA-256 and length, its files unpacked
+    bytes."""
+    pages[tools[name]['archive']] = package
+    tools[name].update(sha256=digest(package), bytes=len(package), unpacked=unpacked)
+
+
+def landed_in(base):
+    """Each file and link drive() under base has unpacked so far into its tools' folders, by its path there; no link
+    is followed."""
+    tools = base / 'arm64/runs' / TOKEN / 'tools'
+    return sorted(str(Path(folder, name).relative_to(tools)) for folder, folders, names in os.walk(tools)
+                  if Path(folder) != tools for name in [*names, *(f for f in folders if Path(folder, f).is_symlink())])
+
+
+LIB, INCLUDE, MULTIARCH = 'usr/lib/aarch64-linux-gnu', 'usr/include', 'usr/include/aarch64-linux-gnu'
+OPENSSL_LINKS = {f'{LIB}/libssl.so': 'libssl.so.3', f'{LIB}/libcrypto.so': 'libcrypto.so.3'}  # libssl-dev's
+
+
+def openssl_packages(crypto=b'!<arch>\nlibcrypto.a', marker=None, **dev):
     """libssl-dev and the libssl3t64 it depends on, at one version, in small: Debian's paths and layout, with the
     multiarch headers apart and libssl-dev's libssl.so and libcrypto.so linking to libssl3t64's libraries; crypto the
-    bytes of its libcrypto.a; each with a postinst that writes to marker, should anything run it. Returns the
-    docker.tools entries that pin them, libssl-dev's naming the variables openssl-sys and the C compiler read; each
+    bytes of its libcrypto.a; each with a postinst that writes to marker, should anything run it; dev, any, passed on
+    to deb() for libssl-dev, whose pin counts the files its extra adds. Returns the docker.tools entries that pin them,
+    libssl-dev's setting the variables roots.json itself pins for it, which openssl-sys and the C compiler read; each
     package's data files by path; and the pages their pool addresses answer."""
-    lib, include, multiarch = 'usr/lib/aarch64-linux-gnu', 'usr/include', 'usr/include/aarch64-linux-gnu'
-    files = {'libssl-dev': {f'{include}/openssl/opensslv.h': b'# define OPENSSL_VERSION_MAJOR 3\n',
-                            f'{include}/openssl/macros.h': b'# define OPENSSL_MACROS_H\n',
-                            f'{multiarch}/openssl/opensslconf.h': b'# include <openssl/configuration.h>\n',
-                            f'{multiarch}/openssl/configuration.h': b'# define OPENSSL_CONFIGURED_API 30000\n',
-                            f'{lib}/libcrypto.a': crypto, f'{lib}/libssl.a': b'!<arch>\nlibssl.a',
-                            f'{lib}/pkgconfig/openssl.pc': b'Name: OpenSSL\nVersion: 3.5.0\n'},
-             'libssl3t64': {f'{lib}/libssl.so.3': b'\x7fELF libssl.so.3',
-                            f'{lib}/libcrypto.so.3': b'\x7fELF libcrypto.so.3'}}
-    links = {'libssl-dev': {f'{lib}/libssl.so': 'libssl.so.3', f'{lib}/libcrypto.so': 'libcrypto.so.3'}}
+    files = {'libssl-dev': {f'{INCLUDE}/openssl/opensslv.h': b'# define OPENSSL_VERSION_MAJOR 3\n',
+                            f'{INCLUDE}/openssl/macros.h': b'# define OPENSSL_MACROS_H\n',
+                            f'{MULTIARCH}/openssl/opensslconf.h': b'# include <openssl/configuration.h>\n',
+                            f'{MULTIARCH}/openssl/configuration.h': b'# define OPENSSL_CONFIGURED_API 30000\n',
+                            f'{LIB}/libcrypto.a': crypto, f'{LIB}/libssl.a': b'!<arch>\nlibssl.a',
+                            f'{LIB}/pkgconfig/openssl.pc': b'Name: OpenSSL\nVersion: 3.5.0\n'},
+             'libssl3t64': {f'{LIB}/libssl.so.3': b'\x7fELF libssl.so.3',
+                            f'{LIB}/libcrypto.so.3': b'\x7fELF libcrypto.so.3'}}
+    links = {'libssl-dev': OPENSSL_LINKS}
     scripts = {'postinst': f'#!/bin/sh\necho ran >> {marker or "/dev/null"}\n'}
     tools, pages = {}, {}
     for name in ('libssl-dev', 'libssl3t64'):
-        data, address = deb(files[name], links.get(name), scripts), f'https://deb.test/pool/{name}_3.5.0-1_arm64.deb'
+        options = dev if name == 'libssl-dev' else {}
+        data = deb(files[name], links.get(name), scripts, **options)
+        address = f'https://deb.test/pool/{name}_3.5.0-1_arm64.deb'
+        added = sum(info.size for info, _ in options.get('extra', ()) if info.isreg())
         tools[name] = {'archive': address, 'sha256': digest(data), 'bytes': len(data),
-                       'unpacked': sum(len(d) for d in files[name].values())}
+                       'unpacked': sum(len(d) for d in files[name].values()) + added}
         pages[address] = data
-    tools['libssl-dev']['env'] = {'OPENSSL_INCLUDE_DIR': include, 'OPENSSL_LIB_DIR': lib, 'C_INCLUDE_PATH': multiarch}
+    tools['libssl-dev']['env'] = dict(json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(
+        encoding='utf-8'))['hosts']['mac']['platforms']['linux-aarch64']['docker']['tools']['libssl-dev']['env'])
     return tools, files, pages
 
 
@@ -1614,12 +1653,12 @@ class Arm64Runner(unittest.TestCase):
         # dpkg would unpack a package's control member and run its maintainer scripts as root. The runner is no
         # dpkg: it takes the data member out of the package's ar archive and unpacks that alone, with the filter
         # every tool's archive unpacks with. What lands in the tools' folder is each package's files and links and
-        # nothing else, no control file or script of any; no script ever runs, so none leaves its mark.
+        # nothing else, no control file or script of any; no script ever runs, wherever it would run, so none leaves
+        # its mark, which is looked for while the folder it would write in is still there.
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             marker = base / 'a-maintainer-script-ran'
             tools, files, pages = openssl_packages(marker=marker)
-            links = {f'usr/lib/aarch64-linux-gnu/{name}.so' for name in ('libssl', 'libcrypto')}
             folder = base / 'arm64/runs' / TOKEN / 'tools'
             landed = []
 
@@ -1629,51 +1668,65 @@ class Arm64Runner(unittest.TestCase):
 
             with served(pages):
                 _, started, outcome = drive(base, card='EXT-001', tools=tools, execute=execute)
+            self.assertFalse(marker.exists(), 'no maintainer script ran')
         self.assertEqual((outcome, len(started)), (0, 1))
-        expected = sorted([*files['libssl-dev'], *files['libssl3t64'], *links])
+        expected = sorted([*files['libssl-dev'], *files['libssl3t64'], *OPENSSL_LINKS])
         self.assertEqual(len(landed), len(expected), landed)
         for path in expected:
             self.assertTrue(any(name.endswith('/' + path) for name in landed), path)
         self.assertFalse(any(Path(name).name in ('control', 'postinst') for name in landed), landed)
-        self.assertFalse(marker.exists(), 'no maintainer script ran')
 
-    def test_debian_packages_that_both_carry_a_file_are_refused_before_either_unpacks(self):
+    def test_debian_packages_that_would_write_one_path_twice_or_through_a_link_are_refused_before_either_unpacks(self):
         # Debian's packages unpack side by side, as dpkg installs them into one root, and dpkg refuses a package that
-        # would overwrite another's file. So does the runner: two pinned packages that carry the same path, but a
-        # folder, are refused once their member tables are read, before anything of either unpacks. No container
-        # starts, and the record names both packages and the path.
-        with TemporaryDirectory() as tmp:
-            base = Path(tmp).resolve()
-            tools, files, pages = openssl_packages()
-            clash = dict(files['libssl3t64'], **{'usr/include/openssl/opensslv.h': b'# define OPENSSL_VERSION 9\n'})
-            data = deb(clash)
-            pages[tools['libssl3t64']['archive']] = data
-            tools['libssl3t64'].update(sha256=digest(data), bytes=len(data), unpacked=sum(map(len, clash.values())))
-            landed = []
+        # would overwrite another's file. So does the runner, with paths compared as the Mac's volume compares names,
+        # which ignores case: two pinned packages that carry one path, but as a folder in both, are refused once their
+        # member tables are read, before anything of either unpacks, as is a member under the other's file or link,
+        # which would be written through it, onto whatever it leads to. No container starts, and the record names
+        # both packages.
+        other = b'# define OPENSSL_VERSION 9\n'
+        through = tarfile.TarInfo(f'./{LIB}/openssl/opensslv.h')  # under libssl-dev's link to its own headers
+        through.size = len(other)
+        link = tarfile.TarInfo(f'./{LIB}/openssl')
+        link.type, link.linkname = tarfile.SYMTYPE, '../../include/openssl'
+        for label, carried, extra, dev in [
+                ('the same path', {f'{INCLUDE}/openssl/opensslv.h': other}, (), {}),
+                ('a path that differs in case alone', {f'{INCLUDE}/openssl/OPENSSLV.H': other}, (), {}),
+                ('a folder in one and a file in the other', {f'{INCLUDE}/openssl': other}, (), {}),
+                ('a file under the other\'s link', {}, [(through, other)], {'extra': [(link, None)]})]:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, files, pages = openssl_packages(**dev)
+                runtime = dict(files['libssl3t64'], **carried)
+                repin(tools, pages, 'libssl3t64', deb(runtime, extra=extra),
+                      sum(map(len, runtime.values())) + sum(info.size for info, _ in extra))
+                landed = []
 
-            def measure():  # the stage observes the host once more after it fails, before the cleanup
-                runs = base / 'arm64/runs'
-                landed.extend(str(p) for p in runs.rglob('*') if p.name in ('opensslv.h', 'libssl.so.3'))
-                return 0
+                def measure():  # the stage observes the host once more after it fails, before the cleanup
+                    landed.extend(landed_in(base))
+                    return 0
 
-            with served(pages):
-                _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
-            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
-        self.assertEqual((outcome, started, landed), (1, [], []))
-        self.assertTrue(any('libssl-dev' in p and 'libssl3t64' in p and 'usr/include/openssl/opensslv.h' in p
-                            for p in record['problems']), record['problems'])
+                with served(pages):
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started, landed), (1, [], []))
+                self.assertTrue(any('libssl-dev' in p and 'libssl3t64' in p for p in record['problems']),
+                                record['problems'])
 
     def test_a_pin_that_would_reach_outside_its_folder_or_set_path_is_refused(self):
         # A tool's bin folder and each variable it names are paths in its own folder, as the container sees the tools:
-        # one that is absolute or climbs out of it is refused, as is a variable named PATH, which the runner itself
-        # puts together, or one two tools both name. The refusal comes before anything is fetched.
+        # one that is absolute or climbs out of it is refused, as is one with a colon, which a search path such as
+        # PATH or C_INCLUDE_PATH reads as a second folder, relative to wherever the compiler or shell then works; and
+        # so is a variable named PATH, which the runner itself puts together, or one two tools both name. The refusal
+        # comes before anything is fetched.
         tools, _, _ = openssl_packages()
         windows.tool_pins(tools)
         for label, change in [('an absolute variable', {'env': {'OPENSSL_LIB_DIR': '/usr/lib'}}),
                               ('a variable that climbs out', {'env': {'OPENSSL_LIB_DIR': 'usr/../../x'}}),
+                              ('a variable of two folders', {'env': {'C_INCLUDE_PATH': 'usr/include:compat'}}),
                               ('PATH', {'env': {'PATH': 'usr/bin'}}),
                               ('a name no shell takes', {'env': {'OPENSSL LIB': 'usr/lib'}}),
-                              ('a bin folder that climbs out', {'bin': '../uv'})]:
+                              ('a bin folder that climbs out', {'bin': '../uv'}),
+                              ('a bin folder of two folders', {'bin': 'usr/bin:bin'})]:
             with self.subTest(label):
                 changed = json.loads(json.dumps(tools))
                 changed['libssl-dev'].update(change)
@@ -1683,6 +1736,167 @@ class Arm64Runner(unittest.TestCase):
         twice['libssl3t64']['env'] = {'OPENSSL_LIB_DIR': 'usr/lib'}
         with self.assertRaisesRegex(ValueError, 'OPENSSL_LIB_DIR'):
             windows.tool_pins(twice)
+
+    def test_a_tool_variable_the_runner_or_the_policy_sets_is_refused_before_any_download(self):
+        # The runner sets the container's environment: what the policy requires (CARGO_HOME, TMPDIR and the rest),
+        # what it tells another repository's card of its source and of the yuki-core files it carries (YUKI_*), and
+        # HOME, LANG and the like. A tool only adds variables of its own: one that would replace any of these, or
+        # any YUKI_ variable, is refused before anything is fetched, so no card runs with a tool's path standing in
+        # for its source's digest or a cache. No container starts, and the record names the tool and the variable.
+        for key in ('YUKI_SOURCE_SNAPSHOT_SHA256', 'YUKI_OPENSSL', 'HOME', 'CARGO_HOME'):
+            with self.subTest(key), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = openssl_packages()
+                tools['libssl-dev']['env'][key] = 'usr/include'
+                with served(pages) as asked:
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started, asked), (1, [], []))
+                self.assertTrue(any('libssl-dev' in p and key in p for p in record['problems']), record['problems'])
+
+    def test_a_member_that_is_absolute_or_climbs_or_a_link_out_of_its_folder_is_refused_before_anything_unpacks(self):
+        # Each member of an archive names a path in its tool's folder. One that is absolute, or climbs with '..',
+        # even to come back in, is refused once the member tables are read, before anything of any archive unpacks:
+        # unpacking makes each folder above a member by its name as written, so a name that climbs out of the run's
+        # root and back would leave a folder outside it, where neither K16 nor the cleanup looks. A link may climb,
+        # but must lead to a path in its folder. No container starts, and nothing is made outside the tools' folder.
+        back = f'x/{"../" * 6}escaped/../arm64/runs/{TOKEN}/tools/debian/f'  # out of the run's root, then back in
+        climbing, absolute, link = (tarfile.TarInfo(name) for name in (back, '/usr/include/openssl/evil.h',
+                                                                         f'./{LIB}/up'))
+        climbing.size, absolute.size = 1, 1
+        link.type, link.linkname = tarfile.SYMTYPE, '../../../..'
+        for label, member in [('a name that climbs out and back', climbing), ('an absolute name', absolute),
+                              ('a link out of its folder', link)]:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = openssl_packages(extra=[(member, b'f' if member.isreg() else None)])
+                landed = []
+
+                def measure():  # the stage observes the host once more after it fails, before the cleanup
+                    landed.extend(landed_in(base))
+                    return 0
+
+                with served(pages):
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual([str(p.relative_to(base)) for p in base.rglob('escaped')], [])
+                self.assertEqual((outcome, started, landed), (1, [], []))
+                self.assertTrue(any('libssl-dev' in p for p in record['problems']), record['problems'])
+
+    def test_a_debian_package_whose_ar_lengths_do_not_hold_is_refused_at_once_and_unpacks_nothing(self):
+        # A package's ar archive gives each member's length in ASCII decimal digits. A length that is anything else,
+        # a negative one, say, which would step back onto the same header for ever and hold the Mac's one slot, or
+        # that with its even padding runs past the end of the file whose SHA-256 was verified, is refused before the
+        # runner seeks past or reads the member. The data member is read whole or not at all: a package cut short,
+        # whose data member's first part still reads as a tar, never unpacks that part. Each is refused within
+        # seconds, with nothing unpacked and no container started.
+        cut = openssl_packages(compression='')
+        repin(cut[0], cut[2], 'libssl-dev', cut[2][cut[0]['libssl-dev']['archive']][:-1024],
+              cut[0]['libssl-dev']['unpacked'])
+        for label, (tools, _, pages) in [
+                ('a length past the end', openssl_packages(members=lambda parts: [
+                    *parts[:2], (*parts[2], len(parts[2][1]) + 100)])),
+                ('a data member cut short', cut),
+                ('a negative length', openssl_packages(members=lambda parts: [
+                    parts[0], (*parts[1], -60), parts[2]]))]:  # last: before the fix it never returns
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                landed, done = [], []
+
+                def measure():  # the stage observes the host once more after it fails, before the cleanup
+                    landed.extend(landed_in(base))
+                    return 0
+
+                with served(pages):
+                    reading = threading.Thread(target=lambda: done.append(
+                        drive(base, card='EXT-001', tools=tools, measure=measure)), daemon=True)
+                    reading.start()
+                    reading.join(30)
+                self.assertTrue(done, 'the run still reads the package after 30 seconds')
+                _, started, outcome = done[0]
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started, landed), (1, [], []))
+                self.assertTrue(any('libssl-dev' in p for p in record['problems']), record['problems'])
+
+    def test_a_debian_package_unpacks_its_own_data_member_alone_and_only_after_debian_binary(self):
+        # dpkg reads a package's members in order: debian-binary first, then control.tar and the data member, named
+        # data.tar, or data.tar with a compression's suffix, padded with spaces in the ar header and, as GNU ar
+        # writes names, ended by one '/'. The runner reads them the same way. A member whose name only begins like
+        # the data member's, data.tar.bak, is passed over as the control member is, so the files the card reads
+        # are the data member's. A name ended by two '/', a package whose first member is not debian-binary, or a
+        # data member this Python's tarfile cannot open (data.tar.zst before 3.14) is refused, with nothing
+        # unpacked and no container started.
+        _, files, _ = openssl_packages()
+        header = files['libssl-dev'][f'{INCLUDE}/openssl/opensslv.h']
+        bak = debian_tar({path: b'x' * len(data) for path, data in files['libssl-dev'].items()}, OPENSSL_LINKS)
+        for label, members, runs in [
+                ('names ended by GNU ar\'s /', lambda parts: [(name + '/', data) for name, data in parts], True),
+                ('a data.tar.bak before the data member', lambda parts: [*parts[:2], ('data.tar.bak', bak), parts[2]],
+                 True),
+                ('a data member\'s name ended by two /', lambda parts: [*parts[:2], (parts[2][0] + '//', parts[2][1])],
+                 False),
+                ('debian-binary second', lambda parts: [parts[1], parts[0], parts[2]], False),
+                ('a data.tar.zst member', lambda parts: [*parts[:2], ('data.tar.zst', parts[2][1])], False)]:
+            with self.subTest(label), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = openssl_packages(members=members)
+                landed, read = [], []
+
+                def measure():  # the stage observes the host once more after it fails, before the cleanup
+                    landed.extend(landed_in(base))
+                    return 0
+
+                def execute(command, **options):
+                    read.append(opened(command, Path(environment(command)['OPENSSL_INCLUDE_DIR'],
+                                                     'openssl/opensslv.h'))[0])
+                    return subprocess.CompletedProcess(command, 0, b'', b'')
+
+                with served(pages):
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure, execute=execute)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                if runs:
+                    self.assertEqual((outcome, read), (0, [header]), record['problems'])
+                    continue
+                self.assertEqual((outcome, started, landed), (1, [], []))
+                self.assertTrue(any('libssl-dev' in p for p in record['problems']), record['problems'])
+
+    def test_an_archive_that_carries_a_hard_link_is_refused_before_anything_unpacks(self):
+        # A hard link has no bytes of its own, and the budget counts none for it; but where the volume cannot make
+        # one, Python's tarfile writes a copy of its target instead, bytes the budget never counted. No pinned
+        # archive carries one, so an archive that does, a Debian package or a release's tarball, is refused once
+        # the member tables are read, before anything unpacks. No container starts.
+        node = 'node-v22.17.1-linux-arm64/bin/node'
+        for name in ('libssl-dev', 'node'):
+            with self.subTest(name), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, files, pages = tool_archives()
+                if name == 'node':
+                    archive = io.BytesIO()
+                    with tarfile.open(fileobj=archive, mode='w:xz') as bundle:
+                        for path, data in files['node'].items():
+                            info = tarfile.TarInfo(path)
+                            info.size, info.mode = len(data), 0o755
+                            bundle.addfile(info, io.BytesIO(data))
+                        again = tarfile.TarInfo(node + '-again')
+                        again.type, again.linkname = tarfile.LNKTYPE, node
+                        bundle.addfile(again)
+                    repin(tools, pages, 'node', archive.getvalue(), tools['node']['unpacked'])
+                else:
+                    again = tarfile.TarInfo(f'./{LIB}/libcrypto.a.again')
+                    again.type, again.linkname = tarfile.LNKTYPE, f'./{LIB}/libcrypto.a'
+                    packages, _, debian = openssl_packages(extra=[(again, None)])
+                    tools, pages = dict(tools, **packages), dict(pages, **debian)
+                landed = []
+
+                def measure():  # the stage observes the host once more after it fails, before the cleanup
+                    landed.extend(landed_in(base))
+                    return 0
+
+                with served(pages):
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started, landed), (1, [], []))
+                self.assertTrue(any(name in p for p in record['problems']), record['problems'])
 
     def test_no_writable_mount_reaches_the_tools_a_card_runs(self):
         # The env root is writable in the container, and the run's directory, the tools' folder in it, lies in the
