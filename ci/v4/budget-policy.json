@@ -1,7 +1,7 @@
 {
   "format": 1,
   "source": "docs/taskbook/v4.1/audit/budget-policy.json",
-  "source_sha256": "a1b9a6e5574a34e917d0ee4b2ed91237d93950c423b656bcd8eeed4b7a0c67e6",
+  "source_sha256": "0ce7fd4dd4be154c5a577015005aad5f98288ba49149d61ef2ca65e1a8a82aca",
   "scope": "per host, the three repositories' build output and the controlled root together",
   "hard_limit_bytes": 3221225472,
   "warning_bytes": 2684354560,
@@ -16,7 +16,7 @@
     },
     "python_build": {
       "label": "venv、wheel、build隔離環境",
-      "soft_guidance_bytes": 268435456
+      "soft_guidance_bytes": 469762048
     },
     "web_build": {
       "label": "admin-web純靜態建置暫存依賴及dist；不含Electron",
@@ -32,7 +32,7 @@
     },
     "shared_cache_and_temp": {
       "label": "三倉Cargo/uv/pip/npm/Electron/Playwright共用cache、下載與暫存",
-      "soft_guidance_bytes": 536870912
+      "soft_guidance_bytes": 1006632960
     },
     "desktop_build": {
       "label": "Desktop node_modules/out/connector runtime/unpacked/安裝測試副本與打包暫存（同機計入）",

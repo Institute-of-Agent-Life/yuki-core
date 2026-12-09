@@ -734,16 +734,20 @@ def schema_tests(ctx):
 
 
 def policy_tests(ctx):
-    """budget-policy.json stays calibration_pending: its source says so and it holds no measured number."""
+    """budget-policy.json holds no measured number: its source is pending, or names a measurement of each Phase 0
+    owner, and its categories stay soft guidance."""
     policy = json.loads((ctx.root / "ci/v4/budget-policy.json").read_text(encoding="utf-8"))
     source = (ctx.root / policy["source"]).read_bytes()
     audit = json.loads(source)
     ctx.equal("the runtime policy is the audit policy it names", hashlib.sha256(source).hexdigest(),
               policy["source_sha256"])
     calibration = audit["calibration"]
+    owners = {"CORE-061", "EXT-072", "EXT-073", "DESK-001"}
     ctx.check("calibration stays pending until CORE-061, EXT-072, EXT-073 and DESK-001 have all measured",
-              calibration["status"] == "pending" and calibration["measured_at"] is None
-              and set(calibration["owners"]) == {"CORE-061", "EXT-072", "EXT-073", "DESK-001"})
+              set(calibration["owners"]) == owners
+              and ((calibration["status"] == "pending" and calibration["measured_at"] is None)
+                   or (calibration["status"] == "phase0_measured" and bool(calibration["measured_at"])
+                       and owners == {ref["owner"] for ref in calibration["measurement_refs"]})))
     ctx.check("the runtime policy holds no measured number, only the audit's soft guidance",
               all(set(entry) == {"label", "soft_guidance_bytes"}
                   and entry["soft_guidance_bytes"] == audit["categories"][name]["soft_guidance_bytes"]

@@ -1,6 +1,6 @@
 {
   "schema_version": 4,
-  "kind": "soft_guidance_pending_phase0_measurement",
+  "kind": "soft_guidance_phase0_measured",
   "scope": "per_host_three_repository_active_builds",
   "hard_limit_bytes": 3221225472,
   "warning_bytes": 2684354560,
@@ -12,53 +12,101 @@
       "label": "核心活躍target（ci／必要release）",
       "soft_guidance_bytes": 1610612736,
       "enforcement": "soft_guidance",
-      "measurement_status": "pending"
+      "measurement_status": "measured",
+      "measured_hosts": [
+        "hjw-linux",
+        "mac"
+      ],
+      "pending_hosts": {
+        "mac-linux": "CORE-061 has no receipt from mac-linux"
+      }
     },
     "ext_target": {
       "label": "擴展保留Rust共享Workspace target",
       "soft_guidance_bytes": 671088640,
       "enforcement": "soft_guidance",
-      "measurement_status": "pending"
+      "measurement_status": "measured",
+      "measured_hosts": [
+        "mac"
+      ],
+      "pending_hosts": {
+        "mac-linux": "EXT-072 has no receipt from mac-linux"
+      },
+      "measurement_note": "the Mac reading is the host's growth over EXT-072's cold then warm turn, which only the extensions workspace's shared target filled, not a walk of the target alone"
     },
     "python_build": {
       "label": "venv、wheel、build隔離環境",
-      "soft_guidance_bytes": 268435456,
+      "soft_guidance_bytes": 469762048,
       "enforcement": "soft_guidance",
-      "measurement_status": "pending"
+      "measurement_status": "measured",
+      "measured_hosts": [
+        "mac",
+        "mac-linux"
+      ],
+      "pending_hosts": {},
+      "phase0_peak_bytes": 329564160,
+      "previous_soft_guidance_bytes": 268435456,
+      "sampling_scope": "the formal build stages python, python-connector and static-web of EXT-073's cold and warm runs on each measured host; the fixtures stage is not sampled",
+      "rule": "the highest peak of every measured host's formal stages, plus a quarter, rounded up to a multiple of 64 MiB"
     },
     "web_build": {
       "label": "admin-web純靜態建置暫存依賴及dist；不含Electron",
       "soft_guidance_bytes": 67108864,
       "enforcement": "soft_guidance",
-      "measurement_status": "pending"
+      "measurement_status": "measured",
+      "measured_hosts": [
+        "mac",
+        "mac-linux"
+      ],
+      "pending_hosts": {}
     },
     "latest": {
       "label": "本機單一候選集合：當期Host/SDK/插件＋至多一個OS/arch的Desktop候選",
       "soft_guidance_bytes": 268435456,
       "enforcement": "soft_guidance",
-      "measurement_status": "pending"
+      "measurement_status": "pending",
+      "measurement_note": "no Phase 0 card builds a latest set; the first card that keeps one measures it"
     },
     "evidence": {
       "label": "全部本機薄證據",
       "soft_guidance_bytes": 67108864,
       "enforcement": "soft_guidance",
-      "measurement_status": "pending"
+      "measurement_status": "pending",
+      "measurement_note": "no Phase 0 card measured the evidence folder alone; the first evidence sweep measures it"
     },
     "shared_cache_and_temp": {
       "label": "三倉Cargo/uv/pip/npm/Electron/Playwright共用cache、下載與暫存",
-      "soft_guidance_bytes": 536870912,
+      "soft_guidance_bytes": 1006632960,
       "enforcement": "soft_guidance",
-      "measurement_status": "pending"
+      "measurement_status": "measured",
+      "measured_hosts": [
+        "mac",
+        "mac-linux"
+      ],
+      "pending_hosts": {},
+      "measurement_note": "EXT-073's stages walk the whole category; CORE-061's cargo home and DESK-001's npm and node-gyp caches are parts of it, kept in their receipts as components",
+      "phase0_peak_bytes": 800837632,
+      "previous_soft_guidance_bytes": 536870912,
+      "sampling_scope": "the formal build stages python, python-connector and static-web of EXT-073's cold and warm runs on each measured host; the fixtures stage is not sampled",
+      "rule": "the highest peak of every measured host's formal stages, plus a quarter, rounded up to a multiple of 64 MiB"
     },
     "desktop_build": {
       "label": "Desktop node_modules/out/connector runtime/unpacked/安裝測試副本與打包暫存（同機計入）",
       "soft_guidance_bytes": 1073741824,
       "enforcement": "soft_guidance",
-      "measurement_status": "pending"
+      "measurement_status": "measured",
+      "measured_hosts": [
+        "hjw-linux",
+        "mac"
+      ],
+      "pending_hosts": {
+        "mac-linux": "DESK-001 has no receipt from mac-linux"
+      },
+      "measurement_note": "npm ci, build and one --dir round; the signed installer of every OS and arch with the Connector runtime, and the E2E peaks, are DESK-005's packaging revalidation"
     }
   },
   "calibration": {
-    "status": "pending",
+    "status": "phase0_measured",
     "owners": [
       "CORE-061",
       "EXT-072",
@@ -66,8 +114,1589 @@
       "DESK-001"
     ],
     "runtime_policy_path": "ci/v4/budget-policy.json",
-    "measured_at": null,
-    "measurement_refs": [],
+    "measured_at": "2026-12-08T23:20:00Z",
+    "measurement_refs": [
+      {
+        "owner": "CORE-061",
+        "category": "core_target",
+        "host_id": "mac",
+        "os_arch": "macos-arm64",
+        "source_tuple": {
+          "yuki-core": "f8048485cbff82b569a5adffe92e271a01af7eed",
+          "measured_commit": "f8048485cbff82b569a5adffe92e271a01af7eed",
+          "merge_commit": "b8d8eaab8c1caefbfdbe17c057fce11ca981300f",
+          "pr_head": "c5a83c3699f19f44ee6ac8cb0fa74e6d75829a79"
+        },
+        "toolchain_hashes": {
+          "build_key_sha256": "ed5dee684b6848c9aa06fab4dab6bdd80454060ad85c3e9eed8e194774e79a4f"
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/core-061/green-r6-02/cold-warm-footprint.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "macOS-26.6.2-arm64-arm-64bit",
+            "file": "{operator}/core-061/green-r6-02/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1147006976,
+            "peak_observed": 2606370816,
+            "post_stage": 2606370816,
+            "post_cleanup": 2606370816,
+            "seconds": 518.588
+          },
+          {
+            "stage": "warm",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 2606370816,
+            "peak_observed": 2609180672,
+            "post_stage": 2606370816,
+            "post_cleanup": 2606370816,
+            "seconds": 15.157
+          },
+          {
+            "stage": "whole_run",
+            "kind": "the outer K16 stage around both passes",
+            "status": "pass",
+            "pre_stage": 1147006976,
+            "peak_observed": 2661384192,
+            "post_stage": 2606370816,
+            "post_cleanup": 2606370816
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/core-061/green-r6-02/cold-warm-footprint.json",
+            "sha256": "1a01193e5c3814ac0e9c38db1ba4d44f707187c1290989d33536348c872263fb"
+          },
+          {
+            "file": "{operator}/core-061/green-r6-02/k16-stage.json",
+            "sha256": "f6a73a5bad99413f2e5cf8ceacf004401664a8f4889adb37448066860b923779"
+          },
+          {
+            "file": "{operator}/core-061/green-r6-02/manifest.json",
+            "sha256": "400846dcddfea3ebaf5d89f4e7c33d6142b0e3d3deee096ae5f38b8496ca1ec2"
+          }
+        ],
+        "readings": [
+          {
+            "value": 1481031680,
+            "file": "{operator}/core-061/green-r6-02/cold-warm-footprint.json",
+            "path": "/passes/cold/core_target_peak",
+            "name": "cold_peak"
+          },
+          {
+            "value": 1459802112,
+            "file": "{operator}/core-061/green-r6-02/cold-warm-footprint.json",
+            "path": "/passes/cold/stages/5/core_target/post",
+            "name": "after"
+          }
+        ]
+      },
+      {
+        "owner": "CORE-061",
+        "category": "core_target",
+        "host_id": "hjw-linux",
+        "os_arch": "linux-x86_64",
+        "source_tuple": {
+          "yuki-core": "f8048485cbff82b569a5adffe92e271a01af7eed",
+          "measured_commit": "f8048485cbff82b569a5adffe92e271a01af7eed",
+          "merge_commit": "b8d8eaab8c1caefbfdbe17c057fce11ca981300f",
+          "pr_head": "c5a83c3699f19f44ee6ac8cb0fa74e6d75829a79"
+        },
+        "toolchain_hashes": {
+          "build_key_sha256": "828a69fcfd6f411f0efb62d912cfdb9b61e68d92f9536c1aa810db58c8f6ab10"
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "hjw",
+            "file": "{operator}/core-061/hjw-r6-linux/cold-warm-footprint.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "Linux-6.18.40.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+            "file": "{operator}/core-061/hjw-r6-linux/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 603615232,
+            "peak_observed": 2116521984,
+            "post_stage": 2089615360,
+            "post_cleanup": 2089615360,
+            "seconds": 750.213
+          },
+          {
+            "stage": "warm",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 2089615360,
+            "peak_observed": 2110164992,
+            "post_stage": 2089644032,
+            "post_cleanup": 2089644032,
+            "seconds": 13.589
+          },
+          {
+            "stage": "whole_run",
+            "kind": "the outer K16 stage around both passes",
+            "status": "pass",
+            "pre_stage": 89145344,
+            "peak_observed": 2141241344,
+            "post_stage": 2090086400,
+            "post_cleanup": 2003566592
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/core-061/hjw-r6-linux/cold-warm-footprint.json",
+            "sha256": "7791814741e25c03b8932c4a468c0e363ed63672bb2134972aac4afabbe0ccb6"
+          },
+          {
+            "file": "{operator}/core-061/hjw-r6-linux/k16-stage.json",
+            "sha256": "8064493fa6e3eb159896f047d907d73132f841ae32b56cff4feb52bc8685bcd6"
+          },
+          {
+            "file": "{operator}/core-061/hjw-r6-linux/manifest.json",
+            "sha256": "8f4d67d7e202409b43724ac3e8e9867c56f61320d5fc1040ace9d74af20e2c0c"
+          }
+        ],
+        "readings": [
+          {
+            "value": 1512935424,
+            "file": "{operator}/core-061/hjw-r6-linux/cold-warm-footprint.json",
+            "path": "/passes/cold/core_target_peak",
+            "name": "cold_peak"
+          },
+          {
+            "value": 1485963264,
+            "file": "{operator}/core-061/hjw-r6-linux/cold-warm-footprint.json",
+            "path": "/passes/cold/stages/5/core_target/post",
+            "name": "after"
+          }
+        ]
+      },
+      {
+        "owner": "EXT-072",
+        "category": "ext_target",
+        "host_id": "mac",
+        "os_arch": "macos-arm64",
+        "source_tuple": {
+          "yuki-extensions": "a2c4a25bb74be16be44126a9979a65bd2c044fce",
+          "measured_commit": "a2c4a25bb74be16be44126a9979a65bd2c044fce",
+          "merge_commit": "013e799acb5c7448ed8f0a2665759cc0e9b29cec",
+          "pr_head": "a2c4a25bb74be16be44126a9979a65bd2c044fce"
+        },
+        "toolchain_hashes": {
+          "pending": "EXT-072's records name its Rust toolchain by version only, with no build key"
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "platform_readings": [
+          {
+            "states": "platform",
+            "value": "macOS-26.6.2-arm64-arm-64bit",
+            "file": "{operator}/ext-072/e/green-01/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold_then_warm",
+            "kind": "cold then warm in one slot turn",
+            "status": "pass",
+            "pre_stage": 1202606080,
+            "peak_observed": 1832910848,
+            "post_stage": 1749557248,
+            "post_cleanup": 1749557248
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/ext-072/e/records/green-01.json",
+            "sha256": "b3456728adc0a7b3e0261db15fd618948009944741e82617e41c6b2911b2970b"
+          },
+          {
+            "file": "{operator}/ext-072/e/warm-samples.jsonl",
+            "sha256": "b426e18a7a73cfe01706f66708a1f1067e05fc956569ffcd54e215ea236084dc"
+          },
+          {
+            "file": "{operator}/ext-072/e/green-01/manifest.json",
+            "sha256": "6bed17346f954d54e6f4f7bbca9c669b3f14858ba6b8c02ea70d155946a40b37"
+          }
+        ],
+        "readings": [
+          {
+            "value": 546951168,
+            "file": "{operator}/ext-072/e/records/green-01.json",
+            "paths": [
+              "/stage/post_stage",
+              "/stage/pre_stage"
+            ],
+            "derived": "difference",
+            "name": "kept_after"
+          }
+        ]
+      },
+      {
+        "owner": "DESK-001",
+        "category": "desktop_build",
+        "host_id": "mac",
+        "os_arch": "macos-arm64",
+        "source_tuple": {
+          "Yuki-Desktop": "590ab36986b290297b48b018ba3c99b0e7901ca7",
+          "measured_commit": "590ab36986b290297b48b018ba3c99b0e7901ca7",
+          "merge_commit": "d9c25d35117ad1b725b812753edd31be634b8b0c",
+          "pr_head": "590ab36986b290297b48b018ba3c99b0e7901ca7"
+        },
+        "toolchain_hashes": {
+          "package_lock_sha256": "267c804a69f49b35f8a1d4beb7e2f542e4c545519f92988e8a07eaac247a6a09",
+          "node": "pending: DESK-001's evidence names no Node version"
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/desk-001/green-b5-01/desktop-cold-warm-build.json",
+            "path": "/host"
+          },
+          {
+            "states": "os",
+            "value": "macos",
+            "file": "{operator}/desk-001/green-b5-01/desktop-cold-warm-build.json",
+            "path": "/platform"
+          },
+          {
+            "states": "arch",
+            "value": "arm64",
+            "file": "{operator}/desk-001/green-b5-01/desktop-cold-warm-build.json",
+            "path": "/arch"
+          }
+        ],
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1146454016,
+            "peak_observed": 2102071296,
+            "post_stage": 2019692544,
+            "post_cleanup": 1795342336,
+            "seconds": 75.108
+          },
+          {
+            "stage": "warm",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1795342336,
+            "peak_observed": 1797234688,
+            "post_stage": 1797234688,
+            "post_cleanup": 1795342336,
+            "seconds": 11.353
+          },
+          {
+            "stage": "package_dir",
+            "kind": "package",
+            "status": "pass",
+            "pre_stage": 1795342336,
+            "peak_observed": 2397143040,
+            "post_stage": 2397143040,
+            "post_cleanup": 1611001856,
+            "seconds": 66.105
+          },
+          {
+            "stage": "dmg_probe",
+            "kind": "dmg",
+            "status": "pass",
+            "pre_stage": 1611001856,
+            "peak_observed": 2247102464,
+            "post_stage": 2247102464,
+            "post_cleanup": 1146454016,
+            "seconds": 11.288
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/desk-001/green-b5-01/desktop-cold-warm-build.json",
+            "sha256": "2160fbaf6622ef70b29cb8d2d64da6c07571b61d10785410e4b9c2c250e7c6d1"
+          },
+          {
+            "file": "{operator}/desk-001/green-b5-01/manifest.json",
+            "sha256": "2958565bdca4c5c856eb02f9b4cebed41b1398f563d38b5d4b2747ced039aa74"
+          }
+        ],
+        "readings": [
+          {
+            "value": 631586816,
+            "file": "{operator}/desk-001/green-b5-01/desktop-cold-warm-build.json",
+            "path": "/runs/0/sizes/outputs/node_modules/bytes",
+            "name": "node_modules"
+          },
+          {
+            "value": 464551936,
+            "file": "{operator}/desk-001/green-b5-01/desktop-cold-warm-build.json",
+            "path": "/runs/2/sizes/outputs/dist/bytes",
+            "name": "dist_dir"
+          },
+          {
+            "value": 1250689024,
+            "file": "{operator}/desk-001/green-b5-01/desktop-cold-warm-build.json",
+            "path": "/budget/runs/2/above_start_bytes",
+            "name": "above_start_package_dir"
+          },
+          {
+            "value": 1100648448,
+            "file": "{operator}/desk-001/green-b5-01/desktop-cold-warm-build.json",
+            "path": "/budget/runs/3/above_start_bytes",
+            "name": "above_start_dmg_probe"
+          }
+        ]
+      },
+      {
+        "owner": "DESK-001",
+        "category": "desktop_build",
+        "host_id": "hjw-linux",
+        "os_arch": "linux-x86_64",
+        "source_tuple": {
+          "Yuki-Desktop": "590ab36986b290297b48b018ba3c99b0e7901ca7",
+          "measured_commit": "590ab36986b290297b48b018ba3c99b0e7901ca7",
+          "merge_commit": "d9c25d35117ad1b725b812753edd31be634b8b0c",
+          "pr_head": "590ab36986b290297b48b018ba3c99b0e7901ca7"
+        },
+        "toolchain_hashes": {
+          "package_lock_sha256": "267c804a69f49b35f8a1d4beb7e2f542e4c545519f92988e8a07eaac247a6a09",
+          "node": "pending: DESK-001's evidence names no Node version"
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "hjw",
+            "file": "{operator}/desk-001/hjw-b5-linux2/desktop-cold-warm-build.json",
+            "path": "/host"
+          },
+          {
+            "states": "os",
+            "value": "linux",
+            "file": "{operator}/desk-001/hjw-b5-linux2/desktop-cold-warm-build.json",
+            "path": "/platform"
+          },
+          {
+            "states": "arch",
+            "value": "x64",
+            "file": "{operator}/desk-001/hjw-b5-linux2/desktop-cold-warm-build.json",
+            "path": "/arch"
+          }
+        ],
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 74395648,
+            "peak_observed": 1045073920,
+            "post_stage": 987959296,
+            "post_cleanup": 755871744,
+            "seconds": 164.594
+          },
+          {
+            "stage": "warm",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 755871744,
+            "peak_observed": 757764096,
+            "post_stage": 757764096,
+            "post_cleanup": 74395648,
+            "seconds": 1098.199
+          },
+          {
+            "stage": "whole_run",
+            "kind": "the outer K16 stage around the case",
+            "status": "pass",
+            "pre_stage": 63426560,
+            "peak_observed": 1008320512,
+            "post_stage": 74645504,
+            "post_cleanup": 59158528
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/desk-001/hjw-b5-linux2/desktop-cold-warm-build.json",
+            "sha256": "9873b7e8a7cff074ad8231db081964a4a11670bbb24f66f7977d036fe9515f4d"
+          },
+          {
+            "file": "{operator}/desk-001/hjw-b5-linux2/manifest.json",
+            "sha256": "b3dad91bd565bbe037ff40aca3943221f7cab4d75f9d047f8b7e4201536cb170"
+          },
+          {
+            "file": "{operator}/desk-001/hjw-b5-linux2/k16-stage.json",
+            "sha256": "0a034cf775fdf6f5ef00524b173cf63a0078fe9f515f0afab85f0ff6c5b64693"
+          }
+        ],
+        "readings": [
+          {
+            "value": 664174592,
+            "file": "{operator}/desk-001/hjw-b5-linux2/desktop-cold-warm-build.json",
+            "path": "/runs/0/sizes/outputs/node_modules/bytes",
+            "name": "node_modules"
+          }
+        ]
+      },
+      {
+        "owner": "EXT-073",
+        "category": "python_build",
+        "host_id": "mac",
+        "os_arch": "macos-arm64",
+        "source_tuple": {
+          "yuki-extensions": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "measured_commit": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "tree_sha256": "9d6ae5d46ebb6f43f7696670232f643844b2132ada42689789bea9a875426536",
+          "source_kind": "git",
+          "yuki-core_tools": "d22e027cd28b15a144bc935d1c0f1eaf41ca8cc6"
+        },
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "macOS-26.6.2-arm64-arm-64bit",
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "path": "/platform"
+          },
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "macOS-26.6.2-arm64-arm-64bit",
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "toolchain_hashes": {
+          "python": {
+            "version": "3.12",
+            "release": "3.12.7",
+            "sha256": "e35a34671c47028b6907c58f513d2dbcc65f11e6321abb16397fb9380a38ea47",
+            "approved_by": null
+          },
+          "uv": {
+            "version": "0.12.0",
+            "release": null,
+            "sha256": "f812c287f194e090fe7e34d28b17d86e96d1f475cc4f8ab687c666ac6e540c99",
+            "approved_by": "the SHA-256 the language lock approves for macos-arm64"
+          },
+          "node": {
+            "version": "22.17.1",
+            "release": null,
+            "sha256": "7ede1e8c98a2b2bb5965aff3c070ede061fc9e2a6a0b16774646487f94fe4541",
+            "approved_by": "the SHA-256 the language lock approves for macos-arm64"
+          },
+          "npm": {
+            "version": "10.9.2",
+            "release": null,
+            "sha256": "8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7",
+            "approved_by": "the npm-cli.js of the approved node's install"
+          }
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "sampling_scope": "the formal build stages python, python-connector and static-web of EXT-073's cold and warm runs on each measured host; the fixtures stage is not sampled",
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold:python",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1262637056,
+            "peak_observed": 1266909184,
+            "post_stage": 1266909184,
+            "post_cleanup": 1264373760,
+            "sampler_peak_observed": 1266909184,
+            "seconds": 5.589
+          },
+          {
+            "stage": "cold:python-connector",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1264377856,
+            "peak_observed": 1900093440,
+            "post_stage": 1900093440,
+            "post_cleanup": 1591676928,
+            "sampler_peak_observed": 1900093440,
+            "seconds": 22.241
+          },
+          {
+            "stage": "cold:static-web",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1591681024,
+            "peak_observed": 1625358336,
+            "post_stage": 1600851968,
+            "post_cleanup": 1600831488,
+            "sampler_peak_observed": 1624014848,
+            "seconds": 5.704
+          },
+          {
+            "stage": "warm:python",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1602830336,
+            "peak_observed": 1605644288,
+            "post_stage": 1605644288,
+            "post_cleanup": 1603108864,
+            "sampler_peak_observed": 1605644288,
+            "seconds": 3.315
+          },
+          {
+            "stage": "warm:python-connector",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1603112960,
+            "peak_observed": 1911873536,
+            "post_stage": 1911873536,
+            "post_cleanup": 1603457024,
+            "sampler_peak_observed": 1911873536,
+            "seconds": 2.515
+          },
+          {
+            "stage": "warm:static-web",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1603461120,
+            "peak_observed": 1628778496,
+            "post_stage": 1604820992,
+            "post_cleanup": 1604800512,
+            "sampler_peak_observed": 1628778496,
+            "seconds": 3.591
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "sha256": "a46087569feb6f8797685e54c1e2eab59031b9ca485baa58322c774dd2203bdc"
+          },
+          {
+            "file": "{operator}/ext-073/mac-cold-01/phase0-calibration.json",
+            "sha256": "e08a366e17413f93f97d12d2cc3b60bc41e2e48996bc8f6ec10311f652f9e8b3"
+          },
+          {
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "sha256": "e51be696936c2dac44f511522137eb6f2c06fa149e76f93ff5637cbfd3f5a6b6"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "sha256": "ebf5c4bad27397dc9c7c2782a6429f4fef4640909543eb36725ccdc7b02dd259"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/phase0-calibration.json",
+            "sha256": "454d4977630f8674a296c014b7dace22e8739dd5f32c6919d903c8f649567e13"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "sha256": "c609dd472b3c2baa7f0469567cd49741f9f8d30eba6519670fa374c450ed67ae"
+          }
+        ],
+        "readings": [
+          {
+            "value": 2535424,
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "path": "/stages/python/verdict/soft/python_build/peak",
+            "name": "cold:python_peak"
+          },
+          {
+            "value": 308416512,
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "path": "/stages/python-connector/verdict/soft/python_build/peak",
+            "name": "cold:python-connector_peak"
+          },
+          {
+            "value": 2535424,
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "path": "/stages/python/verdict/soft/python_build/peak",
+            "name": "warm:python_peak"
+          },
+          {
+            "value": 308416512,
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "path": "/stages/python-connector/verdict/soft/python_build/peak",
+            "name": "warm:python-connector_peak"
+          }
+        ]
+      },
+      {
+        "owner": "EXT-073",
+        "category": "web_build",
+        "host_id": "mac",
+        "os_arch": "macos-arm64",
+        "source_tuple": {
+          "yuki-extensions": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "measured_commit": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "tree_sha256": "9d6ae5d46ebb6f43f7696670232f643844b2132ada42689789bea9a875426536",
+          "source_kind": "git",
+          "yuki-core_tools": "d22e027cd28b15a144bc935d1c0f1eaf41ca8cc6"
+        },
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "macOS-26.6.2-arm64-arm-64bit",
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "path": "/platform"
+          },
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "macOS-26.6.2-arm64-arm-64bit",
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "toolchain_hashes": {
+          "python": {
+            "version": "3.12",
+            "release": "3.12.7",
+            "sha256": "e35a34671c47028b6907c58f513d2dbcc65f11e6321abb16397fb9380a38ea47",
+            "approved_by": null
+          },
+          "uv": {
+            "version": "0.12.0",
+            "release": null,
+            "sha256": "f812c287f194e090fe7e34d28b17d86e96d1f475cc4f8ab687c666ac6e540c99",
+            "approved_by": "the SHA-256 the language lock approves for macos-arm64"
+          },
+          "node": {
+            "version": "22.17.1",
+            "release": null,
+            "sha256": "7ede1e8c98a2b2bb5965aff3c070ede061fc9e2a6a0b16774646487f94fe4541",
+            "approved_by": "the SHA-256 the language lock approves for macos-arm64"
+          },
+          "npm": {
+            "version": "10.9.2",
+            "release": null,
+            "sha256": "8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7",
+            "approved_by": "the npm-cli.js of the approved node's install"
+          }
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "sampling_scope": "the formal build stages python, python-connector and static-web of EXT-073's cold and warm runs on each measured host; the fixtures stage is not sampled",
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold:python",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1262637056,
+            "peak_observed": 1266909184,
+            "post_stage": 1266909184,
+            "post_cleanup": 1264373760,
+            "sampler_peak_observed": 1266909184,
+            "seconds": 5.589
+          },
+          {
+            "stage": "cold:python-connector",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1264377856,
+            "peak_observed": 1900093440,
+            "post_stage": 1900093440,
+            "post_cleanup": 1591676928,
+            "sampler_peak_observed": 1900093440,
+            "seconds": 22.241
+          },
+          {
+            "stage": "cold:static-web",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1591681024,
+            "peak_observed": 1625358336,
+            "post_stage": 1600851968,
+            "post_cleanup": 1600831488,
+            "sampler_peak_observed": 1624014848,
+            "seconds": 5.704
+          },
+          {
+            "stage": "warm:python",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1602830336,
+            "peak_observed": 1605644288,
+            "post_stage": 1605644288,
+            "post_cleanup": 1603108864,
+            "sampler_peak_observed": 1605644288,
+            "seconds": 3.315
+          },
+          {
+            "stage": "warm:python-connector",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1603112960,
+            "peak_observed": 1911873536,
+            "post_stage": 1911873536,
+            "post_cleanup": 1603457024,
+            "sampler_peak_observed": 1911873536,
+            "seconds": 2.515
+          },
+          {
+            "stage": "warm:static-web",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1603461120,
+            "peak_observed": 1628778496,
+            "post_stage": 1604820992,
+            "post_cleanup": 1604800512,
+            "sampler_peak_observed": 1628778496,
+            "seconds": 3.591
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "sha256": "a46087569feb6f8797685e54c1e2eab59031b9ca485baa58322c774dd2203bdc"
+          },
+          {
+            "file": "{operator}/ext-073/mac-cold-01/phase0-calibration.json",
+            "sha256": "e08a366e17413f93f97d12d2cc3b60bc41e2e48996bc8f6ec10311f652f9e8b3"
+          },
+          {
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "sha256": "e51be696936c2dac44f511522137eb6f2c06fa149e76f93ff5637cbfd3f5a6b6"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "sha256": "ebf5c4bad27397dc9c7c2782a6429f4fef4640909543eb36725ccdc7b02dd259"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/phase0-calibration.json",
+            "sha256": "454d4977630f8674a296c014b7dace22e8739dd5f32c6919d903c8f649567e13"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "sha256": "c609dd472b3c2baa7f0469567cd49741f9f8d30eba6519670fa374c450ed67ae"
+          }
+        ],
+        "readings": [
+          {
+            "value": 24543232,
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "path": "/stages/static-web/verdict/soft/web_build/peak",
+            "name": "cold:static-web_peak"
+          },
+          {
+            "value": 23994368,
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "path": "/stages/static-web/verdict/soft/web_build/peak",
+            "name": "warm:static-web_peak"
+          }
+        ]
+      },
+      {
+        "owner": "EXT-073",
+        "category": "shared_cache_and_temp",
+        "host_id": "mac",
+        "os_arch": "macos-arm64",
+        "source_tuple": {
+          "yuki-extensions": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "measured_commit": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "tree_sha256": "9d6ae5d46ebb6f43f7696670232f643844b2132ada42689789bea9a875426536",
+          "source_kind": "git",
+          "yuki-core_tools": "d22e027cd28b15a144bc935d1c0f1eaf41ca8cc6"
+        },
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "macOS-26.6.2-arm64-arm-64bit",
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "path": "/platform"
+          },
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "macOS-26.6.2-arm64-arm-64bit",
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "toolchain_hashes": {
+          "python": {
+            "version": "3.12",
+            "release": "3.12.7",
+            "sha256": "e35a34671c47028b6907c58f513d2dbcc65f11e6321abb16397fb9380a38ea47",
+            "approved_by": null
+          },
+          "uv": {
+            "version": "0.12.0",
+            "release": null,
+            "sha256": "f812c287f194e090fe7e34d28b17d86e96d1f475cc4f8ab687c666ac6e540c99",
+            "approved_by": "the SHA-256 the language lock approves for macos-arm64"
+          },
+          "node": {
+            "version": "22.17.1",
+            "release": null,
+            "sha256": "7ede1e8c98a2b2bb5965aff3c070ede061fc9e2a6a0b16774646487f94fe4541",
+            "approved_by": "the SHA-256 the language lock approves for macos-arm64"
+          },
+          "npm": {
+            "version": "10.9.2",
+            "release": null,
+            "sha256": "8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7",
+            "approved_by": "the npm-cli.js of the approved node's install"
+          }
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "sampling_scope": "the formal build stages python, python-connector and static-web of EXT-073's cold and warm runs on each measured host; the fixtures stage is not sampled",
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold:python",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1262637056,
+            "peak_observed": 1266909184,
+            "post_stage": 1266909184,
+            "post_cleanup": 1264373760,
+            "sampler_peak_observed": 1266909184,
+            "seconds": 5.589
+          },
+          {
+            "stage": "cold:python-connector",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1264377856,
+            "peak_observed": 1900093440,
+            "post_stage": 1900093440,
+            "post_cleanup": 1591676928,
+            "sampler_peak_observed": 1900093440,
+            "seconds": 22.241
+          },
+          {
+            "stage": "cold:static-web",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1591681024,
+            "peak_observed": 1625358336,
+            "post_stage": 1600851968,
+            "post_cleanup": 1600831488,
+            "sampler_peak_observed": 1624014848,
+            "seconds": 5.704
+          },
+          {
+            "stage": "warm:python",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1602830336,
+            "peak_observed": 1605644288,
+            "post_stage": 1605644288,
+            "post_cleanup": 1603108864,
+            "sampler_peak_observed": 1605644288,
+            "seconds": 3.315
+          },
+          {
+            "stage": "warm:python-connector",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1603112960,
+            "peak_observed": 1911873536,
+            "post_stage": 1911873536,
+            "post_cleanup": 1603457024,
+            "sampler_peak_observed": 1911873536,
+            "seconds": 2.515
+          },
+          {
+            "stage": "warm:static-web",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1603461120,
+            "peak_observed": 1628778496,
+            "post_stage": 1604820992,
+            "post_cleanup": 1604800512,
+            "sampler_peak_observed": 1628778496,
+            "seconds": 3.591
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/ext-073/mac-cold-01/manifest.json",
+            "sha256": "a46087569feb6f8797685e54c1e2eab59031b9ca485baa58322c774dd2203bdc"
+          },
+          {
+            "file": "{operator}/ext-073/mac-cold-01/phase0-calibration.json",
+            "sha256": "e08a366e17413f93f97d12d2cc3b60bc41e2e48996bc8f6ec10311f652f9e8b3"
+          },
+          {
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "sha256": "e51be696936c2dac44f511522137eb6f2c06fa149e76f93ff5637cbfd3f5a6b6"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/manifest.json",
+            "sha256": "ebf5c4bad27397dc9c7c2782a6429f4fef4640909543eb36725ccdc7b02dd259"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/phase0-calibration.json",
+            "sha256": "454d4977630f8674a296c014b7dace22e8739dd5f32c6919d903c8f649567e13"
+          },
+          {
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "sha256": "c609dd472b3c2baa7f0469567cd49741f9f8d30eba6519670fa374c450ed67ae"
+          }
+        ],
+        "readings": [
+          {
+            "value": 460427264,
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "path": "/stages/python/verdict/soft/shared_cache_and_temp/peak",
+            "name": "cold:python_peak"
+          },
+          {
+            "value": 787730432,
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "path": "/stages/python-connector/verdict/soft/shared_cache_and_temp/peak",
+            "name": "cold:python-connector_peak"
+          },
+          {
+            "value": 796868608,
+            "file": "{operator}/ext-073/mac-cold-01/k16-stages.json",
+            "path": "/stages/static-web/verdict/soft/shared_cache_and_temp/peak",
+            "name": "cold:static-web_peak"
+          },
+          {
+            "value": 799907840,
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "path": "/stages/python/verdict/soft/shared_cache_and_temp/peak",
+            "name": "warm:python_peak"
+          },
+          {
+            "value": 799510528,
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "path": "/stages/python-connector/verdict/soft/shared_cache_and_temp/peak",
+            "name": "warm:python-connector_peak"
+          },
+          {
+            "value": 800837632,
+            "file": "{operator}/ext-073/mac-warm-01/k16-stages.json",
+            "path": "/stages/static-web/verdict/soft/shared_cache_and_temp/peak",
+            "name": "warm:static-web_peak"
+          }
+        ]
+      },
+      {
+        "owner": "EXT-073",
+        "category": "python_build",
+        "host_id": "mac-linux",
+        "os_arch": "linux-aarch64",
+        "source_tuple": {
+          "yuki-extensions": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "measured_commit": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "tree_sha256": "9d6ae5d46ebb6f43f7696670232f643844b2132ada42689789bea9a875426536",
+          "source_kind": "verified snapshot",
+          "snapshot_sha256": "84d93d7c5719c2ce7a1f9a6dc80c07efeb099a5f936b28d638fb4a60ea23ef7d",
+          "yuki-core_tools": "d22e027cd28b15a144bc935d1c0f1eaf41ca8cc6"
+        },
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "Linux-6.12.54-linuxkit-aarch64-with-glibc2.41",
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "path": "/platform"
+          },
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "Linux-6.12.54-linuxkit-aarch64-with-glibc2.41",
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "toolchain_hashes": {
+          "python": {
+            "version": "3.12",
+            "release": "3.12.16",
+            "sha256": "36727872f3be3469d83c23705431d90ab2b408a0ba1e3008ba3d4dd337b7f481",
+            "approved_by": null
+          },
+          "uv": {
+            "version": "0.12.0",
+            "release": null,
+            "sha256": "75e1347575e3b9047e6a5435c2c2b9aefacb524b9d069b3bfebea74309548eff",
+            "approved_by": "the SHA-256 the language lock approves for linux-arm64"
+          },
+          "node": {
+            "version": "22.17.1",
+            "release": null,
+            "sha256": "13983bc18e26c431a8c33c453ec4c972aa1a2468aa41896047c088c840ecc014",
+            "approved_by": "the SHA-256 the language lock approves for linux-arm64"
+          },
+          "npm": {
+            "version": "10.9.2",
+            "release": null,
+            "sha256": "8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7",
+            "approved_by": "the npm-cli.js of the approved node's install"
+          }
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "sampling_scope": "the formal build stages python, python-connector and static-web of EXT-073's cold and warm runs on each measured host; the fixtures stage is not sampled",
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold:python",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1059053568,
+            "peak_observed": 1062510592,
+            "post_stage": 1062510592,
+            "post_cleanup": 1062510592,
+            "sampler_peak_observed": 1062510592,
+            "seconds": 8.05
+          },
+          {
+            "stage": "cold:python-connector",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1060777984,
+            "peak_observed": 1738919936,
+            "post_stage": 1738919936,
+            "post_cleanup": 1738919936,
+            "sampler_peak_observed": 1738919936,
+            "seconds": 24.606
+          },
+          {
+            "stage": "cold:static-web",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1409359872,
+            "peak_observed": 1441656832,
+            "post_stage": 1441656832,
+            "post_cleanup": 1417682944,
+            "sampler_peak_observed": 1441656832,
+            "seconds": 6.203
+          },
+          {
+            "stage": "warm:python",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1420890112,
+            "peak_observed": 1423065088,
+            "post_stage": 1423065088,
+            "post_cleanup": 1423065088,
+            "sampler_peak_observed": 1423065088,
+            "seconds": 7.183
+          },
+          {
+            "stage": "warm:python-connector",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1421332480,
+            "peak_observed": 1751240704,
+            "post_stage": 1751240704,
+            "post_cleanup": 1751240704,
+            "sampler_peak_observed": 1751240704,
+            "seconds": 4.565
+          },
+          {
+            "stage": "warm:static-web",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1421680640,
+            "peak_observed": 1449537536,
+            "post_stage": 1449537536,
+            "post_cleanup": 1425563648,
+            "sampler_peak_observed": 1449537536,
+            "seconds": 4.462
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "sha256": "1aef8b94d632e7ba5aefc8a6565bee32c52b52b5201f144e47bc724faa7aec03"
+          },
+          {
+            "file": "{operator}/ext-073/docker-cold-01/phase0-calibration.json",
+            "sha256": "ee68c79b65aa0eaf2b07c2bb4edcd0023b1a57fca06a146e73eeff127d9aba15"
+          },
+          {
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "sha256": "c209bdb2de8a681b214ee267788673174797bc4cc493a3e151815e63ffbfd38f"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "sha256": "74514d3737456aaa90aa3799db200b7169f24b34c8dc77668763f36fe156094e"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/phase0-calibration.json",
+            "sha256": "5be37786738f22605d8324ec03f53b9fac65cd96669c89abb8352829a1be0cd6"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "sha256": "0c9aafcc0abf6d533effa757cdd056757452addf222d0417c62b5c28d411361a"
+          }
+        ],
+        "readings": [
+          {
+            "value": 1736704,
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "path": "/stages/python/verdict/soft/python_build/peak",
+            "name": "cold:python_peak"
+          },
+          {
+            "value": 329564160,
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "path": "/stages/python-connector/verdict/soft/python_build/peak",
+            "name": "cold:python-connector_peak"
+          },
+          {
+            "value": 1736704,
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "path": "/stages/python/verdict/soft/python_build/peak",
+            "name": "warm:python_peak"
+          },
+          {
+            "value": 329564160,
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "path": "/stages/python-connector/verdict/soft/python_build/peak",
+            "name": "warm:python-connector_peak"
+          }
+        ]
+      },
+      {
+        "owner": "EXT-073",
+        "category": "web_build",
+        "host_id": "mac-linux",
+        "os_arch": "linux-aarch64",
+        "source_tuple": {
+          "yuki-extensions": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "measured_commit": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "tree_sha256": "9d6ae5d46ebb6f43f7696670232f643844b2132ada42689789bea9a875426536",
+          "source_kind": "verified snapshot",
+          "snapshot_sha256": "84d93d7c5719c2ce7a1f9a6dc80c07efeb099a5f936b28d638fb4a60ea23ef7d",
+          "yuki-core_tools": "d22e027cd28b15a144bc935d1c0f1eaf41ca8cc6"
+        },
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "Linux-6.12.54-linuxkit-aarch64-with-glibc2.41",
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "path": "/platform"
+          },
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "Linux-6.12.54-linuxkit-aarch64-with-glibc2.41",
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "toolchain_hashes": {
+          "python": {
+            "version": "3.12",
+            "release": "3.12.16",
+            "sha256": "36727872f3be3469d83c23705431d90ab2b408a0ba1e3008ba3d4dd337b7f481",
+            "approved_by": null
+          },
+          "uv": {
+            "version": "0.12.0",
+            "release": null,
+            "sha256": "75e1347575e3b9047e6a5435c2c2b9aefacb524b9d069b3bfebea74309548eff",
+            "approved_by": "the SHA-256 the language lock approves for linux-arm64"
+          },
+          "node": {
+            "version": "22.17.1",
+            "release": null,
+            "sha256": "13983bc18e26c431a8c33c453ec4c972aa1a2468aa41896047c088c840ecc014",
+            "approved_by": "the SHA-256 the language lock approves for linux-arm64"
+          },
+          "npm": {
+            "version": "10.9.2",
+            "release": null,
+            "sha256": "8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7",
+            "approved_by": "the npm-cli.js of the approved node's install"
+          }
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "sampling_scope": "the formal build stages python, python-connector and static-web of EXT-073's cold and warm runs on each measured host; the fixtures stage is not sampled",
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold:python",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1059053568,
+            "peak_observed": 1062510592,
+            "post_stage": 1062510592,
+            "post_cleanup": 1062510592,
+            "sampler_peak_observed": 1062510592,
+            "seconds": 8.05
+          },
+          {
+            "stage": "cold:python-connector",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1060777984,
+            "peak_observed": 1738919936,
+            "post_stage": 1738919936,
+            "post_cleanup": 1738919936,
+            "sampler_peak_observed": 1738919936,
+            "seconds": 24.606
+          },
+          {
+            "stage": "cold:static-web",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1409359872,
+            "peak_observed": 1441656832,
+            "post_stage": 1441656832,
+            "post_cleanup": 1417682944,
+            "sampler_peak_observed": 1441656832,
+            "seconds": 6.203
+          },
+          {
+            "stage": "warm:python",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1420890112,
+            "peak_observed": 1423065088,
+            "post_stage": 1423065088,
+            "post_cleanup": 1423065088,
+            "sampler_peak_observed": 1423065088,
+            "seconds": 7.183
+          },
+          {
+            "stage": "warm:python-connector",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1421332480,
+            "peak_observed": 1751240704,
+            "post_stage": 1751240704,
+            "post_cleanup": 1751240704,
+            "sampler_peak_observed": 1751240704,
+            "seconds": 4.565
+          },
+          {
+            "stage": "warm:static-web",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1421680640,
+            "peak_observed": 1449537536,
+            "post_stage": 1449537536,
+            "post_cleanup": 1425563648,
+            "sampler_peak_observed": 1449537536,
+            "seconds": 4.462
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "sha256": "1aef8b94d632e7ba5aefc8a6565bee32c52b52b5201f144e47bc724faa7aec03"
+          },
+          {
+            "file": "{operator}/ext-073/docker-cold-01/phase0-calibration.json",
+            "sha256": "ee68c79b65aa0eaf2b07c2bb4edcd0023b1a57fca06a146e73eeff127d9aba15"
+          },
+          {
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "sha256": "c209bdb2de8a681b214ee267788673174797bc4cc493a3e151815e63ffbfd38f"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "sha256": "74514d3737456aaa90aa3799db200b7169f24b34c8dc77668763f36fe156094e"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/phase0-calibration.json",
+            "sha256": "5be37786738f22605d8324ec03f53b9fac65cd96669c89abb8352829a1be0cd6"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "sha256": "0c9aafcc0abf6d533effa757cdd056757452addf222d0417c62b5c28d411361a"
+          }
+        ],
+        "readings": [
+          {
+            "value": 23994368,
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "path": "/stages/static-web/verdict/soft/web_build/peak",
+            "name": "cold:static-web_peak"
+          },
+          {
+            "value": 23994368,
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "path": "/stages/static-web/verdict/soft/web_build/peak",
+            "name": "warm:static-web_peak"
+          }
+        ]
+      },
+      {
+        "owner": "EXT-073",
+        "category": "shared_cache_and_temp",
+        "host_id": "mac-linux",
+        "os_arch": "linux-aarch64",
+        "source_tuple": {
+          "yuki-extensions": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "measured_commit": "768e7d679b20bfa07a30bf2b2837ba1a320345fb",
+          "tree_sha256": "9d6ae5d46ebb6f43f7696670232f643844b2132ada42689789bea9a875426536",
+          "source_kind": "verified snapshot",
+          "snapshot_sha256": "84d93d7c5719c2ce7a1f9a6dc80c07efeb099a5f936b28d638fb4a60ea23ef7d",
+          "yuki-core_tools": "d22e027cd28b15a144bc935d1c0f1eaf41ca8cc6"
+        },
+        "platform_readings": [
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "Linux-6.12.54-linuxkit-aarch64-with-glibc2.41",
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "path": "/platform"
+          },
+          {
+            "states": "host",
+            "value": "mac",
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "path": "/host"
+          },
+          {
+            "states": "platform",
+            "value": "Linux-6.12.54-linuxkit-aarch64-with-glibc2.41",
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "path": "/platform"
+          }
+        ],
+        "toolchain_hashes": {
+          "python": {
+            "version": "3.12",
+            "release": "3.12.16",
+            "sha256": "36727872f3be3469d83c23705431d90ab2b408a0ba1e3008ba3d4dd337b7f481",
+            "approved_by": null
+          },
+          "uv": {
+            "version": "0.12.0",
+            "release": null,
+            "sha256": "75e1347575e3b9047e6a5435c2c2b9aefacb524b9d069b3bfebea74309548eff",
+            "approved_by": "the SHA-256 the language lock approves for linux-arm64"
+          },
+          "node": {
+            "version": "22.17.1",
+            "release": null,
+            "sha256": "13983bc18e26c431a8c33c453ec4c972aa1a2468aa41896047c088c840ecc014",
+            "approved_by": "the SHA-256 the language lock approves for linux-arm64"
+          },
+          "npm": {
+            "version": "10.9.2",
+            "release": null,
+            "sha256": "8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7",
+            "approved_by": "the npm-cli.js of the approved node's install"
+          }
+        },
+        "roots_manifest_sha256": "96003300c7aafde5edf4710e7c223bf67bc49e5b4866d8b67a27b701ef64baac",
+        "policy_sha256": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "sampling_scope": "the formal build stages python, python-connector and static-web of EXT-073's cold and warm runs on each measured host; the fixtures stage is not sampled",
+        "cold_warm_stage_receipts": [
+          {
+            "stage": "cold:python",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1059053568,
+            "peak_observed": 1062510592,
+            "post_stage": 1062510592,
+            "post_cleanup": 1062510592,
+            "sampler_peak_observed": 1062510592,
+            "seconds": 8.05
+          },
+          {
+            "stage": "cold:python-connector",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1060777984,
+            "peak_observed": 1738919936,
+            "post_stage": 1738919936,
+            "post_cleanup": 1738919936,
+            "sampler_peak_observed": 1738919936,
+            "seconds": 24.606
+          },
+          {
+            "stage": "cold:static-web",
+            "kind": "cold",
+            "status": "pass",
+            "pre_stage": 1409359872,
+            "peak_observed": 1441656832,
+            "post_stage": 1441656832,
+            "post_cleanup": 1417682944,
+            "sampler_peak_observed": 1441656832,
+            "seconds": 6.203
+          },
+          {
+            "stage": "warm:python",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1420890112,
+            "peak_observed": 1423065088,
+            "post_stage": 1423065088,
+            "post_cleanup": 1423065088,
+            "sampler_peak_observed": 1423065088,
+            "seconds": 7.183
+          },
+          {
+            "stage": "warm:python-connector",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1421332480,
+            "peak_observed": 1751240704,
+            "post_stage": 1751240704,
+            "post_cleanup": 1751240704,
+            "sampler_peak_observed": 1751240704,
+            "seconds": 4.565
+          },
+          {
+            "stage": "warm:static-web",
+            "kind": "warm",
+            "status": "pass",
+            "pre_stage": 1421680640,
+            "peak_observed": 1449537536,
+            "post_stage": 1449537536,
+            "post_cleanup": 1425563648,
+            "sampler_peak_observed": 1449537536,
+            "seconds": 4.462
+          }
+        ],
+        "evidence": [
+          {
+            "file": "{operator}/ext-073/docker-cold-01/manifest.json",
+            "sha256": "1aef8b94d632e7ba5aefc8a6565bee32c52b52b5201f144e47bc724faa7aec03"
+          },
+          {
+            "file": "{operator}/ext-073/docker-cold-01/phase0-calibration.json",
+            "sha256": "ee68c79b65aa0eaf2b07c2bb4edcd0023b1a57fca06a146e73eeff127d9aba15"
+          },
+          {
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "sha256": "c209bdb2de8a681b214ee267788673174797bc4cc493a3e151815e63ffbfd38f"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/manifest.json",
+            "sha256": "74514d3737456aaa90aa3799db200b7169f24b34c8dc77668763f36fe156094e"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/phase0-calibration.json",
+            "sha256": "5be37786738f22605d8324ec03f53b9fac65cd96669c89abb8352829a1be0cd6"
+          },
+          {
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "sha256": "0c9aafcc0abf6d533effa757cdd056757452addf222d0417c62b5c28d411361a"
+          }
+        ],
+        "readings": [
+          {
+            "value": 1916928,
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "path": "/stages/python/verdict/soft/shared_cache_and_temp/peak",
+            "name": "cold:python_peak"
+          },
+          {
+            "value": 350498816,
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "path": "/stages/python-connector/verdict/soft/shared_cache_and_temp/peak",
+            "name": "cold:python-connector_peak"
+          },
+          {
+            "value": 358789120,
+            "file": "{operator}/ext-073/docker-cold-01/k16-stages.json",
+            "path": "/stages/static-web/verdict/soft/shared_cache_and_temp/peak",
+            "name": "cold:static-web_peak"
+          },
+          {
+            "value": 357396480,
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "path": "/stages/python/verdict/soft/shared_cache_and_temp/peak",
+            "name": "warm:python_peak"
+          },
+          {
+            "value": 357744640,
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "path": "/stages/python-connector/verdict/soft/shared_cache_and_temp/peak",
+            "name": "warm:python-connector_peak"
+          },
+          {
+            "value": 361594880,
+            "file": "{operator}/ext-073/docker-warm-01/k16-stages.json",
+            "path": "/stages/static-web/verdict/soft/shared_cache_and_temp/peak",
+            "name": "warm:static-web_peak"
+          }
+        ]
+      }
+    ],
     "required_context": [
       "host_id",
       "os_arch",
@@ -81,7 +1710,64 @@
     "phase0_desktop_scope": "sub-stage A (W2 parallel with EXT-071): git align + 28GB safe cleanup; sub-stage B (once 3-repo host total < H): npm ci + build cold/warm + single-OS dry-run packaging footprint probe; full tri-repo packaging/E2E peak remains pending until DESK-005",
     "policy_single_source_of_truth": "yuki-core/ci/v4/budget-policy.json",
     "roots_single_source_of_truth": "yuki-core/ci/v4/roots.json",
-    "cross_repo_consumption": "extensions and desktop read canonical files via YUKI_V4_POLICY_PATH/YUKI_V4_ROOTS_PATH or hash-pinned read-only copy; never maintain hand-edited divergent forks"
+    "cross_repo_consumption": "extensions and desktop read canonical files via YUKI_V4_POLICY_PATH/YUKI_V4_ROOTS_PATH or hash-pinned read-only copy; never maintain hand-edited divergent forks",
+    "hosts": {
+      "mac": "macos-arm64",
+      "mac-linux": "linux-aarch64",
+      "hjw-linux": "linux-x86_64"
+    },
+    "required_hosts": [
+      "mac",
+      "mac-linux"
+    ],
+    "owner_categories": {
+      "CORE-061": [
+        "core_target"
+      ],
+      "EXT-072": [
+        "ext_target"
+      ],
+      "EXT-073": [
+        "python_build",
+        "web_build",
+        "shared_cache_and_temp"
+      ],
+      "DESK-001": [
+        "desktop_build"
+      ]
+    },
+    "measurement_rule": "a ref is one owner's measurement of one category it owns on one host, on that host's platform: the evidence files by SHA-256, each reading at a JSON path of one of them, the stages it came from, all passed with their four observations, and the policy SHA-256 it was measured under, which a later policy leaves as it was. hosts names every host a ref may name; a measured category is measured or pending on each of required_hosts, never both",
+    "pending": [
+      {
+        "what": "latest and evidence",
+        "why": "no Phase 0 card builds a latest set; the first card that keeps one measures it; no Phase 0 card measured the evidence folder alone; the first evidence sweep measures it"
+      },
+      {
+        "what": "core_target on mac-linux",
+        "owner": "CORE-061",
+        "why": "CORE-061 has no receipt from mac-linux"
+      },
+      {
+        "what": "ext_target on mac-linux",
+        "owner": "EXT-072",
+        "why": "EXT-072 has no receipt from mac-linux"
+      },
+      {
+        "what": "desktop_build on mac-linux",
+        "owner": "DESK-001",
+        "why": "DESK-001 has no receipt from mac-linux"
+      },
+      {
+        "what": "the full installer of every OS and arch, signed and notarized, with the Connector runtime",
+        "owner": "DESK-005",
+        "why": "DESK-001 packaged the shell alone (--dir and one dmg probe); the Connector and deploy packages are DESK-005's"
+      },
+      {
+        "what": "the E2E peaks",
+        "owner": "DESK-005",
+        "why": "no E2E stage has run under K16 yet"
+      }
+    ]
   },
   "gate": {
     "mode": "local_stage_gate",
@@ -153,7 +1839,35 @@
       "1_source_electron_e2e_without_unpacked_or_installer",
       "2_single_os_package_move_installer_to_latest_and_reclaim_unpacked_and_connector_runtime",
       "3_installed_copy_smoke_then_unmount_and_reclaim_test_copy"
-    ]
+    ],
+    "before_core_build": [
+      "the extensions workspace's shared target, when the extensions slot is not active"
+    ],
+    "before_extensions_build": [
+      "yuki-core's ci and release targets, when the core slot is not active"
+    ],
+    "on_repository_switch": {
+      "rule": "when the slot passes from one repository to another, reclaim the outgoing repository's rebuildable intermediates before the incoming stage's first build command, whatever the projected total; global_latest and every unique evidence stay",
+      "why": "hjw-linux, EXT-072 lin-02: yuki-core's target stayed resident while the extensions workspace built cold and the peak reached 3,049,787,392, 171,438,080 under H; CORE-068 lin-03 peaked 422,354,944 higher than lin-02 with the extensions target resident. A runner that reclaims only when its projection passes H lets both happen",
+      "findings": [
+        {
+          "host": "hjw-linux",
+          "card": "EXT-072",
+          "peak_observed": 3049787392,
+          "evidence": "{operator}/ext-072/hjw/lin-02/k16-stage.json",
+          "sha256": "cab211cbddc280fb3e6ba56655c64f32fe58063f23a48355a058f15f8b258d25",
+          "why": "yuki-core's target stayed resident while the extensions workspace built cold; the runner reclaims only when its projection exceeds H"
+        },
+        {
+          "host": "hjw-linux",
+          "card": "CORE-068",
+          "peak_observed": 2467811328,
+          "evidence": "{operator}/core-068/hjw/lin-03/k16-stage.json",
+          "sha256": "f3e37d67f0b078f8476095f4058e1247a5752f6ccfde7be0c3d6ac68bbdf52a5",
+          "why": "the extensions workspace target from EXT-072's Linux run stayed resident; the same build peaked at 2,045,456,384 before it (lin-02, 240900bd…)"
+        }
+      ]
+    }
   },
   "optional_oci_hard_bytes": 12884901888,
   "snapshot_initial_policy_bytes": 21474836480,
