@@ -334,31 +334,41 @@ def allocated(size, unit):
 
 def unpacking(archive, tool):
     """What archive, the verified file of tool's archive, installs, as a tar archive: the archive itself, or a Debian
-    package's data member, read out of its ar archive as dpkg reads it. debian-binary comes first; each member's
-    length is ASCII decimal digits, and the member with its padding to an even length ends within the verified
-    file; the data member is the one named data.tar, or data.tar with a compression's suffix that tarfile opens, and
-    is read whole. A package's control member, which holds its maintainer scripts, is never read, so nothing of it
-    is unpacked or run."""
+    package's data member, read out of its ar archive as dpkg reads it. debian-binary comes first, and gives format
+    2.x on its first line; each member's length is ASCII decimal digits, and the member with its padding to an even
+    length ends within the verified file; a control member comes before the data member, the one named data.tar, or
+    data.tar with a compression's suffix that tarfile opens, which is read whole. A package's control member, which
+    holds its maintainer scripts, is never read, so nothing of it is unpacked or run."""
     address = tool["archive"]
     if not address.endswith(".deb"):
         return tarfile.open(fileobj=archive)
-    compressions = {"data.tar": "", "data.tar.gz": "gz", "data.tar.xz": "xz", "data.tar.bz2": "bz2",
-                    "data.tar.zst": "zst"}
+    compressions = {"data.tar": "", "data.tar.gz": "gz", "data.tar.xz": "xz", "data.tar.lzma": "xz",  # xz reads both
+                    "data.tar.bz2": "bz2", "data.tar.zst": "zst"}
     if archive.read(8) != b"!<arch>\n":
         raise RuntimeError(f"{address} is no Debian package: it is not an ar archive")
-    first = True
+    first, control = True, False
     while len(header := archive.read(60)) == 60 and header[58:] == b"`\n":  # name, ..., size, end
         name, length = header[:16].rstrip(b" "), header[48:58].strip(b" ")
         name = (name[:-1] if name.endswith(b"/") else name).decode("ascii", "replace")  # GNU ar ends a name with /
         if first and name != "debian-binary":
             raise RuntimeError(f"{address} is no Debian package: its first member is {name}, not debian-binary")
-        first = False
         if not length.isdigit() or archive.tell() + int(length) + int(length) % 2 > tool["bytes"]:
             raise RuntimeError(f"{address}'s member {name} gives its length as {length.decode('ascii', 'replace')}, "
                                f"which does not end within the {tool['bytes']} bytes verified: nothing of it is "
                                "unpacked")
         size = int(length)
+        if first:  # its first line, the format's version: dpkg reads 2.x
+            version = archive.read(size).split(b"\n")[0]
+            if not re.fullmatch(rb"2\.[0-9]+", version):
+                raise RuntimeError(f"{address} is a Debian package of format {version.decode('ascii', 'replace')}, "
+                                   "not 2.x: nothing of it is unpacked")
+            archive.seek(size % 2, os.SEEK_CUR)
+            first = False
+            continue
+        control = control or name == "control.tar" or name.startswith("control.tar.")
         if name in compressions:
+            if not control:
+                raise RuntimeError(f"{address}'s {name} comes before its control member: nothing of it is unpacked")
             compression = compressions[name]
             if compression and compression not in tarfile.TarFile.OPEN_METH:
                 raise RuntimeError(f"this Python's tarfile cannot open {address}'s {name}: nothing of it is unpacked")
@@ -374,13 +384,14 @@ def unpacking(archive, tool):
 def fetch_tools(tools, into, unit, room):
     """Each archive of tools (as tool_pins() passed them) downloaded into into and verified, and only once
     every one is, and every name still holds the very file its download wrote, every archive's member table
-    read: each archive's regular files must be the bytes roots.json pins; each member must be a file, folder or
-    symbolic link whose name stays in its folder, and a link must lead to a path in it; in a folder archives share,
-    no path may be carried twice but as a folder, and nothing may lie under another's file or link; and all of
-    their files, each rounded up to unit, the volume's allocation unit, must fit in room(), what H leaves them as
-    they unpack. Only then is each unpacked from the file it verified into its folder (tree()), made here; the
-    archives go once all are unpacked. Nothing is opened, let alone run, from an archive that is not the one
-    pinned."""
+    read: each archive's regular files must be the bytes roots.json pins; each member must be a file, not sparse, a
+    folder or a symbolic link whose name stays in its folder within the longest path the volume takes, and a link
+    must climb only first, and no further than its folder; in a folder archives share, no path may be carried twice
+    but as a folder, and nothing may lie under another's file or link; and all of their files, each rounded up to
+    unit, the volume's allocation unit, must fit in room(), what H leaves them as they unpack. Only then is each
+    unpacked from the file it verified into its folder (tree()), made here, and each of its links and files must
+    then be there as the archive holds it; the archives go once all are unpacked. Nothing is opened, let alone run,
+    from an archive that is not the one pinned."""
     budget.make_real_dir(into)
     with contextlib.ExitStack() as held:
         archives = {name: held.enter_context(download(name, tool, into / (name + ".download")))
@@ -403,17 +414,25 @@ def fetch_tools(tools, into, unit, room):
         # Every member by its path in its folder, as the Mac's volume compares names, ignoring case and Unicode
         # normalization: as dpkg refuses a package that would overwrite another's file in the root they share. A
         # hard link is refused, since where the volume cannot make one tarfile writes a copy the budget never
-        # counted; and a name that is absolute or climbs, since tarfile makes the folders above a member by its
-        # name as written, even one that climbs out of the run and back in.
+        # counted, and so is a sparse file, whose parts tarfile writes where its map says, past its length too,
+        # before it cuts the file back; a name that is absolute or climbs, since tarfile makes the folders above a
+        # member by its name as written, even one that climbs out of the run and back in; and a name that makes a
+        # path longer than the volume takes, before the walk of the folders above it.
+        longest = os.pathconf(into.parent, "PC_PATH_MAX") if hasattr(os, "pathconf") else 4096  # Windows: tests only
         paths = {}
         for name, bundle in bundles.items():
+            name_room = longest - len(os.fsencode(str(into / tree(name, tools[name])))) - 1
             for member in bundle.getmembers():
-                if not (member.isreg() or member.isdir() or member.issym()):
-                    raise RuntimeError(f"the {name} archive's {member.name} is a hard link, a device or a pipe, no "
-                                       "file, folder or symbolic link: nothing of the tools is unpacked")
+                if member.issparse() or not (member.isreg() or member.isdir() or member.issym()):
+                    raise RuntimeError(f"the {name} archive's {member.name} is a hard link, a sparse file, a device "
+                                       "or a pipe, no plain file, folder or symbolic link: nothing of the tools is "
+                                       "unpacked")
                 if member.name.startswith("/") or ".." in member.name.split("/"):
                     raise RuntimeError(f"the {name} archive's {member.name} is absolute or climbs: nothing of the "
                                        "tools is unpacked")
+                if len(os.fsencode(member.name)) >= name_room:
+                    raise RuntimeError(f"the {name} archive's {member.name[:80]}... makes a path longer than the "
+                                       f"{longest} bytes the volume takes: nothing of the tools is unpacked")
                 path = (tree(name, tools[name]),
                         unicodedata.normalize("NFD", posixpath.normpath(member.name)).casefold())
                 owner, kept = paths.setdefault(path, (name, member))
@@ -421,18 +440,20 @@ def fetch_tools(tools, into, unit, room):
                     raise RuntimeError(f"the {owner} and {name} archives both carry {member.name}: nothing of the "
                                        "tools is unpacked")
         for (folder, path), (name, member) in paths.items():  # each path once, and every link
-            parts = path.split("/")
-            for above in [".", *("/".join(parts[:end]) for end in range(1, len(parts)))] if path != "." else []:
+            above = None
+            for part in [".", *path.split("/")[:-1]] if path != "." else []:  # each folder above it, one at a time
+                above = part if above in (None, ".") else f"{above}/{part}"
                 owner, over = paths.get((folder, above), (None, None))
                 if over is not None and not over.isdir():  # extraction would write through it
                     raise RuntimeError(f"the {name} archive's {member.name} lies under the {owner} archive's "
                                        f"{over.name}, no folder: nothing of the tools is unpacked")
-            if member.issym():
-                target = posixpath.normpath(posixpath.join(posixpath.dirname(posixpath.normpath(member.name)),
-                                                           member.linkname))
-                if target.startswith("/") or target.split("/")[0] == "..":
-                    raise RuntimeError(f"the {name} archive's link {member.name} leads out of its folder, to "
-                                       f"{member.linkname}: nothing of the tools is unpacked")
+            if member.issym():  # its target climbs only first, out of no more folders than hold the link
+                parts = [part for part in member.linkname.split("/") if part not in ("", ".")]
+                climbs = next((at for at, part in enumerate(parts) if part != ".."), len(parts))
+                if member.linkname.startswith("/") or ".." in parts[climbs:] or climbs > path.count("/"):
+                    raise RuntimeError(f"the {name} archive's link {member.name} leads to {member.linkname}, which "
+                                       "climbs out of its folder or after it descends: nothing of the tools is "
+                                       "unpacked")
         taken = sum(allocated(size, unit) for sizes in files.values() for size in sizes)
         left = room()
         if taken > left:
@@ -442,6 +463,25 @@ def fetch_tools(tools, into, unit, room):
             (into / folder).mkdir()  # anything there already, a link included, is refused
         for name, bundle in bundles.items():  # nothing outside its folder, no device or owner
             bundle.extractall(into / tree(name, tools[name]), filter="data")
+        # Where the volume will not make a link, tarfile copies what it leads to, bytes the budget never counted, or,
+        # when that is in another archive, passes over it without a word: each link and file is looked for now.
+        for name, bundle in bundles.items():
+            for member in bundle.getmembers():
+                at = into / tree(name, tools[name]) / member.name
+                try:
+                    found = os.lstat(at)
+                except OSError:
+                    found = None
+                if member.issym():
+                    made = found is not None and stat.S_ISLNK(found.st_mode) and (
+                        posixpath.normpath(os.readlink(at)) == posixpath.normpath(member.linkname))
+                else:
+                    made = member.isdir() or (found is not None and stat.S_ISREG(found.st_mode)
+                                              and found.st_size == member.size)
+                if not made:
+                    raise RuntimeError(f"the {name} archive's {member.name} is not there as the archive holds it, a "
+                                       "link the volume would not make, copied or passed over: no card runs with the "
+                                       "tools")
     for name in tools:
         (into / (name + ".download")).unlink()
 
