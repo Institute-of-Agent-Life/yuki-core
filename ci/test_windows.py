@@ -90,6 +90,65 @@ def tool_archives(node=b'node', uv=b'uv'):
     return tools, files, pages
 
 
+def deb(data, links=None, scripts=None):
+    """A Debian binary package as dpkg-deb lays it out: an ar archive of debian-binary, control.tar.xz (its control
+    file, and scripts, {name: text}, as its maintainer scripts) and data.tar.xz (data, {path: bytes}, and links,
+    {path: target}, with every folder above them), each path under ./ as Debian writes them."""
+    def tar(entries, executable=()):
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode='w:xz', preset=0) as bundle:
+            for folder in ['.', *sorted({str(p) for path in entries for p in Path(path).parents} - {'.'})]:
+                info = tarfile.TarInfo('./' if folder == '.' else './' + folder + '/')
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                bundle.addfile(info)
+            for path, content in entries.items():
+                info = tarfile.TarInfo('./' + path)
+                if path in (links or {}):
+                    info.type, info.linkname = tarfile.SYMTYPE, content
+                    bundle.addfile(info)
+                    continue
+                info.size, info.mode = len(content), 0o755 if path in executable else 0o644
+                bundle.addfile(info, io.BytesIO(content))
+        return archive.getvalue()
+
+    scripts = {name: text.encode() for name, text in (scripts or {}).items()}
+    package = b'!<arch>\n'
+    for name, member in [('debian-binary', b'2.0\n'),
+                         ('control.tar.xz', tar(dict({'control': b'Package: p\nArchitecture: arm64\n'}, **scripts),
+                                                executable=scripts)),
+                         ('data.tar.xz', tar(dict(data, **(links or {}))))]:
+        package += f'{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(member):<10}`\n'.encode() + member
+        package += b'\n' if len(member) % 2 else b''
+    return package
+
+
+def openssl_packages(crypto=b'!<arch>\nlibcrypto.a', marker=None):
+    """libssl-dev and the libssl3t64 it depends on, at one version, in small: Debian's paths and layout, with the
+    multiarch headers apart and libssl-dev's libssl.so and libcrypto.so linking to libssl3t64's libraries; crypto the
+    bytes of its libcrypto.a; each with a postinst that writes to marker, should anything run it. Returns the
+    docker.tools entries that pin them, libssl-dev's naming the variables openssl-sys and the C compiler read; each
+    package's data files by path; and the pages their pool addresses answer."""
+    lib, include, multiarch = 'usr/lib/aarch64-linux-gnu', 'usr/include', 'usr/include/aarch64-linux-gnu'
+    files = {'libssl-dev': {f'{include}/openssl/opensslv.h': b'# define OPENSSL_VERSION_MAJOR 3\n',
+                            f'{include}/openssl/macros.h': b'# define OPENSSL_MACROS_H\n',
+                            f'{multiarch}/openssl/opensslconf.h': b'# include <openssl/configuration.h>\n',
+                            f'{multiarch}/openssl/configuration.h': b'# define OPENSSL_CONFIGURED_API 30000\n',
+                            f'{lib}/libcrypto.a': crypto, f'{lib}/libssl.a': b'!<arch>\nlibssl.a',
+                            f'{lib}/pkgconfig/openssl.pc': b'Name: OpenSSL\nVersion: 3.5.0\n'},
+             'libssl3t64': {f'{lib}/libssl.so.3': b'\x7fELF libssl.so.3',
+                            f'{lib}/libcrypto.so.3': b'\x7fELF libcrypto.so.3'}}
+    links = {'libssl-dev': {f'{lib}/libssl.so': 'libssl.so.3', f'{lib}/libcrypto.so': 'libcrypto.so.3'}}
+    scripts = {'postinst': f'#!/bin/sh\necho ran >> {marker or "/dev/null"}\n'}
+    tools, pages = {}, {}
+    for name in ('libssl-dev', 'libssl3t64'):
+        data, address = deb(files[name], links.get(name), scripts), f'https://deb.test/pool/{name}_3.5.0-1_arm64.deb'
+        tools[name] = {'archive': address, 'sha256': digest(data), 'bytes': len(data),
+                       'unpacked': sum(len(d) for d in files[name].values())}
+        pages[address] = data
+    tools['libssl-dev']['env'] = {'OPENSSL_INCLUDE_DIR': include, 'OPENSSL_LIB_DIR': lib, 'C_INCLUDE_PATH': multiarch}
+    return tools, files, pages
+
+
 class Body(io.BytesIO):
     """A response's body: before(body), when given, runs ahead of each read, a read returns at most most bytes,
     and sent counts the bytes read."""
@@ -164,6 +223,27 @@ def found_on_path(command, name):
                                                             / name).exists():
                 return Path(mount['source'] + folder[len(mount['target']):]) / name
     return None
+
+
+def environment(command):
+    """The variables a docker run line sets in its container, by name."""
+    return dict(a.partition('=')[::2] for at, a in enumerate(command) if command[at - 1] == '--env')
+
+
+def opened(command, at):
+    """What a container started by command reads at the path at, as the Mac holds it, and the mount it reads it
+    through: each link on the way followed as the container follows it, inside its own view of the mounts. None
+    for the bytes when nothing is there."""
+    at = Path(at)
+    for _ in range(8):
+        mount = governing(mounts(command), at)
+        if mount is None:
+            return None, None
+        here = Path(mount['source']) / at.relative_to(mount['target'])
+        if not here.is_symlink():
+            return (here.read_bytes() if here.is_file() else None), mount
+        at = Path(os.path.normpath(at.parent / os.readlink(here)))
+    return None, None
 
 
 def checkout(cards, extra=None):
@@ -1467,6 +1547,143 @@ class Arm64Runner(unittest.TestCase):
                 writes = {'build', 'commit', 'tag', 'pull', 'load', 'import', 'cp', 'volume', 'create'}
                 self.assertEqual([e for e in events if e[0] == 'docker' and writes & set(e[1:3])], [])
 
+    def test_another_repository_s_card_builds_against_debian_s_openssl_development_files_mounted_read_only(self):
+        # The image carries libssl3t64, OpenSSL's shared libraries, but not libssl-dev, so openssl-sys finds no
+        # OpenSSL; Docker.raw has no room for a layer that would add it. The runner unpacks Debian's own packages,
+        # pinned in roots.json beside uv and Node, into the run's directory and mounts them read-only. openssl-sys
+        # finds the headers at OPENSSL_INCLUDE_DIR and the libraries at OPENSSL_LIB_DIR; the C compiler finds
+        # Debian's multiarch opensslconf.h and configuration.h on C_INCLUDE_PATH; and libssl-dev's libssl.so and
+        # libcrypto.so lead, inside the same read-only mount, to libssl3t64's libraries, as dpkg would have
+        # installed them side by side. Those three variables are all the packages add to the container's
+        # environment, and uv and Node stay first on its PATH. yuki-core's cards get none of it and fetch nothing.
+        names = ('OPENSSL_INCLUDE_DIR', 'OPENSSL_LIB_DIR', 'C_INCLUDE_PATH')
+        lib = 'usr/lib/aarch64-linux-gnu'
+        for card, with_openssl in [('EXT-001', False), ('EXT-001', True), ('CORE-001', True)]:
+            with self.subTest(card=card, with_openssl=with_openssl), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, files, pages = tool_archives()
+                openssl, packaged, packages = openssl_packages()
+                if with_openssl:
+                    tools, pages = dict(tools, **openssl), dict(pages, **packages)
+                wanted = [('OPENSSL_INCLUDE_DIR', 'openssl/opensslv.h'), ('C_INCLUDE_PATH', 'openssl/opensslconf.h'),
+                          ('C_INCLUDE_PATH', 'openssl/configuration.h'), ('OPENSSL_LIB_DIR', 'libssl.so'),
+                          ('OPENSSL_LIB_DIR', 'libcrypto.so')]
+                seen, read = [], {}
+
+                def execute(command, **options):  # what the container reads, while the run's directory is there
+                    seen.append(command)
+                    env = environment(command)
+                    read.update({(folder, name): opened(command, Path(env[folder]) / name)
+                                 for folder, name in wanted if folder in env})
+                    uv = found_on_path(command, 'uv') if 'PATH' in env else None
+                    read['uv'] = uv and uv.read_bytes()
+                    return subprocess.CompletedProcess(command, 0, b'', b'')
+
+                with served(pages) as asked:
+                    events, started, outcome = drive(base, card=card, tools=tools, execute=execute)
+                self.assertEqual((outcome, len(started)), (0, 1))
+                env = environment(seen[0])
+                if card.startswith('CORE-'):
+                    self.assertEqual(([name for name in names if name in env], asked), ([], []))
+                    continue
+                self.assertEqual(read['uv'], files['uv']['uv-aarch64-unknown-linux-gnu/uv'], 'uv is still on PATH')
+                if not with_openssl:
+                    self.assertEqual([name for name in names if name in env], [])
+                    without = set(env)
+                    continue
+                self.assertEqual(set(env) - without, set(names), 'the packages add these variables and no other')
+                dev, runtime = packaged['libssl-dev'], packaged['libssl3t64']
+                multiarch = 'usr/include/aarch64-linux-gnu'
+                for (folder, name), data in zip(wanted, [
+                        dev['usr/include/openssl/opensslv.h'], dev[f'{multiarch}/openssl/opensslconf.h'],
+                        dev[f'{multiarch}/openssl/configuration.h'], runtime[f'{lib}/libssl.so.3'],
+                        runtime[f'{lib}/libcrypto.so.3']]):
+                    found, mount = read[folder, name]
+                    self.assertEqual(found, data, (folder, name))
+                    self.assertIn('readonly', mount, 'the card cannot change what it builds against')
+                    self.assertTrue(Path(mount['source']).is_relative_to(base / 'arm64'),
+                                    'it lies in a root K16 measures')
+                self.assertNotIn(TOKEN, ':'.join(env[name] for name in names), 'no variable names the lease')
+                # Nothing goes into the image: the container's own filesystem is read-only, and no docker command
+                # builds, commits, tags, pulls, loads or copies anything, nor makes a volume.
+                self.assertIn('--read-only', seen[0])
+                writes = {'build', 'commit', 'tag', 'pull', 'load', 'import', 'cp', 'volume', 'create'}
+                self.assertEqual([e for e in events if e[0] == 'docker' and writes & set(e[1:3])], [])
+
+    def test_a_debian_package_unpacks_its_files_alone_and_none_of_its_maintainer_scripts(self):
+        # dpkg would unpack a package's control member and run its maintainer scripts as root. The runner is no
+        # dpkg: it takes the data member out of the package's ar archive and unpacks that alone, with the filter
+        # every tool's archive unpacks with. What lands in the tools' folder is each package's files and links and
+        # nothing else, no control file or script of any; no script ever runs, so none leaves its mark.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            marker = base / 'a-maintainer-script-ran'
+            tools, files, pages = openssl_packages(marker=marker)
+            links = {f'usr/lib/aarch64-linux-gnu/{name}.so' for name in ('libssl', 'libcrypto')}
+            folder = base / 'arm64/runs' / TOKEN / 'tools'
+            landed = []
+
+            def execute(command, **options):
+                landed.extend(str(p.relative_to(folder)) for p in folder.rglob('*') if not p.is_dir() or p.is_symlink())
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+
+            with served(pages):
+                _, started, outcome = drive(base, card='EXT-001', tools=tools, execute=execute)
+        self.assertEqual((outcome, len(started)), (0, 1))
+        expected = sorted([*files['libssl-dev'], *files['libssl3t64'], *links])
+        self.assertEqual(len(landed), len(expected), landed)
+        for path in expected:
+            self.assertTrue(any(name.endswith('/' + path) for name in landed), path)
+        self.assertFalse(any(Path(name).name in ('control', 'postinst') for name in landed), landed)
+        self.assertFalse(marker.exists(), 'no maintainer script ran')
+
+    def test_debian_packages_that_both_carry_a_file_are_refused_before_either_unpacks(self):
+        # Debian's packages unpack side by side, as dpkg installs them into one root, and dpkg refuses a package that
+        # would overwrite another's file. So does the runner: two pinned packages that carry the same path, but a
+        # folder, are refused once their member tables are read, before anything of either unpacks. No container
+        # starts, and the record names both packages and the path.
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            tools, files, pages = openssl_packages()
+            clash = dict(files['libssl3t64'], **{'usr/include/openssl/opensslv.h': b'# define OPENSSL_VERSION 9\n'})
+            data = deb(clash)
+            pages[tools['libssl3t64']['archive']] = data
+            tools['libssl3t64'].update(sha256=digest(data), bytes=len(data), unpacked=sum(map(len, clash.values())))
+            landed = []
+
+            def measure():  # the stage observes the host once more after it fails, before the cleanup
+                runs = base / 'arm64/runs'
+                landed.extend(str(p) for p in runs.rglob('*') if p.name in ('opensslv.h', 'libssl.so.3'))
+                return 0
+
+            with served(pages):
+                _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
+            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+        self.assertEqual((outcome, started, landed), (1, [], []))
+        self.assertTrue(any('libssl-dev' in p and 'libssl3t64' in p and 'usr/include/openssl/opensslv.h' in p
+                            for p in record['problems']), record['problems'])
+
+    def test_a_pin_that_would_reach_outside_its_folder_or_set_path_is_refused(self):
+        # A tool's bin folder and each variable it names are paths in its own folder, as the container sees the tools:
+        # one that is absolute or climbs out of it is refused, as is a variable named PATH, which the runner itself
+        # puts together, or one two tools both name. The refusal comes before anything is fetched.
+        tools, _, _ = openssl_packages()
+        windows.tool_pins(tools)
+        for label, change in [('an absolute variable', {'env': {'OPENSSL_LIB_DIR': '/usr/lib'}}),
+                              ('a variable that climbs out', {'env': {'OPENSSL_LIB_DIR': 'usr/../../x'}}),
+                              ('PATH', {'env': {'PATH': 'usr/bin'}}),
+                              ('a name no shell takes', {'env': {'OPENSSL LIB': 'usr/lib'}}),
+                              ('a bin folder that climbs out', {'bin': '../uv'})]:
+            with self.subTest(label):
+                changed = json.loads(json.dumps(tools))
+                changed['libssl-dev'].update(change)
+                with self.assertRaisesRegex(ValueError, 'libssl-dev'):
+                    windows.tool_pins(changed)
+        twice = json.loads(json.dumps(tools))
+        twice['libssl3t64']['env'] = {'OPENSSL_LIB_DIR': 'usr/lib'}
+        with self.assertRaisesRegex(ValueError, 'OPENSSL_LIB_DIR'):
+            windows.tool_pins(twice)
+
     def test_no_writable_mount_reaches_the_tools_a_card_runs(self):
         # The env root is writable in the container, and the run's directory, the tools' folder in it, lies in the
         # env root: wherever a writable mount reaches the tools, the container sees there a read-only mount of
@@ -1681,21 +1898,25 @@ class Arm64Runner(unittest.TestCase):
                 self.assertEqual([a for a in asked if not a.startswith('https://')], [])
 
     def test_an_archive_that_is_not_the_pinned_one_is_refused_before_any_archive_is_unpacked_or_run(self):
-        # A changed archive or a changed pin: every archive is downloaded and checked against its SHA-256 before
-        # any is opened, so no file of either is ever unpacked, uv's no more than Node's, and no container starts.
-        # The record names the tool and both digests.
-        names = {Path(path).name for archive in tool_archives()[1].values() for path in archive}
-        for label in ('a tampered archive', 'another pin'):
-            with self.subTest(label), TemporaryDirectory() as tmp:
+        # A changed archive or a changed pin, Node's or a Debian package's: every archive is downloaded and checked
+        # against its SHA-256 before any is opened, so no file of any is ever unpacked, uv's no more than Node's or
+        # the packages', and no container starts. The record names the tool and both digests.
+        names = {Path(path).name for archive in [*tool_archives()[1].values(), *openssl_packages()[1].values()]
+                 for path in archive}
+        for name, label in [(name, label) for name in ('node', 'libssl-dev')
+                            for label in ('a tampered archive', 'another pin')]:
+            with self.subTest(name=name, label=label), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 tools, _, pages = tool_archives()
-                pinned = tools['node']['sha256']
+                packages, _, debian = openssl_packages()
+                tools, pages = dict(tools, **packages), dict(pages, **debian)
+                pinned = tools[name]['sha256']
                 if label == 'a tampered archive':  # as long as the pinned one
-                    tampered = bytearray(pages[tools['node']['archive']])
+                    tampered = bytearray(pages[tools[name]['archive']])
                     tampered[-1] ^= 1
-                    pages[tools['node']['archive']] = bytes(tampered)
+                    pages[tools[name]['archive']] = bytes(tampered)
                 else:
-                    tools['node']['sha256'] = pinned = '0' * 64
+                    tools[name]['sha256'] = pinned = '0' * 64
                 unpacked = []
 
                 def measure():
@@ -1707,18 +1928,21 @@ class Arm64Runner(unittest.TestCase):
                     _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
                 record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
                 self.assertEqual((outcome, started, unpacked), (1, [], []))
-                self.assertTrue(any('node' in p and pinned in p for p in record['problems']), record['problems'])
+                self.assertTrue(any(name in p and pinned in p for p in record['problems']), record['problems'])
 
     def test_a_tool_whose_files_are_not_its_pinned_bytes_is_refused_before_any_archive_unpacks(self):
         # The precheck counts each tool's unpacked files by the bytes roots.json pins: once every archive's SHA-256 is
         # checked, every archive's member table is read before any unpacks, so a pin the archive does not bear out,
-        # uv's or Node's, larger or smaller, is refused with nothing of either written. A wrong pin cannot shrink the
-        # plan unseen and then write past it. No container starts.
-        names = {Path(path).name for archive in tool_archives()[1].values() for path in archive}
-        for name, change in [('uv', 1), ('node', -1), ('node', 1)]:
+        # uv's, Node's or a Debian package's data, larger or smaller, is refused with nothing of any written. A wrong
+        # pin cannot shrink the plan unseen and then write past it. No container starts.
+        names = {Path(path).name for archive in [*tool_archives()[1].values(), *openssl_packages()[1].values()]
+                 for path in archive}
+        for name, change in [('uv', 1), ('node', -1), ('node', 1), ('libssl-dev', 1), ('libssl3t64', -1)]:
             with self.subTest(name=name, change=change), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 tools, _, pages = tool_archives()
+                packages, _, debian = openssl_packages()
+                tools, pages = dict(tools, **packages), dict(pages, **debian)
                 tools[name]['unpacked'] += change
                 unpacked = []
 
@@ -1736,29 +1960,35 @@ class Arm64Runner(unittest.TestCase):
 
     def test_the_tools_bytes_count_in_the_run_s_k16_stage_and_leave_with_the_run(self):
         # The stage observes the host as K16 does (budget.observe_host), the tools' folder included while the card
-        # runs; once the run is cleaned up they are gone. A random node keeps the archive as large as its file. The
-        # driver runs on the Mac, never under an outer holder: the fixture's host is measured where it is.
+        # runs; once the run is cleaned up they are gone. A random node, or a random libcrypto.a in libssl-dev, keeps
+        # the archive as large as its file. The driver runs on the Mac, never under an outer holder: the fixture's
+        # host is measured where it is.
         quick = dict(POLICY, observation=dict(POLICY['observation'], interval_seconds=0.05))
-        node = os.urandom(8 << 20)
+        payload = os.urandom(8 << 20)
         outside = {k: v for k, v in os.environ.items() if k != budget.OBSERVER}
-        with TemporaryDirectory() as tmp, patch.dict(os.environ, outside, clear=True):
-            base = Path(tmp).resolve()
-            for root in ('mac', 'yk41', 'arm64'):
-                (base / root).mkdir()
-            tools, _, pages = tool_archives(node=node)
-            during = []
+        for carrier in ('node', 'libssl-dev'):
+            with self.subTest(carrier), TemporaryDirectory() as tmp, patch.dict(os.environ, outside, clear=True):
+                base = Path(tmp).resolve()
+                for root in ('mac', 'yk41', 'arm64'):
+                    (base / root).mkdir()
+                if carrier == 'node':
+                    tools, _, pages = tool_archives(node=payload)
+                else:
+                    tools, _, pages = openssl_packages(crypto=payload)
+                during = []
 
-            def execute(command, **options):
-                during.append(budget.observe_host(budget.host(roots(base), 'mac', platform='linux-aarch64')))
-                return subprocess.CompletedProcess(command, 0, b'', b'')
+                def execute(command, **options):
+                    during.append(budget.observe_host(budget.host(roots(base), 'mac', platform='linux-aarch64')))
+                    return subprocess.CompletedProcess(command, 0, b'', b'')
 
-            with served(pages):
-                _, _, outcome = drive(base, card='EXT-001', tools=tools, execute=execute, measure=None, policy=quick)
-            record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
-        self.assertEqual(outcome, 0, record['problems'])
-        self.assertGreaterEqual(min(during), len(node))
-        self.assertGreaterEqual(record['peak_observed'], len(node))
-        self.assertLess(record['post_cleanup'], len(node))
+                with served(pages):
+                    _, _, outcome = drive(base, card='EXT-001', tools=tools, execute=execute, measure=None,
+                                          policy=quick)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual(outcome, 0, record['problems'])
+                self.assertGreaterEqual(min(during), len(payload))
+                self.assertGreaterEqual(record['peak_observed'], len(payload))
+                self.assertLess(record['post_cleanup'], len(payload))
 
     def test_the_mac_pins_uv_0_12_0_and_node_22_17_1_by_their_upstream_archives(self):
         tools = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
@@ -1772,6 +2002,30 @@ class Arm64Runner(unittest.TestCase):
             for key in ('bytes', 'unpacked'):  # what the precheck counts before anything is fetched
                 self.assertIs(type(tool[key]), int, (name, key))
                 self.assertGreater(tool[key], 0, (name, key))
+
+    def test_the_mac_pins_debian_s_libssl_dev_at_the_version_of_the_image_s_libssl3t64(self):
+        # libssl-dev and libssl3t64 at the one version the image's own libssl3t64 has, so the headers are of the
+        # library the binaries load and libssl-dev's links lead to the same library's bytes: arm64 packages from
+        # Debian's archive (deb.debian.org's pool, or snapshot.debian.org for a version the pool dropped), each
+        # pinned by the SHA-256 Debian's signed Packages index lists. Its record names the version the image's
+        # libssl3t64 has, as dpkg-query reads it in the image.
+        docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']
+        tools = docker['tools']
+        pool = re.compile(r'https://(deb\.debian\.org/debian(-security)?|snapshot\.debian\.org/archive/debian'
+                          r'(-security)?/[0-9]{8}T[0-9]{6}Z)/pool/(updates/)?main/o/openssl/'
+                          r'(?P<name>[a-z0-9-]+)_(?P<version>[0-9][^_/]*)_arm64\.deb')
+        versions = set()
+        for name in ('libssl-dev', 'libssl3t64'):
+            found = pool.fullmatch(tools[name]['archive'])
+            self.assertTrue(found and found['name'] == name, tools[name]['archive'])
+            versions.add(found['version'])
+            self.assertIn('Packages', tools[name]['from'], 'it says where Debian publishes the digest')
+            self.assertNotIn('bin', tools[name])
+        self.assertEqual(len(versions), 1, versions)
+        self.assertIn('libssl3t64 ' + versions.pop(), tools['libssl3t64']['from'], 'it names what the image carries')
+        self.assertEqual(set(tools['libssl-dev']['env']), {'OPENSSL_INCLUDE_DIR', 'OPENSSL_LIB_DIR', 'C_INCLUDE_PATH'})
+        windows.tool_pins(tools)
 
 
 class Arm64Launcher(unittest.TestCase):
