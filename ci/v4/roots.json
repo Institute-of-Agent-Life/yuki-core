@@ -34,7 +34,17 @@
                        "sha256": "a5bb879af2fe70e7b5dc5e0bbadecba88e87f45bd8e62c0c57b5c815a4cbbaa6",
                        "bytes": 29164396, "unpacked": 184072845,
                        "bin": "node-v22.17.1-linux-arm64/bin",
-                       "from": "the sha256 nodejs.org/dist/v22.17.1/SHASUMS256.txt lists, read 2026-12-08; it bundles npm 10.9.2; bytes, the archive's length, and unpacked, the sum of its regular files' sizes, from the archive with that SHA-256, read 2026-12-08"}
+                       "from": "the sha256 nodejs.org/dist/v22.17.1/SHASUMS256.txt lists, read 2026-12-08; it bundles npm 10.9.2; bytes, the archive's length, and unpacked, the sum of its regular files' sizes, from the archive with that SHA-256, read 2026-12-08"},
+              "libssl-dev": {"archive": "https://deb.debian.org/debian/pool/main/o/openssl/libssl-dev_3.5.9-1~deb13u1_arm64.deb",
+                             "sha256": "465ce1c3fb062bdfda604213697a4edd2f2308c117c502351b6ab479623b8e21",
+                             "bytes": 3406728, "unpacked": 16746159,
+                             "env": {"OPENSSL_INCLUDE_DIR": "usr/include", "OPENSSL_LIB_DIR": "usr/lib/aarch64-linux-gnu",
+                                     "C_INCLUDE_PATH": "usr/include/aarch64-linux-gnu"},
+                             "from": "the SHA256 and Size trixie's main/binary-arm64 Packages index lists for it, that index's SHA-256 listed in trixie's InRelease (13.8, 2026-11-21), whose signatures gpgv accepts with the image's own debian-archive-keyring.pgp, read 2026-12-08; the version of the image's libssl3t64; bytes, the package's length, and unpacked, the sum of its data member's regular files' sizes, from the package with that SHA-256, read 2026-12-08"},
+              "libssl3t64": {"archive": "https://deb.debian.org/debian/pool/main/o/openssl/libssl3t64_3.5.9-1~deb13u1_arm64.deb",
+                             "sha256": "18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca",
+                             "bytes": 2775368, "unpacked": 7923292,
+                             "from": "the SHA256 and Size trixie's main/binary-arm64 Packages index lists for it, checked as libssl-dev's, read 2026-12-08; the image (yuki-v41/linux-arm64:b0c1ffcf9c14) carries libssl3t64 3.5.9-1~deb13u1, as dpkg-query -W reads it there, and this package's libssl.so.3 and libcrypto.so.3 have the SHA-256 of the image's own; bytes, the package's length, and unpacked, the sum of its data member's regular files' sizes, from the package with that SHA-256, read 2026-12-08"}
             },
             "raw": "{home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
             "accepted": "{workspace}/.yuki-v41/mac/linux-arm64-image.json"

@@ -25,8 +25,9 @@ container of the image ci/v4/docker's recipe makes, removed when it ends, with i
 the source read-only; every byte it writes lands in the platform's env root here, bind-mounted at its
 own path, so K16 measures it. The lease names each container before it starts, so a card inside
 inherits the slot, and the driver measures the Mac for it. Each stage records Docker's disk before
-and after. Another repository's card also gets the tools the image does not carry (uv, Node and npm),
-from the archives roots.json pins, unpacked into the run's directory and mounted read-only.
+and after. Another repository's card also gets the tools the image does not carry (uv, Node and npm,
+and OpenSSL's development files from Debian's packages), from the archives roots.json pins, unpacked
+into the run's directory and mounted read-only.
 """
 
 import argparse
@@ -111,6 +112,9 @@ RUNNER_FILES = ("ci/windows.py", "ci/source.py", "ci/v4/budget.py", "ci/v4/inven
 # In an arm64 container: the run's tools folder, read-only. A fixed path, since the run's own names its lease,
 # which a card refuses to hand its children on their PATH.
 TOOLS_AT = "/yuki-v41/tools"
+# In the tools' folder, the one tree the Debian packages among them unpack into, side by side as dpkg installs
+# packages into one root: libssl-dev's libssl.so is a link to libssl3t64's libssl.so.3.
+DEBIAN = "debian"
 # Each tool's download: the longest one connect or read may block, the deadline for all of it, its read size, and
 # the most redirects it follows.
 TOOL_WAIT, TOOL_SECONDS, TOOL_BLOCK, TOOL_HOPS = 30, 600, 1 << 16, 5
@@ -199,13 +203,28 @@ def accepted_image(sealed, recipe):
     return info
 
 
+def tree(name, tool):
+    """The folder of the tools' folder that tool, named name, unpacks into: the Debian packages' shared tree for a
+    Debian package, a folder of its own for any other archive."""
+    return DEBIAN if tool["archive"].endswith(".deb") else name
+
+
 def tool_pins(tools):
-    """tools (a platform's docker.tools in roots.json), each checked: a name and bin folder that stay in the
-    tools' folder, and its archive's SHA-256, length and regular files' unpacked bytes pinned. Raises
+    """tools (a platform's docker.tools in roots.json), each checked: a name, and a bin folder and the paths of the
+    variables it sets (env), any it has, that stay in its folder; no variable PATH, which the runner puts together,
+    or one another tool sets; and its archive's SHA-256, length and regular files' unpacked bytes pinned. Raises
     ValueError at the first that is not."""
+    setters = {}
     for name, tool in tools.items():
-        if not re.fullmatch(r"[a-z0-9-]+", name) or tool["bin"].startswith("/") or ".." in tool["bin"].split("/"):
-            raise ValueError(f"the tool {name} would unpack or run outside the tools' folder")
+        if not re.fullmatch(r"[a-z0-9-]+", name) or any(
+                path.startswith("/") or ".." in path.split("/")
+                for path in [tool.get("bin", ""), *(tool.get("env") or {}).values()]):
+            raise ValueError(f"the tool {name} would unpack, run or point outside the tools' folder")
+        for key in tool.get("env") or {}:
+            if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key) or key == "PATH":
+                raise ValueError(f"the tool {name} sets {key}, which is no variable it may set")
+            if setters.setdefault(key, name) != name:
+                raise ValueError(f"the tools {setters[key]} and {name} both set {key}")
         if not re.fullmatch(r"[0-9a-f]{64}", str(tool.get("sha256"))) or not all(
                 type(tool.get(key)) is int and tool[key] > 0 for key in ("bytes", "unpacked")):
             raise ValueError(f"roots.json pins no SHA-256, length and unpacked bytes for the tool {name}")
@@ -311,14 +330,30 @@ def allocated(size, unit):
     return -(-size // unit) * unit
 
 
+def unpacking(archive, address):
+    """What archive, the verified file of the archive at address, installs, as a tar archive: the archive itself, or
+    a Debian package's data member, read out of its ar archive. A package's control member, which holds its
+    maintainer scripts, is never read, so nothing of it is unpacked or run."""
+    if not address.endswith(".deb"):
+        return tarfile.open(fileobj=archive)
+    if archive.read(8) != b"!<arch>\n":
+        raise RuntimeError(f"{address} is no Debian package: it is not an ar archive")
+    while len(header := archive.read(60)) == 60 and header[58:] == b"`\n":  # name, ..., size, end
+        size = int(header[48:58])
+        if header[:16].rstrip(b" /").startswith(b"data.tar"):
+            return tarfile.open(fileobj=io.BytesIO(archive.read(size)))
+        archive.seek(size + size % 2, os.SEEK_CUR)  # each member starts at an even offset
+    raise RuntimeError(f"{address} holds no data member: nothing of it is unpacked")
+
+
 def fetch_tools(tools, into, unit, room):
     """Each archive of tools (as tool_pins() passed them) downloaded into into and verified, and only once
     every one is, and every name still holds the very file its download wrote, every archive's member table
-    read: each archive's regular files must be the bytes roots.json pins, and all of them, each rounded up to
-    unit, the volume's allocation unit, must fit in room(), what H leaves them as they unpack. Only then is each
-    unpacked from the file it verified into into/<name>, a folder made here; the archives go once all are
-    unpacked. Nothing is opened, let alone run, from an archive that is not the one pinned. Returns the
-    folders a container puts first on its PATH, as it sees into at TOOLS_AT."""
+    read: each archive's regular files must be the bytes roots.json pins, no two archives may carry one path in
+    the folder they share, and all of their files, each rounded up to unit, the volume's allocation unit, must fit
+    in room(), what H leaves them as they unpack. Only then is each unpacked from the file it verified into its
+    folder (tree()), made here; the archives go once all are unpacked. Nothing is opened, let alone run, from an
+    archive that is not the one pinned."""
     budget.make_real_dir(into)
     with contextlib.ExitStack() as held:
         archives = {name: held.enter_context(download(name, tool, into / (name + ".download")))
@@ -331,24 +366,41 @@ def fetch_tools(tools, into, unit, room):
             if not kept:  # the file it verified would be held open with no name K16 can count: closed as this raises
                 raise RuntimeError(f"the {name} archive's file was replaced after its download was verified: "
                                    "nothing of it is unpacked")
-        bundles = {name: held.enter_context(tarfile.open(fileobj=archive)) for name, archive in archives.items()}
+        bundles = {name: held.enter_context(unpacking(archive, tools[name]["archive"]))
+                   for name, archive in archives.items()}
         files = {name: [member.size for member in bundle.getmembers() if member.isreg()]
                  for name, bundle in bundles.items()}
         for name, sizes in files.items():
             if sum(sizes) != tools[name]["unpacked"]:  # the precheck counted the pin
                 raise RuntimeError(f"the {name} archive unpacks {sum(sizes)} bytes of files, not the "
                                    f"{tools[name]['unpacked']} roots.json pins: nothing of the tools is unpacked")
+        owners = {}  # as dpkg refuses a package that would overwrite another's file, in the tree they share
+        for name, bundle in bundles.items():
+            for member in bundle.getmembers():
+                path = (tree(name, tools[name]), os.path.normpath(member.name))
+                if not member.isdir() and owners.setdefault(path, name) != name:
+                    raise RuntimeError(f"the {owners[path]} and {name} archives both carry {path[1]}: nothing of "
+                                       "the tools is unpacked")
         taken = sum(allocated(size, unit) for sizes in files.values() for size in sizes)
         left = room()
         if taken > left:
             raise RuntimeError(f"the tools' files take {taken} bytes in whole {unit}-byte units, more than the {left} "
                                "H leaves them now: nothing of them is unpacked")
-        for name, bundle in bundles.items():
-            (into / name).mkdir()  # anything there already, a link included, is refused
-            bundle.extractall(into / name, filter="data")  # nothing outside into/<name>, no device or owner
+        for folder in dict.fromkeys(tree(name, tool) for name, tool in tools.items()):
+            (into / folder).mkdir()  # anything there already, a link included, is refused
+        for name, bundle in bundles.items():  # nothing outside its folder, no device or owner
+            bundle.extractall(into / tree(name, tools[name]), filter="data")
     for name in tools:
         (into / (name + ".download")).unlink()
-    return [f"{TOOLS_AT}/{name}/{tool['bin']}" for name, tool in tools.items()]
+
+
+def tool_env(tools, path):
+    """What tools (as tool_pins() passed them) set in a container that sees them at TOOLS_AT: each bin folder first
+    on its PATH, before path, the image's own, and each variable a tool sets, a path in the folder it unpacked into."""
+    def seen(name, at):
+        return f"{TOOLS_AT}/{tree(name, tools[name])}/{at}"
+    return {"PATH": ":".join([seen(name, tool["bin"]) for name, tool in tools.items() if "bin" in tool] + [path]),
+            **{key: seen(name, at) for name, tool in tools.items() for key, at in (tool.get("env") or {}).items()}}
 
 
 def masked(argv, token):
@@ -647,7 +699,8 @@ def drive(S, roots, policy, measure=None):
             elif tools:  # in the run's directory, which K16 measures and the cleanup removes
                 if not S.get("image_path"):
                     raise RuntimeError("the image names no PATH for the tools to go before")
-                env["PATH"] = ":".join(fetch_tools(tools, run / "tools", unit, room) + [S["image_path"]])
+                fetch_tools(tools, run / "tools", unit, room)
+                env.update(tool_env(tools, S["image_path"]))
             problems = budget.check_env(env, policy, root, env_root)
             if problems:
                 raise RuntimeError("; ".join(problems))
