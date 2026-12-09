@@ -392,6 +392,14 @@
       "rust": true,
       "capabilities": ["pinned-contract-41-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
     },
+    "CORE-065": {
+      "case": "tests/cases/CORE-065.py",
+      "artifact": "fallback-physical-attempts.json",
+      "timeout_seconds": 900,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["purpose-fallback-chain", "not-accepted-refusal-classes", "request-kind-chain", "legal-empty-completion"]
+    },
     "CORE-068": {
       "case": "tests/cases/CORE-068.py",
       "artifact": "episode-index-state-machine.json",

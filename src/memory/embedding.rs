@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::{sync::Arc, time::Duration};
 
+/// How much of a refused embedding response is read for its error and usage.
+const REFUSAL_BYTES: usize = 64 * 1024;
+
 pub struct Engine {
     pub(super) profile: Arc<Profile>,
     client: reqwest::Client,
@@ -17,7 +20,10 @@ pub struct Engine {
 }
 pub enum Outcome {
     Ok(String),
-    Rejected(i64),
+    /// A refusal with its whole body, read up to REFUSAL_BYTES.
+    Rejected(i64, String),
+    /// The request never reached the provider.
+    NotSent,
     Unknown,
 }
 pub enum Change {
@@ -95,6 +101,7 @@ async fn run(store: &Store, id: &str) -> Result<Value> {
 }
 pub(crate) async fn run_scoped(store: &Store, profile: Arc<Profile>, id: &str) -> Result<Value> {
     let client = reqwest::Client::builder()
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -148,8 +155,26 @@ async fn transport(
                 Outcome::Unknown
             }
         }
-        Ok(r) => Outcome::Rejected(i64::from(r.status().as_u16())),
-        Err(err) if err.is_connect() => Outcome::Rejected(503),
+        Ok(mut r) => {
+            // A refusal keeps its structured error and usage for its class; one cut short or
+            // past the bound stays unknown rather than being classed from its status alone.
+            let status = i64::from(r.status().as_u16());
+            let mut bytes = Vec::new();
+            let complete = loop {
+                match r.chunk().await {
+                    Ok(Some(chunk)) if chunk.len() <= REFUSAL_BYTES - bytes.len() => {
+                        bytes.extend_from_slice(&chunk)
+                    }
+                    Ok(None) => break true,
+                    _ => break false,
+                }
+            };
+            match String::from_utf8(bytes) {
+                Ok(body) if complete => Outcome::Rejected(status, body),
+                _ => Outcome::Unknown,
+            }
+        }
+        Err(err) if err.is_connect() => Outcome::NotSent,
         Err(_) => Outcome::Unknown,
     };
     write(store, Change::Settle(p.clone(), id.into(), outcome)).await
@@ -160,6 +185,7 @@ pub async fn start(store: &mut Store, cfg: Config) -> Result<Option<tokio::task:
     };
     let profile = Arc::new(profile);
     let client = reqwest::Client::builder()
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;

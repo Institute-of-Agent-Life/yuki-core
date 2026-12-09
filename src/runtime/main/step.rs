@@ -2,7 +2,11 @@ use super::Config;
 use crate::{
     Result,
     context::assemble,
-    model::{attempt, chat::Input},
+    model::{
+        ask::Ask,
+        attempt, chain,
+        chat::{self, Input},
+    },
     runtime::execution,
 };
 use serde_json::{Value, json};
@@ -54,8 +58,8 @@ pub async fn prepare(
     }
     let activation = format!("main:{exec}");
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
-    let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic
-      FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
+    let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,
+      coalesce(p.hop_request,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
         .bind(&activation).fetch_optional(&mut *conn).await?;
     let fresh: Vec<i64> = sqlx::query_scalar(
         "SELECT event FROM main_inputs WHERE execution=? AND NOT consumed ORDER BY event",
@@ -75,6 +79,9 @@ pub async fn prepare(
     }
     let mut index = 0;
     let mut original_logical = None;
+    // The hop whose protocol the conversation is held in: the one that answered the previous
+    // request, or the head for a first request.
+    let mut shape = (0, cfg.clone());
     let mut body;
     if let Some(row) = prior {
         let logical: String = row.try_get("id")?;
@@ -114,19 +121,23 @@ pub async fn prepare(
         let raw: String = row.try_get("response")?;
         let task = material.structured.as_ref();
         index = row.try_get::<i64, _>("ordinal")? + 1;
-        body = serde_json::from_str::<Value>(row.try_get("request_json")?)?;
-        let result = cfg.protocol.decode(&raw, task, cfg, &body);
+        // The conversation continues from the bytes the answering hop was sent, in that hop's
+        // protocol and with its own replay rules.
+        let hop = usize::try_from(row.try_get::<i64, _>("hop")?)?;
+        let answering = chain::carried(cfg, hop)?;
+        let p = answering.protocol;
+        body = serde_json::from_str::<Value>(row.try_get("sent")?)?;
+        let result = answering.protocol.decode(&raw, task, &answering, &body);
         let fresh_mail = crate::work::has_mail(conn, exec).await?;
         let mut continue_turn = !fresh.is_empty() || fresh_mail;
         match result {
             Ok(mut parsed) => {
                 let original: Value = serde_json::from_str(&raw)?;
-                cfg.protocol.replay(
+                p.replay(
                     &mut body,
-                    &crate::model::profile_store::wire::replay(cfg, &original),
+                    &crate::model::profile_store::wire::replay(&answering, &original),
                 )?;
-                continue_turn |=
-                    cfg.protocol.is_messages() && original["stop_reason"] == "pause_turn";
+                continue_turn |= p.is_messages() && original["stop_reason"] == "pause_turn";
                 if !parsed.intents.as_array().unwrap().is_empty() {
                     let tools=sqlx::query("SELECT call_id,operation_id,paired_receipt FROM model_tool_intents WHERE logical=? ORDER BY ordinal")
                         .bind(&logical).fetch_all(&mut *conn).await?;
@@ -139,7 +150,7 @@ pub async fn prepare(
                         return Ok(json!({"pair":logical,"actor":actor}));
                     }
                     for t in &tools {
-                        cfg.protocol.output(
+                        p.output(
                             &mut body,
                             t.try_get("call_id")?,
                             crate::host::selected_processor::receipt(
@@ -155,7 +166,7 @@ pub async fn prepare(
                     for t in tools {
                         crate::media::append_image(
                             conn,
-                            cfg,
+                            &answering,
                             exec,
                             t.try_get("operation_id")?,
                             &mut body,
@@ -201,8 +212,7 @@ pub async fn prepare(
                     hold(conn, exec, "validation_failed").await?;
                     return Ok(Value::Null);
                 }
-                cfg.protocol
-                    .user(&mut body, &format!("Correct the structured result: {err}"))?;
+                p.user(&mut body, &format!("Correct the structured result: {err}"))?;
             }
         }
         if let Some(yielded) = super::segment::exhausted(conn, exec, policy).await? {
@@ -214,14 +224,15 @@ pub async fn prepare(
             if !inbox.is_empty() {
                 state["private_inbox"] = json!(inbox);
             }
-            cfg.protocol.user(
+            p.user(
                 &mut body,
                 &format!("\n\n<runtime_context>\n{state}\n</runtime_context>\n\n"),
             )?;
         }
         if !fresh.is_empty() {
-            cfg.protocol.user(&mut body, &material.text)?;
+            p.user(&mut body, &material.text)?;
         }
+        shape = (hop, answering);
     } else {
         let history = crate::context::compact_public::history::prepare(
             conn,
@@ -292,45 +303,90 @@ pub async fn prepare(
             .declarations();
         retool(cfg, soul, &material, &mut body, declarations)?;
     }
-    if cfg.protocol.is_messages() {
-        crate::model::messages::cache_last(&mut body)?;
-    }
-    if let Some(logical) = original_logical.as_deref() {
-        crate::context::compact_exec::adopt(conn, cfg, exec, logical, &mut body).await?;
-    }
-    loop {
-        match crate::context::compact_public::job::consider(
-            conn,
-            cfg,
-            exec,
-            &actor,
-            &mut body,
-            material.structured.is_some(),
-        )
-        .await
-        {
-            Ok(Some(next)) => return Ok(next),
-            Ok(None) => {}
-            Err(e) if e.to_string() == "model_request_capacity" => {}
-            Err(e) => return Err(e),
+    let task = material.structured.clone();
+    let structured = task.is_some();
+    // Where the request goes is decided from its final body, after E and P are applied: one
+    // that still carries a hop's provider state goes to that hop, checked against that hop's
+    // limits; any other walks its chain from the head, built for each hop from the logical
+    // request (oracle executor).
+    let (continuation, main) = loop {
+        let (hop, target) = (shape.0, &shape.1);
+        if target.protocol.is_messages() {
+            crate::model::messages::cache_last(&mut body)?;
         }
-        // A stored E may have been purchased after P changed the initial native
-        // prefix. Reapply it to that exact prefix, then check if retiring the
-        // private chain made another original public route legal.
-        if let Some(logical) = original_logical.as_deref()
-            && crate::context::compact_exec::adopt(conn, cfg, exec, logical, &mut body).await?
-        {
-            continue;
+        if let Some(logical) = original_logical.as_deref() {
+            crate::context::compact_exec::adopt(conn, target, exec, logical, &mut body).await?;
         }
-        break;
+        loop {
+            match crate::context::compact_public::job::consider(
+                conn, cfg, target, exec, &actor, &mut body, structured,
+            )
+            .await
+            {
+                Ok(Some(next)) => return Ok(next),
+                Ok(None) => {}
+                Err(e) if e.to_string() == "model_request_capacity" => {}
+                Err(e) => return Err(e),
+            }
+            // A stored E may have been purchased after P changed the initial native
+            // prefix. Reapply it to that exact prefix, then check if retiring the
+            // private chain made another original public route legal.
+            if let Some(logical) = original_logical.as_deref()
+                && crate::context::compact_exec::adopt(conn, target, exec, logical, &mut body)
+                    .await?
+            {
+                continue;
+            }
+            break;
+        }
+        let Some(turns) = crate::model::ask::turns(target.protocol, &body) else {
+            break ((hop > 0).then_some(hop), None);
+        };
+        if !chain::chained(cfg) {
+            break (None, None);
+        }
+        let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
+        let mut layout = chat::frame(task.as_ref(), manifest.declarations());
+        layout["stream"] = json!(false);
+        layout["messages"] = json!(turns);
+        let ask = Ask {
+            layout,
+            task: task.clone(),
+            // A structured request never carries native tools (responses::request).
+            native: cfg.native_web_search && task.is_none(),
+            media: vec![],
+        };
+        if hop == 0 {
+            break (None, Some(ask));
+        }
+        // The conversation a fallback answered moves back to the head; if the head cannot
+        // carry it, it stays where it is.
+        match ask.rebuild(cfg) {
+            Some(rebuilt) => {
+                body = rebuilt;
+                shape = (0, cfg.clone());
+            }
+            None => break (Some(hop), None),
+        }
+    };
+    let target = &shape.1;
+    let continuation = continuation.map(i64::try_from).transpose()?;
+    // The hop Main is sent to admits it by the rule every hop passes. A body it cannot hold is
+    // E's to compact, or held below when it cannot.
+    if chain::chained(cfg)
+        && let Err(chain::Refusal::Capability) = chain::admit(target, main.as_ref(), &body)
+    {
+        return hold(conn, exec, chain::Refusal::Capability.diagnostic()).await;
     }
     match crate::context::compact_exec::consider(
         conn,
         cfg,
+        target,
         exec,
         &actor,
         &body,
-        material.structured.is_some(),
+        structured,
+        continuation,
     )
     .await
     {
@@ -341,27 +397,31 @@ pub async fn prepare(
         }
         Err(e) => return Err(e),
     }
+    let output = target.max_output;
+    let ask = main
+        .as_ref()
+        .map(|ask| chain::keep(cfg, ask))
+        .transpose()?
+        .flatten();
     let raw = body.to_string();
     let logical = format!("{exec}:logical:{index}");
     let estimated = i64::try_from(raw.len())?;
+    let request_chain = attempt::main_chain(conn, exec).await?;
     attempt::apply(
         conn,
         &attempt::Action::Reserve(attempt::Reservation {
             activation,
             logical: logical.clone(),
             input: estimated,
-            output: cfg.max_output,
+            output,
             safe_rate_limit_once: false,
-            native_tools: body["tools"].as_array().is_some_and(|items| {
-                items.iter().any(|t| {
-                    t["googleSearch"].is_object()
-                        || matches!(
-                            t["type"].as_str(),
-                            Some("web_search" | "web_search_20250305")
-                        )
-                })
-            }),
+            native_tools: chain::native_tools(&body),
             request: raw,
+            kind: Some(attempt::RequestKind::Main),
+            chain: Some(request_chain),
+            task: Some(attempt::main_task(cfg)),
+            continuation,
+            ask,
         }),
     )
     .await?;

@@ -250,7 +250,7 @@ pub async fn late_attempt(
             merged.insert(k.clone(), v.clone());
         }
     }
-    sqlx::query("UPDATE model_attempts SET state=?,status_code=?,usage_json=?,response=NULL,partial_bytes=NULL,intents_json=NULL,retry_proof=0,
+    sqlx::query("UPDATE model_attempts SET state=?,status_code=?,usage_json=?,response=NULL,hop_request=NULL,partial_bytes=NULL,intents_json=NULL,retry_proof=0,
         diagnostic='source_erased',received_at=coalesce(received_at,CURRENT_TIMESTAMP) WHERE id=?")
         .bind(state).bind(status).bind(fresh.to_string()).bind(attempt).execute(conn).await?;
     Ok(Some(json!({"attempt":attempt,"state":state,"erased":true})))
@@ -294,7 +294,7 @@ pub(super) async fn scrub_participation_mentions(
         "UPDATE host_aux_requests SET task=NULL WHERE logical IN(
           SELECT r.id FROM model_requests r JOIN activations a ON a.id=r.activation
           JOIN participation_mention_redactions f ON f.execution=a.execution WHERE f.watermark=?1)",
-        "UPDATE model_requests SET request_json='{}' WHERE activation IN(
+        "UPDATE model_requests SET request_json='{}',ask_json=NULL WHERE activation IN(
           SELECT a.id FROM activations a JOIN participation_mention_redactions f ON f.execution=a.execution
           WHERE f.watermark=?1)",
     ] {
@@ -310,7 +310,7 @@ pub(super) async fn scrub_participation_mentions(
     .await?;
     for (id, usage) in attempts {
         sqlx::query(
-            "UPDATE model_attempts SET response=NULL,partial_bytes=NULL,intents_json=NULL,
+            "UPDATE model_attempts SET response=NULL,hop_request=NULL,partial_bytes=NULL,intents_json=NULL,
             retry_proof=0,usage_json=?,diagnostic='source_erased' WHERE id=?",
         )
         .bind(usage.as_deref().map(accounting_only))
@@ -397,11 +397,11 @@ pub async fn scrub(conn: &mut SqliteConnection, event: i64) -> Result<()> {
         .bind(event).fetch_all(&mut *conn).await?;
     for row in rows {
         let raw: Option<String> = row.try_get("usage_json")?;
-        sqlx::query("UPDATE model_attempts SET response=NULL,partial_bytes=NULL,intents_json=NULL,retry_proof=0,usage_json=?, diagnostic='source_erased' WHERE id=?")
+        sqlx::query("UPDATE model_attempts SET response=NULL,hop_request=NULL,partial_bytes=NULL,intents_json=NULL,retry_proof=0,usage_json=?, diagnostic='source_erased' WHERE id=?")
             .bind(raw.as_deref().map(accounting_only)).bind(row.try_get::<String,_>("id")?).execute(&mut *conn).await?;
     }
     sqlx::query(
-        "UPDATE model_requests SET request_json='{}' WHERE activation IN
+        "UPDATE model_requests SET request_json='{}',ask_json=NULL WHERE activation IN
         (SELECT a.id FROM activations a JOIN executions e ON e.id=a.execution WHERE e.source=?1 OR e.id IN(SELECT execution FROM main_dependencies WHERE event=?1))",
     )
     .bind(event)

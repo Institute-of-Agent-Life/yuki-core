@@ -102,7 +102,6 @@ pub fn decode(raw: &str, task: Option<&Task>, cfg: &Config) -> Result<Turn> {
     let mut structured = None;
     let mut events = Vec::new();
     let mut citations = Vec::new();
-    let mut has_message = false;
     for item in output {
         if let Some(id) = item["id"].as_str()
             && !item_ids.insert(id)
@@ -115,7 +114,6 @@ pub fn decode(raw: &str, task: Option<&Task>, cfg: &Config) -> Result<Turn> {
                 if item["role"] != "assistant" {
                     return Err("unexpected Responses role".into());
                 }
-                has_message = true;
                 for part in item["content"]
                     .as_array()
                     .ok_or("missing message content")?
@@ -195,9 +193,7 @@ pub fn decode(raw: &str, task: Option<&Task>, cfg: &Config) -> Result<Turn> {
         {
             return Err("requested Responses tool not observed".into());
         }
-        if !has_message && intents.is_empty() && events.is_empty() {
-            return Err("no complete message or declared tool".into());
-        }
+        // A completed response with no message and no call is a legal empty answer (oracle #631).
         json!({"text":text,"output":output,"native_events":events,"citations":citations})
     };
     Ok(Turn {
