@@ -5,6 +5,7 @@ import contextlib
 import email.message
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 import re
@@ -153,7 +154,22 @@ def landed_in(base):
                   if Path(folder) != tools for name in [*names, *(f for f in folders if Path(folder, f).is_symlink())])
 
 
-LIB, INCLUDE, MULTIARCH = 'usr/lib/aarch64-linux-gnu', 'usr/include', 'usr/include/aarch64-linux-gnu'
+def sparse_tar(path, data, size):
+    """A plain tar archive of one GNU sparse file, path, size bytes long: data, then a hole to its end. tarfile reads
+    such a member but cannot write one, so its header is written here: tarfile's own for data, then the type, the
+    sparse map's one part and the file's length set in it, and its checksum made again."""
+    info = tarfile.TarInfo(path)
+    info.size, info.mode = len(data), 0o755
+    header = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+    header[156:157] = tarfile.GNUTYPE_SPARSE
+    header[386:410] = tarfile.itn(0, 12, tarfile.GNU_FORMAT) + tarfile.itn(len(data), 12, tarfile.GNU_FORMAT)
+    header[483:495] = tarfile.itn(size, 12, tarfile.GNU_FORMAT)
+    header[148:156] = b' ' * 8
+    header[148:155] = b'%06o\0' % sum(header)
+    return bytes(header) + data + bytes(-len(data) % 512) + bytes(1024)
+
+
+LIB, INCLUDE, MULTIARCH ='usr/lib/aarch64-linux-gnu', 'usr/include', 'usr/include/aarch64-linux-gnu'
 OPENSSL_LINKS = {f'{LIB}/libssl.so': 'libssl.so.3', f'{LIB}/libcrypto.so': 'libcrypto.so.3'}  # libssl-dev's
 
 
@@ -1754,19 +1770,25 @@ class Arm64Runner(unittest.TestCase):
                 self.assertEqual((outcome, started, asked), (1, [], []))
                 self.assertTrue(any('libssl-dev' in p and key in p for p in record['problems']), record['problems'])
 
-    def test_a_member_that_is_absolute_or_climbs_or_a_link_out_of_its_folder_is_refused_before_anything_unpacks(self):
+    def test_a_member_named_out_of_its_folder_or_past_the_longest_path_or_linking_out_is_refused_up_front(self):
         # Each member of an archive names a path in its tool's folder. One that is absolute, or climbs with '..',
         # even to come back in, is refused once the member tables are read, before anything of any archive unpacks:
         # unpacking makes each folder above a member by its name as written, so a name that climbs out of the run's
-        # root and back would leave a folder outside it, where neither K16 nor the cleanup looks. A link may climb,
-        # but must lead to a path in its folder. No container starts, and nothing is made outside the tools' folder.
+        # root and back would leave a folder outside it, where neither K16 nor the cleanup looks. So is one that
+        # makes a path longer than the volume takes (PC_PATH_MAX, 1024 bytes on the Mac), before the walk of the
+        # folders above it. A link may climb, but only first, as Node's npm link does: one that leads out of its
+        # folder, or climbs after it descends, which Python versions resolve differently (3.12.13 drops 'sub/..',
+        # 3.12.7 keeps it for the volume to follow through whatever sub is), is refused. No container starts, and
+        # nothing is made outside the tools' folder.
         back = f'x/{"../" * 6}escaped/../arm64/runs/{TOKEN}/tools/debian/f'  # out of the run's root, then back in
-        climbing, absolute, link = (tarfile.TarInfo(name) for name in (back, '/usr/include/openssl/evil.h',
-                                                                         f'./{LIB}/up'))
-        climbing.size, absolute.size = 1, 1
+        climbing, absolute, long, link, turning = (tarfile.TarInfo(name) for name in (
+            back, '/usr/include/openssl/evil.h', ('d' * 200 + '/') * 21 + 'f', f'./{LIB}/up', f'./{LIB}/libssl.so.1'))
+        climbing.size = absolute.size = long.size = 1
         link.type, link.linkname = tarfile.SYMTYPE, '../../../..'
+        turning.type, turning.linkname = tarfile.SYMTYPE, 'sub/../libssl.so.3'
         for label, member in [('a name that climbs out and back', climbing), ('an absolute name', absolute),
-                              ('a link out of its folder', link)]:
+                              ('a name past the longest path', long), ('a link out of its folder', link),
+                              ('a link that climbs after it descends', turning)]:
             with self.subTest(label), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 tools, _, pages = openssl_packages(extra=[(member, b'f' if member.isreg() else None)])
@@ -1819,23 +1841,29 @@ class Arm64Runner(unittest.TestCase):
                 self.assertTrue(any('libssl-dev' in p for p in record['problems']), record['problems'])
 
     def test_a_debian_package_unpacks_its_own_data_member_alone_and_only_after_debian_binary(self):
-        # dpkg reads a package's members in order: debian-binary first, then control.tar and the data member, named
-        # data.tar, or data.tar with a compression's suffix, padded with spaces in the ar header and, as GNU ar
-        # writes names, ended by one '/'. The runner reads them the same way. A member whose name only begins like
-        # the data member's, data.tar.bak, is passed over as the control member is, so the files the card reads
-        # are the data member's. A name ended by two '/', a package whose first member is not debian-binary, or a
-        # data member this Python's tarfile cannot open (data.tar.zst before 3.14) is refused, with nothing
-        # unpacked and no container started.
+        # dpkg reads a package's members in order: debian-binary first, whose first line is the format's version,
+        # 2.x, then control.tar and the data member, named data.tar, or data.tar with a compression's suffix
+        # (data.tar.lzma among them, LZMA's older format), padded with spaces in the ar header and, as GNU ar writes
+        # names, ended by one '/'. The runner reads them the same way. A member whose name only begins like the data
+        # member's, data.tar.bak, is passed over as the control member is, so the files the card reads are the data
+        # member's. A name ended by two '/', a package whose first member is not debian-binary, or whose format is
+        # another major version, a data member before the control member, or one this Python's tarfile cannot open
+        # (data.tar.zst before 3.14) is refused, with nothing unpacked and no container started.
         _, files, _ = openssl_packages()
         header = files['libssl-dev'][f'{INCLUDE}/openssl/opensslv.h']
         bak = debian_tar({path: b'x' * len(data) for path, data in files['libssl-dev'].items()}, OPENSSL_LINKS)
+        alone = lzma.compress(debian_tar(files['libssl-dev'], OPENSSL_LINKS, compression=''), format=lzma.FORMAT_ALONE)
         for label, members, runs in [
                 ('names ended by GNU ar\'s /', lambda parts: [(name + '/', data) for name, data in parts], True),
                 ('a data.tar.bak before the data member', lambda parts: [*parts[:2], ('data.tar.bak', bak), parts[2]],
                  True),
+                ('a data.tar.lzma member', lambda parts: [*parts[:2], ('data.tar.lzma', alone)], True),
+                ('format 2.1, with a line after', lambda parts: [('debian-binary', b'2.1\nmore\n'), *parts[1:]], True),
                 ('a data member\'s name ended by two /', lambda parts: [*parts[:2], (parts[2][0] + '//', parts[2][1])],
                  False),
                 ('debian-binary second', lambda parts: [parts[1], parts[0], parts[2]], False),
+                ('format 3.0', lambda parts: [('debian-binary', b'3.0\n'), *parts[1:]], False),
+                ('the data member before the control member', lambda parts: [parts[0], parts[2], parts[1]], False),
                 ('a data.tar.zst member', lambda parts: [*parts[:2], ('data.tar.zst', parts[2][1])], False)]:
             with self.subTest(label), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
@@ -1860,17 +1888,23 @@ class Arm64Runner(unittest.TestCase):
                 self.assertEqual((outcome, started, landed), (1, [], []))
                 self.assertTrue(any('libssl-dev' in p for p in record['problems']), record['problems'])
 
-    def test_an_archive_that_carries_a_hard_link_is_refused_before_anything_unpacks(self):
+    def test_an_archive_that_carries_a_hard_link_or_a_sparse_file_is_refused_before_anything_unpacks(self):
         # A hard link has no bytes of its own, and the budget counts none for it; but where the volume cannot make
-        # one, Python's tarfile writes a copy of its target instead, bytes the budget never counted. No pinned
-        # archive carries one, so an archive that does, a Debian package or a release's tarball, is refused once
-        # the member tables are read, before anything unpacks. No container starts.
+        # one, Python's tarfile writes a copy of its target instead, bytes the budget never counted. A sparse file
+        # counts at its length, but tarfile writes each of its parts where its map says, which may lie past that
+        # length, before it cuts the file back. No pinned archive carries either, so an archive that does, a Debian
+        # package or a release's tarball, is refused once the member tables are read, before anything unpacks. No
+        # container starts.
         node = 'node-v22.17.1-linux-arm64/bin/node'
-        for name in ('libssl-dev', 'node'):
-            with self.subTest(name), TemporaryDirectory() as tmp:
+        for name, carried in [('libssl-dev', 'a hard link'), ('node', 'a hard link'), ('node', 'a sparse file')]:
+            with self.subTest(name=name, carried=carried), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 tools, files, pages = tool_archives()
-                if name == 'node':
+                if name == 'node' and carried == 'a sparse file':
+                    data = files['node'][node]
+                    archive = sparse_tar(node, data, len(data) + 4096)
+                    repin(tools, pages, 'node', lzma.compress(archive), len(data) + 4096)
+                elif name == 'node':
                     archive = io.BytesIO()
                     with tarfile.open(fileobj=archive, mode='w:xz') as bundle:
                         for path, data in files['node'].items():
@@ -1896,6 +1930,23 @@ class Arm64Runner(unittest.TestCase):
                     _, started, outcome = drive(base, card='EXT-001', tools=tools, measure=measure)
                 record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
                 self.assertEqual((outcome, started, landed), (1, [], []))
+                self.assertTrue(any(name in p for p in record['problems']), record['problems'])
+
+    def test_a_link_the_volume_will_not_make_stops_the_run_rather_than_land_as_a_copy_or_not_at_all(self):
+        # Where the volume refuses a symbolic link, Python's tarfile writes a copy of what it leads to, when that is
+        # in the same archive, as Node's npm link is: bytes the budget never counted, and no longer the link to
+        # Node's own npm. When it is not, as libssl-dev's libssl.so leads into libssl3t64, tarfile passes over the
+        # link without a word, and openssl-sys would find no libssl.so. So once everything is unpacked, each link
+        # must be there as a link to its own target and each file must be there at its own length; otherwise the
+        # run stops before any container starts, and the record names the tool.
+        for name in ('node', 'libssl-dev'):
+            with self.subTest(name), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                tools, _, pages = tool_archives() if name == 'node' else openssl_packages()
+                with served(pages), patch('os.symlink', side_effect=PermissionError(1, 'links are refused here')):
+                    _, started, outcome = drive(base, card='EXT-001', tools=tools)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                self.assertEqual((outcome, started), (1, []))
                 self.assertTrue(any(name in p for p in record['problems']), record['problems'])
 
     def test_no_writable_mount_reaches_the_tools_a_card_runs(self):
