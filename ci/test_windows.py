@@ -772,9 +772,8 @@ class Arm64Runner(unittest.TestCase):
                 self.assertEqual((bool(started), outcome == 0), (status == 'pass', status == 'pass'))
 
     def test_the_mac_plans_an_ext_card_s_growth_a_quarter_over_the_most_ext_073_s_runs_grew(self):
-        # EXT-073 builds every language stage the other EXT cards use: the larger growth of its runs, each its
-        # highest stage peak less its opening, a quarter over, rounded up to 64 MiB, plans an EXT card the roots
-        # plan no growth of its own for.
+        # The largest growth of EXT-073's runs, each its highest stage peak less its opening, a quarter over, rounded
+        # up to 64 MiB, plans an EXT card the roots plan no growth of its own for.
         docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
             'hosts']['mac']['platforms']['linux-aarch64']['docker']
         growth = docker['card_growth']['EXT']

@@ -734,11 +734,13 @@ def drive(S, roots, policy, measure=None):
                 # The switch has run and no container has started: the host now plus the growth an arm64 suite
                 # was measured to add must stay within H, or the run is refused before anything starts. A card,
                 # yuki-core's or another repository's, starts as cold as the suite, so the suite's growth bounds it,
-                # unless the roots plan the card's own (docker.card_growth): another repository's card builds far
-                # less than the suite. Either plan is raised to what is known now the run will add: the files
-                # take_checkout() writes, and each tool's archive beside its unpacked files, all on the host at once
-                # before the card starts.
-                own = (sealed.get("card_growth") or {}).get(S["card"]) if S["mode"] == "card" else None
+                # unless the roots plan the card's own (docker.card_growth), or else its repository's, under the
+                # card's prefix: another repository's card builds far less than the suite, and the full checkout it
+                # runs from leaves no room for the suite's. The plan is raised to what is known now the run will
+                # add: the files take_checkout() writes, and each tool's archive beside its unpacked files, all on
+                # the host at once before the card starts.
+                plans = sealed.get("card_growth") or {}
+                own = (plans.get(S["card"]) or plans.get(S["card"].split("-", 1)[0])) if S["mode"] == "card" else None
                 growth = (own or sealed.get("suite_growth") or {}).get("bytes")
                 if not isinstance(growth, int) or isinstance(growth, bool) or growth <= 0:
                     raise RuntimeError("the roots give this platform no planned growth (docker.suite_growth), "
