@@ -1,6 +1,8 @@
 //! Explicit one-shot Admin probes. Drafts and replies never enter Work or its ledger.
 use super::{Request, Service, catalog, files, invoke, runtime};
-use crate::{Result, operator::config::Authority, runtime::main::Config, store::Store};
+use crate::{
+    Result, model::chain, operator::config::Authority, runtime::main::Config, store::Store,
+};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -17,7 +19,7 @@ fn connection(service: &Service, input: &Value, discover: bool) -> Result<Config
         input,
     )?;
     let bundle = files::Bundle::read(&service.root, &service.filename)?;
-    let (id, mut profile, headers) = if saved {
+    let (id, mut profile, headers, connect) = if saved {
         let id = input["profile_id"].as_str().ok_or("validation_error")?;
         let original = bundle
             .configuration
@@ -31,13 +33,17 @@ fn connection(service: &Service, input: &Value, discover: bool) -> Result<Config
                 .cloned()
                 .ok_or("not_found")?,
             document.raw["profiles"][id].get("headers").cloned(),
+            // Outside the v4 document, like headers; dispatch reads it, so the probe does too.
+            document.raw["profiles"][id]
+                .get("connect_timeout_seconds")
+                .cloned(),
         )
     } else if discover {
         let mut profile = input["draft_connection"].clone();
         profile["model"] = json!("discovery");
         profile["default_temperature"] = json!(0);
         profile["default_max_output_tokens"] = json!(1);
-        ("discovery".into(), profile, None)
+        ("discovery".into(), profile, None, None)
     } else {
         (
             input["draft_profile"]["id"]
@@ -45,6 +51,7 @@ fn connection(service: &Service, input: &Value, discover: bool) -> Result<Config
                 .ok_or("validation_error")?
                 .into(),
             input["draft_profile"].clone(),
+            None,
             None,
         )
     };
@@ -81,10 +88,15 @@ fn connection(service: &Service, input: &Value, discover: bool) -> Result<Config
     if let Some(headers) = headers {
         raw["profiles"][&id]["headers"] = headers;
     }
+    if let Some(connect) = connect {
+        raw["profiles"][&id]["connect_timeout_seconds"] = connect;
+    }
+    // A probe tests one connection, never a chain.
     let catalog = catalog::Catalog {
         original: toml_edit::DocumentMut::new(),
         public,
         raw,
+        fallbacks: Default::default(),
     };
     runtime::validate_profiles(&catalog, &keys)?;
     runtime::compile_connection(service, &catalog, &keys, &id, false)
@@ -96,9 +108,8 @@ fn status_error(status: u16, raw: &[u8], discover: bool) -> Option<&'static str>
     }
     Some(match status {
         401 | 403 => "authentication",
-        429 if serde_json::from_slice::<Value>(raw)
-            .ok()
-            .is_some_and(|v| v["error"]["code"] == "insufficient_quota") =>
+        429 if crate::model::attempt::refusal(429, &String::from_utf8_lossy(raw)).0
+            == "quota_exhausted" =>
         {
             "quota"
         }
@@ -129,6 +140,8 @@ async fn discover(
         .ok_or("configuration")?
         .trim_end_matches('/');
     let seconds = profile["timeout_seconds"].as_f64().ok_or("configuration")?;
+    let client =
+        chain::client_for(client, chain::Proxy::System, cfg).map_err(|_| "configuration")?;
     let mut request = client
         .get(format!("{base}/models"))
         .timeout(Duration::try_from_secs_f64(seconds).map_err(|_| "configuration")?);
@@ -187,9 +200,17 @@ async fn test(client: &reqwest::Client, cfg: &Config) -> std::result::Result<Val
         )
         .map_err(|_| "unsupported")?;
     let (status, bytes, complete) =
-        crate::runtime::main::physical_request(client, cfg, &body.to_string())
-            .await
-            .map_err(|e| transport_error(e.as_ref()))?;
+        match chain::send(client, chain::Proxy::System, cfg, &body.to_string()).await {
+            crate::model::chain::Exchange::Answer {
+                status,
+                bytes,
+                complete,
+            } => (status, bytes, complete),
+            crate::model::chain::Exchange::NotSent(_, error)
+            | crate::model::chain::Exchange::Unknown(error) => {
+                return Err(transport_error(error.as_ref()));
+            }
+        };
     if let Some(error) = status_error(status, &bytes, false) {
         return Err(error);
     }
@@ -223,6 +244,7 @@ pub(crate) async fn run(
     let cfg = connection(service, input, discover_models)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .build()?;
     // Revoke wins immediately before dispatch and again before publishing the result.
     invoke(store, Request::ProbeAuth(authority.clone())).await?;

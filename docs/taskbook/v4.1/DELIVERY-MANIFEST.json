@@ -60,9 +60,9 @@
     "dependency_edges": 188,
     "dependency_waves": 18,
     "redundant_transitive_edges": 0,
-    "negative_self_tests": 73,
+    "negative_self_tests": 90,
     "retained_v40_negative_tests": 12,
-    "positive_self_tests": 15,
+    "positive_self_tests": 17,
     "original_files_verified": 35,
     "unchanged_v40_files_verified": 42
   },
@@ -115,8 +115,8 @@
     },
     {
       "path": "audit/budget-policy.json",
-      "bytes": 6033,
-      "sha256": "a1b9a6e5574a34e917d0ee4b2ed91237d93950c423b656bcd8eeed4b7a0c67e6"
+      "bytes": 71999,
+      "sha256": "0ce7fd4dd4be154c5a577015005aad5f98288ba49149d61ef2ca65e1a8a82aca"
     },
     {
       "path": "audit/card-registry.json",
@@ -440,13 +440,13 @@
     },
     {
       "path": "audit/validate.py",
-      "bytes": 48152,
-      "sha256": "0d6c62e8a10331600913819f8ada93b19a6f78d26ba8845126faa5a9d6f8ce58"
+      "bytes": 61122,
+      "sha256": "01e37fd9392f5ea38ccba431736e85f945345b6f64a62eefaabec66cdf1eb12f"
     },
     {
       "path": "audit/validation-report.json",
-      "bytes": 36534,
-      "sha256": "7f2dea605013e05c73ce0d9c6c65fb34485103843fef0c849e0310c0a155d414"
+      "bytes": 42355,
+      "sha256": "5052214638a26668e288abaa602388ca48c3d49ee30f613713168603f03446f2"
     },
     {
       "path": "上游差異與重構裁決表-v4.1.md",

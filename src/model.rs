@@ -1,4 +1,6 @@
+pub(crate) mod ask;
 pub mod attempt;
+pub(crate) mod chain;
 pub mod chat;
 pub mod gemini;
 pub mod messages;

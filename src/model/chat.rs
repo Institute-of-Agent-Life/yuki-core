@@ -30,25 +30,28 @@ pub struct Input {
 fn function(name: &str, schema: Value) -> Value {
     json!({"type":"function","function":{"name":name,"parameters":schema}})
 }
-pub fn configure(body: &mut Value, task: Option<&Task>, declarations: Vec<Value>) {
+/// What a Task or a set of declarations adds to a Chat layout beside its turns.
+pub fn frame(task: Option<&Task>, declarations: Vec<Value>) -> Value {
     match task {
-        None => {
-            body["tools"] = Value::Array(declarations);
-            body["tool_choice"] = json!("auto");
-        }
+        None => json!({"tools":declarations,"tool_choice":"auto"}),
         Some(task) => match task.mode {
-            Mode::FunctionTool => {
-                body["tools"] = json!([function("emit_result", task.schema.clone())]);
-                body["tool_choice"] = json!({"type":"function","function":{"name":"emit_result"}});
-            }
+            Mode::FunctionTool => json!({"tools":[function("emit_result", task.schema.clone())],
+                "tool_choice":{"type":"function","function":{"name":"emit_result"}}}),
             Mode::JsonSchema => {
-                body["response_format"] = json!({"type":"json_schema","json_schema":{"name":"result","strict":true,"schema":task.schema}})
+                json!({"response_format":{"type":"json_schema","json_schema":{"name":"result","strict":true,"schema":task.schema}}})
             }
-            Mode::TextJson => {
-                body["response_format"] = json!({"type":"json_object"});
-                body["messages"].as_array_mut().unwrap().insert(1,json!({"role":"system","content":format!("Return one JSON object satisfying {}",task.schema)}));
-            }
+            Mode::TextJson => json!({"response_format":{"type":"json_object"}}),
         },
+    }
+}
+pub fn configure(body: &mut Value, task: Option<&Task>, declarations: Vec<Value>) {
+    if let Value::Object(fields) = frame(task, declarations) {
+        for (name, value) in fields {
+            body[name] = value;
+        }
+    }
+    if let Some(task) = task.filter(|task| task.mode == Mode::TextJson) {
+        body["messages"].as_array_mut().unwrap().insert(1,json!({"role":"system","content":format!("Return one JSON object satisfying {}",task.schema)}));
     }
 }
 pub struct Turn {

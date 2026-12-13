@@ -1,4 +1,5 @@
 """python ci/assertions.py derive RUN_DIR... [--only CARD...]
+python ci/assertions.py rename OLD NEW
 
 ci/assertions.json names, by card and platform, the assertions its case must pass and how often.
 ci/check.py refuses a card's run on a platform that passes any of them fewer times, whether the card
@@ -22,7 +23,11 @@ every run directory given, with the commit they ran, the manifest's digest and t
 card's case as the run ran it. Runs of one card on one platform that ran different versions of its
 case are refused, never intersected. A run counts whose card verified, or whose only failure is that
 this file had no entry for it yet. --only CARD rewrites those cards' entries and keeps the others as
-they are."""
+they are.
+
+A platform is its system, and on Linux its architecture too: linux-x86_64 (hjw) and linux-aarch64 (Docker on
+the Mac) answer for different entries. rename moves every card's OLD entry, with the runs behind it, to NEW,
+and writes the registry only once everything else is shown unchanged; it refuses a card that holds both."""
 
 import argparse
 import collections
@@ -36,7 +41,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "ci/assertions.json"
 UNREGISTERED = "ci/assertions.json requires no assertion of "
-PLATFORMS = {"Linux": "linux", "macOS": "macos", "Darwin": "macos", "Windows": "windows"}
+PLATFORMS = {"macOS": "macos", "Darwin": "macos", "Windows": "windows"}
+# platform.platform() on Linux: system, release (which may hold dashes), machine, then the C library.
+LINUX = re.compile(r"Linux-(?:.+-)?(x86_64|aarch64)(?:-with-[^-]*)?")
 ABOUT = ("The assertions each card's case must pass on each platform, and how often: \"platforms\" holds what "
          "a platform's verified runs passed, each at the fewest times a run passed it; \"cards\" is what a "
          "platform without a verified run falls back to, the names every platform requires at their fewest "
@@ -65,10 +72,15 @@ def normalized(name):
     return name
 
 
+SECTIONS = ("platforms", "derived_from")  # keyed by card, then by platform
+
+
 def platform_of(manifest):
-    """The platform a manifest's run ran on, as budget.platform_name() names it, from its
-    platform.platform() string; None when it names no known platform."""
-    return PLATFORMS.get(str(manifest.get("platform") or "").split("-", 1)[0])
+    """The platform a manifest's run ran on, from its platform.platform() string: macos, windows, or Linux
+    by its architecture, linux-x86_64 or linux-aarch64; None when it names no known platform."""
+    text = str(manifest.get("platform") or "")
+    linux = LINUX.fullmatch(text)
+    return "linux-" + linux.group(1) if linux else PLATFORMS.get(text.split("-", 1)[0])
 
 
 def runs(folders, cases=None):
@@ -144,13 +156,47 @@ def derive(folders, only=None):
     return entries
 
 
+def rename(old, new, path=REGISTRY):
+    """Move every card's old platform entry, with the runs behind it, to new, in derive()'s order of platforms,
+    and return what moved: cards, names, required count and runs, the same under new as they were under old.
+    A card that holds both names is refused, and nothing is written; a registry without old stays as it is.
+    Entries already under new count in what it returns."""
+    before = json.loads(path.read_text(encoding="utf-8"))
+    both = sorted({card for section in SECTIONS for card, entry in before[section].items() if {old, new} <= set(entry)})
+    if both:
+        raise SystemExit(f"{', '.join(both)} hold both {old} and {new}; nothing written")
+
+    def moved(entry):
+        named = {(new if platform == old else platform): value for platform, value in entry.items()}
+        return {platform: named[platform] for platform in sorted(named)}
+
+    def tally(registry, platform):
+        entries = [entry[platform] for entry in registry["platforms"].values() if platform in entry]
+        return {"cards": len(entries), "names": sum(map(len, entries)), "required": sum(sum(e.values()) for e in entries),
+                "runs": sum(len(entry[platform]) for entry in registry["derived_from"].values() if platform in entry)}
+    after = dict(before, **{section: {card: moved(entry) for card, entry in before[section].items()}
+                            for section in SECTIONS})
+    had, was = tally(before, new), tally(before, old)
+    if tally(after, new) != {key: had[key] + was[key] for key in had} or tally(after, old)["cards"]:
+        raise SystemExit("the rename would not move every entry whole; nothing written")
+    if after != before:
+        path.write_text(json.dumps(after, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return tally(after, new)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="mode", required=True)
     command = sub.add_parser("derive")
     command.add_argument("runs", type=Path, nargs="+")
     command.add_argument("--only", nargs="+")
+    command = sub.add_parser("rename")
+    command.add_argument("old")
+    command.add_argument("new")
     args = parser.parse_args()
+    if args.mode == "rename":
+        print(json.dumps({"renamed": rename(args.old, args.new)}))
+        return 0
     entries = derive(args.runs, set(args.only or ()))
     print(json.dumps({"cards": len(entries), "platform_entries": sum(len(e) for e in entries.values()),
                       "required": sum(sum(c.values()) for e in entries.values() for c in e.values())}))

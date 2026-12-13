@@ -11,6 +11,44 @@
         "macos": {
           "controlled_root": "{workspace}/.yuki-v41/mac",
           "env_root": "{home}/.yk41"
+        },
+        "linux-aarch64": {
+          "controlled_root": "{home}/.yk41a",
+          "transfer": "{workspace}/.yuki-v41/mac/transfer",
+          "docker": {
+            "recipe": "ci/v4/docker/linux-arm64.Dockerfile",
+            "platform": "linux/arm64",
+            "memory": "6g",
+            "tmpfs": {"CARGO_TARGET_DIR": "3g", "TMPDIR": "512m", "CARGO_HOME": "768m"},
+            "suite_growth": {"bytes": 2684354560, "from": "measured by two arm64 suites at 73aaf72 and 694e497 (ci-headroom suite-1, which stopped at CORE-063 after its peak, and suite-2), each its peak less its opening after the switch: 2655592448 - 535216128 = 2120376320 and 2647433216 - 535478272 = 2111954944; the larger, a quarter over, rounded up to 64 MiB"},
+            "card_growth": {
+              "EXT-073": {"bytes": 1677721600, "from": "measured by EXT-073's cold Docker run at cfdcbbd, with this runner at 168f24f (e/docker-cold-02): its highest stage peak 2191835136 (python-connector) less the run's opening 899362816 = 1292472320, a quarter over, rounded up to 64 MiB"}
+            },
+            "tools": {
+              "uv": {"archive": "https://github.com/astral-sh/uv/releases/download/0.12.0/uv-aarch64-unknown-linux-gnu.tar.gz",
+                     "sha256": "2c5d6e3092cc5223b10ff403880cc75121bf64e84644e7a0c69f643b0d89ac95",
+                     "bytes": 20108854, "unpacked": 47004848,
+                     "bin": "uv-aarch64-unknown-linux-gnu",
+                     "from": "the release's uv-aarch64-unknown-linux-gnu.tar.gz.sha256, read 2026-12-08; bytes, the archive's length, and unpacked, the sum of its regular files' sizes, from the archive with that SHA-256, read 2026-12-08"},
+              "node": {"archive": "https://nodejs.org/dist/v22.17.1/node-v22.17.1-linux-arm64.tar.xz",
+                       "sha256": "a5bb879af2fe70e7b5dc5e0bbadecba88e87f45bd8e62c0c57b5c815a4cbbaa6",
+                       "bytes": 29164396, "unpacked": 184072845,
+                       "bin": "node-v22.17.1-linux-arm64/bin",
+                       "from": "the sha256 nodejs.org/dist/v22.17.1/SHASUMS256.txt lists, read 2026-12-08; it bundles npm 10.9.2; bytes, the archive's length, and unpacked, the sum of its regular files' sizes, from the archive with that SHA-256, read 2026-12-08"},
+              "libssl-dev": {"archive": "https://deb.debian.org/debian/pool/main/o/openssl/libssl-dev_3.5.9-1~deb13u1_arm64.deb",
+                             "sha256": "465ce1c3fb062bdfda604213697a4edd2f2308c117c502351b6ab479623b8e21",
+                             "bytes": 3406728, "unpacked": 16746159,
+                             "env": {"OPENSSL_INCLUDE_DIR": "usr/include", "OPENSSL_LIB_DIR": "usr/lib/aarch64-linux-gnu",
+                                     "C_INCLUDE_PATH": "usr/include/aarch64-linux-gnu"},
+                             "from": "the SHA256 and Size trixie's main/binary-arm64 Packages index lists for it, that index's SHA-256 listed in trixie's InRelease (13.8, 2026-11-21), whose signatures gpgv accepts with the image's own debian-archive-keyring.pgp, read 2026-12-08; the version of the image's libssl3t64; bytes, the package's length, and unpacked, the sum of its data member's regular files' sizes, from the package with that SHA-256, read 2026-12-08"},
+              "libssl3t64": {"archive": "https://deb.debian.org/debian/pool/main/o/openssl/libssl3t64_3.5.9-1~deb13u1_arm64.deb",
+                             "sha256": "18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca",
+                             "bytes": 2775368, "unpacked": 7923292,
+                             "from": "the SHA256 and Size trixie's main/binary-arm64 Packages index lists for it, checked as libssl-dev's, read 2026-12-08; the image (yuki-v41/linux-arm64:b0c1ffcf9c14) carries libssl3t64 3.5.9-1~deb13u1, as dpkg-query -W reads it there, and this package's libssl.so.3 and libcrypto.so.3 have the SHA-256 of the image's own; bytes, the package's length, and unpacked, the sum of its data member's regular files' sizes, from the package with that SHA-256, read 2026-12-08"}
+            },
+            "raw": "{home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+            "accepted": "{workspace}/.yuki-v41/mac/linux-arm64-image.json"
+          }
         }
       },
       "repos": {

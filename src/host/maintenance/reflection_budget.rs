@@ -75,7 +75,9 @@ impl ReflectionBudget {
         .fetch_one(db)
         .await?;
         if attempts > i64::from(self.max_daily_calls) {
-            return Err("reflection_daily_limit_reached".into());
+            return Err(Box::new(crate::model::attempt::BudgetExhausted(
+                "reflection_daily_limit_reached",
+            )));
         }
         Ok(())
     }

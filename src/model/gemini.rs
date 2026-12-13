@@ -67,10 +67,17 @@ pub fn complete(body: &Value) -> bool {
     body["error"].is_null()
         && body["promptFeedback"]["blockReason"].is_null()
         && body["candidates"].as_array().is_some_and(|c| {
-            c.len() == 1
-                && c[0]["finishReason"] == "STOP"
-                && c[0]["content"]["parts"].is_array()
-                && (c[0]["content"]["role"].is_null() || c[0]["content"]["role"] == "model")
+            // One candidate, or none to read: an empty list is no answer at all. A STOP with no
+            // content, or content without parts, is an empty answer (oracle #744).
+            let [only] = c.as_slice() else {
+                return false;
+            };
+            let content = &only["content"];
+            only["finishReason"] == "STOP"
+                && (content.is_null()
+                    || content.is_object()
+                        && (content["parts"].is_null() || content["parts"].is_array())
+                        && (content["role"].is_null() || content["role"] == "model"))
         })
 }
 fn internal_id(parts: &Value, index: usize) -> String {
@@ -91,8 +98,14 @@ fn native_enabled(body: &Value) -> bool {
 }
 pub fn replay(body: &mut Value, v: &Value) -> Result<()> {
     let mut content = v["candidates"][0]["content"].clone();
+    if content.is_null() {
+        content = json!({});
+    }
     if content["role"].is_null() {
         content["role"] = json!("model");
+    }
+    if content["parts"].is_null() {
+        content["parts"] = json!([]);
     }
     body["contents"]
         .as_array_mut()
@@ -157,7 +170,11 @@ pub fn decode(v: &Value, task: Option<&Task>, paid: &Value) -> Result<Turn> {
         return Err("incomplete GenerateContent candidate".into());
     }
     let candidate = &v["candidates"][0];
-    let parts = &candidate["content"]["parts"];
+    let empty = json!([]);
+    let parts = candidate["content"]
+        .get("parts")
+        .filter(|parts| !parts.is_null())
+        .unwrap_or(&empty);
     let mut ids = HashSet::new();
     let mut intents = Vec::new();
     let mut emitted = None;
@@ -300,14 +317,6 @@ pub fn decode(v: &Value, task: Option<&Task>, paid: &Value) -> Result<Turn> {
         if config["mode"] == "ANY" && intents.is_empty() {
             return Err("Gemini required function missing".into());
         }
-        if text.is_empty()
-            && intents.is_empty()
-            && events.is_empty()
-            && media.is_empty()
-            && grounding.is_null()
-        {
-            return Err("no complete Gemini result".into());
-        }
         json!({"text":text,"native_events":events,"grounding":grounding,"citations":citations,"media":media})
     };
     Ok(Turn {
@@ -342,5 +351,20 @@ pub fn usage(raw: &str) -> Value {
         Value::Null
     } else {
         Value::Object(known)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::complete;
+    use serde_json::json;
+
+    #[test]
+    fn an_empty_candidate_list_is_no_answer() {
+        assert!(!complete(&json!({"candidates":[]})));
+        assert!(complete(&json!({"candidates":[{"finishReason":"STOP"}]})));
+        assert!(complete(
+            &json!({"candidates":[{"finishReason":"STOP","content":{"role":"model"}}]})
+        ));
     }
 }

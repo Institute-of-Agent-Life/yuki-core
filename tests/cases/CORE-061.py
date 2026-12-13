@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import re
 import runpy
 import shutil
@@ -46,7 +47,7 @@ TRIPLE = "x86_64-unknown-linux-gnu"  # an explicit target, never the fixture too
 NATIVE = "aarch64-apple-darwin"  # the fixture toolchain's host, named outright as an explicit target
 FIXTURE_ASSERTIONS = ["fixture assertion one", "fixture assertion two",
                       "the fixture owner starts the service binary cargo reported"]
-PLATFORMS = ("linux", "macos", "windows")
+PLATFORMS = ("linux-aarch64", "linux-x86_64", "macos", "windows")  # Linux by its architecture
 LOCKS = [".cargo-artifact-lock", ".cargo-build-lock", ".cargo-lock"]  # cargo 1.96's, by name
 # Every hit of `grep -rn "target/debug\|/debug/" ci bench tests` that never names the yuki-core binary.
 DEBUG_PATHS = {
@@ -733,16 +734,20 @@ def schema_tests(ctx):
 
 
 def policy_tests(ctx):
-    """budget-policy.json stays calibration_pending: its source says so and it holds no measured number."""
+    """budget-policy.json holds no measured number: its source is pending, or names a measurement of each Phase 0
+    owner, and its categories stay soft guidance."""
     policy = json.loads((ctx.root / "ci/v4/budget-policy.json").read_text(encoding="utf-8"))
     source = (ctx.root / policy["source"]).read_bytes()
     audit = json.loads(source)
     ctx.equal("the runtime policy is the audit policy it names", hashlib.sha256(source).hexdigest(),
               policy["source_sha256"])
     calibration = audit["calibration"]
+    owners = {"CORE-061", "EXT-072", "EXT-073", "DESK-001"}
     ctx.check("calibration stays pending until CORE-061, EXT-072, EXT-073 and DESK-001 have all measured",
-              calibration["status"] == "pending" and calibration["measured_at"] is None
-              and set(calibration["owners"]) == {"CORE-061", "EXT-072", "EXT-073", "DESK-001"})
+              set(calibration["owners"]) == owners
+              and ((calibration["status"] == "pending" and calibration["measured_at"] is None)
+                   or (calibration["status"] == "phase0_measured" and bool(calibration["measured_at"])
+                       and owners == {ref["owner"] for ref in calibration["measurement_refs"]})))
     ctx.check("the runtime policy holds no measured number, only the audit's soft guidance",
               all(set(entry) == {"label", "soft_guidance_bytes"}
                   and entry["soft_guidance_bytes"] == audit["categories"][name]["soft_guidance_bytes"]
@@ -1023,7 +1028,8 @@ def platform_assertion_tests(ctx, check, budget, base, evidence):
     as often as they ran it, and only passed ones count; a platform with no verified run falls back
     to what the runs of every platform ran. A platform's own check, or one repeat of a check, is as
     required as any other."""
-    here = budget.platform_name()
+    from assertions import platform_of
+    here = platform_of({"platform": platform.platform()})  # as check.py keys the run it records
     others = [p for p in PLATFORMS if p != here]
     counted = {here: {"repeated": 2, "this platform's own": 1},
                **{p: {"repeated": 1, "another platform's own": 1} for p in others}}

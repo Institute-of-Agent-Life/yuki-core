@@ -6,7 +6,7 @@ use crate::{
         protocol_objects as objects,
     },
     identity::new_id,
-    model::attempt,
+    model::{ask::Ask, attempt},
     runtime::{execution, main::Config},
 };
 use serde_json::{Value, json};
@@ -65,7 +65,7 @@ pub async fn recover(
     exec: &str,
     actor: &str,
 ) -> Result<Option<Value>> {
-    let record=sqlx::query("SELECT j.*,p.state AS payment,p.response FROM exec_compacts j LEFT JOIN model_attempts p ON p.logical=j.logical
+    let record=sqlx::query("SELECT j.*,p.state AS payment,p.response,p.hop FROM exec_compacts j LEFT JOIN model_attempts p ON p.logical=j.logical
        WHERE j.execution=? AND j.state='pending' ORDER BY j.rowid DESC,p.ordinal DESC LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
     let Some(r) = record else { return Ok(None) };
     let id: String = r.try_get("id")?;
@@ -84,7 +84,12 @@ pub async fn recover(
         && matches!(state.as_str(), "response" | "paired")
         && !super::compact_public::history::stale(conn, exec).await?
     {
-        wire::summary(cfg.protocol, r.try_get("response")?).ok()
+        // The summary is read as the hop that answered it.
+        let answering = crate::model::chain::hop(
+            cfg,
+            usize::try_from(r.try_get::<Option<i64>, _>("hop")?.unwrap_or(0))?,
+        )?;
+        wire::summary(answering.protocol, r.try_get("response")?).ok()
     } else {
         None
     };
@@ -107,20 +112,26 @@ pub async fn recover(
     .await?;
     Ok(Some(json!({"compact_committed":true})))
 }
+/// `target` is the hop the Main request goes to: `continuation`, the one holding its provider
+/// state, or the head. The body is in its protocol and must fit its limits. E's own request is
+/// sent wherever its own body may go (`own`).
+#[allow(clippy::too_many_arguments)]
 pub async fn consider(
     conn: &mut SqliteConnection,
     cfg: &Config,
+    target: &Config,
     exec: &str,
     actor: &str,
     body: &Value,
     structured: bool,
+    continuation: Option<i64>,
 ) -> Result<Option<Value>> {
     let limit = input_budget(
-        cfg.max_input_tokens,
-        cfg.context_window,
-        u64::try_from(cfg.max_output)?,
+        target.max_input_tokens,
+        target.context_window,
+        u64::try_from(target.max_output)?,
     );
-    let tokens = wire::estimate(cfg, body);
+    let tokens = wire::estimate(target, body);
     let hard = limit.is_some_and(|n| tokens > n);
     if !hard && tokens < cfg.compact_soft_tokens.unwrap_or(96_000) {
         return Ok(None);
@@ -135,21 +146,32 @@ pub async fn consider(
     if structured {
         return fallback();
     }
-    let history = objects::history(conn, exec, cfg).await?;
+    let history = objects::history(conn, exec, cfg, target).await?;
     let Some(last) = history.last() else {
         return fallback();
     };
-    let first: String = sqlx::query_scalar(
-        "SELECT request_json FROM model_requests WHERE activation=? ORDER BY ordinal LIMIT 1",
+    // The activation's first request, as the body it began is held in the target's protocol.
+    let (first, hop): (String, Option<i64>) = sqlx::query_as(
+        "SELECT request_json,continuation FROM model_requests WHERE activation=? ORDER BY ordinal LIMIT 1",
     )
     .bind(format!("main:{exec}"))
     .fetch_one(&mut *conn)
     .await?;
+    let first: Value = serde_json::from_str(&first)?;
+    let built = crate::model::chain::hop(cfg, usize::try_from(hop.unwrap_or(0))?)?.protocol;
+    let initial = if built == target.protocol {
+        objects::parts(built, &first)?
+    } else {
+        match crate::model::ask::turns(built, &first) {
+            Some(turns) => crate::model::ask::render(target, &turns)?,
+            None => return fallback(),
+        }
+    };
     let previous=sqlx::query("SELECT id,covered,summary,logical,source_logical FROM exec_compacts WHERE execution=? AND state='published' ORDER BY rowid DESC LIMIT 1")
         .bind(exec).fetch_optional(&mut *conn).await?;
     let previous_marker = previous.as_ref().map(|r| {
         objects::text(
-            cfg.protocol,
+            target.protocol,
             "user",
             &marker(r.get("summary"), r.get("covered"), r.get("logical")),
         )
@@ -164,12 +186,24 @@ pub async fn consider(
     let public:Vec<String>=sqlx::query_scalar("SELECT message FROM exec_public_tails WHERE execution=? AND message IS NOT NULL ORDER BY first_event,last_event").bind(exec).fetch_all(&mut *conn).await?;
     let public: Vec<_> = public
         .iter()
-        .map(|m| objects::text(cfg.protocol, "user", m))
+        .map(|m| objects::text(target.protocol, "user", m))
         .collect();
-    let Some(plan) = plan::select(
-        cfg,
+    let chained = crate::model::chain::chained(cfg);
+    let frame = if chained {
+        let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
+        let mut frame = crate::model::chat::frame(None, manifest.declarations());
+        frame["stream"] = json!(false);
+        frame
+    } else {
+        Value::Null
+    };
+    let index = usize::try_from(continuation.unwrap_or(0))?;
+    // On a chained route each candidate is admitted, by the hop it would go to, on the body that
+    // hop sends; a route without fallbacks counts it against the one hop it has.
+    let Some((plan, own)) = plan::select(
+        target,
         body,
-        &serde_json::from_str(&first)?,
+        &initial,
         plan::Sources {
             rounds: &history,
             public: &public,
@@ -177,6 +211,8 @@ pub async fn consider(
         previous_marker.as_ref(),
         &instruction,
         limit,
+        if chained { None } else { limit },
+        |request| own(cfg, (index, target), request, &frame),
     )?
     else {
         return fallback();
@@ -203,7 +239,16 @@ pub async fn consider(
     let id = new_id(conn).await?;
     let logical = format!("private-compact:{id}");
     let activation = format!("E:{id}");
-    let raw = plan.request.to_string();
+    let raw = own.body.to_string();
+    let output = own.output;
+    let ask = own
+        .ask
+        .as_ref()
+        .map(|ask| crate::model::chain::keep(cfg, ask))
+        .transpose()?
+        .flatten();
+    // The private compaction belongs to the chain it compacts; publishing it starts the next.
+    let chain = attempt::main_chain(conn, exec).await?;
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
     attempt::apply(
         conn,
@@ -211,10 +256,15 @@ pub async fn consider(
             activation,
             logical: logical.clone(),
             input: i64::try_from(raw.len())?,
-            output: cfg.max_output,
+            output,
             safe_rate_limit_once: false,
             native_tools: cfg.native_web_search,
             request: raw,
+            kind: Some(attempt::RequestKind::ExecutionCompact),
+            chain: Some(chain),
+            task: Some(attempt::main_task(cfg)),
+            continuation: own.continuation,
+            ask,
         }),
     )
     .await?;
@@ -224,6 +274,64 @@ pub async fn consider(
     Ok(Some(
         json!({"compact":true,"private_compact":true,"logical":logical,"actor":actor,"task":null}),
     ))
+}
+
+/// Where a private compaction is sent, what it keeps for its fallbacks and the body its first hop
+/// sends.
+pub(super) struct Own {
+    pub continuation: Option<i64>,
+    pub ask: Option<Ask>,
+    pub output: i64,
+    pub body: Value,
+}
+
+/// Where E's own request goes, decided from the request itself (`request`, in the protocol of
+/// `target`, the hop Main is sent to). One that still carries provider state belongs to the hop
+/// holding it; any other is its own logical request, which walks the chain from the head. None
+/// when the hop it goes to does not admit it.
+fn own(cfg: &Config, target: (usize, &Config), request: &Value, frame: &Value) -> Option<Own> {
+    use crate::model::chain;
+    if !chain::chained(cfg) {
+        return Some(Own {
+            continuation: None,
+            ask: None,
+            output: target.1.max_output,
+            body: request.clone(),
+        });
+    }
+    let Some(turns) = crate::model::ask::turns(target.1.protocol, request) else {
+        chain::admit(target.1, None, request).ok()?;
+        return Some(Own {
+            continuation: match target.0 {
+                0 => None,
+                hop => Some(i64::try_from(hop).ok()?),
+            },
+            ask: None,
+            output: target.1.max_output,
+            body: request.clone(),
+        });
+    };
+    let mut layout = frame.clone();
+    layout["messages"] = json!(turns);
+    let ask = Ask {
+        layout,
+        task: None,
+        native: cfg.native_web_search,
+        media: vec![],
+    };
+    // The head sends the request as built when Main was the head's; otherwise its own body.
+    let body = if target.0 == 0 {
+        chain::admit(cfg, Some(&ask), request).ok()?;
+        request.clone()
+    } else {
+        chain::first(cfg, &ask, chain::finished).ok()?.ok()?.0
+    };
+    Some(Own {
+        continuation: None,
+        ask: Some(ask),
+        output: cfg.max_output,
+        body,
+    })
 }
 
 /// Restore a Work's own private checkpoint. Only original, completely paired
@@ -247,7 +355,7 @@ pub async fn restore_work(
         return Ok(());
     }
     let cfg: Config = serde_json::from_str(row.try_get("profile")?)?;
-    let rounds = objects::history(conn, original, &cfg).await?;
+    let rounds = objects::history(conn, original, &cfg, &cfg).await?;
     let Some(round) = rounds.into_iter().find(|r| r.logical == logical && r.calls) else {
         return Ok(());
     };
@@ -258,10 +366,12 @@ pub async fn restore_work(
         return Ok(());
     };
     let evidence: Value = serde_json::from_str(raw)?;
-    let received:Vec<String>=sqlx::query_scalar("SELECT r.request_json FROM model_requests r JOIN model_attempts p ON p.logical=r.id JOIN activations a ON a.id=r.activation JOIN work_runs w ON w.execution=a.execution WHERE w.work=?1 AND r.activation='main:'||a.execution AND r.rowid>(SELECT rowid FROM model_requests WHERE id=?2) AND p.state IN('response','paired') AND r.request_json IS NOT NULL").bind(work).bind(row.get::<String,_>("logical")).fetch_all(&mut *conn).await?;
-    for bytes in received {
-        for part in objects::parts(cfg.protocol, &serde_json::from_str(&bytes)?)? {
-            let Some(raw) = objects::user_text(cfg.protocol, &part)
+    let received:Vec<(String,Option<i64>)>=sqlx::query_as("SELECT r.request_json,r.continuation FROM model_requests r JOIN model_attempts p ON p.logical=r.id JOIN activations a ON a.id=r.activation JOIN work_runs w ON w.execution=a.execution WHERE w.work=?1 AND r.activation='main:'||a.execution AND r.rowid>(SELECT rowid FROM model_requests WHERE id=?2) AND p.state IN('response','paired') AND r.request_json IS NOT NULL").bind(work).bind(row.get::<String,_>("logical")).fetch_all(&mut *conn).await?;
+    for (bytes, hop) in received {
+        // A request is built in the protocol of the hop it was first sent to.
+        let built = crate::model::chain::hop(&cfg, usize::try_from(hop.unwrap_or(0))?)?.protocol;
+        for part in objects::parts(built, &serde_json::from_str(&bytes)?)? {
+            let Some(raw) = objects::user_text(built, &part)
                 .and_then(|s| s.strip_prefix("\n\n<runtime_context>\n"))
                 .and_then(|s| s.strip_suffix("\n</runtime_context>\n\n"))
             else {
@@ -285,4 +395,53 @@ pub async fn restore_work(
     }
     ctx["unobserved_tool_round"] = evidence;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(id: &str, protocol: &str, fallbacks: Vec<Value>) -> Value {
+        let endpoint = if protocol == "gemini" {
+            format!("http://127.0.0.1:9/v1beta/models/{id}-model:generateContent")
+        } else {
+            format!("http://127.0.0.1:9/{id}")
+        };
+        json!({"endpoint":endpoint,"model":format!("{id}-model"),"name":"Yuki",
+            "merge_ms":0,"root_slots":4,"max_input_units":10000,"max_output":100,"protocol":protocol,
+            "profile_binding":{"id":id,"credential_hash":id,"fallbacks":fallbacks,
+                "profile":{"id":id,"provider":"fixture","capabilities":["tools"],
+                    "default_max_output_tokens":100,"timeout_seconds":10.0}}})
+    }
+
+    #[test]
+    fn a_compaction_without_the_state_it_compacts_walks_from_the_head() {
+        let head: Config = serde_json::from_value(profile(
+            "head",
+            "chat",
+            vec![profile("backup", "gemini", vec![])],
+        ))
+        .unwrap();
+        let backup = crate::model::chain::carried(&head, 1).unwrap();
+        let mut frame = crate::model::chat::frame(None, vec![]);
+        frame["stream"] = json!(false);
+        // The Main request carried the fallback's signed round; E's prefix left it out.
+        let plain = json!({"contents":[{"role":"user","parts":[{"text":"earlier"}]},
+            {"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"text":INSTRUCTION}]}],
+            "generationConfig":{"maxOutputTokens":100}});
+        let walked = own(&head, (1, &backup), &plain, &frame).unwrap();
+        assert_eq!(walked.continuation, None);
+        assert!(walked.ask.is_some());
+        // Its first hop is the head, which gets a body its own encoder built.
+        assert_eq!(walked.body["model"], "head-model");
+        assert!(walked.body["messages"].is_array());
+        // A prefix that keeps the signed part goes to the hop that holds it, as it is.
+        let mut signed = plain.clone();
+        signed["contents"][1]["parts"][0]["thoughtSignature"] = json!("sig");
+        let held = own(&head, (1, &backup), &signed, &frame).unwrap();
+        assert_eq!(
+            (held.continuation, held.ask.is_none(), held.body == signed),
+            (Some(1), true, true)
+        );
+    }
 }

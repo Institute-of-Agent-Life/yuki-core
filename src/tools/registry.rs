@@ -153,15 +153,17 @@ pub async fn under_v63(conn: &mut SqliteConnection, exec: &str) -> Result<bool> 
     };
     Ok(frozen(&body)?.contract == 0)
 }
-/// A turn frozen under v63 is refrozen under contract 41 once its paid calls are settled, for the
-/// requests it still makes: the declarations, or None for a turn already under contract 41.
+/// Moves a turn still frozen under v63 to contract 41's current manifest. Main calls it only in
+/// the transaction that reserves the turn's next request with contract 41's tools: a step that
+/// returns before that, such as a compaction, leaves the turn on v63, so its next step is given
+/// contract 41's tools again.
 pub async fn refreeze(
     conn: &mut SqliteConnection,
     exec: &str,
     cfg: &crate::runtime::main::Config,
-) -> Result<Option<Vec<Value>>> {
+) -> Result<()> {
     if !under_v63(conn, exec).await? {
-        return Ok(None);
+        return Ok(());
     }
     let manifest = current(conn, cfg).await?;
     let rev = manifest.revision()?;
@@ -175,15 +177,21 @@ pub async fn refreeze(
         .bind(exec)
         .execute(&mut *conn)
         .await?;
-    Ok(Some(manifest.declarations()))
+    Ok(())
 }
+/// The manifest a request of the turn declares: the one the turn froze, or contract 41's current
+/// one while the turn is still frozen under v63, whose table is never offered again.
 pub async fn pinned(
     conn: &mut SqliteConnection,
     exec: &str,
     cfg: &crate::runtime::main::Config,
 ) -> Result<Manifest> {
     if let Some(body) = sqlx::query_scalar::<_, String>("SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?").bind(exec).fetch_optional(&mut *conn).await? {
-        return frozen(&body);
+        let manifest = frozen(&body)?;
+        if manifest.contract == 0 {
+            return current(conn, cfg).await;
+        }
+        return Ok(manifest);
     }
     let manifest = current(conn, cfg).await?;
     let rev = manifest.revision()?;

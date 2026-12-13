@@ -16,8 +16,11 @@ fn redact(value: &Value, path: &str, paths: &mut Vec<String>, depth: usize, expo
             let kind = map.get("type").and_then(Value::as_str).unwrap_or("");
             let sensitive = ["encryptedcontent","signature","thoughtsignature","apikey","authorization","token","accesstoken","refreshtoken","password","secret","code","pairingcode","proof","cookie"].contains(&normalized.as_str())
                 || (["redacted_thinking","reasoning.encrypted"].contains(&kind) && key=="data");
-            let media = ["inlinedata","filedata","dataurl","imageurl"].contains(&normalized.as_str())
-                || (["image","input_image","input_audio"].contains(&kind) && ["source","url","data"].contains(&key.as_str()));
+            // A media object is masked whole, whatever its size: a Chat clip sits inside
+            // input_audio, whose own fields name no media type.
+            let media = ["inlinedata","filedata","dataurl","imageurl","inputaudio"].contains(&normalized.as_str())
+                || (["image","input_image","input_audio","document","input_file","file"].contains(&kind)
+                    && ["source","url","data","file"].contains(&key.as_str()));
             let value = if sensitive || media {
                 paths.push(here.clone());
                 // Opaque provider data retains a digest, credential material does not become a guessing oracle.
@@ -81,7 +84,7 @@ async fn payload(
             }
         }
         "model" => {
-            let Some(row) = sqlx::query("SELECT r.request_json,a.response,a.usage_json,a.status_code FROM model_attempts a JOIN model_requests r ON r.id=a.logical WHERE a.id=?")
+            let Some(row) = sqlx::query("SELECT coalesce(a.hop_request,r.request_json) AS request_json,a.response,a.usage_json,a.status_code FROM model_attempts a JOIN model_requests r ON r.id=a.logical WHERE a.id=?")
                 .bind(attempt).fetch_optional(db).await? else { return Ok(None); };
             data["request"] = serde_json::from_str(row.try_get("request_json")?)?;
             if matches!(state, "response" | "response_held" | "paired" | "rejected") {
@@ -361,4 +364,52 @@ pub(crate) async fn authorize_artifact(
         config::person_access(actor.to_owned(), admin, "control.execution.content.read")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    #[tokio::test]
+    async fn a_short_audio_clip_reaches_neither_a_trace_nor_its_export() {
+        // A few bytes of WAV header: far below every size bound.
+        let clip = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+        let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE model_requests(id TEXT,request_json TEXT);
+             CREATE TABLE model_attempts(id TEXT,logical TEXT,hop_request TEXT,response TEXT,
+                usage_json TEXT,status_code INTEGER);",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        // The Gemini head's body, and the Chat fallback's own body for the same clip.
+        let head = json!({"contents":[{"role":"user","parts":[{"text":"hear"},
+            {"inlineData":{"mimeType":"audio/wav","data":clip}}]}]});
+        let chat = json!({"model":"backup-model","messages":[{"role":"user","content":[
+            {"type":"text","text":"hear"},{"type":"input_audio","input_audio":{"data":clip,"format":"wav"}}]}]});
+        sqlx::query("INSERT INTO model_requests VALUES('call',?)")
+            .bind(head.to_string())
+            .execute(&mut db)
+            .await
+            .unwrap();
+        for (attempt, sent) in [("call:0", None), ("call:1", Some(chat.to_string()))] {
+            sqlx::query("INSERT INTO model_attempts VALUES(?,'call',?,'{}','null',200)")
+                .bind(attempt)
+                .bind(sent)
+                .execute(&mut db)
+                .await
+                .unwrap();
+            let read = payload(&mut db, "x", "model", None, Some(attempt), "response")
+                .await
+                .unwrap()
+                .unwrap();
+            let export = redact(&read["data"], "$", &mut Vec::new(), 0, true);
+            for view in [&read, &export] {
+                assert!(!view.to_string().contains(clip), "{attempt}: {view}");
+            }
+            assert!(read.to_string().contains("transport_media"), "{read}");
+        }
+    }
 }

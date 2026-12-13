@@ -85,17 +85,25 @@ pub struct Round {
     pub portable: Vec<Value>,
     pub calls: bool,
 }
+/// Each paid round of an execution as the body `target` is in holds it. A round is replayed
+/// from the bytes its answering hop was sent, with that hop's own rules; a round answered in
+/// another protocol appears as its neutral turns rebuilt for `target`, or not at all when it
+/// was the provider's own.
 pub async fn history(
     conn: &mut SqliteConnection,
     exec: &str,
-    cfg: &crate::runtime::main::Config,
+    head: &crate::runtime::main::Config,
+    target: &crate::runtime::main::Config,
 ) -> Result<Vec<Round>> {
-    let p = cfg.protocol;
-    let records=sqlx::query("SELECT r.id,r.request_json,a.response FROM model_requests r JOIN model_attempts a ON a.logical=r.id WHERE r.activation=? AND a.state IN('response','paired') AND a.response IS NOT NULL ORDER BY r.ordinal")
+    let t = target.protocol;
+    let records=sqlx::query("SELECT r.id,coalesce(a.hop_request,r.request_json) AS request_json,a.response,a.hop FROM model_requests r JOIN model_attempts a ON a.logical=r.id WHERE r.activation=? AND a.state IN('response','paired') AND a.response IS NOT NULL ORDER BY r.ordinal")
         .bind(format!("main:{exec}")).fetch_all(&mut *conn).await?;
     let mut result = Vec::new();
     for record in records {
         let logical: String = record.try_get("id")?;
+        let cfg =
+            &crate::model::chain::hop(head, usize::try_from(record.try_get::<i64, _>("hop")?)?)?;
+        let p = cfg.protocol;
         let mut body: Value = serde_json::from_str(record.try_get("request_json")?)?;
         let start = parts(p, &body)?.len();
         let raw: Value = serde_json::from_str(record.try_get("response")?)?;
@@ -137,13 +145,21 @@ pub async fn history(
             .get(start..)
             .ok_or("original response shortened native sequence")?
             .to_vec();
+        let pieces = if p == t {
+            pieces
+        } else {
+            match crate::model::ask::neutral(p, &pieces) {
+                Some(turns) => crate::model::ask::render(target, &turns)?,
+                None => vec![],
+            }
+        };
         let content = visible(p, &raw);
         let portable = if !calls.is_empty() {
             let evidence = json!({"kind":"work_unobserved_tool_round","content":content,"calls":calls,
                 "instruction":"These are original recorded tool results awaiting observation. Continue from these results; do not replay the original calls."});
-            vec![text(p, "user", &evidence.to_string())]
+            vec![text(t, "user", &evidence.to_string())]
         } else if let Some(s) = content.filter(|s| !s.is_empty()) {
-            vec![text(p, "assistant", &s)]
+            vec![text(t, "assistant", &s)]
         } else {
             vec![]
         };

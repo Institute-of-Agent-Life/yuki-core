@@ -1,8 +1,8 @@
 use super::{Change, Config, Mode, Query, source};
 use crate::{
     Result,
-    model::attempt,
-    runtime::{effects, main::transport},
+    model::{attempt, chain},
+    runtime::effects,
     store::{Mutation, Store},
 };
 use serde_json::{Value, json};
@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 pub enum Reply {
     Response(u16, Vec<u8>, bool),
+    /// The request never reached the provider.
+    NotSent(&'static str),
     Unknown,
 }
 fn hash(v: &Value) -> String {
@@ -113,6 +115,11 @@ async fn prepare(
                 safe_rate_limit_once: false,
                 native_tools: true,
                 request: body.to_string(),
+                kind: None,
+                chain: None,
+                task: None,
+                continuation: None,
+                ask: None,
             }),
         )
         .await?;
@@ -122,6 +129,7 @@ async fn prepare(
         &attempt::Action::Dispatch {
             logical: logical.clone(),
             attempt: format!("{logical}:0"),
+            next: None,
         },
     )
     .await?;
@@ -151,6 +159,17 @@ async fn finish(
             )
             .await?;
             json!({"status":"unknown","sources":[]})
+        }
+        Reply::NotSent(refusal) => {
+            attempt::apply(
+                conn,
+                &attempt::Action::NotSent {
+                    attempt: physical.clone(),
+                    refusal: (*refusal).into(),
+                },
+            )
+            .await?;
+            json!({"status":"rejected","sources":[]})
         }
         Reply::Response(code, bytes, complete) => {
             let raw = String::from_utf8_lossy(bytes);
@@ -313,15 +332,21 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
     let id = prepared["logical"]
         .as_str()
         .ok_or("missing original logical request")?;
-    let outcome = match transport::physical(
+    let outcome = match chain::send(
         &eng.client,
+        chain::Proxy::System,
         profile,
         prepared["wire"].as_str().ok_or("missing wire")?,
     )
     .await
     {
-        Ok((code, bytes, complete)) => Reply::Response(code, bytes, complete),
-        Err(_) => Reply::Unknown,
+        chain::Exchange::Answer {
+            status,
+            bytes,
+            complete,
+        } => Reply::Response(status, bytes, complete),
+        chain::Exchange::NotSent(refusal, _) => Reply::NotSent(refusal),
+        chain::Exchange::Unknown(_) => Reply::Unknown,
     };
     store
         .write(Mutation::Search(Box::new(Change::Finish {

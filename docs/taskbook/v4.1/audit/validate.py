@@ -70,6 +70,79 @@ def topology(graph: dict) -> tuple[list[list[str]], set[str]]:
     return waves, remaining
 
 
+HEX40=re.compile(r'[0-9a-f]{40}');HEX64=re.compile(r'[0-9a-f]{64}');OS_ARCH=re.compile(r'(macos|linux|windows)-(arm64|aarch64|x86_64)')
+# The categories each Phase 0 owner measures, and the four observations every measured stage holds.
+PHASE0_OWNER_CATEGORIES={'CORE-061':['core_target'],'EXT-072':['ext_target'],'EXT-073':['python_build','web_build','shared_cache_and_temp'],'DESK-001':['desktop_build']}
+PHASE0_OBSERVATIONS=('pre_stage','peak_observed','post_stage','post_cleanup')
+# How a platform.platform() string, or an OS and a machine on their own, name a platform.
+PHASE0_SYSTEMS={'macos':'macos','darwin':'macos','linux':'linux','windows':'windows'}
+PHASE0_MACHINES={'arm64':'arm64','aarch64':'aarch64','x86_64':'x86_64','amd64':'x86_64','x64':'x86_64'}
+def stated_platform(reads: list) -> tuple:
+    """The hosts, and the platforms as os-machine, that a ref's platform readings state its evidence ran on."""
+    def values(k):return [str(x.get('value')).lower() for x in reads if isinstance(x,dict) and x.get('states')==k]
+    found=set()
+    for text in values('platform'):
+        parts=text.split('-');found.add(f"{PHASE0_SYSTEMS.get(parts[0])}-{next((PHASE0_MACHINES[p] for p in parts if p in PHASE0_MACHINES),None)}")
+    systems,machines=values('os'),values('arch')
+    if systems or machines:found.add(f"{PHASE0_SYSTEMS.get(systems[0]) if len(systems)==1 else None}-{PHASE0_MACHINES.get(machines[0]) if len(machines)==1 else None}")
+    return set(values('host')),found
+def platform_bound(refs: list) -> bool:
+    """Each ref's host and platform are the ones its own evidence records, in readings of files of its evidence, and
+    no evidence file, by SHA-256, backs refs of two hosts: evidence relabelled for another host is refused."""
+    owners={}
+    for r in refs:
+        reads=r.get('platform_readings');files={e.get('file') for e in r.get('evidence') or [] if isinstance(e,dict)}
+        if not isinstance(reads,list) or not reads or not all(isinstance(x,dict) and x.get('states') in ('host','platform','os','arch') and isinstance(x.get('value'),str) and x.get('file') in files and isinstance(x.get('path'),str) and x['path'].startswith('/') for x in reads):return False
+        hosts,platforms=stated_platform(reads)
+        if platforms!={r.get('os_arch')} or not hosts<={str(r.get('host_id')).split('-')[0]}:return False
+        for e in r.get('evidence') or []:owners.setdefault(e.get('sha256') if isinstance(e,dict) else None,set()).add(r.get('host_id'))
+    return all(len(h)==1 for h in owners.values())
+def measurement_ref_ok(r: dict) -> bool:
+    """A Phase 0 measurement ref that can be checked: its evidence files by SHA-256, the policy SHA-256 it was measured
+    under, a source by commit or snapshot digest, stages that all passed with their four observations, and each
+    reading a number at a JSON path of a file of its evidence."""
+    ev=r.get('evidence') or []
+    files={e.get('file') for e in ev if isinstance(e,dict)}
+    def number(v):return isinstance(v,int) and not isinstance(v,bool) and v>=0
+    def reading(x):
+        if not isinstance(x,dict):return False
+        paths=x.get('paths') if x.get('derived')=='difference' else [x.get('path')]
+        return number(x.get('value')) and x.get('file') in files and isinstance(paths,list) and bool(paths) and all(isinstance(p,str) and p.startswith('/') for p in paths)
+    stages=r.get('cold_warm_stage_receipts') or [];source=r.get('source_tuple') or {}
+    return (bool(ev) and all(isinstance(e,dict) and isinstance(e.get('file'),str) and bool(HEX64.fullmatch(str(e.get('sha256')))) for e in ev)
+        and bool(HEX64.fullmatch(str(r.get('policy_sha256'))))
+        and isinstance(source,dict) and any(HEX40.fullmatch(str(v)) or HEX64.fullmatch(str(v)) for v in source.values())
+        and bool(stages) and all(isinstance(s,dict) and s.get('status')=='pass' and all(number(s.get(k)) for k in PHASE0_OBSERVATIONS) for s in stages)
+        and bool(r.get('readings')) and all(reading(x) for x in r['readings']))
+
+
+def measured_fixture(budget: dict) -> dict:
+    """A phase0_measured policy for the self-tests alone, built from budget whatever its own calibration status: one
+    ref per owner and category it owns, measured on the first required host and pending on the other, each with
+    fixture evidence, a reading and a passed stage holding the four observations. Its numbers are fixture values,
+    never measurements."""
+    b=copy.deepcopy(budget);cal=b['calibration'];first='mac'
+    hosts={'mac':'macos-arm64','mac-linux':'linux-aarch64','hjw-linux':'linux-x86_64'};required=['mac','mac-linux']
+    refs=[]
+    for owner,categories in PHASE0_OWNER_CATEGORIES.items():
+        for category in categories:
+            file=f'fixture/{owner}/{category}.json'
+            ref={k:'fixture' for k in cal.get('required_context',[])}
+            ref.update(owner=owner,category=category,host_id=first,os_arch=hosts[first],source_tuple={'fixture':'0'*40},
+                policy_sha256='0'*64,evidence=[{'file':file,'sha256':format(len(refs)+1,'064x')}],
+                platform_readings=[{'states':'host','value':first,'file':file,'path':'/host'},{'states':'platform','value':'macOS-fixture-arm64','file':file,'path':'/platform'}],
+                cold_warm_stage_receipts=[dict(stage='fixture',status='pass',**{k:1 for k in PHASE0_OBSERVATIONS})],
+                readings=[{'name':'peak','value':1,'file':file,'path':'/peak'}])
+            refs.append(ref)
+    cal.update(status='phase0_measured',measured_at='fixture',measurement_refs=refs,hosts=hosts,required_hosts=required,
+        owner_categories=copy.deepcopy(PHASE0_OWNER_CATEGORIES))
+    owned={c for cs in PHASE0_OWNER_CATEGORIES.values() for c in cs}
+    for k,v in b['categories'].items():
+        v.pop('measured_hosts',None);v.pop('pending_hosts',None);v['measurement_status']='pending'
+        if k in owned:v.update(measurement_status='measured',measured_hosts=[first],pending_hosts={h:'fixture' for h in required if h!=first})
+    return b
+
+
 def policy_errors(b: dict) -> list[str]:
     errors = []
     def req(c, code):
@@ -105,7 +178,34 @@ def policy_errors(b: dict) -> list[str]:
     req(desktop.get('package_staging_and_installed_test_copy_counted') is True, 'budget_desktop_copies_counted')
     req(desktop.get('release_reference_requires_digest') is True, 'budget_release_digest')
     cal=b.get('calibration',{})
-    req(cal.get('status')=='pending' and cal.get('measured_at') is None and not cal.get('measurement_refs'), 'budget_unmeasured_not_claimed')
+    measured={k for k,v in cats.items() if v.get('measurement_status')=='measured'}
+    refs=[r for r in cal.get('measurement_refs') or [] if isinstance(r,dict)]
+    if cal.get('status')=='pending':
+        req(cal.get('measured_at') is None and not cal.get('measurement_refs') and not measured, 'budget_unmeasured_not_claimed')
+    else:  # Phase 0 measured: each measured category and host backed by checkable refs from each owner
+        req(cal.get('status')=='phase0_measured' and bool(cal.get('measured_at')) and bool(refs) and
+            len(refs)==len(cal.get('measurement_refs')) and
+            all(set(cal.get('required_context',[]))<=set(r) and r.get('category') in cats for r in refs) and
+            {r.get('category') for r in refs}==measured and
+            all(v.get('measurement_status') in ('measured','pending') for v in cats.values()), 'budget_unmeasured_not_claimed')
+        req({r.get('owner') for r in refs}==set(cal.get('owners',[])), 'budget_measurement_owners')
+        owned=cal.get('owner_categories')
+        req(owned==PHASE0_OWNER_CATEGORIES and all(r.get('category') in owned[r.get('owner')] for r in refs
+            if r.get('owner') in owned), 'budget_measurement_owner_category')
+        hosts=cal.get('hosts') if isinstance(cal.get('hosts'),dict) else {}
+        required=cal.get('required_hosts') if isinstance(cal.get('required_hosts'),list) else []
+        req(bool(hosts) and all(isinstance(v,str) and OS_ARCH.fullmatch(v) for v in hosts.values()) and
+            bool(required) and set(required)<=set(hosts) and
+            all(r.get('host_id') in hosts and r.get('os_arch')==hosts[r.get('host_id')] for r in refs) and
+            platform_bound(refs), 'budget_measurement_platform')
+        def placed(k,v):  # each required host measured by a ref or pending with a reason, never both
+            m=v.get('measured_hosts') or [];p=v.get('pending_hosts') or {}
+            return (isinstance(m,list) and isinstance(p,dict) and len(set(m))==len(m) and
+                set(m)=={r.get('host_id') for r in refs if r.get('category')==k} and not set(m)&set(p) and
+                set(required)<=set(m)|set(p)<=set(hosts) and all(isinstance(w,str) and w for w in p.values()))
+        req(all(placed(k,v) for k,v in cats.items() if k in measured) and
+            not any(v.get('measured_hosts') for k,v in cats.items() if k not in measured), 'budget_measurement_hosts')
+        req(all(measurement_ref_ok(r) for r in refs), 'budget_measurement_evidence')
     req(set(cal.get('owners',[]))=={'CORE-061','EXT-072','EXT-073','DESK-001'} and cal.get('runtime_policy_path')=='ci/v4/budget-policy.json' and cal.get('category_enforcement_after_calibration')=='soft_guidance', 'budget_calibration_owners')
     req(cal.get('packaging_revalidation_owner')=='DESK-005', 'budget_packaging_revalidation')
     # Deliberately no sum(soft_guidance) == H and no per-category hard gate.
@@ -508,6 +608,45 @@ def self_tests(base: dict) -> list[dict]:
         ('desktop_drift_entry_missing_field',lambda m:desk(m)['drift'][0].pop('cards'),'desktop_drift_shape'),
         ('desktop_pin_not_at_drift_end',lambda m:desk(m).__setitem__('commit',desk(m)['baseline_commit']),'desktop_repository_pin'),
         ('desktop_baseline_moved',lambda m:desk(m).__setitem__('baseline_commit',desk(m)['commit']),'desktop_baseline_pin')]
+    # Calibration claims, each an edit of measured_fixture(): the negatives hold whatever the taskbook's own status.
+    def fixture(edit):
+        def mutation(m):
+            m['budget']=measured_fixture(m['budget']);edit(m['budget'])
+        return mutation
+    def refs(b):return b['calibration']['measurement_refs']
+    def ref(b,owner='CORE-061'):return next(r for r in refs(b) if r['owner']==owner)
+    def elsewhere(b):  # a ref copied under another host, its platform and evidence as they were
+        r=copy.deepcopy(ref(b));other=next(h for h in b['calibration']['hosts'] if h!=r['host_id'])
+        r['host_id']=other;refs(b).append(r);c=b['categories'][r['category']]
+        c['measured_hosts'].append(other);c['pending_hosts'].pop(other,None)
+    def relabelled(copied):  # the Mac's ref named mac-linux on linux-aarch64, its evidence as it was
+        def edit(b):
+            r=ref(b);c=b['categories'][r['category']]
+            if copied:  # a copy beside the Mac's, its readings rewritten to state Linux: its evidence is the Mac's
+                r=copy.deepcopy(r);refs(b).append(r);c['measured_hosts'].append('mac-linux');c['pending_hosts'].pop('mac-linux',None)
+                [x.__setitem__('value','Linux-fixture-aarch64') for x in r['platform_readings'] if x['states']=='platform']
+            else:  # moved, its readings as they were
+                c['measured_hosts']=['mac-linux'];c['pending_hosts']={'mac':'fixture'}
+            r.update(host_id='mac-linux',os_arch='linux-aarch64')
+        return edit
+    tests += [
+        ('calibration_refs_without_evidence_or_stages',fixture(lambda b:[r.update(evidence=[],cold_warm_stage_receipts=[]) for r in refs(b)]),'budget_measurement_evidence'),
+        ('calibration_owner_without_ref',fixture(lambda b:b['calibration'].__setitem__('measurement_refs',[r for r in refs(b) if r['owner']!='EXT-072'])),'budget_measurement_owners'),
+        ('calibration_evidence_digest_invalid',fixture(lambda b:ref(b)['evidence'][0].__setitem__('sha256','1a01193e')),'budget_measurement_evidence'),
+        ('calibration_reading_outside_evidence',fixture(lambda b:ref(b)['readings'][0].__setitem__('file','{operator}/elsewhere.json')),'budget_measurement_evidence'),
+        ('calibration_stage_not_passed',fixture(lambda b:ref(b)['cold_warm_stage_receipts'][0].__setitem__('status','fail')),'budget_measurement_evidence'),
+        ('calibration_stage_without_post_stage',fixture(lambda b:ref(b)['cold_warm_stage_receipts'][0].pop('post_stage')),'budget_measurement_evidence'),
+        ('calibration_host_without_ref',fixture(lambda b:b['categories']['ext_target']['measured_hosts'].append('hjw-linux')),'budget_measurement_hosts'),
+        ('calibration_host_measured_and_pending',fixture(lambda b:b['categories']['core_target']['pending_hosts'].__setitem__('mac','both')),'budget_measurement_hosts'),
+        ('calibration_host_neither_measured_nor_pending',fixture(lambda b:b['categories']['core_target']['pending_hosts'].clear()),'budget_measurement_hosts'),
+        ('calibration_ref_on_another_hosts_platform',fixture(elsewhere),'budget_measurement_platform'),
+        ('calibration_category_of_another_owner',fixture(lambda b:ref(b,'EXT-072').__setitem__('category','core_target')),'budget_measurement_owner_category'),
+        ('calibration_owner_categories_rewritten',fixture(lambda b:b['calibration']['owner_categories']['EXT-072'].append('core_target')),'budget_measurement_owner_category'),
+        ('calibration_pending_on_an_unknown_host',fixture(lambda b:b['categories']['core_target']['pending_hosts'].__setitem__('nowhere','fixture')),'budget_measurement_hosts'),
+        ('calibration_no_required_host',fixture(lambda b:b['calibration'].__setitem__('required_hosts',[])),'budget_measurement_platform'),
+        ('calibration_ref_moved_to_a_platform_its_evidence_does_not_record',fixture(relabelled(False)),'budget_measurement_platform'),
+        ('calibration_ref_copied_to_another_host_with_its_evidence',fixture(relabelled(True)),'budget_measurement_platform'),
+        ('calibration_ref_without_platform_readings',fixture(lambda b:ref(b).pop('platform_readings')),'budget_measurement_platform')]
     results=[]
     for name,mutation,code in tests:
         m=copy.deepcopy(base);mutation(m)
@@ -569,6 +708,11 @@ def positive_tests(base: dict) -> list[dict]:
     add('electron_client_allowed_without_node_backend',all(base['cards'][f'DESK-{n:03}']['runtime_role']=='desktop_client_and_build_tooling' for n in range(1,6)))
     add('desktop_phase0_does_not_wait_consumer_packaging',base['dag']['edges']['DESK-001']==['CORE-060'] and base['budget']['calibration']['packaging_revalidation_owner']=='DESK-005')
     add('admin_revision_not_invented','apiRevision' not in base['desktop_lock']['baseline_contracts']['admin'])
+    p=copy.deepcopy(base['budget']);p['calibration'].update(status='pending',measured_at=None,measurement_refs=[])
+    for v in p['categories'].values():
+        v['measurement_status']='pending';v.pop('measured_hosts',None);v.pop('pending_hosts',None)
+    add('phase0_rule_still_accepts_a_pending_policy',not policy_errors(p))
+    add('phase0_measured_fixture_accepted',not policy_errors(measured_fixture(base['budget'])))
     return results
 
 
