@@ -233,6 +233,13 @@ pub(crate) async fn prepare(
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources erased WHERE erased.source=o.source)
         ORDER BY recent_time DESC,recent DESC,o.account,o.source DESC")
         .bind(entry).bind(plugin).fetch_all(&mut *db).await?;
+    // A name never selects the installation's own Bot; an explicit account still does.
+    let sender: Option<String> = sqlx::query_scalar(
+        "SELECT b.account_id FROM host_installations i JOIN assignments b ON b.id=i.bot_stage WHERE i.plugin=?",
+    )
+    .bind(plugin)
+    .fetch_optional(&mut *db)
+    .await?;
     let mut names = BTreeMap::new();
     let mut observed_accounts = BTreeMap::new();
     for row in rows {
@@ -259,7 +266,9 @@ pub(crate) async fn prepare(
         observed_accounts
             .entry(target.account.clone())
             .or_insert_with(|| target.clone());
-        names.entry(label).or_insert(target);
+        if sender.as_ref() != Some(&target.account) {
+            names.entry(label).or_insert(target);
+        }
     }
     let mut accounts = BTreeMap::new();
     if !requested_accounts.is_empty() {

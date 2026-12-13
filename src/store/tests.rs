@@ -838,3 +838,226 @@ async fn control_failure_rolls_back_partial_mutation_but_commits_original_receip
         saved
     );
 }
+
+/// A command for the plugin `game`, sent in a group whose space is spelled `space`; the plugin is
+/// online and the command queued for it. Returns the request its observer would make and the
+/// plugin's generation.
+async fn queued_command(
+    conn: &mut SqliteConnection,
+    space: &str,
+) -> (crate::host::calls::Request, String) {
+    use crate::host::{Change, Install, calls, domain};
+    seed_history_event(conn).await;
+    sqlx::query("INSERT INTO entries(id,scope,space) VALUES('group','group',?)")
+        .bind(space)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+         VALUES(2,'scope','command','group','a','00000000-0000-4000-8000-000000000088','human','self',2,'{\"kind\":\"message\",\"text\":\"/game go\"}','[]');
+       INSERT INTO accepted_sources VALUES(2);
+       INSERT INTO executions(id,source,original_actor,state) VALUES('command',2,'00000000-0000-4000-8000-000000000088','running')")
+        .execute(&mut *conn).await.unwrap();
+    let install = Install {
+        external_search: None,
+        gateway_media: None,
+        notifications: None,
+        enabled: true,
+        configuration: None,
+        sessions: None,
+        maintenance: None,
+        participation: None,
+        aux_routes: Default::default(),
+        erasure_args: None,
+        id: "game".into(),
+        namespace: "game.fixture".into(),
+        program: std::env::current_exe().unwrap(),
+        args: vec![],
+        env: vec![],
+        platform: None,
+        bot_stage: None,
+        grants: ["command.invoke".into(), "forget.owner".into()].into(),
+        commands: ["/game".into()].into(),
+        tools: vec![],
+    };
+    let request = calls::Request {
+        vision: false,
+        plugin: install.id.clone(),
+        revision: install.revision().unwrap(),
+        execution: "command".into(),
+        operation: "command:2".into(),
+        method: "command.invoke".into(),
+        name: "/game".into(),
+        parent: None,
+        ordinal: None,
+        args: json!({"text":"/game go"}),
+    };
+    let declaration = crate::memory::scope::hash(&serde_json::to_value(&install).unwrap());
+    domain::apply(conn, &Change::Configure(vec![install], false))
+        .await
+        .unwrap();
+    let generation = domain::apply(conn, &Change::Start("game".into(), false, declaration))
+        .await
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    domain::apply(conn, &Change::Online("game".into(), generation.clone()))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO host_command_events(event,plugin,path,execution,generation,state) VALUES(2,'game','/game','command',?,'queued')")
+        .bind(&generation)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    (request, generation)
+}
+
+async fn close_group(conn: &mut SqliteConnection, group: &str) {
+    sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('history',?,NULL,0,1)
+        ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,revision=revision+1")
+        .bind(group)
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+/// r2 B1: a command already queued for the plugin when its group closes is checked again where it
+/// is dispatched. It never reaches the plugin, settles as refused, and stays refused when the group
+/// opens again at once.
+#[tokio::test]
+async fn a_command_queued_before_its_group_closed_is_refused_at_dispatch() {
+    use crate::host::calls;
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    let (request, generation) = queued_command(conn, r#"["qq","history","700"]"#).await;
+    let opened = calls::apply(conn, &calls::Change::Open(request.clone()))
+        .await
+        .unwrap();
+    close_group(conn, "700").await;
+    let dispatched = calls::apply(
+        conn,
+        &calls::Change::Dispatch {
+            handle: opened["handle"].as_str().unwrap().to_owned(),
+            plugin: "game".into(),
+            generation,
+        },
+    )
+    .await;
+    let states: (String, String, String) = sqlx::query_as(
+        "SELECT c.state,o.state,e.state FROM host_calls c JOIN operations o ON o.namespace=c.execution
+         AND o.operation_id=c.operation JOIN host_command_events e ON e.event=2 WHERE c.operation='command:2'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        (states.0.as_str(), states.1.as_str(), states.2.as_str()),
+        ("not_dispatched", "intent", "refused"),
+        "a command dispatched after its group closed reached the plugin ({dispatched:?})"
+    );
+    sqlx::query(
+        "UPDATE recovered_groups SET enabled=1,revision=revision+1 WHERE native_group='700'",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    assert!(
+        calls::apply(conn, &calls::Change::Open(request))
+            .await
+            .is_err(),
+        "a command refused while its group was closed ran once the group opened again"
+    );
+    let state: String = sqlx::query_scalar("SELECT state FROM host_command_events WHERE event=2")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(state, "refused");
+}
+
+/// r2 B2: the group named by its bare OneBot value is the receiving Bot's group of that number, and
+/// its switch holds for the command as for the namespaced address.
+#[tokio::test]
+async fn a_command_from_a_bare_group_value_is_refused_while_the_group_is_closed() {
+    use crate::host::calls;
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    let (request, _) = queued_command(conn, "701").await;
+    close_group(conn, "701").await;
+    let opened = calls::apply(conn, &calls::Change::Open(request)).await;
+    assert!(
+        opened
+            .as_ref()
+            .is_err_and(|e| e.is::<crate::ingress::group_recovery::Closed>()),
+        "a command from the closed group's bare value was queued for the plugin"
+    );
+}
+
+/// r3 B1: a command already open for the plugin when a superuser closes its group, then opens it again
+/// at once, is still refused where it would leave: the disable settled it.
+#[tokio::test]
+async fn a_command_open_before_a_disable_stays_refused_after_a_quick_enable() {
+    use crate::{
+        host::calls,
+        ingress::group_recovery::{self, Disable, Source},
+    };
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    let (request, generation) = queued_command(conn, r#"["qq","history","700"]"#).await;
+    let opened = calls::apply(conn, &calls::Change::Open(request))
+        .await
+        .unwrap();
+    // The human 1 is a superuser; Bot 2 receives the group.
+    sqlx::raw_sql(
+        "UPDATE persons SET admin=1;
+         INSERT INTO assignment_states(stage,at,status) VALUES('human',1,'active'),('self',1,'active');",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let source = Source {
+        namespace: "history".into(),
+        group: "700".into(),
+        bot: "2".into(),
+        stage: "self".into(),
+        sender: "1".into(),
+        native: "off".into(),
+        occurred: 5,
+        session: 1,
+    };
+    let disabled = group_recovery::disable(
+        conn,
+        &Disable {
+            source,
+            before: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled, json!("disabled"));
+    sqlx::query("UPDATE recovered_groups SET enabled=1,revision=revision+1")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let dispatched = calls::apply(
+        conn,
+        &calls::Change::Dispatch {
+            handle: opened["handle"].as_str().unwrap().to_owned(),
+            plugin: "game".into(),
+            generation,
+        },
+    )
+    .await;
+    let states: (String, String, String) = sqlx::query_as(
+        "SELECT c.state,o.state,e.state FROM host_calls c JOIN operations o ON o.namespace=c.execution
+         AND o.operation_id=c.operation JOIN host_command_events e ON e.event=2 WHERE c.operation='command:2'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        (states.0.as_str(), states.1.as_str(), states.2.as_str()),
+        ("not_dispatched", "intent", "refused"),
+        "a command queued before a disable reached the plugin after a quick enable ({dispatched:?})"
+    );
+}

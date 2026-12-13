@@ -18,15 +18,61 @@ pub(super) async fn refused(
     ordinal: i64,
     category: &str,
 ) -> Result<Value> {
-    if !matches!(category, "bot_unavailable" | "gateway_disconnected") {
+    if !matches!(
+        category,
+        "bot_unavailable" | "gateway_disconnected" | "group_closed"
+    ) {
         return Err("invalid predispatch refusal".into());
     }
+    let refused = refuse(db, publication, ordinal, category).await?;
+    // The deliveries after one a closed group failed never start, since each waits for the one
+    // before it to be confirmed: they are refused by the same rule now. One already on the wire
+    // still waits for its own receipt.
+    let failed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=? AND ordinal=? AND state IN('failed','unknown'))",
+    )
+    .bind(publication)
+    .bind(ordinal)
+    .fetch_one(&mut *db)
+    .await?;
+    if category == "group_closed" && failed {
+        let later: Vec<i64> = sqlx::query_scalar(
+            "SELECT ordinal FROM notification_deliveries WHERE publication=? AND ordinal>? AND state='pending' ORDER BY ordinal",
+        )
+        .bind(publication)
+        .bind(ordinal)
+        .fetch_all(&mut *db)
+        .await?;
+        for later in later {
+            refuse(db, publication, later, category).await?;
+        }
+    }
+    Ok(refused)
+}
+
+async fn refuse(
+    db: &mut SqliteConnection,
+    publication: &str,
+    ordinal: i64,
+    category: &str,
+) -> Result<Value> {
     let row = sqlx::query("SELECT execution,operation,state FROM notification_deliveries WHERE publication=? AND ordinal=?")
         .bind(publication).bind(ordinal).fetch_one(&mut *db).await?;
-    if row.get::<&str, _>("state") != "pending"
-        || !untouched(db, row.get("execution"), row.get("operation")).await?
-    {
+    if row.get::<&str, _>("state") != "pending" {
         return Ok(Value::Null);
+    }
+    if !untouched(db, row.get("execution"), row.get("operation")).await? {
+        if category != "group_closed" {
+            return Ok(Value::Null);
+        }
+        return closed_after_start(
+            db,
+            publication,
+            ordinal,
+            row.get("execution"),
+            row.get("operation"),
+        )
+        .await;
     }
     sqlx::query(
         "UPDATE notification_outbox_control SET error_category=? WHERE publication=? AND ordinal=?",
@@ -37,6 +83,78 @@ pub(super) async fn refused(
     .execute(&mut *db)
     .await?;
     super::writer::delivered(db, publication, ordinal, "failed").await
+}
+
+/// A started notification whose group closed: what went out settles from its own receipts, and
+/// only the parts never dispatched are refused. A part still on the wire has no receipt yet, so the
+/// delivery waits for it; nothing is left pending once it has one.
+async fn closed_after_start(
+    db: &mut SqliteConnection,
+    publication: &str,
+    ordinal: i64,
+    execution: &str,
+    operation: &str,
+) -> Result<Value> {
+    let terminal = |state: &str| matches!(state, "confirmed" | "failed" | "unknown");
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM operations WHERE namespace=? AND operation_id=?")
+            .bind(execution)
+            .bind(operation)
+            .fetch_one(&mut *db)
+            .await?;
+    if !terminal(&state) {
+        // A part on the wire, or queued to its plugin and about to be, settles from its own
+        // receipt, or from the plugin's restart, before the rest is refused.
+        let on_wire: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE namespace=?1 AND parent=?2 AND state='dispatched')
+             OR EXISTS(SELECT 1 FROM host_calls c JOIN operations o ON o.namespace=c.execution AND o.operation_id=c.operation
+               WHERE c.execution=?1 AND (o.parent=?2 OR o.operation_id=?2) AND c.state IN('queued','dispatched'))
+             OR EXISTS(SELECT 1 FROM social_parts WHERE namespace=?1 AND operation_id=?2 AND state='dispatched')",
+        )
+        .bind(execution)
+        .bind(operation)
+        .fetch_one(&mut *db)
+        .await?;
+        if on_wire {
+            return Ok(Value::Null);
+        }
+        let refused = json!({"error":"group_closed"}).to_string();
+        sqlx::query("UPDATE operations SET state='failed',result=? WHERE namespace=? AND parent=? AND state='intent'")
+            .bind(&refused).bind(execution).bind(operation).execute(&mut *db).await?;
+        sqlx::query("UPDATE social_parts SET state='failed',error='group_closed' WHERE namespace=? AND operation_id=? AND state='prepared'")
+            .bind(execution).bind(operation).execute(&mut *db).await?;
+        let planned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM social_plans WHERE namespace=? AND operation_id=?)",
+        )
+        .bind(execution)
+        .bind(operation)
+        .fetch_one(&mut *db)
+        .await?;
+        if planned {
+            crate::social::send::aggregate(db, execution, operation).await?;
+        } else {
+            sqlx::query("UPDATE operations SET state=CASE WHEN EXISTS(SELECT 1 FROM operations c WHERE c.namespace=?2 AND c.parent=?3 AND c.state='unknown') THEN 'unknown' ELSE 'failed' END,result=?1
+                WHERE namespace=?2 AND operation_id=?3 AND state IN('intent','dispatched')")
+                .bind(&refused).bind(execution).bind(operation).execute(&mut *db).await?;
+        }
+        sqlx::query(
+            "UPDATE notification_outbox_control SET error_category='group_closed' WHERE publication=? AND ordinal=?",
+        )
+        .bind(publication)
+        .bind(ordinal)
+        .execute(&mut *db)
+        .await?;
+    }
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM operations WHERE namespace=? AND operation_id=?")
+            .bind(execution)
+            .bind(operation)
+            .fetch_one(&mut *db)
+            .await?;
+    if !terminal(&state) {
+        return Ok(Value::Null);
+    }
+    super::writer::delivered(db, publication, ordinal, &state).await
 }
 
 pub(crate) async fn read(db: &mut SqliteConnection, id: i64) -> Result<Value> {
@@ -96,4 +214,54 @@ pub(crate) async fn retry(db: &mut SqliteConnection, id: i64, revision: i64) -> 
     Ok(
         json!({"resource_id":id.to_string(),"revision":revision+1,"effective_state":{"status":"pending"}}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    /// r3 B5: a notification of a picture and its text, refused at its first delivery because the
+    /// group closed, leaves nothing pending: the text, never dispatched, is refused the same way.
+    #[tokio::test]
+    async fn a_group_closed_before_a_publication_starts_leaves_none_of_its_deliveries_pending() {
+        let dir =
+            std::env::temp_dir().join(format!("yuki-notification-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::bootstrap(&dir).await.unwrap();
+        let mut db = SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(dir.join("core.sqlite")),
+        )
+        .await
+        .unwrap();
+        // Only the rows the refusal reads; the publication's other references are not under test.
+        sqlx::raw_sql(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO executions(id,origin,state) VALUES('delivery','origin','running');
+             INSERT INTO notification_publications(id,plugin,event_key,revision,digest,event,event_type,entry,
+               receiver,window,origin,delivery_execution,resume_waiting_work)
+             VALUES('pub','relay','key','1','digest',1,'notice','entry','a',1,'origin','delivery',0);
+             INSERT INTO operations(namespace,operation_id,action,target,payload,state)
+             VALUES('delivery','picture','external','social.send','{}','intent'),
+                   ('delivery','text','external','social.send','{}','intent');
+             INSERT INTO notification_deliveries(publication,ordinal,execution,operation)
+             VALUES('pub',0,'delivery','picture'),('pub',1,'delivery','text');",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        refused(&mut db, "pub", 0, "group_closed").await.unwrap();
+        let states: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT ordinal,state FROM notification_deliveries WHERE publication='pub' ORDER BY ordinal",
+        )
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            states,
+            [(0, "failed".to_owned()), (1, "failed".to_owned())],
+            "a delivery after the refused picture was left pending"
+        );
+    }
 }

@@ -99,6 +99,9 @@ while (raw := read_frame(sys.stdin.buffer)) is not None:
         pending[id] = (id, p)
         send(caps.request(id, "tool.status", {"handle": p["handle"]}))
     elif method == "command.invoke":
+        # A case holds a command here to queue the next one behind it.
+        while (folder / "hold-command").exists():
+            time.sleep(0.01)
         answer(frame["id"], {"ok": True, "data": {"handled": p["name"]}})
     elif method == "gateway.plan_send":
         parts = [{"text": v} for v in p["arguments"]["message"]["text"].split("|")]

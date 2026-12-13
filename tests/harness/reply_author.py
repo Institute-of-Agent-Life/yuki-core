@@ -74,6 +74,9 @@ def run(ctx):
                 result = invoke(tag, args(tag, author))
                 number = result["fact_id"]
                 want = {k:v for k,v in oracle[tag].items() if k not in ("ok", "reason")}
+                # Admission keeps a QQ group under its one spelling, the receiving Bot's key, a bare value
+                # included; the v4 oracle names the same group by its number.
+                want["group"] = json.dumps(["qq", "compact", want["group"]], separators=(",", ":"))
                 ctx.equal(tag + " matches fixed v4 attribution", snapshot(number), want)
                 if tag == "direct":
                     direct_number, direct_event, direct = number, event, result

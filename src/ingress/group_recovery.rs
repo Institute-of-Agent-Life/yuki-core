@@ -13,20 +13,38 @@ pub struct Source {
     pub occurred: i64,
     pub session: i64,
 }
+/// A group's one switch and the Bot its route is pinned to. A configured group the switch found
+/// unpinned stays unpinned: it keeps its configured route whether the switch is on or off.
+pub type Route = (Option<String>, i64, bool);
+/// A group switched off by its route's own Bot; `before` is the route that Bot read.
+pub struct Disable {
+    pub source: Source,
+    pub before: Option<Route>,
+}
 pub struct Recovery {
     pub source: Source,
     pub actor_stage: String,
     pub person: String,
     pub online_stages: Vec<String>,
     pub eligible_stages: Vec<String>,
-    pub before: Option<(String, i64, bool)>,
+    pub before: Option<Route>,
 }
+
+/// Nothing from a group switched off is accepted, dispatched or delivered.
+#[derive(Debug)]
+pub struct Closed;
+impl std::fmt::Display for Closed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("original group closed")
+    }
+}
+impl std::error::Error for Closed {}
 
 pub async fn route(
     conn: &mut SqliteConnection,
     namespace: &str,
     group: &str,
-) -> Result<Option<(String, i64, bool)>> {
+) -> Result<Option<Route>> {
     Ok(sqlx::query_as(
         "SELECT stage,revision,enabled FROM recovered_groups WHERE namespace=? AND native_group=?",
     )
@@ -34,6 +52,187 @@ pub async fn route(
     .bind(group)
     .fetch_optional(conn)
     .await?)
+}
+
+/// A QQ group number in its one spelling: decimal, no sign, no leading zero. OneBot sends it as a
+/// JSON number; operators and older rows wrote it as text, sometimes with leading zeros.
+pub fn number(value: &Value) -> Option<String> {
+    let id = match value {
+        Value::Number(id) => id.as_u64()?,
+        Value::String(id)
+            if (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            id.parse().ok()?
+        }
+        _ => return None,
+    };
+    (id > 0 && i64::try_from(id).is_ok()).then(|| id.to_string())
+}
+
+/// One QQ group, however the space naming it was spelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub namespace: String,
+    pub native: String,
+}
+
+impl Group {
+    /// The group a space names for a Bot receiving on `platform` and `namespace`. An address
+    /// `["qq", namespace, id]` names its own group, its ID a string or an integer; OneBot's legacy
+    /// bare ID, a JSON string or number or plain text, names the receiving Bot's group of that ID.
+    /// A space with no digit is a label, no QQ group, as before; one with digits that is not a
+    /// group number is refused.
+    pub fn parse(space: &str, platform: &str, namespace: &str) -> Result<Option<Self>> {
+        let id = |value: &Value| number(value).ok_or("invalid QQ group number");
+        let (namespace, native) = match serde_json::from_str::<Value>(space) {
+            Ok(Value::Array(address)) => match address.as_slice() {
+                [Value::String(qq), Value::String(namespace), native] if qq == "qq" => {
+                    (namespace.clone(), id(native)?)
+                }
+                [Value::String(qq), ..] if qq == "qq" => {
+                    return Err("invalid QQ group address".into());
+                }
+                _ => return Ok(None),
+            },
+            _ if platform != "qq" => return Ok(None),
+            Ok(native @ Value::Number(_)) => (namespace.to_owned(), id(&native)?),
+            Ok(Value::String(text)) => return Self::text(&text, namespace),
+            Ok(_) => return Ok(None),
+            Err(_) => return Self::text(space, namespace),
+        };
+        Ok(Some(Self { namespace, native }))
+    }
+
+    fn text(text: &str, namespace: &str) -> Result<Option<Self>> {
+        if !text.bytes().any(|b| b.is_ascii_digit()) {
+            return Ok(None);
+        }
+        let native = number(&Value::String(text.to_owned())).ok_or("invalid QQ group number")?;
+        Ok(Some(Self {
+            namespace: namespace.to_owned(),
+            native,
+        }))
+    }
+
+    /// The one spelling a group is stored and keyed by.
+    pub fn space(&self) -> String {
+        json!(["qq", self.namespace, self.native]).to_string()
+    }
+
+    /// The group ID OneBot sends to.
+    pub fn id(&self) -> Result<i64> {
+        Ok(self.native.parse()?)
+    }
+}
+
+/// The platform and namespace a Bot stage receives on.
+pub async fn receiver(
+    conn: &mut SqliteConnection,
+    stage: &str,
+) -> Result<Option<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT a.platform,a.namespace FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.id=?",
+    )
+    .bind(stage)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// The QQ group a space names, read the way the Bot `stage` receives it.
+pub async fn group(conn: &mut SqliteConnection, space: &str, stage: &str) -> Result<Option<Group>> {
+    match receiver(conn, stage).await? {
+        Some((platform, namespace)) => Group::parse(space, &platform, &namespace),
+        None => Ok(None),
+    }
+}
+
+/// The space admission stores and keys a frame by: a QQ group in its one spelling, any other space
+/// as it came. A space that names no valid QQ group number is refused here.
+pub async fn canonical(
+    conn: &mut SqliteConnection,
+    space: Option<&str>,
+    stage: &str,
+) -> Result<Option<String>> {
+    let Some(space) = space else {
+        return Ok(None);
+    };
+    Ok(Some(match group(conn, space, stage).await? {
+        Some(group) => group.space(),
+        None => space.to_owned(),
+    }))
+}
+
+/// Other spellings of `group` that rows stored before admission kept one spelling per group still
+/// carry. Every decimal spelling of a number contains its one spelling, which bounds the scan.
+pub async fn spellings(conn: &mut SqliteConnection, group: &Group) -> Result<Vec<String>> {
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT space FROM entries WHERE scope='group' AND space<>? AND instr(space,?)>0",
+    )
+    .bind(group.space())
+    .bind(&group.native)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(found
+        .into_iter()
+        .filter(|space| {
+            Group::parse(space, "qq", &group.namespace)
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(group)
+        })
+        .collect())
+}
+
+/// The one check every path makes, each in its own final transaction: whether the group a space
+/// names, read the way the Bot `stage` receives it, has its one switch off.
+pub async fn closed(conn: &mut SqliteConnection, space: Option<&str>, stage: &str) -> Result<bool> {
+    let Some(space) = space else {
+        return Ok(false);
+    };
+    let Some((platform, namespace)) = receiver(conn, stage).await? else {
+        return Ok(false);
+    };
+    // A space that names no valid group number names no group to be closed; admission refuses it.
+    let Ok(Some(group)) = Group::parse(space, &platform, &namespace) else {
+        return Ok(false);
+    };
+    Ok(route(conn, &group.namespace, &group.native)
+        .await?
+        .is_some_and(|(_, _, enabled)| !enabled))
+}
+
+/// Whether the group an execution's source came from is closed now.
+pub async fn source_closed(conn: &mut SqliteConnection, execution: &str) -> Result<bool> {
+    let source: Option<(Option<String>, String)> = sqlx::query_as(
+        "SELECT d.space,e.bot_stage FROM executions x JOIN events e ON e.id=x.source JOIN entries d ON d.id=e.entry_id WHERE x.id=?",
+    )
+    .bind(execution)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match source {
+        Some((space, stage)) => closed(conn, space.as_deref(), &stage).await,
+        None => Ok(false),
+    }
+}
+
+/// The pin a switch leaves: none for a configured group this stage receives by configuration and
+/// nothing pinned before, else the stage that answered.
+async fn pin(
+    conn: &mut SqliteConnection,
+    s: &Source,
+    before: &Option<Route>,
+) -> Result<Option<String>> {
+    let configured: Option<String> = sqlx::query_scalar(
+        "SELECT stage FROM participation_qq_groups WHERE namespace=? AND native_group=?",
+    )
+    .bind(&s.namespace)
+    .bind(&s.group)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let unpinned = before.as_ref().is_none_or(|(pin, _, _)| pin.is_none())
+        && configured.as_deref() == Some(s.stage.as_str());
+    Ok((!unpinned).then(|| s.stage.clone()))
 }
 
 pub async fn principal(
@@ -51,23 +250,40 @@ pub async fn principal(
         .bind(&s.stage).bind(&s.sender).bind(&s.namespace).bind(&s.bot).bind(s.occurred).bind(s.occurred).bind(s.occurred).bind(s.occurred).fetch_optional(conn).await?)
 }
 
+/// What an earlier receipt of the same native control says about this one.
+#[derive(PartialEq)]
+pub enum Replay {
+    Fresh,
+    /// The same action: answer as before.
+    Same,
+    /// Another action under the same native message.
+    Conflict,
+}
+
+/// `enable` is the switch this control asks for; a receipt's action is the switch its after
+/// state holds, since an enable always leaves the group on and a disable off.
 pub async fn replay(
     conn: &mut SqliteConnection,
     s: &Source,
     actor: &str,
     person: &str,
-) -> Result<bool> {
-    let prior=sqlx::query("SELECT actor_stage,person FROM group_recovery_receipts WHERE namespace=? AND native_group=? AND stage=? AND native_message=?")
+    enable: bool,
+) -> Result<Replay> {
+    let prior=sqlx::query("SELECT actor_stage,person,json_extract(after_state,'$[2]') AS enabled FROM group_recovery_receipts WHERE namespace=? AND native_group=? AND stage=? AND native_message=?")
         .bind(&s.namespace).bind(&s.group).bind(&s.stage).bind(&s.native).fetch_optional(conn).await?;
-    if let Some(row) = prior {
-        if row.try_get::<String, _>("actor_stage")? != actor
-            || row.try_get::<String, _>("person")? != person
-        {
-            return Err("source control identity conflict".into());
-        }
-        return Ok(true);
+    let Some(row) = prior else {
+        return Ok(Replay::Fresh);
+    };
+    if row.try_get::<String, _>("actor_stage")? != actor
+        || row.try_get::<String, _>("person")? != person
+    {
+        return Err("source control identity conflict".into());
     }
-    Ok(false)
+    Ok(if row.try_get::<bool, _>("enabled")? == enable {
+        Replay::Same
+    } else {
+        Replay::Conflict
+    })
 }
 
 pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
@@ -75,8 +291,10 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
     if principal(conn, s).await?.as_ref() != Some(&(r.actor_stage.clone(), r.person.clone())) {
         return Ok(json!("denied"));
     }
-    if replay(conn, s, &r.actor_stage, &r.person).await? {
-        return Ok(json!("enabled"));
+    match replay(conn, s, &r.actor_stage, &r.person, true).await? {
+        Replay::Same => return Ok(json!("enabled")),
+        Replay::Conflict => return Ok(json!("conflict")),
+        Replay::Fresh => {}
     }
     for stage in &r.online_stages {
         let enabled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assignments WHERE id=? AND kind='self' AND status='active')")
@@ -88,13 +306,70 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
     if route(conn, &s.namespace, &s.group).await? != r.before {
         return Ok(json!("conflict"));
     }
+    let pin = pin(conn, s, &r.before).await?;
     sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?,?,?,1,1)
       ON CONFLICT(namespace,native_group) DO UPDATE SET stage=excluded.stage,enabled=1,revision=recovered_groups.revision+1
-      WHERE recovered_groups.stage!=excluded.stage OR NOT recovered_groups.enabled")
-      .bind(&s.namespace).bind(&s.group).bind(&s.stage).execute(&mut *conn).await?;
+      WHERE recovered_groups.stage IS NOT excluded.stage OR NOT recovered_groups.enabled")
+      .bind(&s.namespace).bind(&s.group).bind(&pin).execute(&mut *conn).await?;
     let after = route(conn, &s.namespace, &s.group).await?;
     sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
       VALUES(?,?,?,?,?,?,?,?,?)").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&r.actor_stage)
       .bind(&r.person).bind(s.session).bind(serde_json::to_string(&r.before)?).bind(serde_json::to_string(&after)?).execute(conn).await?;
     Ok(json!("enabled"))
+}
+
+/// The one switch off, under the same superuser principal as recovery. The group keeps its
+/// route, pinned or not; a replay of the same native command changes nothing.
+pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> {
+    let s = &r.source;
+    let Some((actor_stage, person)) = principal(conn, s).await? else {
+        return Ok(json!("denied"));
+    };
+    match replay(conn, s, &actor_stage, &person, false).await? {
+        Replay::Same => return Ok(json!("disabled")),
+        Replay::Conflict => return Ok(json!("conflict")),
+        Replay::Fresh => {}
+    }
+    if route(conn, &s.namespace, &s.group).await? != r.before {
+        return Ok(json!("conflict"));
+    }
+    let pin = pin(conn, s, &r.before).await?;
+    sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?,?,?,0,1)
+      ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,revision=recovered_groups.revision+1 WHERE recovered_groups.enabled")
+      .bind(&s.namespace).bind(&s.group).bind(&pin).execute(&mut *conn).await?;
+    let after = route(conn, &s.namespace, &s.group).await?;
+    sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
+      VALUES(?,?,?,?,?,?,?,?,?)").bind(&s.namespace).bind(&s.group).bind(&s.native).bind(&s.stage).bind(&actor_stage)
+      .bind(&person).bind(s.session).bind(serde_json::to_string(&r.before)?).bind(serde_json::to_string(&after)?).execute(&mut *conn).await?;
+    refuse_queued(
+        conn,
+        &Group {
+            namespace: s.namespace.clone(),
+            native: s.group.clone(),
+        },
+    )
+    .await?;
+    Ok(json!("disabled"))
+}
+
+/// Commands of the group still waiting for their plugin are settled refused with the disable, so
+/// an enable right after it does not let them through.
+async fn refuse_queued(conn: &mut SqliteConnection, closed: &Group) -> Result<()> {
+    let queued: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT c.event,d.space,e.bot_stage FROM host_command_events c JOIN events e ON e.id=c.event
+         JOIN entries d ON d.id=e.entry_id WHERE c.state='queued' AND d.scope='group' AND d.space IS NOT NULL",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for (event, space, stage) in queued {
+        if group(conn, &space, &stage).await.ok().flatten().as_ref() == Some(closed) {
+            sqlx::query(
+                "UPDATE host_command_events SET state='refused' WHERE event=? AND state='queued'",
+            )
+            .bind(event)
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+    Ok(())
 }

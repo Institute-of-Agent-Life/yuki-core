@@ -66,7 +66,7 @@ pub(super) async fn change(inner: &Inner, event: i64, lease: String, begin: bool
     let Some((bot, _)) = inner
         .bots
         .iter()
-        .find(|(_, b)| b.spec.stage == stage && b.spec.typing_private)
+        .find(|(_, b)| b.stage == stage && b.typing_private)
     else {
         return Ok(json!({"supported":false}));
     };

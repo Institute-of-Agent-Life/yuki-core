@@ -80,7 +80,8 @@ pub(crate) async fn confirmed_text(
     Ok(Some(json!({"ok":true,"data":data,"retryable":false,"mutation_committed":true,"provider_id":"core","tool_name":"send"}).to_string()))
 }
 
-/// Reconstruct a completed text batch or file with caption from every visible acknowledgement.
+/// Reconstruct a completed text batch, or a file with any number of caption lines, none included,
+/// from every visible acknowledgement.
 pub(crate) async fn confirmed_parts(
     db: &mut SqliteConnection,
     exec: &str,
@@ -110,7 +111,7 @@ pub(crate) async fn confirmed_parts(
     let Some(first) = rows.first() else {
         return Ok(None);
     };
-    if rows.len() < 2 || first.try_get::<i64, _>("planned")? != rows.len() as i64 {
+    if first.try_get::<i64, _>("planned")? != rows.len() as i64 {
         return Ok(None);
     }
     let entry: &str = first.try_get("entry")?;
@@ -124,6 +125,7 @@ pub(crate) async fn confirmed_parts(
     let target = json!({"kind":if first.try_get::<&str,_>("scope")?=="private"{"person"}else{"space"},"id":subject});
     let mut parts = Vec::with_capacity(rows.len());
     let mut events = Vec::with_capacity(rows.len());
+    let mut sent_file = false;
     let mut data = json!({"operation_id":op,"status":"succeeded","target":target,
         "event_id":null,"original_event_id":null,"original_conversation_id":null,"error_category":null,
         "planned_messages":rows.len(),"sent_messages":rows.len()});
@@ -136,9 +138,50 @@ pub(crate) async fn confirmed_parts(
             "status":"succeeded","target":target,"presence_id":row.try_get::<&str,_>("stage")?,
             "event_id":event,"original_event_id":event,"original_conversation_id":entry,"error_category":null,
             "delivered_text_available":true});
-        match row.try_get::<&str, _>("wire_action")? {
-            "send_private_msg" | "send_group_msg" => {
-                let body: Value = serde_json::from_str(row.try_get("body")?)?;
+        let wire: &str = row.try_get("wire_action")?;
+        let uploaded = matches!(wire, "upload_private_file" | "upload_group_file");
+        let body: Option<Value> = match wire {
+            "send_private_msg" | "send_group_msg" | "upload_private_file" | "upload_group_file" => {
+                Some(serde_json::from_str(row.try_get("body")?)?)
+            }
+            _ => None,
+        };
+        // The file comes first, then any number of confirmed caption lines.
+        let bound = index == 0 && row.try_get::<Option<&str>, _>("artifact")?.is_some();
+        let named = |fields: &Value| {
+            fields["file"].as_str().is_some_and(|s| !s.is_empty())
+                && fields["name"].as_str().is_some_and(|s| !s.is_empty())
+        };
+        // v4.0 uploaded a file with its reference and name as parameters; a private file is now one
+        // send_private_msg file segment carrying the same two fields.
+        let file = match body.as_ref() {
+            Some(body) if uploaded => named(body),
+            Some(body) => body["message"].as_array().is_some_and(|message| {
+                matches!(message.as_slice(), [one] if one["type"] == "file" && named(&one["data"]))
+            }),
+            None => false,
+        };
+        match body {
+            _ if bound && file => {
+                for (key, column) in [
+                    ("artifact_id", "artifact"),
+                    ("name", "filename"),
+                    ("filename", "filename"),
+                    ("version", "digest"),
+                ] {
+                    let value = json!(row.try_get::<&str, _>(column)?);
+                    data[key] = value.clone();
+                    child[key] = value;
+                }
+                data["attachment_kind"] = json!("file");
+                child["attachment_kind"] = json!("file");
+                data["size"] = json!(row.try_get::<i64, _>("size")?);
+                child["size"] = data["size"].clone();
+                child["text_planned"] = json!(false);
+                child["delivered_text"] = json!("");
+                sent_file = true;
+            }
+            Some(body) if !uploaded => {
                 let Some([segment]) = body["message"].as_array().map(Vec::as_slice) else {
                     return Ok(None);
                 };
@@ -151,31 +194,14 @@ pub(crate) async fn confirmed_parts(
                 child["text_planned"] = json!(true);
                 child["delivered_text"] = json!(text);
             }
-            "upload_private_file" | "upload_group_file"
-                if index == 0
-                    && rows.len() == 2
-                    && row.try_get::<Option<&str>, _>("kind")? == Some("file") =>
-            {
-                for (key, column) in [
-                    ("artifact_id", "artifact"),
-                    ("name", "filename"),
-                    ("filename", "filename"),
-                    ("version", "digest"),
-                    ("attachment_kind", "kind"),
-                ] {
-                    let value = json!(row.try_get::<&str, _>(column)?);
-                    data[key] = value.clone();
-                    child[key] = value;
-                }
-                data["size"] = json!(row.try_get::<i64, _>("size")?);
-                child["size"] = data["size"].clone();
-                child["text_planned"] = json!(false);
-                child["delivered_text"] = json!("");
-            }
             _ => return Ok(None),
         }
         parts.push(child);
         events.push(event);
+    }
+    // One text message alone is confirmed_text's.
+    if parts.len() == 1 && !sent_file {
+        return Ok(None);
     }
     for event in events {
         sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
@@ -202,7 +228,7 @@ pub(crate) async fn stale(db: &mut SqliteConnection, exec: &str, actor: &str) ->
             JOIN assignments b ON b.id=l.stage AND b.status='active'
             LEFT JOIN main_windows w ON w.conversation=l.entry
             WHERE l.id=a.id AND l.event=d.event AND coalesce(w.generation,1)=p.window
-            AND (s.wire_action NOT IN ('upload_private_file','upload_group_file') OR EXISTS(
+            AND (NOT (s.wire_action IN ('upload_private_file','upload_group_file') OR coalesce(json_extract(s.params,'$.message[0].type'),'')='file') OR EXISTS(
                 SELECT 1 FROM personal_artifact_events v JOIN media_version_readers reader ON reader.version=v.id
                 WHERE v.event=l.event AND v.namespace=l.namespace AND reader.reader=d.execution))) AS visible
         FROM main_dependencies d JOIN personal_deliveries key ON key.event=d.event

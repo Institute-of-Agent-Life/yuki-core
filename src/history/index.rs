@@ -38,6 +38,7 @@ pub(crate) fn outbound(raw: &str) -> Result<String> {
         return Ok(text.to_owned());
     }
     let mut text = String::new();
+    let mut name = body["name"].as_str();
     for seg in body["message"].as_array().into_iter().flatten() {
         match seg["type"].as_str() {
             Some("text") => text.push_str(seg["data"]["text"].as_str().unwrap_or("")),
@@ -47,11 +48,13 @@ pub(crate) fn outbound(raw: &str) -> Result<String> {
                     text.push_str(target);
                 }
             }
+            // A private file is a file segment; an upload names its file in the body.
+            Some("file") => name = name.or(seg["data"]["name"].as_str()),
             _ => {}
         }
     }
     if text.is_empty()
-        && let Some(name) = body["name"].as_str()
+        && let Some(name) = name
     {
         text.push_str(name);
     }

@@ -66,19 +66,33 @@ pub(super) async fn entry(db: &mut SqliteConnection, policy: &Policy, id: &str) 
             return Err("original private notification target unavailable".into());
         }
     } else {
-        let address: (String, String, String) =
-            serde_json::from_str(space.as_deref().ok_or("original group required")?)?;
-        if address.0 != row.get::<String, _>("platform")
-            || address.1 != row.get::<String, _>("namespace")
-        {
-            return Err("notification receiver outside original group namespace".into());
+        let space = space.as_deref().ok_or("original group required")?;
+        let (platform, namespace): (String, String) = (row.get("platform"), row.get("namespace"));
+        // A QQ group however its entry spelled it, an older bare value included.
+        let qq = if platform == "qq" {
+            crate::ingress::group_recovery::Group::parse(space, &platform, &namespace)?
+        } else {
+            None
+        };
+        if let Some(group) = &qq {
+            if group.namespace != namespace {
+                return Err("notification receiver outside original group namespace".into());
+            }
+        } else {
+            let address: (String, String, String) = serde_json::from_str(space)?;
+            if address.0 != platform || address.1 != namespace {
+                return Err("notification receiver outside original group namespace".into());
+            }
         }
-        if address.0 == "qq"
-            && super::super::participation::qq_route(db, &address.1, &address.2)
-                .await?
-                .is_none_or(|(stage, _, enabled)| !enabled || stage != *receiver)
-        {
-            return Err("original notification group route unavailable".into());
+        if let Some(group) = qq {
+            let route =
+                super::super::participation::qq_route(db, &group.namespace, &group.native).await?;
+            if route.as_ref().is_some_and(|(_, _, enabled)| !enabled) {
+                return Err(crate::ingress::group_recovery::Closed.into());
+            }
+            if route.is_none_or(|(stage, _, _)| stage != *receiver) {
+                return Err("original notification group route unavailable".into());
+            }
         }
     }
     Ok(Target {
@@ -112,7 +126,7 @@ pub(super) async fn select(
         if selected.is_some_and(|selected| selected != id) {
             continue;
         }
-        let matches: bool = sqlx::query_scalar(
+        let mut matches: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM entries e LEFT JOIN assignments a ON a.id=e.actor_stage
              LEFT JOIN persons owner ON owner.id=a.original_person
              LEFT JOIN persons requested ON requested.id=?3
@@ -125,6 +139,9 @@ pub(super) async fn select(
         .bind(identity)
         .fetch_one(&mut *db)
         .await?;
+        if !matches && kind == "group" {
+            matches = same_group(db, id, identity, &policy.targets[id]).await?;
+        }
         if matches {
             if found.is_some() {
                 return Err(
@@ -140,4 +157,28 @@ pub(super) async fn select(
         &found.ok_or("notification target outside installed grant")?,
     )
     .await
+}
+
+/// Whether a group target names the QQ group of the entry `id`, however either spelled it.
+async fn same_group(
+    db: &mut SqliteConnection,
+    id: &str,
+    identity: &str,
+    receiver: &str,
+) -> Result<bool> {
+    use crate::ingress::group_recovery::{Group, receiver as received};
+    let space: Option<Option<String>> =
+        sqlx::query_scalar("SELECT space FROM entries WHERE id=? AND scope='group'")
+            .bind(id)
+            .fetch_optional(&mut *db)
+            .await?;
+    let (Some(Some(space)), Some((platform, namespace))) = (space, received(db, receiver).await?)
+    else {
+        return Ok(false);
+    };
+    if platform != "qq" {
+        return Ok(false);
+    }
+    let group = |space: &str| Group::parse(space, &platform, &namespace).ok().flatten();
+    Ok(group(&space).is_some_and(|stored| group(identity) == Some(stored)))
 }

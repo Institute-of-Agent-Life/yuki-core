@@ -408,6 +408,14 @@
       "rust": true,
       "capabilities": ["resident-prefix-by-audience", "episode-index-state-machine", "dream-watermark", "memory-migration-counts", "domain-source-review"]
     },
+    "CORE-072": {
+      "case": "tests/cases/CORE-072.py",
+      "artifact": "qq-routing.json",
+      "timeout_seconds": 600,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["credential-hot-switch", "qq-native-namespace", "image-per-message", "disabled-group-denial"]
+    },
     "CORE-074": {
       "case": "tests/cases/CORE-074.py",
       "artifact": "stable-1.4-contract-lock.json",

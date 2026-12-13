@@ -712,9 +712,12 @@ async fn maintain(store: Store, install: Install, session: process::Session) {
                             },
                         )
                         .await;
-                    let state = match result.as_ref().ok().and_then(|x| x["state"].as_str()) {
-                        Some("confirmed" | "failed") => "complete",
-                        Some("unknown" | "dispatched") => "unknown",
+                    let state = match result.as_ref().map(|x| x["state"].as_str()) {
+                        Err(error) if error.is::<crate::ingress::group_recovery::Closed>() => {
+                            "refused"
+                        }
+                        Ok(Some("confirmed" | "failed")) => "complete",
+                        Ok(Some("unknown" | "dispatched")) => "unknown",
                         _ => "unavailable",
                     };
                     let _ = write(&store, Change::CommandDone(event, state.into())).await;

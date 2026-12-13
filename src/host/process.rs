@@ -320,8 +320,8 @@ pub async fn launch(
                 }
                 continue;
             }
-            if let Some(h) = &msg.handle
-                && write(
+            if let Some(h) = &msg.handle {
+                match write(
                     &store_writer,
                     Change::Call(calls::Change::Dispatch {
                         plugin: id.clone(),
@@ -330,17 +330,31 @@ pub async fn launch(
                     }),
                 )
                 .await
-                .is_err()
-            {
-                let _ = write(
-                    &store_writer,
-                    Change::Call(calls::Change::Unsent {
-                        handle: h.clone(),
-                        generation: instance.clone(),
-                    }),
-                )
-                .await;
-                break;
+                {
+                    Ok(dispatched) if dispatched["refused"].is_string() => {
+                        // Settled as refused without reaching the plugin; the next call goes on.
+                        if let Ok(request) = serde_json::from_value::<Id>(msg.frame["id"].clone())
+                            && let Some(p) = waiters.lock().await.remove(&request)
+                        {
+                            let _ = p
+                                .reply
+                                .send(Err(crate::ingress::group_recovery::Closed.into()));
+                        }
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        let _ = write(
+                            &store_writer,
+                            Change::Call(calls::Change::Unsent {
+                                handle: h.clone(),
+                                generation: instance.clone(),
+                            }),
+                        )
+                        .await;
+                        break;
+                    }
+                }
             }
             bytes.push(b'\n');
             if stdin.write_all(&bytes).await.is_err() || stdin.flush().await.is_err() {

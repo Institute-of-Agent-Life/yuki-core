@@ -5,6 +5,11 @@ use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(test)]
+thread_local! {
+    /// Fails the directory sync that follows a rename on this thread, as a lost device would.
+    pub(crate) static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 pub struct Snapshot {
     pub data: Vec<u8>,
     pub digest: String,
@@ -103,6 +108,24 @@ impl Root {
         f.sync_all()?;
         Ok(())
     }
+    /// A directory below this one, opened one component at a time and never through a link.
+    pub fn directory(&self, relative: &str) -> Result<Self> {
+        let mut directory = self.0.try_clone()?;
+        for name in components(relative)? {
+            directory = platform::child(&directory, name, true)?;
+        }
+        Ok(Self(directory))
+    }
+    pub fn try_clone(&self) -> Result<Self> {
+        Ok(Self(self.0.try_clone()?))
+    }
+    /// A new file only this call creates, private to its owner, never through a link.
+    pub fn create(&self, name: &str) -> Result<File> {
+        if components(name)?.len() != 1 {
+            return Err("invalid staging name".into());
+        }
+        platform::create(&self.0, name)
+    }
     pub fn unlink(&self, name: &str) -> Result<()> {
         if components(name)?.len() != 1 {
             return Err("invalid staging name".into());
@@ -114,6 +137,26 @@ impl Root {
             return Err("invalid replacement name".into());
         }
         platform::replace(&self.0, staged, destination)
+    }
+    /// `replace` without the directory sync: the caller learns apart whether the rename happened
+    /// and whether it reached the disk.
+    pub fn rename(&self, staged: &str, destination: &str) -> Result<()> {
+        if components(staged)?.len() != 1 || components(destination)?.len() != 1 {
+            return Err("invalid replacement name".into());
+        }
+        platform::rename(&self.0, staged, destination)
+    }
+    /// This directory's entries, on disk.
+    pub fn sync(&self) -> Result<()> {
+        platform::synced(&self.0)
+    }
+    /// Which directory this is, whatever path now names it.
+    pub fn identity(&self) -> Result<(u64, u64)> {
+        platform::identity(&self.0)
+    }
+    /// Which file a path below this directory names now, opened without following a link.
+    pub fn file_identity(&self, relative: &str) -> Result<(u64, u64)> {
+        platform::identity(&self.file(relative)?)
     }
     fn file(&self, relative: &str) -> Result<File> {
         let names = components(relative)?;
@@ -184,7 +227,22 @@ mod platform {
         }
     }
     pub fn replace(parent: &File, staged: &str, destination: &str) -> Result<()> {
-        rustix::fs::renameat(parent, staged, parent, destination)?;
+        rename(parent, staged, destination)?;
+        synced(parent)
+    }
+    pub fn rename(parent: &File, staged: &str, destination: &str) -> Result<()> {
+        Ok(rustix::fs::renameat(parent, staged, parent, destination)?)
+    }
+    pub fn identity(f: &File) -> Result<(u64, u64)> {
+        let m = f.metadata()?;
+        Ok((m.dev(), m.ino()))
+    }
+    /// The directory's entries, on disk.
+    pub fn synced(parent: &File) -> Result<()> {
+        #[cfg(test)]
+        if super::FAIL_DIRECTORY_SYNC.get() {
+            return Err("injected directory sync failure".into());
+        }
         parent.sync_all()?;
         Ok(())
     }
@@ -385,6 +443,23 @@ mod platform {
         let file = unsafe { File::from_raw_handle(handle) };
         plain(&file, dir)?;
         Ok(file)
+    }
+    pub fn rename(parent: &File, staged: &str, destination: &str) -> Result<()> {
+        replace(parent, staged, destination)
+    }
+    /// A rename through this handle is durable when it returns.
+    pub fn synced(_: &File) -> Result<()> {
+        Ok(())
+    }
+    pub fn identity(f: &File) -> Result<(u64, u64)> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok((
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ))
     }
     pub fn links(f: &File) -> Result<u64> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();

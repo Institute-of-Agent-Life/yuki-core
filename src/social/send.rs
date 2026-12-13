@@ -45,21 +45,20 @@ pub async fn route(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Resu
         return Err("private receiver changed".into());
     }
     let (target, revision) = if group {
-        let space: Vec<String> = serde_json::from_str(r.try_get("space")?)?;
-        if space.len() != 3
-            || space[0] != "qq"
-            || space[1] != r.try_get::<String, _>("namespace")?
-        {
-            return Err("invalid original QQ space".into());
-        }
-        let route = crate::ingress::group_recovery::route(conn, &space[1], &space[2]).await?;
-        if route
-            .as_ref()
-            .is_some_and(|(pin, _, enabled)| !enabled || pin != &stage)
-        {
+        // The group however its entry spelled it: its route and its OneBot target by its number.
+        let namespace: String = r.try_get("namespace")?;
+        let group =
+            crate::ingress::group_recovery::Group::parse(r.try_get("space")?, "qq", &namespace)?
+                .filter(|group| group.namespace == namespace)
+                .ok_or("invalid original QQ space")?;
+        let route =
+            crate::ingress::group_recovery::route(conn, &group.namespace, &group.native).await?;
+        if route.as_ref().is_some_and(|(pin, _, enabled)| {
+            !enabled || pin.as_ref().is_some_and(|pin| *pin != stage)
+        }) {
             return Err("group route changed".into());
         }
-        (space[2].parse()?, route.map(|(_, rev, _)| rev))
+        (group.id()?, route.map(|(_, rev, _)| rev))
     } else {
         (r.try_get::<String, _>("human")?.parse()?, None)
     };
@@ -109,8 +108,14 @@ async fn prepare(
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(source).bind(&r.stage).bind(&r.entry).fetch_one(&mut *conn).await?;
         let first = parts
             .first_mut()
+            .filter(|p| p.quotable)
             .and_then(|p| p.params["message"].as_array_mut())
-            .ok_or("reply needs message content")?;
+            .ok_or_else(|| {
+                crate::tools::contract::Refusal::new(
+                    "reply_target_unquotable",
+                    "第一条消息不能引用，未发送。",
+                )
+            })?;
         first.insert(0, json!({"type":"reply","data":{"id":locator}}));
     }
     sqlx::query("INSERT INTO social_plans(namespace,operation_id,actor,entry,stage,recipient_stage,native_target,scope,window,route_revision) VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -333,9 +338,13 @@ pub async fn settle(
         _ => None,
     };
     if state == "confirmed" {
-        sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
+        // A group file has no message ID; the file_id its upload returned is what a quote names.
+        let file_id = reply
+            .filter(|_| file)
+            .and_then(|v| v["data"]["file_id"].as_str());
+        sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at,file_id) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)")
             .bind(&stage).bind(&entry).bind(&locator).bind(exec).bind(&child).bind(row.try_get::<String,_>("actor")?)
-            .bind(if erased{"{}"}else{row.try_get("params")?}).bind(echo).execute(&mut *conn).await?;
+            .bind(if erased{"{}"}else{row.try_get("params")?}).bind(echo).bind(file_id).execute(&mut *conn).await?;
     }
     if erased && let Some(echo) = echo {
         sqlx::query("UPDATE events SET envelope='{}',mentions='[]' WHERE id=?")

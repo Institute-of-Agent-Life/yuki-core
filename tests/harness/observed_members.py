@@ -16,9 +16,12 @@ def run(ctx):
     owner=Owner(ctx,'observed-members',42)
     space=json.dumps(['qq','compact','700'],separators=(',',':'))
     foreign=json.dumps(['qq','compact','701'],separators=(',',':'))
-    bob=str(uuid.uuid4());stranger=str(uuid.uuid4())
+    bob=str(uuid.uuid4());stranger=str(uuid.uuid4());admin=str(uuid.uuid4())
     with owner.svc.running():
         owner.op('person','create',bob);owner.op('person','create',stranger)
+        # The group's one switch belongs to a superuser of its own; the reader stays an ordinary member.
+        owner.op('person','create',admin);owner.op('person','set-admin',admin,'true')
+        owner.op('account','open','qq','compact','209',1,'--person',admin,'--start',1)
         second=owner.op('account','open','qq','compact','201',1,'--person',owner.actor,'--start',1)
         peer=owner.op('account','open','qq','compact','202',1,'--person',bob,'--start',1)
         hidden=owner.op('account','open','qq','compact','203',1,'--person',stranger,'--start',1)
@@ -46,10 +49,26 @@ def run(ctx):
             finally:socket.close()
             owner.until(lambda:not owner.op('qq','status','100')['online'])
             ctx.equal('observing an unknown mention does not fabricate identity',owner.rows('SELECT count(*) FROM assignments WHERE account_id=?',unknown),[(0,)])
-        cfg.write_text(cfg.read_text().replace('\"700\"=\"observe\"','\"700\"=\"paused\"'))
+        def switch(text,message_id,probe=False):
+            """The superuser's native group switch, answered by the Bot online for it alone."""
+            socket=QQ(owner.svc.address,'100','offline-members')
+            try:
+                owner.until(lambda:owner.op('qq','status','100')['online'])
+                socket.send({'post_type':'message','message_type':'group','self_id':100,'user_id':209,'group_id':700,'message_id':message_id,'time':100,'sender':{'user_id':209,'nickname':'Group admin'},'message':text})
+                action=socket.receive()
+                if probe:
+                    socket.send({'echo':action['echo'],'status':'ok','retcode':0,'data':{'group_id':700,'user_id':100}})
+                    action=socket.receive()
+                return action['params']['message']
+            finally:
+                socket.close()
+                owner.until(lambda:not owner.op('qq','status','100')['online'])
         with owner.svc.running(environment=environment):
+            # A closed group admits nothing, an operator's accepted record included, so the turn starts while the
+            # group is open; its sends then pause under it, and the Bot goes offline, before it reads.
             event=owner.human('Read the observed member directory',group=space)
             wire,q=owner.wire(model)
+            ctx.equal('the group closes while the turn waits',switch('/ai admin group current disable',13002),'group control: disabled')
             ctx.equal('normal Main declares get_members as contract 41 pins it',next(t['function'] for t in wire['tools'] if t['function']['name']=='get_members'),outcome.declaration('get_members'))
             snapshots=[]
             def invoke(args,accepted=True):
@@ -90,8 +109,13 @@ def run(ctx):
             reply(q);owner.finished(event)
             owner.op('privacy','forget','member-bob-erasure',bob)
         with owner.svc.running(environment=environment):
+            ctx.equal('the group reopens after restart',switch('/ai admin group current enable',13003,True),'group recovery: enabled')
             fresh=owner.human('Read current observed directory after restart',group=space)
-            _,q=owner.wire(model);reply(q,calls=[call('after-erasure','get_members',{})])
+            _,q=owner.wire(model)
+            # The fresh turn is admitted while the group is open; the ordinary member then reads with the group
+            # closed and the Bot offline.
+            ctx.equal('the group closes again before the fresh read',switch('/ai admin group current disable',13004),'group control: disabled')
+            reply(q,calls=[call('after-erasure','get_members',{})])
             wire,q=owner.wire(model)
             result=outcome.receipt(json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')=='after-erasure')))
             ctx.equal('fresh original directory call succeeds after restart',result['state'],'confirmed')

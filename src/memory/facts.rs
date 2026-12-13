@@ -120,7 +120,40 @@ pub async fn read(
         json!({"items":items,"next_cursor":if ids.len()>limit as usize{ids.get(limit as usize-1)}else{None}}),
     )
 }
-async fn verify_subject(conn: &mut SqliteConnection, r: &Reader, s: &Subject) -> Result<String> {
+/// The visible group entry's space a subject's group names. A QQ group may be named by any spelling
+/// of its number; the fact keeps the one its entry is stored under.
+async fn visible_space(conn: &mut SqliteConnection, r: &Reader, space: &str) -> Result<String> {
+    use crate::ingress::group_recovery::Group;
+    let visible: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT space FROM entries WHERE scope='group' AND space IS NOT NULL AND id IN(SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::to_string(&r.base.entries)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    if visible.iter().any(|v| v == space) {
+        return Ok(space.to_owned());
+    }
+    let named: Vec<&String> = visible
+        .iter()
+        .filter(|v| {
+            Group::parse(v, "qq", "")
+                .ok()
+                .flatten()
+                .is_some_and(|group| {
+                    Group::parse(space, "qq", &group.namespace).ok().flatten() == Some(group)
+                })
+        })
+        .collect();
+    match named.as_slice() {
+        [one] => Ok((*one).clone()),
+        _ => Err("group outside original scope".into()),
+    }
+}
+async fn verify_subject(
+    conn: &mut SqliteConnection,
+    r: &Reader,
+    s: &mut Subject,
+) -> Result<String> {
     let visibility = s.visibility.as_deref().unwrap_or("subject");
     if let Some(granted) = &r.write_subject {
         if !scope::same_subject(conn, granted, s).await? {
@@ -144,11 +177,8 @@ async fn verify_subject(conn: &mut SqliteConnection, r: &Reader, s: &Subject) ->
     if let Some(person) = &s.person {
         sqlx::query_scalar::<_,String>("SELECT p.id FROM persons p JOIN persons root ON root.id=coalesce(p.current_root,p.id) WHERE p.id=? AND p.enabled AND root.enabled").bind(person).fetch_one(&mut *conn).await?;
     }
-    if let Some(space) = &s.space {
-        let present:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM entries WHERE scope='group' AND space=? AND id IN(SELECT value FROM json_each(?)))").bind(space).bind(serde_json::to_string(&r.base.entries)?).fetch_one(&mut *conn).await?;
-        if !present {
-            return Err("group outside original scope".into());
-        }
+    if let Some(space) = s.space.clone() {
+        s.space = Some(visible_space(conn, r, &space).await?);
     }
     if matches!(visibility, "private" | "group") {
         let entry = s.entry.as_deref().ok_or("SELF visibility entry required")?;
@@ -236,8 +266,9 @@ pub async fn edit(
             if body.trim().is_empty() || fact_key.trim().is_empty() || evidence.is_empty() {
                 return Err("fact text, key and original evidence required".into());
             }
-            let visibility = verify_subject(conn, r, subject).await?;
-            let id = insert_fact(conn, exec, subject, &visibility, fact_key).await?;
+            let mut subject = subject.clone();
+            let visibility = verify_subject(conn, r, &mut subject).await?;
+            let id = insert_fact(conn, exec, &subject, &visibility, fact_key).await?;
             sources(conn, r, actor, &id, evidence).await?;
             (id, 1, "active", Some(body.clone()), *confidence)
         }

@@ -212,10 +212,18 @@ def run(ctx):
             )
             other = invoke("save_memory", direct, "direct-third-party")["result"]
             projection["direct"] = snapshot(other["fact_id"])
+            # Admission keeps a QQ group under its one spelling, the receiving Bot's key, a bare value
+            # included; the v4 oracle names the same group by its number.
             ctx.equal(
                 "original explicit and third-party provenance reproduced exactly",
                 projection,
-                {key: oracle["projection"][key] for key in projection},
+                {
+                    key: dict(
+                        oracle["projection"][key],
+                        group=json.dumps(["qq", "compact", oracle["projection"][key]["group"]], separators=(",", ":")),
+                    )
+                    for key in projection
+                },
             )
             direct_exec = o.rows("SELECT id FROM executions WHERE source=?", evt)[0][0]
             ctx.equal(

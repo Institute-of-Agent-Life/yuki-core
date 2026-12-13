@@ -110,8 +110,9 @@ pub(crate) async fn qq_route(
     namespace: &str,
     group: &str,
 ) -> Result<Option<(String, i64, bool)>> {
-    Ok(sqlx::query_as("SELECT r.stage,r.revision,r.enabled FROM recovered_groups r
-      JOIN participation_qq_receivers b ON b.stage=r.stage WHERE r.namespace=?1 AND r.native_group=?2
+    Ok(sqlx::query_as("SELECT coalesce(r.stage,g.stage),r.revision,r.enabled FROM recovered_groups r
+      LEFT JOIN participation_qq_groups g ON g.namespace=r.namespace AND g.native_group=r.native_group
+      JOIN participation_qq_receivers b ON b.stage=coalesce(r.stage,g.stage) WHERE r.namespace=?1 AND r.native_group=?2
       UNION ALL SELECT g.stage,0,g.enabled FROM participation_qq_groups g
       JOIN participation_qq_receivers b ON b.stage=g.stage WHERE g.namespace=?1 AND g.native_group=?2
       AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=?1 AND native_group=?2) LIMIT 1")

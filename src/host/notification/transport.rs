@@ -75,11 +75,16 @@ pub(crate) async fn qq_route(
     }
     let group = row.get::<&str, _>("scope") == "group";
     let (target, revision) = if group {
-        let address: (String, String, String) = serde_json::from_str(row.get("space"))?;
-        let route = super::super::participation::qq_route(db, &address.1, &address.2)
+        let group = crate::ingress::group_recovery::Group::parse(
+            row.get("space"),
+            row.get("platform"),
+            row.get("namespace"),
+        )?
+        .ok_or("notification group receiver unavailable")?;
+        let route = super::super::participation::qq_route(db, &group.namespace, &group.native)
             .await?
             .ok_or("notification group receiver unavailable")?;
-        (address.2.parse()?, Some(route.1))
+        (group.id()?, Some(route.1))
     } else {
         (row.get::<&str, _>("native").parse()?, None)
     };
@@ -136,10 +141,14 @@ pub(crate) async fn serve(
                     Err(error) => Err(error),
                 };
                 if let Err(error) = &result {
-                    let category = match error.to_string().as_str() {
-                        "original receiver offline before dispatch" => Some("bot_unavailable"),
-                        "original gateway delivery unavailable" => Some("gateway_disconnected"),
-                        _ => None,
+                    let category = if error.is::<crate::ingress::group_recovery::Closed>() {
+                        Some("group_closed")
+                    } else {
+                        match error.to_string().as_str() {
+                            "original receiver offline before dispatch" => Some("bot_unavailable"),
+                            "original gateway delivery unavailable" => Some("gateway_disconnected"),
+                            _ => None,
+                        }
                     };
                     if let Some(category) = category {
                         let _ = super::super::write(

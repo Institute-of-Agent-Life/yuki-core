@@ -225,23 +225,80 @@ impl Hub {
             },
         )
         .await?;
-        let mut planner = request(
-            0,
-            "gateway.plan_send",
-            "gateway.plan_send",
-            json!({"route":address,"message":message}),
-        );
-        if !mentions.is_empty() {
-            planner.args["mentions"] = serde_json::to_value(&mentions)?;
+        // A send already planned keeps its plan and its children's IDs: main froze text and image
+        // in one plan before images were sent alone, and resuming it must not change that plan.
+        let frozen: Option<String> = sqlx::query_scalar(
+            "SELECT payload FROM operations WHERE namespace=? AND operation_id=?",
+        )
+        .bind(exec)
+        .bind(format!("{operation}:gateway:0"))
+        .fetch_optional(store.readers())
+        .await?;
+        let merged = frozen
+            .as_deref()
+            .map(serde_json::from_str::<Value>)
+            .transpose()?
+            .is_some_and(|plan| plan.get("media").is_some());
+        // An image is its own effect on every platform, as on QQ: text with its quote and mentions
+        // is planned and sent first, then the image alone. A file, or an image sent as a file,
+        // keeps its caption.
+        let split = !merged
+            && selected.is_some()
+            && message["attachment_kind"] == "image"
+            && message["text"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty());
+        let mut pieces = Vec::new();
+        if split {
+            let mut text = json!({"text":message["text"]});
+            if let Some(event) = message.get("reply_to_event_id") {
+                text["reply_to_event_id"] = event.clone();
+            }
+            let mut image = message;
+            if let Some(fields) = image.as_object_mut() {
+                fields.remove("text");
+                fields.remove("reply_to_event_id");
+            }
+            pieces.push((text, None, reply, mentions));
+            pieces.push((image, selected, None, Vec::new()));
+        } else {
+            pieces.push((message, selected, reply, mentions));
         }
-        if let Some(media) = &selected {
-            planner.args["media"] = media.clone();
-        }
-        if let Some(reply) = &reply {
-            planner.args["reply"] = reply.clone();
-        }
-        let planned = self.execute(store, planner.clone()).await?;
-        let (state, result) = if planned["state"] == "confirmed" {
+        let mut ordinal = 0;
+        let mut receipts = Vec::new();
+        let mut planned_parts = 0;
+        let mut state = "confirmed";
+        let mut unplanned = None;
+        for (message, selected, reply, mentions) in &pieces {
+            let mut planner = request(
+                ordinal,
+                "gateway.plan_send",
+                "gateway.plan_send",
+                json!({"route":address,"message":message}),
+            );
+            ordinal += 1;
+            if !mentions.is_empty() {
+                planner.args["mentions"] = serde_json::to_value(mentions)?;
+            }
+            if let Some(media) = selected {
+                planner.args["media"] = media.clone();
+            }
+            if let Some(reply) = reply {
+                planner.args["reply"] = reply.clone();
+            }
+            let planned = self.execute(store, planner.clone()).await?;
+            if planned["state"] != "confirmed" {
+                if !matches!(planned["state"].as_str(), Some("failed" | "unknown")) {
+                    return Err("original gateway plan pending".into());
+                }
+                state = if planned["state"] == "failed" {
+                    "failed"
+                } else {
+                    "unknown"
+                };
+                unplanned = Some(planned);
+                break;
+            }
             let stored = effects::invoke(
                 store,
                 effects::Action::Read {
@@ -260,9 +317,28 @@ impl Hub {
             let reply_matches = visible.next().and_then(|p| p.get("reply")) == reply.as_ref()
                 && visible.all(|p| p.get("reply").is_none());
             let preparations_match = super::preparation::validate(parts);
+            // An image planned alone leaves alone: no part of its plan may carry text. A plan whose
+            // first part already exists was sent under the rules it was planned with, as main
+            // planned text beside a picture, and settles from its parts' receipts.
+            let sent: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM operations WHERE namespace=? AND operation_id=?)",
+            )
+            .bind(exec)
+            .bind(format!("{operation}:gateway:{ordinal}"))
+            .fetch_one(store.readers())
+            .await?;
+            let alone = !sent
+                && selected.is_some()
+                && message["attachment_kind"] == "image"
+                && message["text"].as_str().is_none_or(str::is_empty);
             let text_matches = super::gateway_text::validate(parts, message["text"].as_str())
                 .is_ok()
-                && super::gateway_mentions::validate(parts, &mentions).is_ok();
+                && super::gateway_mentions::validate(parts, mentions).is_ok()
+                && !(alone
+                    && parts.iter().any(|p| {
+                        p.get("text_range").is_some()
+                            || p.get("text").is_some_and(|t| !t.is_null() && *t != "")
+                    }));
             if !text_matches
                 || !preparations_match
                 || !reply_matches
@@ -277,7 +353,7 @@ impl Hub {
                     "gateway_plan_preparation_mismatch"
                 } else if reply_matches {
                     "gateway_plan_media_mismatch"
-                } else { "gateway_plan_reply_mismatch" },"receipts":[]});
+                } else { "gateway_plan_reply_mismatch" },"receipts":receipts});
                 return Ok(Some(
                     effects::invoke(
                         store,
@@ -291,8 +367,7 @@ impl Hub {
                     .await?,
                 ));
             }
-            let mut receipts = Vec::new();
-            let mut state = "confirmed";
+            planned_parts += parts.len();
             for (i, part) in parts.iter().enumerate() {
                 let method = if part["preparation"] == true {
                     "gateway.prepare_part"
@@ -300,12 +375,13 @@ impl Hub {
                     "gateway.dispatch_part"
                 };
                 let mut child = request(
-                    i as i64 + 1,
+                    ordinal,
                     method,
                     method,
                     json!({"route":address,"part":part,"part_ordinal":i}),
                 );
-                super::gateway_mentions::attach(&mut child.args, &mentions)?;
+                ordinal += 1;
+                super::gateway_mentions::attach(&mut child.args, mentions)?;
                 if let Some(media) = part.get("media") {
                     child.args["media"] = media.clone();
                     child.args["purpose"] = json!("deliver");
@@ -345,18 +421,14 @@ impl Hub {
                     break;
                 }
             }
-            (state, json!({"parts":receipts,"planned":parts.len()}))
-        } else if matches!(planned["state"].as_str(), Some("failed" | "unknown")) {
-            (
-                if planned["state"] == "failed" {
-                    "failed"
-                } else {
-                    "unknown"
-                },
-                json!({"plan":planned}),
-            )
-        } else {
-            return Err("original gateway plan pending".into());
+            if state != "confirmed" {
+                break;
+            }
+        }
+        let result = match unplanned {
+            Some(planned) if receipts.is_empty() => json!({"plan":planned}),
+            Some(planned) => json!({"parts":receipts,"planned":planned_parts,"plan":planned}),
+            None => json!({"parts":receipts,"planned":planned_parts}),
         };
         let outcome = match state {
             "confirmed" => effects::Outcome::Confirmed,

@@ -303,7 +303,8 @@ async fn candidates(
 fn text_segment(text: &str) -> Value {
     json!({"type":"text","data":{"text":text}})
 }
-fn mentions(line: &str, candidates: &[Candidate]) -> Vec<Value> {
+/// A name never selects the sending account itself; an explicit `{account:UUID}` still does.
+fn mentions(line: &str, candidates: &[Candidate], sender: Option<&str>) -> Vec<Value> {
     let mut segments = Vec::new();
     let mut literal = String::new();
     let mut offset = 0;
@@ -345,7 +346,11 @@ fn mentions(line: &str, candidates: &[Candidate]) -> Vec<Value> {
         } else {
             candidates
                 .iter()
-                .filter(|c| !c.name.is_empty() && trimmed.starts_with(&c.name))
+                .filter(|c| {
+                    !c.name.is_empty()
+                        && trimmed.starts_with(&c.name)
+                        && Some(c.account.as_str()) != sender
+                })
                 .fold(None, |best: Option<&Candidate>, c| {
                     if best.is_none_or(|b| c.name.len() > b.name.len()) {
                         Some(c)
@@ -386,6 +391,8 @@ pub struct Part {
     pub version: Option<String>,
     pub action: String,
     pub params: Value,
+    /// Only a chat message of text or an image can carry the send's quote.
+    pub quotable: bool,
 }
 pub async fn plan(
     conn: &mut SqliteConnection,
@@ -397,6 +404,11 @@ pub async fn plan(
     msg.validate()?;
     let (entry, group, target) = (&route.entry, route.group, route.target);
     let names = candidates(conn, entry, &msg.text).await?;
+    let sender: Option<String> =
+        sqlx::query_scalar("SELECT account_id FROM assignments WHERE id=?")
+            .bind(&route.stage)
+            .fetch_optional(&mut *conn)
+            .await?;
     let dest = if group { "group_id" } else { "user_id" };
     let send = if group {
         "send_group_msg"
@@ -414,7 +426,7 @@ pub async fn plan(
             if section.is_empty() {
                 continue;
             }
-            let segments = mentions(&section, &names);
+            let segments = mentions(&section, &names, sender.as_deref());
             let mut current = Vec::new();
             let mut length = 0;
             for part in segments {
@@ -453,7 +465,7 @@ pub async fn plan(
         }
     }
     let mut parts = Vec::new();
-    let mut first_image = None;
+    let mut image = None;
     if let Some(asset) = msg.artifact() {
         let row=sqlx::query("SELECT b.kind,b.filename,b.peer_reference FROM social_media_bindings b JOIN media_version_readers r ON r.version=b.id AND r.producer=b.execution WHERE b.id=? AND r.reader=?")
             .bind(asset).bind(exec).fetch_optional(&mut *conn).await?.ok_or(UnavailableVersion)?;
@@ -467,24 +479,40 @@ pub async fn plan(
         }
         let kind = msg.kind(&stored).to_owned();
         let reference: String = row.try_get("peer_reference")?;
+        let name = msg.name().cloned().unwrap_or(row.try_get("filename")?);
         if kind == "image" {
-            if bodies.is_empty() {
-                bodies.push(Vec::new());
-            }
-            first_image = Some(asset.clone());
-            bodies[0].push(json!({"type":"image","data":{"file":reference}}));
+            // Every image is its own message after the text, with its own receipt: its order,
+            // quote and media version never depend on sharing a message with a caption.
+            image = Some(Part {
+                version: Some(asset.clone()),
+                action: send.into(),
+                params: json!({dest:target,"message":[{"type":"image","data":{"file":reference}}]}),
+                quotable: true,
+            });
+        } else if group {
+            parts.push(Part {
+                version: Some(asset.clone()),
+                action: "upload_group_file".into(),
+                params: json!({dest:target,"file":reference,"name":name}),
+                quotable: false,
+            });
         } else {
-            parts.push(Part{version:Some(asset.clone()), action:if group{"upload_group_file"}else{"upload_private_file"}.into(),
-                params:json!({dest:target,"file":reference,"name":msg.name().unwrap_or(&row.try_get("filename")?)})});
+            // A private file segment returns the message ID that upload_private_file drops.
+            parts.push(Part {
+                version: Some(asset.clone()),
+                action: send.into(),
+                params: json!({dest:target,"message":[{"type":"file","data":{"file":reference,"name":name}}]}),
+                quotable: false,
+            });
         }
     }
-    for body in bodies {
-        parts.push(Part {
-            version: first_image.take(),
-            action: send.into(),
-            params: json!({dest:target,"message":body}),
-        });
-    }
+    parts.extend(bodies.into_iter().map(|body| Part {
+        version: None,
+        action: send.into(),
+        params: json!({dest:target,"message":body}),
+        quotable: true,
+    }));
+    parts.extend(image);
     Ok(parts)
 }
 
@@ -515,5 +543,33 @@ mod tests {
             Some(Stored::Legacy { .. })
         ));
         assert!(Message::parse(r#"{"artifact_id":"a1"}"#).is_err());
+    }
+
+    #[test]
+    fn a_name_never_mentions_the_sending_account() {
+        let candidates = [
+            Candidate {
+                account: "bot".into(),
+                native: "100".into(),
+                name: "Yuki".into(),
+            },
+            Candidate {
+                account: "alice".into(),
+                native: "200".into(),
+                name: "Alice".into(),
+            },
+        ];
+        assert_eq!(
+            mentions("@Yuki @Alice hi", &candidates, Some("bot")),
+            vec![
+                json!({"type":"text","data":{"text":"@Yuki "}}),
+                json!({"type":"at","data":{"qq":"200"}}),
+                json!({"type":"text","data":{"text":" hi"}}),
+            ]
+        );
+        assert_eq!(
+            mentions("@{account:bot} hi", &candidates, Some("bot"))[0],
+            json!({"type":"at","data":{"qq":"100"}})
+        );
     }
 }
