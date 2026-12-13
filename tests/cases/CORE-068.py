@@ -1137,11 +1137,12 @@ def migration(ctx, s):
                      " WHERE f.number=? AND v.body IS NOT NULL", forgotten), [(0,)])
     after = counted()
     s.stop()
+    newer = 73  # one past the last migration this checkout ships
     s.sql(("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)"
-           " VALUES(73,'a newer reader',1,x'00',0)", ()))
+           f" VALUES({newer},'a newer reader',1,x'00',0)", ()))
     refused = o.svc.command("migrate", accepted=False, name="a reader that does not know an applied migration refuses the store")
-    ctx.check("the refusal names the migration it does not know", "73" in refused)
-    s.sql(("DELETE FROM _sqlx_migrations WHERE version=73", ()))
+    ctx.check("the refusal names the migration it does not know", str(newer) in refused)
+    s.sql(("DELETE FROM _sqlx_migrations WHERE version=?", (newer,)))
     s.start()
     ctx.equal("the refused reader wrote nothing", counted(), after)
     return {"before": before, "after_upgrade": upgraded, "after_rebuild": after,
@@ -1152,7 +1153,7 @@ def migration(ctx, s):
                                   "memory_reads (the facts each kept request showed: a later erasure of a fact"
                                   " cleans only requests kept after the upgrade)",
                                   "memory_read_redactions (which executions such an erasure cleaned)"],
-            "refused_reader": {"unknown_version": 69, "wrote": False}}
+            "refused_reader": {"unknown_version": newer, "wrote": False}}
 
 
 def source_review(ctx):
