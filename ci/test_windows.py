@@ -745,6 +745,44 @@ class Arm64Runner(unittest.TestCase):
                                  (None, None, None) if planned is None else (status, planned, opening))
                 self.assertEqual((bool(started), outcome == 0), (status == 'pass', status == 'pass'))
 
+    def test_a_card_with_no_growth_of_its_own_is_planned_at_its_repository_s_and_yuki_core_s_never_by_another_s(self):
+        # Another repository's card in Docker takes a full checkout of it, so its opening and the suite's growth never
+        # fit under H: a card the roots plan no growth of its own for takes its repository's, card_growth keyed by
+        # its prefix. Its own, smaller or larger, still wins. yuki-core's cards and the suite take the suite's.
+        h = POLICY['hard_limit_bytes']
+        small, repository, large, suite = 1024 << 20, 1600 << 20, 2560 << 20, 2240 << 20
+        for card, mode, own, opening, planned, status in [('EXT-082', 'card', None, h - repository, repository, 'pass'),
+                                                          ('EXT-082', 'card', None, h - repository + 1, repository,
+                                                           'fail'),
+                                                          ('EXT-073', 'card', small, h - small, small, 'pass'),
+                                                          ('EXT-073', 'card', large, h - large, large, 'pass'),
+                                                          ('CORE-001', 'card', None, h - suite, suite, 'pass'),
+                                                          ('EXT-082', 'suite', None, h - suite, suite, 'pass')]:
+            with self.subTest(card=card, mode=mode, own=own, opening=opening), TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                plans = {'EXT': {'bytes': repository, 'from': 'a test'}}
+                if own is not None:
+                    plans[card] = {'bytes': own, 'from': 'a test'}
+                _, started, outcome = drive(base, card=card, mode=mode, growth=suite, measure=lambda: opening,
+                                            card_growth=plans, execute=summarised)
+                record = json.loads((base / 'transfer/r-k16.json').read_text(encoding='utf-8'))
+                checked = record.get('precheck', {})
+                self.assertEqual((checked.get('status'), checked.get('planned_bytes'), checked.get('pre_stage')),
+                                 (status, planned, opening))
+                self.assertEqual((bool(started), outcome == 0), (status == 'pass', status == 'pass'))
+
+    def test_the_mac_plans_an_ext_card_s_growth_a_quarter_over_the_most_ext_073_s_runs_grew(self):
+        # The largest growth of EXT-073's runs, each its highest stage peak less its opening, a quarter over, rounded
+        # up to 64 MiB, plans an EXT card the roots plan no growth of its own for.
+        docker = json.loads((Path(windows.__file__).parent / 'v4/roots.json').read_text(encoding='utf-8'))[
+            'hosts']['mac']['platforms']['linux-aarch64']['docker']
+        growth = docker['card_growth']['EXT']
+        measured = [tuple(map(int, found)) for found in re.findall(r'(\d+) - (\d+) = (\d+)', growth['from'])]
+        self.assertGreaterEqual(len(measured), 2, growth['from'])
+        self.assertTrue(all(peak - opening == grew for peak, opening, grew in measured), measured)
+        quarter_over = -(-max(grew for _, _, grew in measured) * 5 // 4)
+        self.assertEqual(growth['bytes'], -(-quarter_over // (64 << 20)) * (64 << 20))
+
     def test_the_mac_plans_each_card_s_own_growth_in_whole_64_mib_within_h_and_says_where_it_came_from(self):
         # A card's own growth is a positive whole number of bytes no larger than H, past which no host could
         # start it; it may be larger than the suite's, should the card's runs measure it so.
