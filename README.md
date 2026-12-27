@@ -55,26 +55,53 @@ target/debug/yuki-core --data ./data operator set-label "local instance"
 target/debug/yuki-core --data ./data operator shutdown
 ```
 
-The Python 3.12 verifier drives the actual Rust binary and records evidence:
+## Core CI
 
-```text
-python ci/check.py CORE-001 --out artifacts/CORE-001/01
-python ci/check.py CORE-005 --out artifacts/CORE-005/01
+From the Mac, run the whole suite in Docker on `ssh win`. This is the sole PR
+check for yuki-core. The launcher uses the pinned Python 3.12 and Rust 1.96.0
+toolchain on the remote Linux/amd64 engine. It streams a snapshot of Git-tracked
+files, checks the file hashes in the container and returns the evidence to a new
+directory. The launcher streams the locked Plugin Base 1.4 and plugin archives
+from GitHub through memory. The container checks their signatures and hashes
+before running the Linux binaries. Stage new source files before a development
+run. No local build is needed.
+
+```sh
+python3.12 -B ci/win_docker.py --out artifacts/ci/win-01
 ```
 
-From the development Mac, run the same source on the authorized Windows SSH host:
+The Yuki Rust refactor has one **60 GB budget** (60,000,000,000 bytes)
+across core, extensions, Desktop and their worktrees. It covers retained build
+outputs, caches, exported evidence and this project's CI image layers. Shared
+layers and hard links count once. Other projects and services are excluded.
 
-```text
-python3 ci/windows.py CORE-001 --host hjw --out artifacts/CORE-001/windows-01
-python3 ci/windows.py CORE-005 --host hjw --out artifacts/CORE-005/windows-01
+The launcher uses the installed image matching the Dockerfile and compatibility
+lock, with pulls disabled. It stops if that image is missing because this shared
+builder cannot enforce a project quota on a cold pull. Cargo uses rsproxy in
+the container. All Rust writes run under the independent 3 GiB K16 slot on
+a size-limited tmpfs. Docker releases the slot at exit. Each attempt records
+in-flight usage in `rust-usage.json`. The launcher keeps the peak across runs
+in `~/.yuki-v41/yuki-rust-usage.jsonl` and never prunes other projects.
+
+For a PR, fetch `refs/pull/NUMBER/merge` and use a clean detached checkout of
+that exact commit. From that checkout run the command above, then verify it with
+
+```sh
+python3.12 -B ci/local_matrix.py NUMBER --win-docker artifacts/ci/win-01 --out artifacts/ci/receipt-01.json
 ```
 
-A yuki-extensions or Yuki-Desktop card runs on the same host, in the same build slot
-and K16 stage, from its own checkout. The snapshot carries the yuki-core files that
-the checkout's `ci/v4/core-tools.lock.json` pins, read from that commit:
+The gate checks the SSH Docker receipt, K16 stage, source, every registered
+card, assertion and artifact against the current merge. A change to the base or
+head requires a fresh run. Verification alone does not post anything. When
+authorized, `--publish` posts just `local-ci/win-docker` and `--merge` also merges
+a verified main PR. Native checks and hosted candidate builds remain optional.
+
+For separate yuki-extensions or Yuki-Desktop diagnostics, the legacy Windows
+helper runs a card from its own checkout on `hjw`. The snapshot carries the
+yuki-core files pinned by that checkout's `ci/v4/core-tools.lock.json`.
 
 ```text
-python3 ci/windows.py EXT-071 --repo ../yuki-extensions --out OUTPUT [--linux-arm64]
+python3 ci/windows.py EXT-071 --repo ../yuki-extensions --out OUTPUT [--linux]
 ```
 
 Each attempt writes a manifest and named evidence. Output directories are never
@@ -83,20 +110,7 @@ then retrieves the original evidence. See [evidence](docs/evidence.md),
 [implementation progress](docs/implementation-progress.md), and the
 [taskbook](docs/taskbook/v3.2/Yuki-Rust重寫總任務書-v3.2.md).
 
-The verifier builds with the lockfile and offline cache, runs Rust cleanup-boundary
-tests, then checks the service through real HTTP, local IPC and SQLite. The merge
-gate covers only Linux aarch64 in Docker on the Mac. Linux x86_64 on hjw with
-`ci/windows.py --linux`, macOS, and Windows are not gated. Only Docker counts. The
-arm64 image comes from `python ci/v4/docker/image.py`. To check a PR, fetch its
-merge ref with `git fetch origin refs/pull/NUMBER/merge`. Create a clean detached
-checkout of `FETCH_HEAD`. From that checkout, run
-`python ci/windows.py suite --linux-arm64 --out OUTPUT`. The suite leaves the K16
-stage record that the gate requires. Then run
-`python ci/local_matrix.py NUMBER --checkout CHECKOUT --linux-aarch64 AARCH64_OUTPUT --out RECEIPT --merge`.
-That command verifies every card and artifact, posts the `local-ci/linux-aarch64`
-status, and merges on the current main base. A base or head change requires a new
-merge checkout. Hosted checks can still be started manually, and current completion
-and candidate status are recorded in the progress document.
+## Private operator
 
 The private operator can create accountless persons, merge them, and manage
 their current enablement and administrative grants. For example,

@@ -31,6 +31,33 @@ def public(name, data):
 
 
 class ConsumerInputs(unittest.TestCase):
+    def test_docker_desktop_checks_the_arm_loader_when_binfmt_is_hidden(self):
+        import compat_matrix as compat
+        lock = {"platforms": {"linux-arm64": {}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            loader = Path(tmp) / "loader"
+            loader.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00")
+            with patch.dict(compat.os.environ, {"YUKI_V4_HOST": "win"}), \
+                    patch.dict(compat.GUEST_LOADERS, {"arm64": str(loader)}), \
+                    patch.object(compat, "native_target", return_value=("linux", "x86_64")), \
+                    patch.object(Path, "is_file", return_value=True), patch.object(Path, "exists", return_value=False), \
+                    patch.object(compat, "guest_runtime") as probe:
+                target, emulation = compat.consumer_target(lock)
+                self.assertEqual(target, ("linux", "arm64"))
+                import released_host
+                self.assertEqual(released_host.runner("linux"), emulation)
+                probe.assert_not_called()
+                runtime = {"linux_runtime": {"minimum_glibc": "2.39"}}
+                with patch.object(compat.shutil, "which", return_value="curl"):
+                    compat.check_runtime(runtime, emulation)
+                probe.assert_called_once_with(runtime, target, [])
+                probe.side_effect = ValueError("unavailable")
+                with self.assertRaisesRegex(ValueError, "unavailable"):
+                    compat.check_runtime(runtime, emulation)
+                loader.write_bytes(b"wrong machine")
+                with self.assertRaisesRegex(ValueError, "AArch64"):
+                    compat.consumer_target(lock)
+
     def test_original_linux_runtime_is_checked_before_replay(self):
         lock = {"linux_runtime": {"minimum_glibc": "2.39"}}
         with patch("compat_matrix.native_target", return_value=("linux", "arm64")):

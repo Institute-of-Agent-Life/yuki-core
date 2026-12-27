@@ -54,6 +54,8 @@ ABOUT = ("The assertions each card's case must pass on each platform, and how of
 VARYING = (
     (re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "<uuid>"),
     (re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"), "<time>"),
+    # Consume the complete win container scratch root before the generic /tmp rule sees it twice.
+    (re.compile(r"/tmp/yuki/tmp/"), "/tmp/"),
     # A path below a temporary directory, up to its first name there: /tmp/x, /var/folders/../T/x, C:\..\Temp\x.
     (re.compile(r"(?:[A-Za-z]:)?([\\/])(?:[^\s\"'<>|\\/]+\1)*?(?:(?i:tmp|temp)|T)\1[^\s\"'<>|\\/]+"), "<tmp>"),
     (re.compile(r"(127\.0\.0\.1|localhost|\[::1\]):\d+"), r"\1:<port>"),

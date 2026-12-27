@@ -38,15 +38,20 @@ pub async fn bootstrap(data: &Path) -> Result<i64> {
             .synchronous(SqliteSynchronous::Full),
     )
     .await?;
-    sqlx::migrate::Migrator::new(EmbeddedMigrations)
-        .await?
-        .run(&mut connection)
-        .await?;
-    let version = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success")
-        .fetch_one(&mut connection)
-        .await?;
+    let result = async {
+        sqlx::migrate::Migrator::new(EmbeddedMigrations)
+            .await?
+            .run(&mut connection)
+            .await?;
+        let version = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&mut connection)
+            .await?;
+        Ok(version)
+    }
+    .await;
+    // Migration errors must also wait for the SQLite worker to release the database.
     connection.close().await?;
-    Ok(version)
+    result
 }
 
 async fn read_pool(data: &Path) -> Result<SqlitePool> {
@@ -410,18 +415,29 @@ impl Store {
     pub fn subscribe_commits(&self) -> broadcast::Receiver<u64> {
         self.signals.hints.subscribe()
     }
-    pub async fn open(data: &Path) -> Result<Self> {
+    pub async fn open(owner: &crate::config::Owner) -> Result<Self> {
+        let data = &owner.data;
         if !data.join("core.sqlite").is_file() {
             return Err("database missing; use init/migrate".into());
         }
         bootstrap(data).await?;
         let mut driver = SqliteDriver::open(data).await?;
-        crate::model::attempt::recover_unanswered(driver.connection()).await?;
-        crate::social::send::recover(driver.connection()).await?;
-        crate::work::management::recover(driver.connection()).await?;
-        Ok(Self::start(driver, read_pool(data).await?))
+        let ready = async {
+            crate::model::attempt::recover_unanswered(driver.connection()).await?;
+            crate::social::send::recover(driver.connection()).await?;
+            crate::work::management::recover(driver.connection()).await?;
+            read_pool(data).await
+        }
+        .await;
+        match ready {
+            Ok(readers) => Ok(Self::start(driver, readers, owner)),
+            Err(error) => {
+                driver.close().await?;
+                Err(error)
+            }
+        }
     }
-    fn start(mut driver: impl Driver, readers: SqlitePool) -> Self {
+    fn start(mut driver: impl Driver, readers: SqlitePool, owner: &crate::config::Owner) -> Self {
         let (commands, mut queue) = mpsc::channel(64);
         let signals = Arc::new(Signals {
             accepting: AtomicBool::new(true),
@@ -430,7 +446,12 @@ impl Store {
             hints: broadcast::channel(16).0,
         });
         let state = signals.clone();
+        // The caller may disappear during startup or shutdown. The writer owns the
+        // lock until its current transaction and every checked-out reader have closed.
+        let owner = owner.clone();
+        let pool = readers.clone();
         tokio::spawn(async move {
+            let mut shutdown = None;
             while let Some(command) = queue.recv().await {
                 match command {
                     Command::Inspect(reply) => {
@@ -439,9 +460,8 @@ impl Store {
                         }
                     }
                     Command::Shutdown(reply) => {
-                        state.accepting.store(false, Ordering::SeqCst);
-                        let _ = reply.send(driver.close().await);
-                        return;
+                        shutdown = Some(reply);
+                        break;
                     }
                     Command::Write(action, reply) => {
                         if reply.is_closed() {
@@ -478,7 +498,13 @@ impl Store {
                 }
             }
             state.accepting.store(false, Ordering::SeqCst);
-            let _ = driver.close().await;
+            drop(queue);
+            let outcome = driver.close().await;
+            pool.close().await;
+            drop(owner);
+            if let Some(reply) = shutdown {
+                let _ = reply.send(outcome);
+            }
         });
         Self {
             draining_http: tokio::sync::watch::channel(false).0,
@@ -542,14 +568,13 @@ impl Store {
         result.await?
     }
     pub async fn shutdown(&self) -> Result<()> {
+        self.signals.accepting.store(false, Ordering::SeqCst);
         let (reply, result) = oneshot::channel();
         self.commands
             .send(Command::Shutdown(reply))
             .await
             .map_err(|_| "writer stopped")?;
-        let outcome = result.await.map_err(|_| "writer close not acknowledged")?;
-        self.readers.close().await;
-        outcome
+        result.await.map_err(|_| "writer close not acknowledged")?
     }
 }
 

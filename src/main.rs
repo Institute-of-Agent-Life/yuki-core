@@ -147,7 +147,7 @@ async fn execute(args: Args) -> Result<()> {
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
-            let mut store = store::Store::open(&owner.data).await?;
+            let mut store = store::Store::open(&owner).await?;
             store.main = config.main.clone().map(Arc::new);
             store.reflection_budget = config.reflection_budget.take();
             store.control = Some(operator::domain::Service::open(

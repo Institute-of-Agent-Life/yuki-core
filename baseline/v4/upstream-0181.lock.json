@@ -1,0 +1,2236 @@
+{
+  "base": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "chain": {
+    "0048": {
+      "blob": "7180e7e6c88751ae24eccbd2c67a8684b68cb37f",
+      "parent": null,
+      "path": "migrations/versions/0048_canonical_3_8_baseline.py",
+      "sha256": "013680dc53b7fab4b94690fd6c8e10bc7d5b11d774727ee5704634020dcc3fee"
+    },
+    "0049": {
+      "blob": "361a729b63e2431cfc86cbbfd9a7e4ca312cb8fc",
+      "parent": "0048",
+      "path": "migrations/versions/0049_canonical_only_bridge.py",
+      "sha256": "25b0535e3926259748b909ba6031cbf14b566bd97cb016c82203e838a78ebee3"
+    },
+    "0050": {
+      "blob": "19f499f82780ebaaee3a4b5dccda990cd13be7be",
+      "parent": "0049",
+      "path": "migrations/versions/0050_plugin_reply_causality.py",
+      "sha256": "4b19b2275ede95e6b85a43b18bff6c9e31d83ec77b1891b772a7aacc5df14915"
+    },
+    "0051": {
+      "blob": "407a2695b5d9662d19eb19b2aa7b2d06f4953ff1",
+      "parent": "0050",
+      "path": "migrations/versions/0051_memory_recall_evaluation.py",
+      "sha256": "ba1b8ce9d164d88f3549d1b0257b96ac5f5c93ddb1bd78e7c04caf4221afec3b"
+    },
+    "0052": {
+      "blob": "b80fe6b0cdfb38f055c7bb96e1866a47c0c69205",
+      "parent": "0051",
+      "path": "migrations/versions/0052_social_operation_receipts.py",
+      "sha256": "9d52496b498a0677d1bf3f7463a6fc60601162173ff00184288b62831f684475"
+    },
+    "0053": {
+      "blob": "2ad9ca059c820b8788dbe0483bacb2a878485d8d",
+      "parent": "0052",
+      "path": "migrations/versions/0053_sandbox_task_runs.py",
+      "sha256": "1e157ab489d4efa7a81c5c8d207e40068aac03dfb772bd14c08ddca3c245c714"
+    },
+    "0054": {
+      "blob": "60d7120a22c6f892ffae82996bcee02912e2bc49",
+      "parent": "0053",
+      "path": "migrations/versions/0054_prompt_projections.py",
+      "sha256": "f65d97bb26ff943f1c30eaff24b82a8e47ca81ac2ce2ce487c4d9ef4ae088376"
+    },
+    "0055": {
+      "blob": "a423add1e47da2c08d9b6f64018d94ab233b6ca4",
+      "parent": "0054",
+      "path": "migrations/versions/0055_audio_transcripts.py",
+      "sha256": "28fe4cf8c579725078f9d2b9874185a166f851d410a2f0db033cdb31677e5e9d"
+    },
+    "0056": {
+      "blob": "508bb230d5be0760e59a75b36c60f2941da4cf77",
+      "parent": "0055",
+      "path": "migrations/versions/0056_runtime_work.py",
+      "sha256": "bd77059214b8a33ded8a7d5cbfca8025d75e453a3f32c0b268b479ddf82d41ff"
+    },
+    "0057": {
+      "blob": "0733a14b7f06c615f974714a814e7271bbb10fd8",
+      "parent": "0056",
+      "path": "migrations/versions/0057_subagents.py",
+      "sha256": "3eb3d9aec53e386a5471a70c90ac1aef6d8814d844c12c96f2081e8cef531398"
+    },
+    "0058": {
+      "blob": "0dc569ad09d63fa9eb5035c91bde6b3fe49ebddd",
+      "parent": "0057",
+      "path": "migrations/versions/0058_internal_source_anchors.py",
+      "sha256": "faa6428988a549884bf1f1641021c4ee085dcb5cbe93decdc9871ce9c92980f2"
+    },
+    "0059": {
+      "blob": "ee9869720e666b2bdbd0c07019cb6e537805f525",
+      "parent": "0058",
+      "path": "migrations/versions/0059_runtime_recovery.py",
+      "sha256": "91209f4bc898bb1a162df563670c32e5e32b02a289d39cd982550d6f54239461"
+    },
+    "0060": {
+      "blob": "67f35e1729141ee1908f2d39839ba517fba6f2b2",
+      "parent": "0059",
+      "path": "migrations/versions/0060_main_agent_entrypoints.py",
+      "sha256": "9b820651723a471a8a331499e1aa5ea136db9b7ec6aba61827d5e0ad7005f19f"
+    },
+    "0061": {
+      "blob": "311c15bf179d64cf89f9617b6f8a8c3c66283820",
+      "parent": "0060",
+      "path": "migrations/versions/0061_self_reflection_cycles.py",
+      "sha256": "be3a53ee5d6803c38f1b212c2dba58ce39a2d0d12b30d7420c902ed3d241e4ee"
+    },
+    "0062": {
+      "blob": "d332873b882d73c70d86481280ece565e53621de",
+      "parent": "0061",
+      "path": "migrations/versions/0062_remove_social_rate_limits.py",
+      "sha256": "6983292a168dd56d81d16b3cb8282afe3a8e8f2b926b932548da325d15ef870e"
+    },
+    "0063": {
+      "blob": "072998a9801b844e16a652404e4cb0875bdc8e37",
+      "parent": "0062",
+      "path": "migrations/versions/0063_remove_reply_effect_cadence.py",
+      "sha256": "4e1de70432b593ab7c4839f8231506dab15c7bdb00ce8bc9b3e65891c99a4edb"
+    },
+    "0064": {
+      "blob": "f0a31a4ae36edea72cd37e8632bd97dfec1283ea",
+      "parent": "0063",
+      "path": "migrations/versions/0064_remove_agent_tool_allowlist.py",
+      "sha256": "cb0f4405dfa067871cd98a3f7e982a4320cf3e9536d9af3126def8cbaf524f50"
+    },
+    "0066": {
+      "blob": "66f7734b8c9059487ac81f0f7b5c0c7f3a4421c0",
+      "parent": "0064",
+      "path": "migrations/versions/0066_autonomy_admission.py",
+      "sha256": "d41211d67e2ccac73b3a17986d021d7c43121c5a8a36455f3c559763d186d5ae"
+    },
+    "0067": {
+      "blob": "82656739403b318fd567876530a5dc35457d804d",
+      "parent": "0066",
+      "path": "migrations/versions/0067_self_initiative_memory.py",
+      "sha256": "de830cfc0836fd1ca6dcbe71e4d4939f08fef3ea34c07a33c095fc4876d7b52a"
+    },
+    "0068": {
+      "blob": "6f21e04684e09f19fce29189e35523c71836aad9",
+      "parent": "0067",
+      "path": "migrations/versions/0068_canonical_reply_reference.py",
+      "sha256": "c43bcdc47affe1ea340dc24880588022b26b45392119b774d8bc292d42ce9d7b"
+    },
+    "0069": {
+      "blob": "d1ee4ada7b72af1b81b58aeeb7fa6c81fe65f346",
+      "parent": "0068",
+      "path": "migrations/versions/0069_social_receipt_event_reference.py",
+      "sha256": "41531132e0dce1d00a3dba7984ee65cefb637139e15bd191c4718fa5f2425af1"
+    },
+    "0070": {
+      "blob": "cdf53f096aaaf70c6d496c04b949f218b1ee90f4",
+      "parent": "0069",
+      "path": "migrations/versions/0070_intrinsic_initiative_thread.py",
+      "sha256": "1c2c0379692f99a045d0e7e7f396d8806b157188970faf5d958a7491ec5f7bc8"
+    },
+    "0071": {
+      "blob": "1892220ce06e5ac8f544c5a526c1ea5daccc810d",
+      "parent": "0070",
+      "path": "migrations/versions/0071_self_automation_and_work_wait.py",
+      "sha256": "afbb9b88cc2039509fdf5df8d13a789817ca80cb91bea9062ddcd021ef91cc05"
+    },
+    "0072": {
+      "blob": "64da6527e257547a6317f8644b36f9d13cee7e69",
+      "parent": "0071",
+      "path": "migrations/versions/0072_conversation_media.py",
+      "sha256": "937195a45ced44ae99fea45256e4e08a761c9b2d6db326b8ddd78e03e87bd61f"
+    },
+    "0073": {
+      "blob": "b7b3648ae04e30899357c22d4f44dc90a8c11d40",
+      "parent": "0072",
+      "path": "migrations/versions/0073_control_execution_intents.py",
+      "sha256": "eb7c969fd8cf10474f07bc57c1a2ffe70b207c411a43b150a0cbed89ea677691"
+    },
+    "0074": {
+      "blob": "8792085860174fb908b86c8529a8e289b2f7be98",
+      "parent": "0073",
+      "path": "migrations/versions/0074_execution_trace.py",
+      "sha256": "62971a94f42dea70d14878272cd870e2f3d8e4e4cfa34d29f6017130285eda34"
+    },
+    "0075": {
+      "blob": "bc52e55e133701f711d6727b9c94385afdb21134",
+      "parent": "0074",
+      "path": "migrations/versions/0075_execution_trace_delivery.py",
+      "sha256": "127e9d9ba8c7bd16a25af360cff8739aeeb78d1666c02501041e6e3f9ade4997"
+    },
+    "0076": {
+      "blob": "0946fe59fb8a4ebf43126dc7073b28b1d70dad41",
+      "parent": "0075",
+      "path": "migrations/versions/0076_work_observation_indexes.py",
+      "sha256": "8fa9bcce97cf6b9353956f21b2995ab4b365e266d08f58275a92133b505b424f"
+    },
+    "0077": {
+      "blob": "425ca89b9e095163cfc817b452056a7e6906414c",
+      "parent": "0076",
+      "path": "migrations/versions/0077_execution_trace_read_indexes.py",
+      "sha256": "0111ae17c6e94bde7645fd47bd9d9c9e6ae19a3f4d1dfae3f4bae78cc6871a2f"
+    },
+    "0078": {
+      "blob": "0f6a1040e8253335daf08c9cec6425c69cc3d869",
+      "parent": "0077",
+      "path": "migrations/versions/0078_model_invocation_time_index.py",
+      "sha256": "34bd9db48d80be9768070730a5f9cb4beca1fa5a6f72eab2c17509a4aa6d4c8d"
+    },
+    "0079": {
+      "blob": "4724912a0f2d3b5450e7087853b0e75be5e00f5e",
+      "parent": "0078",
+      "path": "migrations/versions/0079_model_physical_requests.py",
+      "sha256": "ede0b07a52692bcd18b345ddb840cd8dafde46e6b221bc9f51c0d527ffc051f6"
+    },
+    "0080": {
+      "blob": "8df88ed7d4702a3611dab7141b558dbbc6839573",
+      "parent": "0079",
+      "path": "migrations/versions/0080_social_sequence_plan.py",
+      "sha256": "600fd106158f369a279ae522bca1aca653ab6ea88977424052d03599d1060bef"
+    },
+    "0081": {
+      "blob": "e184603a66b1787bcc76100f4b740d4b0b7b7d99",
+      "parent": "0080",
+      "path": "migrations/versions/0081_claude_cache_write_usage.py",
+      "sha256": "42b6ffb1305f1774b534f43dea029748a40b0a4405a1cef97bebe092e2ef6873"
+    },
+    "0082": {
+      "blob": "4f8a7ce1d8c4a4f90cbbb1c035f34c3d53af2f65",
+      "parent": "0081",
+      "path": "migrations/versions/0082_prompt_source_revision_closure.py",
+      "sha256": "2893459266ca0f0dd531a16187fa16eeb0a16c0976877d0bc68a63ad89f02d06"
+    },
+    "0083": {
+      "blob": "b4ea3c81ef29b37c23884dfa0657547486b49a23",
+      "parent": "0082",
+      "path": "migrations/versions/0083_memory_receipt_reference_index.py",
+      "sha256": "37aa9a262c323d0f10c3475f149869830e31663e9e77861dd7b0c8619be7b334"
+    },
+    "0084": {
+      "blob": "eeb9b9ea2fa6d918ae1041257fbc4eca741bc3ce",
+      "parent": "0083",
+      "path": "migrations/versions/0084_cache_cleanup_indexes.py",
+      "sha256": "cf915378a41f4cb47113dd426fc2e14e11d82d679089a800949c8fcdea052139"
+    },
+    "0085": {
+      "blob": "a020f7f4a909dc9e30193154e6a16b8ac4fd7a1d",
+      "parent": "0084",
+      "path": "migrations/versions/0085_work_query_indexes.py",
+      "sha256": "e06a43743187a34baccc2623101419dddb934355189e6ef6b87bb8f177f71ab5"
+    },
+    "0086": {
+      "blob": "c92815e66893ea501133a7576f1de5e14f9e30de",
+      "parent": "0085",
+      "path": "migrations/versions/0086_work_effect_results.py",
+      "sha256": "72f16d6eb8379e3bece12c215b03f6e50d50f27f3a51206d0c57ab9f8377fe8b"
+    },
+    "0087": {
+      "blob": "841abf4f0a7ddd776163a796cb1fd08c37eeae7e",
+      "parent": "0086",
+      "path": "migrations/versions/0087_unlimited_work_budgets.py",
+      "sha256": "b8667ded4291e5116a7b381b4cb507c0a3a0330d6ceacc4ebc11fec9acbdfc64"
+    },
+    "0088": {
+      "blob": "1040b3572c930d1f171136044866e26ffbb3e68d",
+      "parent": "0087",
+      "path": "migrations/versions/0088_work_protocol_objects.py",
+      "sha256": "b7238175647eb5e343281eea2ac252b0520d8cc8faa4011aac264b9c4c9718e6"
+    },
+    "0089": {
+      "blob": "d3177424584d95a471f334cb4900683f873f09a1",
+      "parent": "0088",
+      "path": "migrations/versions/0089_context_observation_sources.py",
+      "sha256": "9addacab3b0c831d380daef6300963ffe6caaa8a76830f644a9af144411941cf"
+    },
+    "0090": {
+      "blob": "eafd67afb02e938aa529972966b83516aa1aa4e4",
+      "parent": "0089",
+      "path": "migrations/versions/0090_memory_maintenance_read_indexes.py",
+      "sha256": "f6a267957654a20b93daa607c0771c1c42ed8a471313e3b19001f0f2e33db68e"
+    },
+    "0091": {
+      "blob": "1fff8c7bdf0ae37be93fc888117f318ada109642",
+      "parent": "0090",
+      "path": "migrations/versions/0091_ordinary_turn_admissions.py",
+      "sha256": "941d6c5c0e53561acf4f09b8d80119787751c59d57041df220b5432213c6091f"
+    },
+    "0092": {
+      "blob": "84e696dceebc24f50b8bbe9bf1bbb0a39c02851a",
+      "parent": "0091",
+      "path": "migrations/versions/0092_reply_maintenance_read_indexes.py",
+      "sha256": "0e9827d87038ad86ebfef0d332b5b52faa1003624f1dc39e694e6fb73ec0923b"
+    },
+    "0093": {
+      "blob": "755b4dce26ed456645b3f0ff66f60be85083e7eb",
+      "parent": "0092",
+      "path": "migrations/versions/0093_evidence_compaction_candidate_index.py",
+      "sha256": "04e89c15e33528129ed25a46c2ec4cd20a7fa9414616839882c44466c68ad35b"
+    },
+    "0094": {
+      "blob": "c96b33b430296a6f2c3fe30a6123e6bdbcc3bbb0",
+      "parent": "0093",
+      "path": "migrations/versions/0094_work_abandoned_input_index.py",
+      "sha256": "4279fa126daa52205e2f0a3bdd4fbbceaf5c7a91e99c9863fa53199fc356ef7c"
+    },
+    "0095": {
+      "blob": "eae76a424a1f4cb27cb10b39835b1db911256ac2",
+      "parent": "0094",
+      "path": "migrations/versions/0095_social_source_lookup_index.py",
+      "sha256": "f899d31ca67dade44872a788404fa2a12e47e3d13a9179a345ecbd26ffaf5512"
+    },
+    "0096": {
+      "blob": "6d3dbd13e7f8b565f9d23e1f16295849b40b95ac",
+      "parent": "0095",
+      "path": "migrations/versions/0096_invocation_effect_indexes.py",
+      "sha256": "2964458e5156005ffbde3a80c813c67f419b954887f504fb20acb88dd8484ae4"
+    },
+    "0097": {
+      "blob": "42f3b247dae1457560804dd602e916fc45dfb907",
+      "parent": "0096",
+      "path": "migrations/versions/0097_retire_speech_output.py",
+      "sha256": "c3208459aa06925793cbcd08907274ed81e3d420509797c8ceab0d9e8fca8a85"
+    },
+    "0098": {
+      "blob": "3d2f39035fd6eb3c9c197800d7f438de9e8ce7cd",
+      "parent": "0097",
+      "path": "migrations/versions/0098_reconcile_mcp_retirement.py",
+      "sha256": "756eaae346375464341664121d6779c7760c7995c6edad40edb555087f4bdd67"
+    },
+    "0099": {
+      "blob": "b1f504992ee61b163f9a80bb47824dcf4040b103",
+      "parent": "0098",
+      "path": "migrations/versions/0099_freeze_summary_representation.py",
+      "sha256": "b326194e78030f37ef63f1314fd6b1d25a8574cabf1e785e51257dfe248cc103"
+    },
+    "0100": {
+      "blob": "05f897c75f828cd977094676d022588e16e5c8c8",
+      "parent": "0099",
+      "path": "migrations/versions/0100_plugin_turn_work_link.py",
+      "sha256": "edc213a27bdd6185ffcbffc8b34cb92bc6df30e9a151102e816e3b675d2707db"
+    },
+    "0101": {
+      "blob": "bcce1530df07ffe86591bcd1f49fc1b62b90ee25",
+      "parent": "0100",
+      "path": "migrations/versions/0101_canonical_effect_outcome.py",
+      "sha256": "77b82e4937f09abff03523658eef85c6315ccbebf705ccf9bb8b20b9017eee03"
+    },
+    "0102": {
+      "blob": "fd5c64faad8dbd8dfdcfe3b70eca6061ed661734",
+      "parent": "0101",
+      "path": "migrations/versions/0102_memory_independent_facts.py",
+      "sha256": "39afcb141aba036323a6ccf1ed1b05daaf840265902043adaf8909bd6fe79a0f"
+    },
+    "0103": {
+      "blob": "d346e943cc42996a45e5989953418c3ea82c93af",
+      "parent": "0102",
+      "path": "migrations/versions/0103_remove_legacy_relationships.py",
+      "sha256": "910418aaa6a6a0d5faa85d5c9f729e6f342585156519827eea82285f0a68569e"
+    },
+    "0104": {
+      "blob": "b404b39ec93ee5bb69b550c7f59720e4eb5f185f",
+      "parent": "0103",
+      "path": "migrations/versions/0104_remove_checkpoint_byte_ceiling.py",
+      "sha256": "ac2f5ba69a316e17a098afb1bb73acfc34f45fb877a8c796d91a7e5b4219dcf2"
+    },
+    "0105": {
+      "blob": "729b5507064cc0ab95cba9c70fc9458592795231",
+      "parent": "0104",
+      "path": "migrations/versions/0105_work_tree_and_retired_completion_policy.py",
+      "sha256": "358441aa9b179b04a211c20fef52b497f6a6dc65e7408e324d2048530d3a4cc4"
+    },
+    "0106": {
+      "blob": "53baf4708e3d59080e5b1e91c01d8eda4b398d2e",
+      "parent": "0105",
+      "path": "migrations/versions/0106_automation_original_run_version.py",
+      "sha256": "8459e5c7a3f6a355359524198726bcccb5adad9dea5e6c6a792fa44baabd1e3a"
+    },
+    "0107": {
+      "blob": "2fbe437ca1ae1a796d38657fc46bcbe3f559ab63",
+      "parent": "0106",
+      "path": "migrations/versions/0107_query_workload_indexes.py",
+      "sha256": "2b06210f4d98385e5cfa5bda34088c10713dd1d5282c7ef07e3820e0ddea14d0"
+    },
+    "0108": {
+      "blob": "9497ac4e927f3dc996f04c6dd8c49a35461aff1e",
+      "parent": "0107",
+      "path": "migrations/versions/0108_material_delta_projection.py",
+      "sha256": "d04cbf6d95d2a75f01d652c4a0e166b05af3adaf9c68b54e44eedf5a30ebdc31"
+    },
+    "0109": {
+      "blob": "c1a52f0090f096bda9ecc59f7f3504c319b0f871",
+      "parent": "0108",
+      "path": "migrations/versions/0109_current_activation_material.py",
+      "sha256": "60ce125ee3981a71dfa99216fd6d6d54c83ca9e0a9454028c1a2ba781ea0f5e7"
+    },
+    "0110": {
+      "blob": "1f4ebf9d89084f7cc375eff92d638a29234f15c7",
+      "parent": "0109",
+      "path": "migrations/versions/0110_scheduled_main_tasks.py",
+      "sha256": "b90da03be980fd7a64c7f3abe86df714a8ec32a8152b8f4fe55a65253e0192a4"
+    },
+    "0111": {
+      "blob": "910a7041ca17c3a5ab5437d96116382bd71cc8f3",
+      "parent": "0110",
+      "path": "migrations/versions/0111_memory_execution_sources.py",
+      "sha256": "044dfef90012a6c887d8a3c91fd5480bdb6cd2935eda65e45f56790cea2ff6ee"
+    },
+    "0112": {
+      "blob": "554d22f22736e4942c2b2da12851a8998221fd23",
+      "parent": "0111",
+      "path": "migrations/versions/0112_common_public_history.py",
+      "sha256": "06ccc07de6b8afbb7b4a1f6348d2448fc5a13bbc2b001822493e6def16703374"
+    },
+    "0113": {
+      "blob": "3f01ca9bdddba48f0406bca9e66b7cd4b040bc1e",
+      "parent": "0112",
+      "path": "migrations/versions/0113_keep_private_sources_on_context_reset.py",
+      "sha256": "9992c9a84b17ae539e40cc0da3bcf6c2f5d549ff025978068201db025169e82f"
+    },
+    "0114": {
+      "blob": "56a020bfddec15918b41aa70cf045b20d5557ab7",
+      "parent": "0113",
+      "path": "migrations/versions/0114_retire_admin_agent_tools.py",
+      "sha256": "17469755d5e2d094c7f6a5d7bb64d6abe45a9417c08ee61e14883f2bc48e2e22"
+    },
+    "0115": {
+      "blob": "b796ed2ede3729735daf30178c4e7c6f65cfe30d",
+      "parent": "0114",
+      "path": "migrations/versions/0115_retire_reflection_auxiliary_columns.py",
+      "sha256": "9ee4fb08aa2b40b4298e06458a376a239e6454a124205446960c11573a3ed7cc"
+    },
+    "0116": {
+      "blob": "1900a86ac0e2328877d700db22a226c981e6d277",
+      "parent": "0115",
+      "path": "migrations/versions/0116_retire_detached_continuation_claims.py",
+      "sha256": "40c2636b4e287cb512610d74e0097a77e4cea567c7ca59da056992655659d6f3"
+    },
+    "0117": {
+      "blob": "37969dc1ce90148e918702ab4c2c148e49afdab3",
+      "parent": "0116",
+      "path": "migrations/versions/0117_retire_unused_agent_actions.py",
+      "sha256": "72b544b3478dc25e6ddc71572301757c9c7dcdfe7b1e20ea7c7867bbe43ac804"
+    },
+    "0118": {
+      "blob": "1c6bcd87ce341de6ed68dda95b09fddefb25ad57",
+      "parent": "0117",
+      "path": "migrations/versions/0118_index_pending_sandbox_runs.py",
+      "sha256": "68f8a52f1d749900987ba783690851669d942a814baf20d0b04e2ac51877ea82"
+    },
+    "0119": {
+      "blob": "d201ac68f708594c74e380abfcddcb7ba168291e",
+      "parent": "0118",
+      "path": "migrations/versions/0119_retire_rollup_unify_compact.py",
+      "sha256": "a5449844a832236070a63642332470738f58adf74e854d2fb7d0e8d5f3d20837"
+    },
+    "0120": {
+      "blob": "0272de999899105aba54a05295514bb991bc65f7",
+      "parent": "0119",
+      "path": "migrations/versions/0120_private_conversations_per_binding.py",
+      "sha256": "fae2ff0ac135c259d4bcf79bdd4487c7f47989a0f63a1f90ee12c52c5dee45da"
+    },
+    "0121": {
+      "blob": "cfeddcfd9b9c8fdd421a82fe867684bfdb6e2cc1",
+      "parent": "0120",
+      "path": "migrations/versions/0121_personal_client_credentials.py",
+      "sha256": "0ae7391232998d9058ae61fae55c196004c1919454ace183b02942d4b4253305"
+    },
+    "0122": {
+      "blob": "39aac099573e6ddb3958d5fe075b62813092262a",
+      "parent": "0121",
+      "path": "migrations/versions/0122_conversation_entries.py",
+      "sha256": "9100980c6762aebea66d6935ba12573b51aa6f8221f819f00a56032dc84b53e8"
+    },
+    "0123": {
+      "blob": "ee21e0856e0f8d2d7170bb09cf7827f3e841efa6",
+      "parent": "0122",
+      "path": "migrations/versions/0123_memory_operation_identity.py",
+      "sha256": "53f4e9db240b07dd1f01d79de54c854428fd81028e9f182316910db4bb2c6307"
+    },
+    "0124": {
+      "blob": "e58ac13dfd179c649d8cd487172513ba576c823a",
+      "parent": "0123",
+      "path": "migrations/versions/0124_plugin_notification_conversations.py",
+      "sha256": "a764287d5034ac33972a7924a836a37138f9f144c1753ce54163d7861f35483f"
+    },
+    "0126": {
+      "blob": "db1c8ee20db5ae70b88150c4acf9d6f26a422666",
+      "parent": "0124",
+      "path": "migrations/versions/0126_monitor_canonical_targets.py",
+      "sha256": "7f323ab222ba685dc43716816fc0b3e2ed2db97405a2258cd17a27dda96677fe"
+    },
+    "0127": {
+      "blob": "afd31d120f7bc95384f44c3d119d7b9af51ab5a4",
+      "parent": "0126",
+      "path": "migrations/versions/0127_rebuild_canonical_targets.py",
+      "sha256": "8441d9fafb5953d202952ad950d6b63de87e752af52643dc1d4fb693cba891de"
+    },
+    "0128": {
+      "blob": "a7dc781c93f30650b414f946da8e9dbaaa07f625",
+      "parent": "0127",
+      "path": "migrations/versions/0128_notification_media_provenance.py",
+      "sha256": "fef5165622318c1bc7cf355d25d6471824d97522c85f2ee7a84f2e25b60a359c"
+    },
+    "0129": {
+      "blob": "95fc4a3d72d520377a36cb7f4d7771407c953d15",
+      "parent": "0128",
+      "path": "migrations/versions/0129_person_identity.py",
+      "sha256": "4546e6bd804491850eafe91168198df4963a9b044ba8cbbc2bc0446c85a12039"
+    },
+    "0130": {
+      "blob": "b09539727a308054ef3b3bf20a007ec1d0a54405",
+      "parent": "0129",
+      "path": "migrations/versions/0130_compact_trigger_policy.py",
+      "sha256": "f3a07679f4891a37474ee0e51bae28416029ba771f71bd322f6d6838ccf423fb"
+    },
+    "0131": {
+      "blob": "07718bec3fc78b0015fda3792f7e448c91e5659e",
+      "parent": "0130",
+      "path": "migrations/versions/0131_retire_search_extraction.py",
+      "sha256": "a4bf9efe02561fce3940e804df0bec821ffb9c06a833bce25b8d7b3cab4057cd"
+    },
+    "0132": {
+      "blob": "82b5ff186552d66aa3d7e4a6c207a5ff481a1217",
+      "parent": "0131",
+      "path": "migrations/versions/0132_acp_sessions.py",
+      "sha256": "5b7fcd0811a59ed6ab3359c4385df665640b41729eda37ef663de1fd547a347f"
+    },
+    "0133": {
+      "blob": "d609826471dcf156ca2f654b84ab9043ce0fb841",
+      "parent": "0132",
+      "path": "migrations/versions/0133_projection_chunks.py",
+      "sha256": "fb23560f1f4ee506f0a8a27dbf113c176b3869da75f988a41f88353f004c432b"
+    },
+    "0134": {
+      "blob": "d8ea36fe8dc2774ccb31eb2feb6fe6b3c4552653",
+      "parent": "0133",
+      "path": "migrations/versions/0134_trace_write_indexes.py",
+      "sha256": "828ceb3c10a4edc8e8e5f838c7554bed03ca4fdf921b134c10a838dcf68ff648"
+    },
+    "0135": {
+      "blob": "cb0be825a03aa1745ed017a93de2af8c82c51de0",
+      "parent": "0134",
+      "path": "migrations/versions/0135_mention_name_lookup.py",
+      "sha256": "0e6f99ac3fab066516039ea60425e5557405795d926bc08656302a0d42be4ede"
+    },
+    "0136": {
+      "blob": "ea571ee4ba81e074829868ce1dda2696be6b2d05",
+      "parent": "0135",
+      "path": "migrations/versions/0136_person_superuser_and_command_source.py",
+      "sha256": "20c950dfcc4f4721ac3333c20b1228aacf9a4a487ad1200248fd54565695c7c6"
+    },
+    "0137": {
+      "blob": "3cdb8be1014aac9325b40544f3620f5ecf5e8a1b",
+      "parent": "0136",
+      "path": "migrations/versions/0137_remove_device_read_heartbeat.py",
+      "sha256": "01ee7499b6105a7ad153707cf3dc9ee48c8417bd3692a490b8c428ae1b6458a2"
+    },
+    "0138": {
+      "blob": "defe05dc2d3f61061d758290082db14dfcda4ce8",
+      "parent": "0137",
+      "path": "migrations/versions/0138_sticker_directory_index.py",
+      "sha256": "39501ff6c1a764ab6c8f9389be8e077d84cbd53e60f01f3ddba1b570baefb4ee"
+    },
+    "0139": {
+      "blob": "88a954573ac7f6f2063741c1ad1b93e97f73fea7",
+      "parent": "0138",
+      "path": "migrations/versions/0139_social_emoji_intents.py",
+      "sha256": "2ffb56813bec9f60ef2d2ef9a5f2749e8621a814ffa310ccd3b5dfd783fccfaa"
+    },
+    "0140": {
+      "blob": "9c6c9a255838cc1b06593fdc0ba64213e12651fc",
+      "parent": "0139",
+      "path": "migrations/versions/0140_observed_reply_media.py",
+      "sha256": "937518315d758e49eba160c05862c6ceb99aa8355f7f2b4a2e8ddc14674b2ad7"
+    },
+    "0141": {
+      "blob": "e015bd1b46e7d1f8b262bd542e045a043e2766e2",
+      "parent": "0140",
+      "path": "migrations/versions/0141_account_assignment.py",
+      "sha256": "aae2f7f560d97eb173e07b5700b4dd8c91747877db9594e5eb8a55afd8732c49"
+    },
+    "0142": {
+      "blob": "6456101bb23f6fb61742dfe4476c9d401b84cc5d",
+      "parent": "0141",
+      "path": "migrations/versions/0142_indexed_mentions.py",
+      "sha256": "97eb2e79f89ad7059392f69d63a9062c5b5e959e705c38cc5189674009a8ce35"
+    },
+    "0143": {
+      "blob": "30c88351e8ceab08f0bc380069ec7afa30c56f7e",
+      "parent": "0142",
+      "path": "migrations/versions/0143_backend_audit_queries.py",
+      "sha256": "ae3043c92b625e3ee5164ecff0ff9a419742eb51cd59e77f818c56b75cc2faec"
+    },
+    "0144": {
+      "blob": "1aaef1982dc44aa785a1f1d9344ddc4552d7656d",
+      "parent": "0143",
+      "path": "migrations/versions/0144_history_search_structure.py",
+      "sha256": "2e9bceec0d50010f33151ceee832e727ade4cb4132dc3f67ac82395265644a9c"
+    },
+    "0145": {
+      "blob": "8af90fdc640fe8bc29179bcf4fda536b533f5a0f",
+      "parent": "0144",
+      "path": "migrations/versions/0145_history_search_complete.py",
+      "sha256": "d4c4253307960d5ebe0ca4c2b46fc99c36c98361e684f2a726a751a954e3f095"
+    },
+    "0147": {
+      "blob": "b0d813086658e5d000cd83d166ac084998a9828f",
+      "parent": "0145",
+      "path": "migrations/versions/0147_character_soul.py",
+      "sha256": "3049268af881085a26bd3eda7aeb729b1283b19eacda226316c3621ec2fb5046"
+    },
+    "0148": {
+      "blob": "743adb793764ebfffcd8f04b13a2d3860402f579",
+      "parent": "0147",
+      "path": "migrations/versions/0148_history_source_indexes.py",
+      "sha256": "fe02f2e1115e2ad851ab53af65171b2c471ff125bfcef4bbc4dfcf384dfb31f1"
+    },
+    "0149": {
+      "blob": "0eb1e79d38377e30889367881a6c7a4a84ce7763",
+      "parent": "0148",
+      "path": "migrations/versions/0149_external_agents.py",
+      "sha256": "3c64be5e8c0e547e01897c47c4cad39764c367e118c813517b5f2fd081a4595a"
+    },
+    "0150": {
+      "blob": "df666b46b4128b5928ec7b369ecb77310043523f",
+      "parent": "0149",
+      "path": "migrations/versions/0150_native_observation_scope.py",
+      "sha256": "cdea492cd7159514f9b97ae281384ed89ed698d8c9a77044d01aeaac11e56c58"
+    },
+    "0151": {
+      "blob": "24e6a8351f2143c0c5bbb7f3a83a7c92ccb78180",
+      "parent": "0150",
+      "path": "migrations/versions/0151_automation_definitions.py",
+      "sha256": "2cb92c3538168af3ae6ee0d08808ec870748840fc3bb9d882cf77863730d0f76"
+    },
+    "0152": {
+      "blob": "a1e81b29c06042167b1a57428e479ced4f8ede08",
+      "parent": "0151",
+      "path": "migrations/versions/0152_desktop_local_devices.py",
+      "sha256": "b0a9fc75d374e2ef4aa85956ecf7ee21e8fa983d9c9a62bab385495a86cf5610"
+    },
+    "0153": {
+      "blob": "982d8c8cbf271a41d4236105cf346daf1e882110",
+      "parent": "0152",
+      "path": "migrations/versions/0153_memory_vec1.py",
+      "sha256": "5439804f9cc28bc6e29f3ff17a1218432d5e34f054897bfb4f901942c962a361"
+    },
+    "0154": {
+      "blob": "0725a7006167b4dcfa4e13287579b48111769f8a",
+      "parent": "0153",
+      "path": "migrations/versions/0154_notification_outbox_event.py",
+      "sha256": "759efed77309e2ed642796e4017597105c1550af9474e17563f08f8f87e7e13c"
+    },
+    "0155": {
+      "blob": "93f2590ebc0e0eed4035dc78e42d225082f64270",
+      "parent": "0154",
+      "path": "migrations/versions/0155_message_origin_native.py",
+      "sha256": "a3e9b4ad289fb6b58fc899d02f98c9929d1ef746a1182f27b335b17b8fbc24ed"
+    },
+    "0156": {
+      "blob": "ab523cb2ba4f853bd073c7e5a192904c1281dcc0",
+      "parent": "0155",
+      "path": "migrations/versions/0156_active_initiative_reconcile.py",
+      "sha256": "be3db880b728b64131fac35654690b5ab36596eab6e89e89d72920dfef4c39d7"
+    },
+    "0157": {
+      "blob": "19df98c4f71c95afa3bb699f106fb32eae740b11",
+      "parent": "0156",
+      "path": "migrations/versions/0157_qq_official_messages.py",
+      "sha256": "55605af9812cf6307a5f6745ec0f0fab1e8ea71ad4b4f5268bc86178c24a9d95"
+    },
+    "0158": {
+      "blob": "88bfd28304484a19ff195377cdbe411b2ed5054a",
+      "parent": "0157",
+      "path": "migrations/versions/0158_closed_work_protocol_refs.py",
+      "sha256": "a24dbe02002240d07764d00bd15c4c3668a2e03a8e286d2663585dd6616059e3"
+    },
+    "0159": {
+      "blob": "88538aed0d07e782898e04c1873c1c23bd9752f7",
+      "parent": "0158",
+      "path": "migrations/versions/0159_external_agent_delegation.py",
+      "sha256": "01e9c19ed904075e7c9a8df088adc1d0694853736460f0895204a49e3b451ad4"
+    },
+    "0160": {
+      "blob": "27740283fddfb6668be926f9325f67bd12e744cd",
+      "parent": "0159",
+      "path": "migrations/versions/0160_watchdog_proactive_turns.py",
+      "sha256": "03675fed693c0bcdc953dfae034c542b3d5f16749a0a3d165c24299f71c1007f"
+    },
+    "0161": {
+      "blob": "6e5f8ea996303157d38e9374c1afe1ac635c5b79",
+      "parent": "0160",
+      "path": "migrations/versions/0161_model_invocation_request_kind.py",
+      "sha256": "a292c428f7ed29621e308c01e9022ddf3f568540cb532eb959bdaddcb3a9c458"
+    },
+    "0162": {
+      "blob": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
+      "parent": "0161",
+      "path": "migrations/versions/0162_memory_resident_sets.py",
+      "sha256": "0e7063fe502beecce6a978290ab05da0ad86b727aed3c9d6b0848a8cb294d829"
+    },
+    "0163": {
+      "blob": "394d925b6ad7e7e52680ed35447882633584bd9b",
+      "parent": "0162",
+      "path": "migrations/versions/0163_memory_episode_title.py",
+      "sha256": "3fafb694d99f19d9d75f3351e30841511ac5fd84a06d9d15f16c3990b5af9cba"
+    },
+    "0164": {
+      "blob": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
+      "parent": "0163",
+      "path": "migrations/versions/0164_memory_profiles.py",
+      "sha256": "9fc13ca90d87b3cf38cc1aa164e3f89d78da766074f25905ae119a42ee877f8a"
+    },
+    "0165": {
+      "blob": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
+      "parent": "0164",
+      "path": "migrations/versions/0165_memory_episode_memorable.py",
+      "sha256": "e30218453a8fd51c35fdd9505ab1e6f3f63662f5f1c61e189c99eb564bfb8cd2"
+    },
+    "0166": {
+      "blob": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
+      "parent": "0165",
+      "path": "migrations/versions/0166_memory_profile_topics.py",
+      "sha256": "bf31598a9a2020c3de2d5a6efe2a6532579bd259b823e39093b6eeebb295c639"
+    },
+    "0167": {
+      "blob": "48df87c405c4c0f6315da190fe994b4a98e1a2ee",
+      "parent": "0166",
+      "path": "migrations/versions/0167_retire_code_composition_indexes.py",
+      "sha256": "43768dde1704f5e426b724eec58a1057980a84cf06d1deb52aaa57fe533f52c5"
+    },
+    "0168": {
+      "blob": "a030bfb2dc10e365c05689e92880a7401e726fa2",
+      "parent": "0167",
+      "path": "migrations/versions/0168_self_initiative_without_group.py",
+      "sha256": "9a6271cfea42a85a4f836cf6b35c0afeecbfdd24e846c09c038182536b4cab1a"
+    },
+    "0169": {
+      "blob": "386021a796bc12b4a20ff14d34fb67329f76ae3c",
+      "parent": "0168",
+      "path": "migrations/versions/0169_uniform_outbound_projection.py",
+      "sha256": "3b7b18ed08d795f70d5120dd1c7ed052579fa9b8837cc7b9c4055bee378e023c"
+    },
+    "0170": {
+      "blob": "94a35f38cc2ce8721e666ac28caeb3f3e150ba87",
+      "parent": "0169",
+      "path": "migrations/versions/0170_own_lines_assistant_again.py",
+      "sha256": "24d8fe81c4af9a93ec7d1f9e08199c3f8c9acfb27401c28f971e4fc0407a88ff"
+    },
+    "0171": {
+      "blob": "8faf8d0cd5f50b1421879a4283ad39264397ea14",
+      "parent": "0170",
+      "path": "migrations/versions/0171_event_render_purity.py",
+      "sha256": "9064f2f92680c3c6fc458989a51f3a9dce1e950f4287e5a67b7154c8d75f020d"
+    },
+    "0172": {
+      "blob": "6e0218036552e18ceb55c32079bdaafb3bcf5131",
+      "parent": "0171",
+      "path": "migrations/versions/0172_checkpoint_covered_source.py",
+      "sha256": "543eaa95da14d1a057ac471f6f7fadd9bc37ddba3e3d44c3447822ece02bf4d2"
+    },
+    "0173": {
+      "blob": "cb58175a361f776f62f1aac3db1accb49cd83ecd",
+      "parent": "0172",
+      "path": "migrations/versions/0173_dead_schema_and_lookup_indexes.py",
+      "sha256": "42a0be21c5964085d0e7fe0873650e7262f8cfe4f224d2763f3880d6de669b87"
+    },
+    "0174": {
+      "blob": "e501179835372946312417f999f0dfd427dd6e7d",
+      "parent": "0173",
+      "path": "migrations/versions/0174_unresolved_effect_index.py",
+      "sha256": "dcc1f9a72049978d47620035250020d4498f89192caeb8d5fcd1ccc6c1bf5c2d"
+    },
+    "0175": {
+      "blob": "753c94124c67137cfec9194bddd81709ee7fca86",
+      "parent": "0174",
+      "path": "migrations/versions/0175_delegation_ownership.py",
+      "sha256": "ba6f8522bf17e60ae5d4d1739c2e982ebcb0ed12bcab345f3e22925f245f0e4e"
+    },
+    "0176": {
+      "blob": "8f768cb41df498470f57ba15e455d6c986e4ac6d",
+      "parent": "0175",
+      "path": "migrations/versions/0176_foreground_inputs.py",
+      "sha256": "d5cbc8b61d6315deddb1ce0e3a8e0895f50842b820281cb016871704a0e372f8"
+    },
+    "0177": {
+      "blob": "61c0fab0b1e75705afbb06e5852b7f6df5d9dd9c",
+      "parent": "0176",
+      "path": "migrations/versions/0177_prompt_cancellation.py",
+      "sha256": "aa9a9760dfd7d5ef183a5e957896306f94376b68142f9e9a499a03db4f892b2f"
+    },
+    "0178": {
+      "blob": "be0331dfa1b549022047944fa6c5b89f399c362f",
+      "parent": "0177",
+      "path": "migrations/versions/0178_work_move.py",
+      "sha256": "fa38dd5cc4310295d8490421915ed49399a01bf60bb3fb13e7c553b5e53d9484"
+    },
+    "0179": {
+      "blob": "bb92d1584f22c066b629d37ec8c5c3728ca779bf",
+      "parent": "0178",
+      "path": "migrations/versions/0179_external_agent_grants.py",
+      "sha256": "ec36678685bda3d3335a300b56fb2fda328b47a46fb0e1a4f72c6383586ff059"
+    },
+    "0180": {
+      "blob": "d002f5372752d85bfc2006c6b715ae24911c3a1b",
+      "parent": "0179",
+      "path": "migrations/versions/0180_grants_by_person.py",
+      "sha256": "b19f056f2e50f30eec9780de8f7e9232bad7228cd1755cf24b5fe7399a3c6935"
+    },
+    "0181": {
+      "blob": "e76106b8bdd92935599fc8b912320f4cda5066ed",
+      "parent": "0180",
+      "path": "migrations/versions/0181_dream_publication.py",
+      "sha256": "09ed8baa351cada5f59707e0ae376f5bb262998e96b6a321b7e8dbe7ad47b779"
+    }
+  },
+  "coverage": {
+    "groups": [
+      {
+        "commit": "4863dcefc94cb1684f6f0a6f8ce9930d8d2eb197",
+        "commits": [
+          "4863dcefc94cb1684f6f0a6f8ce9930d8d2eb197"
+        ],
+        "pr": 757
+      },
+      {
+        "commit": "e8978c97b35d5024a86f8b4ff3be8d1ca4f968c5",
+        "commits": [
+          "e8978c97b35d5024a86f8b4ff3be8d1ca4f968c5"
+        ],
+        "pr": 758
+      },
+      {
+        "commit": "10f2795f82fd205ba2c30a5657a61239d4deed58",
+        "commits": [
+          "10f2795f82fd205ba2c30a5657a61239d4deed58"
+        ],
+        "pr": 759
+      },
+      {
+        "commit": "1bfe0e1aa016ebabc1b84071a27969a3bb9f38e5",
+        "commits": [
+          "d928ad5b6d9eb20f8f969f58e2d964d5ba0ed40c",
+          "7cb217312cf878cf3c7ff00dc27768d46544f6b6",
+          "9f050e6955c27e7fbaa6cc7b593acbb1e3f4944c",
+          "241c1fd9aded6a34db484de5252cb81ffb6071d5",
+          "cb5ec85e6b4de87eaea34f56f147c920b881c23e",
+          "7d35c81a1ef0444627bfca2d820f09701995a3d9",
+          "1054078c08f484aae070ca62c8ab1396de10a27b",
+          "6328327f5714e7af6c99525fddc6acefd9d0740e",
+          "661a2cf7c8a3ffb1275f12c390d08b4bae7eea5a",
+          "a8985af8b57bbb9699f0848dac820af717c7a968",
+          "57b69c651343b49ae036c544c7776eeba45330a7",
+          "cf79b613d58b093229a22c734460c2e38c826840",
+          "b31d986a1e6e79380da7991752de15354329e148",
+          "081d1ea66913843d8b966b441c633a60e24f9422",
+          "c821d688257bc0cee4db991cbe45726a417487b9",
+          "f0ba50c00496338484a098e0b8b822125a6480d5",
+          "f4b4695b4815c15edb6dec0a0e984f6a11b5a13b",
+          "a97469461a28abcdebb82a6415300ff68fbb4349",
+          "017612dbc4c75176c13fbfa3041a75ce965e5257",
+          "a0fd10b7deb165dba1fe5c89216d307e25621dd3",
+          "ac3b7518c0dce943da609cafb126ca89192fe1ed",
+          "98456be3c063fcc50688a3b8538e44a8fe7c2e1f",
+          "6a92af809b45e47590ef0ff7bfba55f305ed5b82",
+          "e9da2df86649b2bbf6a9865716e722e341e239e3",
+          "f5af3d817fd1d21628585f828aa8cab5c2b29493",
+          "717204ccfa5779655fdd0760a9b3ba7c3080f2f0",
+          "dadaeffcf85e0e9fc55754f30b7a6c409f625082",
+          "febe54a96c7b88098d784a4bce93a31c591de7eb",
+          "e4b1e7672c8a931a1d9f3900e06397bb2844d9af",
+          "c0cc29dd704b6d9174f83d51d5eb6fd3d4c59e45",
+          "4eb702a46f2db9311deb1eea4166d117f8af4bd5",
+          "6c8b8616c80e1e5f9de23a1080c0c4be585f99a1",
+          "f5914e5edea60fed6696b23ace2cfec7d13b14f1",
+          "c1d05486688fbdb1fc70b48817a848486c3a96f7",
+          "4c16194c52b0136198645a9f8895c3fef1134959",
+          "318e9fc84b9c182afd3efcfd1ca85a588682fb06",
+          "9a9ed7a541d83bd269f56b9d50735bdef5ac2ac5",
+          "aeec78288a728d3901683efa2bd0ce02fe7ff54a",
+          "4fb2cde23ebd8135f00cd00751889de3ca23e3c5",
+          "6391b9dbd8424256f9122e608b02f83c13150137",
+          "a40dd706b58840da1678a1221f43492bc4ff3247",
+          "0006727fd739ae4032e8675b22ed9fb330365337",
+          "cb7fdd1da20b7522ab28456d93ba0979db75dbe2",
+          "ef286c232b3e7dcacb8d030714cef13e2f4394cc",
+          "1407fa25ab3b58fb3c91deacb35e12d5e88e4821",
+          "14e082e24b7851035ac6ac53d23fef2c68a46b77",
+          "1e92a660da5dc6283d1accf7eb6d1295569e9c7a",
+          "88fe375a083ce8fd3f831c913a599a4896622044",
+          "e291c136a81160751e48765b313c0c0a2d2c9c11",
+          "6ba6f42e5aa0604e14bd7dcb1ad55c78093a684f",
+          "f71edf37913ad96894e8965b4ab590ec13c63ce0",
+          "ee8df0d6d81c7877552f887c6920277203a7237b",
+          "1659f311a131d1698a7a860bfc724f78781daa84",
+          "f33d5cb371786cccec8ff96a4d761285519f42b0",
+          "0d3c756bafb07c2668ffad8fc76bda068e992516",
+          "1bfe0e1aa016ebabc1b84071a27969a3bb9f38e5"
+        ],
+        "pr": 822
+      },
+      {
+        "commit": "632a13c8c5bb7fa54a7490cb4f8f3892e84f15f2",
+        "commits": [
+          "683eed7dc8b4bc56d80f58d4974b0d3b0e324996",
+          "3703d460408451201acf9d9ea3b321e5b796394e",
+          "fd40766f50d9c057530da9df9be064ef9331369f",
+          "485fb6a1371174fb9cf6f06cf3332eb711176c0d",
+          "cd52e471d923bd31eacb382bf6c57959008a709c",
+          "3bbc591f55d84732e023af0d212241544e2b0dae",
+          "dd4f489ff5312f7db090c22c0bef5b63abbf2384",
+          "7890f32c653b96641b58e66d16581322023360b7",
+          "9751e0d52ca073fc79b3496797f8e31f1e9ef8b7",
+          "669c021eaee5a6d5485e97bd19a355f0fdd74f3c",
+          "a6837ba8db646a532283127ff4aea1b7bcca4235",
+          "c685509eab915baabc5b80ed45c356e4fe970cbf",
+          "979b6876627c38619cbe547dc8ebf235e47b2c00",
+          "301d96514038a13b61353d6497ff2dbd43f3f97b",
+          "b9912333f4a9c0ce6f8bf3766270a783eb09a00e",
+          "6873a3de884b2d7140bc0ccee6685db7a432c075",
+          "b315646d2c02a17229e5fe01a69c34f06dfee8e7",
+          "8e8cb7ac486c44a09d77b0604876f073865fb870",
+          "ed5678c1a1c1b3bd883048ac4e996b30b249eb7b",
+          "2d5a87ced1f6b49505c850736dc9331e6ce50e9b",
+          "e1655da0242810110ba5328c06d30e0e872d281e",
+          "9b23804136658b7d8905550ae006b72adb611d47",
+          "5d9fd3d25ab02eac5ccf41dbe2c4c2936025fe1f",
+          "1e0bcb41facac6ec3f0f4235c0a0f9e16c8e4809",
+          "565227add47eee4855ef2e8bed6c5b9d0e7271a4",
+          "c53a16a490e9c763558b4136cb760cdcc92b7a36",
+          "b480e6ba735b79de78b6dbe31986c08e4248df32",
+          "e055f0b986af200735f4542c5b57ab4a8c62389e",
+          "65b6aa08f2334a3452ee96bea696bb3761628b2d",
+          "f288506a6554012a150f1cd0d7ec6635e45bfec8",
+          "9569a722d05e9d3819af2f298e22bdd2f01862bc",
+          "7d406c79cf983b4729c0ff5cbc25b6f41047ddf7",
+          "45af2723267cebcb2d09b1d9777c80fe192f5b8f",
+          "f9b7cf28a22fc47878a7d2703b0f719026dd056d",
+          "e838966e31ee4834e5dcc45cbeb2336bdda63965",
+          "97b7af12f497e266080b39f0b2923aed026c61ab",
+          "b5caf02055e4952ac7db328a9cd47188bbb29804",
+          "da33f44df2e26eed9dffa386bf8b66b0b91b9e80",
+          "8fce03e1f309d0c8911b0229c33c6bcf25b68ee3",
+          "f60c84c2a66d8fbb30d68765bc904ba8f7e1e4d8",
+          "550a8334552b8463310cee33ba88f3e193c2e8ba",
+          "650457bbfe5538fafaf25040b0730fd873b1372d",
+          "f5ec221191f779cfe300f5fc6a72cc8c832632e6",
+          "cef299d82c4e7e83b2ecc66d90efe8ce0ea52826",
+          "9a2fd2163b1bf72d6f8518af7241ba52799fa669",
+          "b9bfd75459402d02e825ba4fe00bc5060fca26cd",
+          "14dad8c0e3a2ed4ac13a0bbb0b988234bab2ada2",
+          "a980870ada32eecffa87114ab10690cfc7935281",
+          "be21c00896ce9706bc734b9192630cd9286fed4d",
+          "0e2c2528225aa5a531c1f7c57f958cea2a6abe71",
+          "24f79c0c5c0e09cc352fdf08e638a5ce40f773cf",
+          "59a8baaecc0cc38caacd60e6c3029a30a9d45489",
+          "049b5bcfd9c961f8c17889e6d3cf3d56d8eeacf8",
+          "9a80f6799010daf6c2a000a0a70e373176fc6ee9",
+          "5b196be0ef118ef545953c59fc4f40ade208aeeb",
+          "30a7cff148255c42efd3ec4e746fb7da16b32325",
+          "2b308f18ccbc82d34b75d997f730761e0b03fc12",
+          "72df4fd8fa972732338b0a7d81bbc7f1ce4f7973",
+          "3716c449204c5eba1f3de986f33446b0048d47d1",
+          "447ef8d7c378e58d05127fab2b8067f456b713e6",
+          "fe58ec5a1692e689e12a95537ebf122bc14e8dab",
+          "96e4da1df96227ff6b1064a1dd0279ad2880ab7a",
+          "0213c25d4abebeb9882acd23b6b22728388dd2c6",
+          "52e73b49c99a2912b430f0c408ae5a96762f2c77",
+          "6cd0231461091fa18fe30e941f1788ec60119c20",
+          "55229025474fccc719e6374903e30504c3fed218",
+          "67896f6d0d03cfe1048ab0ac217ce66a2c148536",
+          "0269ea88230c49058bf4843ed2911acc3b7e7e9b",
+          "6028223b24d67c2077fc221a2c9ea3967fc2195f",
+          "523d7aafbab6fac4b4e97e29244878e1655537a5",
+          "ac6e1d8feeec747e7a7ec6266e937e462f3b8fcb",
+          "3e5361de349be7e6b67ce33f0b2be60391fd47b1",
+          "74857e0c3d141b1de745c89413c2e36594b2e9d0",
+          "904df0d7ca4c79032af131b9a2436e373b28bcdc",
+          "a76ad4e0b149be156b881bc08a4d2f68c4b71ef7",
+          "f4410eaf3da957ccff96a39d1e4d85b32ad0a934",
+          "0fb874eaa063f66b755ca85225af041985f89ca6",
+          "7cbceb7f5c5513313140ce449bf57428edd0db83",
+          "cedad2a9fcdbe04c685a70c8cbcba5246a706125",
+          "b9912e19d65943ba90ca4a852efeb58e5b0c078c",
+          "9039679ab5de6ca9bd37453c82dd22417f01da41",
+          "72e3aea5fbd6aca2335251e00e76fb3affc53ab4",
+          "dd00a832f43c907be8a704cdbdf861136e4efce3",
+          "1eb4f63879264bb439d7f381ede3b8de13fb7fbc",
+          "0d2e9bfef2d99b012f82339733806d9f4e1690cc",
+          "87cd63f3dd96bd97c78b7d0a58ecb13cc58d7e24",
+          "1c44530d67f40b515301a3b086058fd90999f4d5",
+          "6214112da48b426171796e495f975a422a1a7c08",
+          "363ace123f5e32045a5e1e48b06e112301d6a4fd",
+          "8cfa209cafb69c3bf56b7a490680a5d4ab62028c",
+          "77d878fb8d9caedabc7c7783a4858f396104b269",
+          "a7e4f3f31fe2d479b50a3025527d88dc48d308f2",
+          "34db3fe8f8db98859128df9c0665817db5e6d1d0",
+          "e8b668a08a3fdb58d83b2170b35813d15a7514d6",
+          "336758b2034246bab20a0ff539a318d70287fd1a",
+          "00d40bfdfb45d78952835bd70c7c732abb35cc61",
+          "da719d1341cd57818d3a93e7abb12a7084e4b369",
+          "bc9412bcf474c0419f9f722812b0d47529fbd814",
+          "15d94a0f59494c3efd3ebf229264c1e5ec6d1b76",
+          "beeeeea66033c145160edd233de51f7d5d0efb2a",
+          "0c49265906dda24a02f59bd044702edb06b15e88",
+          "39256125fee6d3d33c1629d6b78095a518f2c390",
+          "632a13c8c5bb7fa54a7490cb4f8f3892e84f15f2"
+        ],
+        "pr": 823
+      },
+      {
+        "commit": "5a0b8bfcceeb920b5b70d360d4dd0c8edff97fb7",
+        "commits": [
+          "5a0b8bfcceeb920b5b70d360d4dd0c8edff97fb7"
+        ],
+        "pr": 828
+      },
+      {
+        "commit": "72a1880a7d2481e5e15e25b1fd33ff779c281c65",
+        "commits": [
+          "72a1880a7d2481e5e15e25b1fd33ff779c281c65"
+        ],
+        "pr": 826
+      },
+      {
+        "commit": "c5436edef06846f86ad042b56b349f534db7a212",
+        "commits": [
+          "c5436edef06846f86ad042b56b349f534db7a212"
+        ],
+        "pr": 827
+      },
+      {
+        "commit": "6b744ad564436b29d94126737f5e0414b58549e4",
+        "commits": [
+          "6b744ad564436b29d94126737f5e0414b58549e4"
+        ],
+        "pr": 830
+      },
+      {
+        "commit": "0114ab4d4c1aa158f4eee89a5467d96d1be823a0",
+        "commits": [
+          "0114ab4d4c1aa158f4eee89a5467d96d1be823a0"
+        ],
+        "pr": 829
+      },
+      {
+        "commit": "37f9c4fd3e70b1b8a1190b5ffa651ac7adcbf65d",
+        "commits": [
+          "37f9c4fd3e70b1b8a1190b5ffa651ac7adcbf65d"
+        ],
+        "pr": 831
+      },
+      {
+        "commit": "6536550a69801d0a4b03ebf06b0c4135a99bb4ff",
+        "commits": [
+          "6536550a69801d0a4b03ebf06b0c4135a99bb4ff"
+        ],
+        "pr": 832
+      },
+      {
+        "commit": "424b70127ff888ccd8d318e1e4754a1149057940",
+        "commits": [
+          "424b70127ff888ccd8d318e1e4754a1149057940"
+        ],
+        "pr": 835
+      },
+      {
+        "commit": "84569e4196d0f2f511f9dbfd58f2cffcdc9f80b6",
+        "commits": [
+          "edbb0aeab8e65a719059d3080967f9c765f38a81",
+          "422be687b73a2a68e6e4decfe17fb4ce5c49a6d6",
+          "84569e4196d0f2f511f9dbfd58f2cffcdc9f80b6"
+        ],
+        "pr": 834
+      },
+      {
+        "commit": "affda8a5d5ad61aa1c2f28ad5f869998fb3a2c00",
+        "commits": [
+          "affda8a5d5ad61aa1c2f28ad5f869998fb3a2c00"
+        ],
+        "pr": 833
+      },
+      {
+        "commit": "edeb0e923f3d59619c7b19f84785e3c52c36d971",
+        "commits": [
+          "edeb0e923f3d59619c7b19f84785e3c52c36d971"
+        ],
+        "pr": 836
+      },
+      {
+        "commit": "7ff3d360b0d5ad6faf48b5233f065ebe4bb6eeed",
+        "commits": [
+          "7ff3d360b0d5ad6faf48b5233f065ebe4bb6eeed"
+        ],
+        "pr": 837
+      },
+      {
+        "commit": "eeffc4609a21833251857e4e9a60bcb9e6e56482",
+        "commits": [
+          "eeffc4609a21833251857e4e9a60bcb9e6e56482"
+        ],
+        "pr": 838
+      },
+      {
+        "commit": "579785054cc842057cbaafc29525e50dd2554684",
+        "commits": [
+          "579785054cc842057cbaafc29525e50dd2554684"
+        ],
+        "pr": 839
+      },
+      {
+        "commit": "f0fe211fa953d115fba8570d5c5aca5362436388",
+        "commits": [
+          "f0fe211fa953d115fba8570d5c5aca5362436388"
+        ],
+        "pr": 840
+      },
+      {
+        "commit": "516064a0a9f3aeac7f2b08b1c04b2a15b8f32f6b",
+        "commits": [
+          "516064a0a9f3aeac7f2b08b1c04b2a15b8f32f6b"
+        ],
+        "pr": 841
+      },
+      {
+        "commit": "1e48e45bb403272dfe2f89d5cd057453b5c4323c",
+        "commits": [
+          "1e48e45bb403272dfe2f89d5cd057453b5c4323c"
+        ],
+        "pr": 842
+      },
+      {
+        "commit": "23cee273f3538e5ba8753ab947a8b7e2e53ead04",
+        "commits": [
+          "23cee273f3538e5ba8753ab947a8b7e2e53ead04"
+        ],
+        "pr": 846
+      },
+      {
+        "commit": "5eec09684139960cc48f30b93e9cd9e78517f001",
+        "commits": [
+          "5eec09684139960cc48f30b93e9cd9e78517f001"
+        ],
+        "pr": 847
+      },
+      {
+        "commit": "3fa9ef630536215b240b1eedaece59630827e3ec",
+        "commits": [
+          "3fa9ef630536215b240b1eedaece59630827e3ec"
+        ],
+        "pr": 848
+      },
+      {
+        "commit": "c1ed44fbd8a25047e0c8e5301ff06f6da42c3af9",
+        "commits": [
+          "c1ed44fbd8a25047e0c8e5301ff06f6da42c3af9"
+        ],
+        "pr": 849
+      },
+      {
+        "commit": "5c1ac66407f634f6051074ba9fa678b0abccf057",
+        "commits": [
+          "5c1ac66407f634f6051074ba9fa678b0abccf057"
+        ],
+        "pr": 850
+      },
+      {
+        "commit": "9184fdce1902bd2189fbeddf07e962bc928a5138",
+        "commits": [
+          "9184fdce1902bd2189fbeddf07e962bc928a5138"
+        ],
+        "pr": 852
+      },
+      {
+        "commit": "dc57b498ee8cb29135c54cd8f937c4c818427bdd",
+        "commits": [
+          "dc57b498ee8cb29135c54cd8f937c4c818427bdd"
+        ],
+        "pr": 853
+      },
+      {
+        "commit": "31db6b1ef0f1ab323c4091d793e4c1cb3d5bdc5c",
+        "commits": [
+          "31db6b1ef0f1ab323c4091d793e4c1cb3d5bdc5c"
+        ],
+        "pr": 851
+      },
+      {
+        "commit": "42b3e4b4b752222da629274147c4c5debc67c129",
+        "commits": [
+          "42b3e4b4b752222da629274147c4c5debc67c129"
+        ],
+        "pr": 854
+      },
+      {
+        "commit": "ceab739905c5d56e541495d3232aa6a7209b8750",
+        "commits": [
+          "ceab739905c5d56e541495d3232aa6a7209b8750"
+        ],
+        "pr": 855
+      },
+      {
+        "commit": "a7d9d7f087abe7178b427866e5cf05bb3d559755",
+        "commits": [
+          "a7d9d7f087abe7178b427866e5cf05bb3d559755"
+        ],
+        "pr": 856
+      },
+      {
+        "commit": "4dae3882a23c5dabd6c63030f8ca27d6c50e2c12",
+        "commits": [
+          "4dae3882a23c5dabd6c63030f8ca27d6c50e2c12"
+        ],
+        "pr": 857
+      },
+      {
+        "commit": "e77deb120f6d7cb0d9585d6af057645ea348a78d",
+        "commits": [
+          "e77deb120f6d7cb0d9585d6af057645ea348a78d"
+        ],
+        "pr": 867
+      },
+      {
+        "commit": "97e0d1a57c7660d7590c463cbc7a88c5672a53fb",
+        "commits": [
+          "97e0d1a57c7660d7590c463cbc7a88c5672a53fb"
+        ],
+        "pr": 868
+      },
+      {
+        "commit": "c8d6d25f3213bc4d89afe229f889b56f68812db8",
+        "commits": [
+          "c8d6d25f3213bc4d89afe229f889b56f68812db8"
+        ],
+        "pr": 869
+      },
+      {
+        "commit": "598acddbf7e7f124a1454e436c7a506a163c592a",
+        "commits": [
+          "598acddbf7e7f124a1454e436c7a506a163c592a"
+        ],
+        "pr": 870
+      },
+      {
+        "commit": "b5a873c8eae8aff92b5836ebd7e505843003cd56",
+        "commits": [
+          "b5a873c8eae8aff92b5836ebd7e505843003cd56"
+        ],
+        "pr": 872
+      },
+      {
+        "commit": "93b37d97919c45fd894297d2d60644720dac8905",
+        "commits": [
+          "93b37d97919c45fd894297d2d60644720dac8905"
+        ],
+        "pr": 888
+      },
+      {
+        "commit": "f9eef696e36ec95506bf99935f0956092b5fd31d",
+        "commits": [
+          "f9eef696e36ec95506bf99935f0956092b5fd31d"
+        ],
+        "pr": 890
+      },
+      {
+        "commit": "e92203282d4325b4b4a91d0870ed693b3abdb470",
+        "commits": [
+          "e92203282d4325b4b4a91d0870ed693b3abdb470"
+        ],
+        "pr": 889
+      },
+      {
+        "commit": "adbe554f3068a6fd1e77827b62afc214851af9a6",
+        "commits": [
+          "adbe554f3068a6fd1e77827b62afc214851af9a6"
+        ],
+        "pr": 895
+      },
+      {
+        "commit": "4e7982b9140cfdb260ed4c83a1efbdd8fe34e44f",
+        "commits": [
+          "4e7982b9140cfdb260ed4c83a1efbdd8fe34e44f"
+        ],
+        "pr": 900
+      },
+      {
+        "commit": "93b50f399b2423d49038947f5322daefe49be38b",
+        "commits": [
+          "93b50f399b2423d49038947f5322daefe49be38b"
+        ],
+        "pr": 902
+      },
+      {
+        "commit": "ff30f7056e29997a0011cd0bccab99c104395173",
+        "commits": [
+          "ff30f7056e29997a0011cd0bccab99c104395173"
+        ],
+        "pr": 897
+      },
+      {
+        "commit": "62ef4164c751b509f16db44550a9fe63ebb6ddcc",
+        "commits": [
+          "62ef4164c751b509f16db44550a9fe63ebb6ddcc"
+        ],
+        "pr": 904
+      },
+      {
+        "commit": "c4b2f7f0596c7fb76ac28eae11e7f28931d19580",
+        "commits": [
+          "c4b2f7f0596c7fb76ac28eae11e7f28931d19580"
+        ],
+        "pr": 903
+      },
+      {
+        "commit": "9bdcc20e2c577302ca838fbf3c2e8b60c912b6d6",
+        "commits": [
+          "9bdcc20e2c577302ca838fbf3c2e8b60c912b6d6"
+        ],
+        "pr": 905
+      },
+      {
+        "commit": "2d35aab30dbfbb94a04a62e3cd498d5010249375",
+        "commits": [
+          "2d35aab30dbfbb94a04a62e3cd498d5010249375"
+        ],
+        "pr": 909
+      },
+      {
+        "commit": "b783a9bb5198be4692cc34c3e6c40f11a73443c6",
+        "commits": [
+          "b783a9bb5198be4692cc34c3e6c40f11a73443c6"
+        ],
+        "pr": 908
+      },
+      {
+        "commit": "a93bc5a701dba628a6d7d4a9eb0f3b82db9f865c",
+        "commits": [
+          "a93bc5a701dba628a6d7d4a9eb0f3b82db9f865c"
+        ],
+        "pr": 906
+      },
+      {
+        "commit": "adfc893e32d1b1aaf497dc11a4d9b24b4e2269f0",
+        "commits": [
+          "adfc893e32d1b1aaf497dc11a4d9b24b4e2269f0"
+        ],
+        "pr": 907
+      },
+      {
+        "commit": "ab8e976c02b3ca9d55e3628b40c9d8fba6edfb74",
+        "commits": [
+          "ab8e976c02b3ca9d55e3628b40c9d8fba6edfb74"
+        ],
+        "pr": 910
+      },
+      {
+        "commit": "80af0c67caa88cf50ad9ea68ceebf90d1f532e36",
+        "commits": [
+          "80af0c67caa88cf50ad9ea68ceebf90d1f532e36"
+        ],
+        "pr": 912
+      },
+      {
+        "commit": "0700612047bc841459f14282fb966d54361e3094",
+        "commits": [
+          "0700612047bc841459f14282fb966d54361e3094"
+        ],
+        "pr": 913
+      },
+      {
+        "commit": "34c2718b68873d30c0dbc0d3fe80ca70745a2112",
+        "commits": [
+          "34c2718b68873d30c0dbc0d3fe80ca70745a2112"
+        ],
+        "pr": 914
+      },
+      {
+        "commit": "d4ffdbeada415d5dac2736a97112cd220906ad52",
+        "commits": [
+          "ddfdcbb8972a7e5e9f18b61f452e65c7677a0d42",
+          "3bfea3ecc7acf4009ba791085907c2de9999c91e",
+          "5719ba46f0c2eb39c4b8fef8701e32e917d9d428",
+          "8d19f7dd6a7d75644514984ec5b60341b8df68be",
+          "e9e4d92030202534f423ee83107d502f0d7f3b74",
+          "d4ffdbeada415d5dac2736a97112cd220906ad52"
+        ],
+        "pr": 915
+      },
+      {
+        "commit": "95f0c9acdb305c2b19aa10801d9148a85ff51aad",
+        "commits": [
+          "1b0bc96c14749cf102b82a30a49b1a57002847a6",
+          "95f0c9acdb305c2b19aa10801d9148a85ff51aad"
+        ],
+        "pr": 916
+      },
+      {
+        "commit": "02697aa1f862e72dd5eedf19aca070373a51b457",
+        "commits": [
+          "096df906dc431a1dc093f1bee7efed1d3dc7e917",
+          "9b5c820da8821dd7513a2e2ba59eb17eb1437022",
+          "02697aa1f862e72dd5eedf19aca070373a51b457"
+        ],
+        "pr": 917
+      },
+      {
+        "commit": "554f7246670121703518c6a0b391cb51b5ecc3da",
+        "commits": [
+          "bdb4acbd05af96f23b6cc13384e9f00f58785e44",
+          "601ef4b467c4d4765e4a5c1006010b63de9914fa",
+          "554f7246670121703518c6a0b391cb51b5ecc3da"
+        ],
+        "pr": 918
+      },
+      {
+        "commit": "72fee6f8f6912101a15f8e549e5ee64801e3b001",
+        "commits": [
+          "99fd4bf25e62f420bf6ef0ccd203a6ca45ca3bd9",
+          "3975a8b371bdd202afb187539c20115be7f45519",
+          "3fc2c8c765a3c8dba1cbde707697fd74fb58c6f9",
+          "1f514efc3f8798c56cd8e0b2053555c495d06e97",
+          "176f9d7abfbbe5f3fe666250c3f9df373289463e",
+          "315491e9c2702d9c9779f5d5511c93b948b6ee18",
+          "e005ec125f399bd4eba3f31327fdfdfad03ec109",
+          "56e19a42d8242b7ef116d9b38a0687944d47a5c2",
+          "72fee6f8f6912101a15f8e549e5ee64801e3b001"
+        ],
+        "pr": 923
+      },
+      {
+        "commit": "114606c971c6b3545fd36051659f4ca271825968",
+        "commits": [
+          "a3d078bb3bae060e655a58a78edc070bae9fdcd1",
+          "8df59e75e8cd0ca7a4f8d0b74590093b0dda4914",
+          "114606c971c6b3545fd36051659f4ca271825968"
+        ],
+        "pr": 919
+      },
+      {
+        "commit": "6063ed4bfb55c392058cc9e224cd464ea4aae58f",
+        "commits": [
+          "93e0e2a6138c8a59b5843ec206c66de8b5a8cfdb",
+          "b0945aa46cb2c9f1a5b9f182735125c061d86344",
+          "53bc58e372411022241edbe5518f069d18097a19",
+          "4b46ac2e5dc25620cd894482b2f4e1d7e917ec48",
+          "6063ed4bfb55c392058cc9e224cd464ea4aae58f"
+        ],
+        "pr": 925
+      },
+      {
+        "commit": "2da4f5650b45459bcf7b1c4dd69a7f5a9060d558",
+        "commits": [
+          "6090ccdb19385020a2845574500bf5798367e0fe",
+          "2da4f5650b45459bcf7b1c4dd69a7f5a9060d558"
+        ],
+        "pr": 926
+      },
+      {
+        "commit": "24aed20322c2452826f70a1a8afcb8d37cdcd91a",
+        "commits": [
+          "e48db90535ec451048c846bf1e8e827658df486c",
+          "24aed20322c2452826f70a1a8afcb8d37cdcd91a"
+        ],
+        "pr": 927
+      },
+      {
+        "commit": "2578b15a9494ea085f0852bc058f7f2d6d736014",
+        "commits": [
+          "3bd8cdfc0010687ede83a0f5c5bca5734f913d03",
+          "2578b15a9494ea085f0852bc058f7f2d6d736014"
+        ],
+        "pr": 928
+      },
+      {
+        "commit": "9782b9fe87459fa5ae12ff0d0fa0e94cdc6b233d",
+        "commits": [
+          "a6a4a2a2ed7255165999fb8b753eb48299973235",
+          "9782b9fe87459fa5ae12ff0d0fa0e94cdc6b233d"
+        ],
+        "pr": 932
+      },
+      {
+        "commit": "b518bf1c125658a5d5292b7f7a51352d6509cae7",
+        "commits": [
+          "fe2269da0e8c565e5fdca26cca944ffc5c8403a2",
+          "6aace9138fd6d9b3af74dc477cf55da9b0dabedf",
+          "1b7513c3c857abd49be07a880702d3a13594fcb2",
+          "af21825a9a362f4d3394e3b9d245a3e9add77b9c",
+          "3ceddaa810a923becad0dcf6acbdd5a537ef71c2",
+          "b518bf1c125658a5d5292b7f7a51352d6509cae7"
+        ],
+        "pr": 933
+      },
+      {
+        "commit": "bb75cd9ce65c970dbed71ed21ab7e0166b126549",
+        "commits": [
+          "52abc09a3feb0a006273ad11061b2780bb34fa65",
+          "797c8fee657a045433a363b18c7190b45017dc0b",
+          "28bd9763fa36c82074773a11d39f90a8668d5d9e",
+          "aee64aa61a45177a4b9cc83686c508355c43c854",
+          "bb75cd9ce65c970dbed71ed21ab7e0166b126549"
+        ],
+        "pr": 934
+      },
+      {
+        "commit": "098da4ae3c1622c0eeb4ab19511ee62296c40d92",
+        "commits": [
+          "8050e99c3918b5bcac04456b096862342a5f0c4d",
+          "b768420643d9d6c419ccff5a1254e944edef0394",
+          "4a9ba2b01ec519a7a433e46178e5a972745c892f",
+          "74d159f555128fb464eb5779441ae61826959751",
+          "098da4ae3c1622c0eeb4ab19511ee62296c40d92"
+        ],
+        "pr": 935
+      },
+      {
+        "commit": "22899cbfecaa1be657ccef698bc13ab126812566",
+        "commits": [
+          "794cfb98af90a71f6673a954f71e559ec6447fe0",
+          "22899cbfecaa1be657ccef698bc13ab126812566"
+        ],
+        "pr": 936
+      },
+      {
+        "commit": "eb748d95655deb6fc7d924fedf103650f5561bf6",
+        "commits": [
+          "b5a9b275c6356d897173249580434e560ab00a26",
+          "d0aa405ca2170151367671902d689d933a915120",
+          "eb748d95655deb6fc7d924fedf103650f5561bf6"
+        ],
+        "pr": 937
+      },
+      {
+        "commit": "9abc77ad5269ed2bb5a2bb41790bd749acef9252",
+        "commits": [
+          "b896e2fbdf04c714ec0a11cb337e09fd9e200fc8",
+          "9abc77ad5269ed2bb5a2bb41790bd749acef9252"
+        ],
+        "pr": 938
+      }
+    ],
+    "path_changes": {
+      "added": 727,
+      "base_entries": 2903,
+      "deleted": 521,
+      "modified": 904,
+      "rename_detection": false,
+      "target_entries": 3109
+    },
+    "verified_blobs": 3109
+  },
+  "effects": {
+    "cases": {
+      "absent": [
+        "tool",
+        "accepted",
+        {
+          "result": "done"
+        },
+        true
+      ],
+      "dispatched": [
+        "tool",
+        "prepared",
+        {
+          "invocation": {
+            "dispatch_started": true,
+            "revision": 1,
+            "version": 1
+          }
+        },
+        true
+      ],
+      "empty-outcome": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {}
+        },
+        true
+      ],
+      "final-refused": [
+        "final",
+        "failed",
+        {
+          "error": "delivery_not_dispatched",
+          "executed": false,
+          "mutation_committed": false
+        },
+        false
+      ],
+      "final-transport": [
+        "final",
+        "accepted",
+        {
+          "transport_accepted": true
+        },
+        false
+      ],
+      "legacy-prepared": [
+        "tool",
+        "prepared",
+        {},
+        true
+      ],
+      "malformed": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "ok": "yes",
+            "side_effecting": false
+          }
+        },
+        true
+      ],
+      "meaningless": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "status": "succeeded"
+          }
+        },
+        true
+      ],
+      "observation": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "executed": true,
+            "mutation_committed": true,
+            "ok": true,
+            "pending": false,
+            "side_effecting": false,
+            "status": "succeeded",
+            "uncertain": false
+          }
+        },
+        false
+      ],
+      "observed-pending": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "ok": false,
+            "pending": true,
+            "side_effecting": false,
+            "status": "running"
+          }
+        },
+        false
+      ],
+      "pending": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "ok": false,
+            "pending": true,
+            "side_effecting": true,
+            "status": "running"
+          }
+        },
+        true
+      ],
+      "queued": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "ok": false,
+            "status": "queued"
+          }
+        },
+        true
+      ],
+      "settled": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "executed": true,
+            "mutation_committed": true,
+            "ok": true,
+            "pending": false,
+            "side_effecting": true,
+            "status": "succeeded",
+            "uncertain": false
+          }
+        },
+        false
+      ],
+      "status-unknown": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "ok": false,
+            "status": "unknown"
+          }
+        },
+        true
+      ],
+      "uncertain": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "ok": false,
+            "side_effecting": true,
+            "uncertain": true
+          }
+        },
+        true
+      ],
+      "undispatched": [
+        "tool",
+        "prepared",
+        {
+          "invocation": {
+            "dispatch_started": false,
+            "revision": 0,
+            "version": 1
+          }
+        },
+        false
+      ],
+      "unknown-state": [
+        "tool",
+        "unknown",
+        {
+          "outcome": {
+            "executed": true,
+            "mutation_committed": true,
+            "ok": true,
+            "pending": false,
+            "side_effecting": true,
+            "status": "succeeded",
+            "uncertain": false
+          }
+        },
+        true
+      ],
+      "waiting": [
+        "tool",
+        "accepted",
+        {
+          "outcome": {
+            "ok": false,
+            "status": "waiting"
+          }
+        },
+        true
+      ]
+    },
+    "predicate": "(coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.side_effecting'), 'missing') != 'false' OR NOT (runtime_work_effects.kind = 'final' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.result'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.status'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.ok'), 'missing') = 'missing' AND (runtime_work_effects.state = 'accepted' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.transport_accepted'), 'missing') = 'true' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.error'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.pending'), 'missing') IN ('missing', 'false') AND coalesce(json_type(runtime_work_effects.receipt_json, '$.uncertain'), 'missing') IN ('missing', 'false') AND coalesce(json_type(runtime_work_effects.receipt_json, '$.executed'), 'missing') IN ('missing', 'true') AND coalesce(json_type(runtime_work_effects.receipt_json, '$.mutation_committed'), 'missing') IN ('missing', 'true') OR runtime_work_effects.state = 'failed' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.error'), 'missing') = 'text' AND coalesce(json_extract(runtime_work_effects.receipt_json, '$.error'), '') = 'delivery_not_dispatched' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.executed'), 'missing') = 'false' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.mutation_committed'), 'missing') = 'false' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.transport_accepted'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.pending'), 'missing') IN ('missing', 'false') AND coalesce(json_type(runtime_work_effects.receipt_json, '$.uncertain'), 'missing') IN ('missing', 'false'))) AND ((coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome'), 'missing') NOT IN ('object', 'missing', 'null')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.ok'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.pending'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.uncertain'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.side_effecting'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.executed'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.retryable'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.mutation_committed'), 'missing') NOT IN ('missing', 'true', 'false', 'null')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.status'), 'missing') NOT IN ('missing', 'null', 'text')) OR NOT (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome'), 'missing') IN ('missing', 'null') OR json_extract(runtime_work_effects.receipt_json, '$.outcome') = '{}') AND NOT (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.ok'), 'missing') IN ('true', 'false') OR coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.pending'), 'missing') = 'true' OR coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.uncertain'), 'missing') = 'true' OR coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.side_effecting'), 'missing') = 'false') OR coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome'), 'missing') IN ('missing', 'null') OR json_extract(runtime_work_effects.receipt_json, '$.outcome') = '{}')) AND (json_extract(runtime_work_effects.receipt_json, '$.outcome.pending') = 1 OR json_extract(runtime_work_effects.receipt_json, '$.outcome.status') IN ('running', 'queued', 'waiting') OR json_extract(runtime_work_effects.receipt_json, '$.outcome.uncertain') = 1 OR json_extract(runtime_work_effects.receipt_json, '$.outcome.status') IN ('unknown', 'uncertain') OR runtime_work_effects.state IN ('prepared', 'unknown') OR NOT (runtime_work_effects.kind = 'final' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.result'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.status'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.ok'), 'missing') = 'missing' AND (runtime_work_effects.state = 'accepted' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.transport_accepted'), 'missing') = 'true' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.error'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.pending'), 'missing') IN ('missing', 'false') AND coalesce(json_type(runtime_work_effects.receipt_json, '$.uncertain'), 'missing') IN ('missing', 'false') AND coalesce(json_type(runtime_work_effects.receipt_json, '$.executed'), 'missing') IN ('missing', 'true') AND coalesce(json_type(runtime_work_effects.receipt_json, '$.mutation_committed'), 'missing') IN ('missing', 'true') OR runtime_work_effects.state = 'failed' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.error'), 'missing') = 'text' AND coalesce(json_extract(runtime_work_effects.receipt_json, '$.error'), '') = 'delivery_not_dispatched' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.executed'), 'missing') = 'false' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.mutation_committed'), 'missing') = 'false' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.transport_accepted'), 'missing') = 'missing' AND coalesce(json_type(runtime_work_effects.receipt_json, '$.pending'), 'missing') IN ('missing', 'false') AND coalesce(json_type(runtime_work_effects.receipt_json, '$.uncertain'), 'missing') IN ('missing', 'false'))) AND ((coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome'), 'missing') NOT IN ('object', 'missing', 'null')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.ok'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.pending'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.uncertain'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.side_effecting'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.executed'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.retryable'), 'missing') NOT IN ('missing', 'true', 'false')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.mutation_committed'), 'missing') NOT IN ('missing', 'true', 'false', 'null')) OR (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.status'), 'missing') NOT IN ('missing', 'null', 'text')) OR NOT (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome'), 'missing') IN ('missing', 'null') OR json_extract(runtime_work_effects.receipt_json, '$.outcome') = '{}') AND NOT (coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.ok'), 'missing') IN ('true', 'false') OR coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.pending'), 'missing') = 'true' OR coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.uncertain'), 'missing') = 'true' OR coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome.side_effecting'), 'missing') = 'false') OR coalesce(json_type(runtime_work_effects.receipt_json, '$.outcome'), 'missing') IN ('missing', 'null') OR json_extract(runtime_work_effects.receipt_json, '$.outcome') = '{}')) AND NOT (runtime_work_effects.state = 'prepared' AND coalesce(json_extract(runtime_work_effects.receipt_json, '$.invocation.version'), 0) = 1 AND coalesce(json_extract(runtime_work_effects.receipt_json, '$.invocation.dispatch_started'), 1) = 0)",
+    "test_blob": "04baaef74490aa858ed349c091a59097451d638e",
+    "test_source": "tests/unit/test_work_history_scans.py"
+  },
+  "features": {
+    "candidate_acceptance": "pending",
+    "client_revision": 19,
+    "connector_protocol": 5,
+    "connector_version": "0.10.11",
+    "desktop": "ddf318b85a46d6caf36fae669eafbc30b3fe4514",
+    "openapi": {
+      "admin": "48c67d0b21a32839247dd3c328fdf82153eb68acd7e867e94d1dd4207bc881e9",
+      "client": "d261e3b9bba2c7ab0d452eb211377c23269de11751a402635c6ecf58b4146ca2"
+    },
+    "plugin_api": "9.0",
+    "provider_recordings": "pending",
+    "tool_contract": 41,
+    "tool_names": [
+      "browser",
+      "computer",
+      "control_command",
+      "copy_file",
+      "edit_memory",
+      "find_contacts",
+      "get_environment",
+      "get_members",
+      "get_schedules",
+      "get_tasks",
+      "manage_schedule",
+      "manage_task",
+      "message_task",
+      "read_chat",
+      "read_command",
+      "read_result",
+      "read_webpage",
+      "recall_message",
+      "run_command",
+      "save_memory",
+      "search_memory",
+      "send",
+      "set_short_note",
+      "start_subtask",
+      "view_file",
+      "wait",
+      "web_search"
+    ],
+    "tools_sha256": "3feb9dd8dabce631d55346c0881c47ed84da7bd19ef21dc7be5fc68c5eb973bd"
+  },
+  "migrations": [
+    {
+      "blob_sha": "19df98c4f71c95afa3bb699f106fb32eae740b11",
+      "cards": [
+        "CORE-072",
+        "CORE-041",
+        "EXT-081"
+      ],
+      "down_revision": "0156",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "同message ID不同Bot/平台不可碰撞。舊OneBot事件不補造官方ID。",
+      "filename": "0157_qq_official_messages.py",
+      "lines": 40,
+      "path": "migrations/versions/0157_qq_official_messages.py",
+      "rollback": "保原事件與native namespace。不能以新增欄位推斷已上線。",
+      "semantics": "QQ官方Bot接入的訊息定位與欄位",
+      "sha256": "55605af9812cf6307a5f6745ec0f0fab1e8ea71ad4b4f5268bc86178c24a9d95",
+      "version": "0157"
+    },
+    {
+      "blob_sha": "88bfd28304484a19ff195377cdbe411b2ed5054a",
+      "cards": [
+        "CORE-064",
+        "CORE-042"
+      ],
+      "down_revision": "0157",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "先commit closed再到late callback，refs不得復活。GC不刪仍有owner的已付結果。",
+      "filename": "0158_closed_work_protocol_refs.py",
+      "lines": 29,
+      "path": "migrations/versions/0158_closed_work_protocol_refs.py",
+      "rollback": "先核reader與清理閉包，不能靠恢復已刪blob當downgrade。",
+      "semantics": "終態Work協議引用釋放與禁止重新掛載",
+      "sha256": "a24dbe02002240d07764d00bd15c4c3668a2e03a8e286d2663585dd6616059e3",
+      "version": "0158"
+    },
+    {
+      "blob_sha": "88538aed0d07e782898e04c1873c1c23bd9752f7",
+      "cards": [
+        "CORE-064",
+        "EXT-012",
+        "EXT-013",
+        "EXT-051"
+      ],
+      "down_revision": "0158",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "同native session＋不同source不得相互接管。control提交原子、重啟不再派。",
+      "filename": "0159_external_agent_delegation.py",
+      "lines": 40,
+      "path": "migrations/versions/0159_external_agent_delegation.py",
+      "rollback": "保原native ID、關係、scope、原journal。無法接管保持舊owner。",
+      "semantics": "外部Agent委派資料與子任務路徑",
+      "sha256": "01e9c19ed904075e7c9a8df088adc1d0694853736460f0895204a49e3b451ad4",
+      "version": "0159"
+    },
+    {
+      "blob_sha": "27740283fddfb6668be926f9325f67bd12e744cd",
+      "cards": [
+        "CORE-071",
+        "EXT-080"
+      ],
+      "down_revision": "0159",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "探測零付費。報告派發計入根預算，只允許已授權讀取和目前私聊 send。不得以報告輪控制工作。",
+      "filename": "0160_watchdog_proactive_turns.py",
+      "lines": 59,
+      "path": "migrations/versions/0160_watchdog_proactive_turns.py",
+      "rollback": "保留主動輪來源與送達回條。恢復後仍按 T1841、T1860 核工具與收件人權限，未知送達不重送。",
+      "semantics": "看門狗主動輪事實及來源",
+      "sha256": "03675fed693c0bcdc953dfae034c542b3d5f16749a0a3d165c24299f71c1007f",
+      "version": "0160"
+    },
+    {
+      "blob_sha": "6e5f8ea996303157d38e9374c1afe1ac635c5b79",
+      "cards": [
+        "CORE-065",
+        "EXT-049",
+        "EXT-037"
+      ],
+      "down_revision": "0160",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "未知原用途不能補成main。每physical attempt有自己的用途與費用來源。",
+      "filename": "0161_model_invocation_request_kind.py",
+      "lines": 28,
+      "path": "migrations/versions/0161_model_invocation_request_kind.py",
+      "rollback": "新欄位無證則unknown，不把fallback鏈合成一筆費用。",
+      "semantics": "模型呼叫用途request_kind",
+      "sha256": "a292c428f7ed29621e308c01e9022ddf3f568540cb532eb959bdaddcb3a9c458",
+      "version": "0161"
+    },
+    {
+      "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
+      "cards": [
+        "CORE-068",
+        "CORE-041",
+        "EXT-079"
+      ],
+      "down_revision": "0161",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "私有來源不入群system。Dream收尾與水位一致，失敗交易不半套用。",
+      "filename": "0162_memory_resident_sets.py",
+      "lines": 65,
+      "path": "migrations/versions/0162_memory_resident_sets.py",
+      "rollback": "原facts不改身份。衍生集合可重建，不復活忘記來源。",
+      "semantics": "常駐段P1等集合及版本",
+      "sha256": "0e7063fe502beecce6a978290ab05da0ad86b727aed3c9d6b0848a8cb294d829",
+      "version": "0162"
+    },
+    {
+      "blob_sha": "394d925b6ad7e7e52680ed35447882633584bd9b",
+      "cards": [
+        "CORE-068",
+        "EXT-035"
+      ],
+      "down_revision": "0162",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "改標題/敘事保同episode。不得當新經歷重買或重入候選池。",
+      "filename": "0163_memory_episode_title.py",
+      "lines": 26,
+      "path": "migrations/versions/0163_memory_episode_title.py",
+      "rollback": "歷史無標題不得造原話，依新版derive有標示地補。",
+      "semantics": "經歷標題與目錄需求",
+      "sha256": "3fafb694d99f19d9d75f3351e30841511ac5fd84a06d9d15f16c3990b5af9cba",
+      "version": "0163"
+    },
+    {
+      "blob_sha": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
+      "cards": [
+        "CORE-069",
+        "CORE-041",
+        "EXT-079"
+      ],
+      "down_revision": "0163",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "public/private及來源逐條驗ACL。合併人物不擴張私人可見。",
+      "filename": "0164_memory_profiles.py",
+      "lines": 158,
+      "path": "migrations/versions/0164_memory_profiles.py",
+      "rollback": "資料與衍生profile版本分離，來源消失拒讀並清閉包。",
+      "semantics": "P4公共／私人人物畫像",
+      "sha256": "9fc13ca90d87b3cf38cc1aa164e3f89d78da766074f25905ae119a42ee877f8a",
+      "version": "0164"
+    },
+    {
+      "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
+      "cards": [
+        "CORE-068",
+        "EXT-035",
+        "EXT-079"
+      ],
+      "down_revision": "0164",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "最近15離池比較一次，至多10印象，月份不跨受眾漏數。",
+      "filename": "0165_memory_episode_memorable.py",
+      "lines": 88,
+      "path": "migrations/versions/0165_memory_episode_memorable.py",
+      "rollback": "原批次與paid checkpoint保留，不對舊庫整體重抽取。",
+      "semantics": "經歷印象／P2.1目錄選取",
+      "sha256": "e30218453a8fd51c35fdd9505ab1e6f3f63662f5f1c61e189c99eb564bfb8cd2",
+      "version": "0165"
+    },
+    {
+      "blob_sha": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
+      "cards": [
+        "CORE-069",
+        "CORE-070"
+      ],
+      "down_revision": "0165",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "無權profile不得進詞法/IDF候選池。topic數量及改版對拍原合同。",
+      "filename": "0166_memory_profile_topics.py",
+      "lines": 23,
+      "path": "migrations/versions/0166_memory_profile_topics.py",
+      "rollback": "話題是衍生索引，不成第二身份真源。重建不增加權限。",
+      "semantics": "畫像可查話題、版本與查詢來源",
+      "sha256": "bf31598a9a2020c3de2d5a6efe2a6532579bd259b823e39093b6eeebb295c639",
+      "version": "0166"
+    },
+    {
+      "blob_sha": "48df87c405c4c0f6315da190fe994b4a98e1a2ee",
+      "cards": [
+        "CORE-063",
+        "EXT-074",
+        "CORE-042"
+      ],
+      "down_revision": "0166",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "新工具不可達VM。歷史unknown讀取不觸發execute。通用效果順序仍在。",
+      "filename": "0167_retire_code_composition_indexes.py",
+      "lines": 31,
+      "path": "migrations/versions/0167_retire_code_composition_indexes.py",
+      "rollback": "只刪Code專用機制，已付／未知保唯讀。不回滾成可執行alias。",
+      "semantics": "Code composition專用索引退役",
+      "sha256": "43768dde1704f5e426b724eec58a1057980a84cf06d1deb52aaa57fe533f52c5",
+      "version": "0167"
+    },
+    {
+      "blob_sha": "a030bfb2dc10e365c05689e92880a7401e726fa2",
+      "cards": [
+        "CORE-071",
+        "EXT-080",
+        "EXT-054"
+      ],
+      "down_revision": "0167",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "無group仍可正確SELF。timer預設關。無群不偽造groupId。",
+      "filename": "0168_self_initiative_without_group.py",
+      "lines": 209,
+      "path": "migrations/versions/0168_self_initiative_without_group.py",
+      "rollback": "保原accepted initiative及seed，停用群不抹去原Work。",
+      "semantics": "SELF不再強制依附群",
+      "sha256": "9a6271cfea42a85a4f836cf6b35c0afeecbfdd24e846c09c038182536b4cab1a",
+      "version": "0168"
+    },
+    {
+      "blob_sha": "386021a796bc12b4a20ff14d34fb67329f76ae3c",
+      "cards": [
+        "CORE-067",
+        "CORE-041"
+      ],
+      "down_revision": "0168",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "導入該歷史schema不將user當現行正例。不雙重翻轉新事件。",
+      "filename": "0169_uniform_outbound_projection.py",
+      "lines": 100,
+      "path": "migrations/versions/0169_uniform_outbound_projection.py",
+      "rollback": "僅接受歷史輸入解碼。新程式不單獨啟用已撤方案。",
+      "semantics": "曾改自有發言投影至user，已由0170撤回",
+      "sha256": "3b7b18ed08d795f70d5120dd1c7ed052579fa9b8837cc7b9c4055bee378e023c",
+      "version": "0169"
+    },
+    {
+      "blob_sha": "94a35f38cc2ce8721e666ac28caeb3f3e150ba87",
+      "cards": [
+        "CORE-067",
+        "CORE-041"
+      ],
+      "down_revision": "0169",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "0169輸入正確轉至當期assistant。無新增send或模型付費。",
+      "filename": "0170_own_lines_assistant_again.py",
+      "lines": 133,
+      "path": "migrations/versions/0170_own_lines_assistant_again.py",
+      "rollback": "投影可以失效重建，原事件／已付請求不改。",
+      "semantics": "撤回#749並恢復assistant投影",
+      "sha256": "24d8fe81c4af9a93ec7d1f9e08199c3f8c9acfb27401c28f971e4fc0407a88ff",
+      "version": "0170"
+    },
+    {
+      "blob_sha": "8faf8d0cd5f50b1421879a4283ad39264397ea14",
+      "cards": [
+        "CORE-067",
+        "CORE-076"
+      ],
+      "down_revision": "0170",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "有效投影reason=event_render_purity。paid journals不變。群文件未有nativeID索引按原會話/方向過濾。",
+      "filename": "0171_event_render_purity.py",
+      "lines": 81,
+      "path": "migrations/versions/0171_event_render_purity.py",
+      "rollback": "downgrade只建空selected表/索引/trigger，不能還原已刪選擇。已忘quote不可復活。",
+      "semantics": "純函數事件呈現、刪selected表/trigger、重建公開窗口",
+      "sha256": "9064f2f92680c3c6fc458989a51f3a9dce1e950f4287e5a67b7154c8d75f020d",
+      "version": "0171"
+    },
+    {
+      "blob_sha": "6e0218036552e18ceb55c32079bdaafb3bcf5131",
+      "cards": [
+        "CORE-066",
+        "CORE-067",
+        "CORE-041"
+      ],
+      "down_revision": "0171",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "改覆蓋內事件或會話歸屬才撤銷摘要。新增語音轉寫在覆蓋點外時保留檢查點。舊版已過期者不復活。",
+      "filename": "0172_checkpoint_covered_source.py",
+      "lines": 81,
+      "path": "migrations/versions/0172_checkpoint_covered_source.py",
+      "rollback": "保留已付壓縮回條，重建可讀窗口。",
+      "semantics": "依實際覆蓋範圍使公共摘要失效",
+      "sha256": "543eaa95da14d1a057ac471f6f7fadd9bc37ddba3e3d44c3447822ece02bf4d2",
+      "version": "0172"
+    },
+    {
+      "blob_sha": "cb58175a361f776f62f1aac3db1accb49cd83ecd",
+      "cards": [
+        "CORE-041",
+        "CORE-064",
+        "CORE-076"
+      ],
+      "down_revision": "0172",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "分別讀取遷移前後資料。核對工具附件引用釋放、活動工作查詢與事件級聯刪除。缺舊表不等於零筆歷史。",
+      "filename": "0173_dead_schema_and_lookup_indexes.py",
+      "lines": 322,
+      "path": "migrations/versions/0173_dead_schema_and_lookup_indexes.py",
+      "rollback": "不假設降版能還原內容。仍有歷史義務時保留相容 reader。",
+      "semantics": "停用 7 張舊表與 2 欄，改寫隱私觸發器及查詢索引",
+      "sha256": "42a0be21c5964085d0e7fe0873650e7262f8cfe4f224d2763f3880d6de669b87",
+      "version": "0173"
+    },
+    {
+      "blob_sha": "e501179835372946312417f999f0dfd427dd6e7d",
+      "cards": [
+        "CORE-042",
+        "CORE-064"
+      ],
+      "down_revision": "0173",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "以相同條件比較掃描與索引分頁。歷史終態增加時，未決集合、原排序及 unknown 均不變。",
+      "filename": "0174_unresolved_effect_index.py",
+      "lines": 155,
+      "path": "migrations/versions/0174_unresolved_effect_index.py",
+      "rollback": "索引可重建，原始回條不重寫。",
+      "semantics": "為工作樹的未決效果建立部分索引",
+      "sha256": "dcc1f9a72049978d47620035250020d4498f89192caeb8d5fcd1ccc6c1bf5c2d",
+      "version": "0174"
+    },
+    {
+      "blob_sha": "753c94124c67137cfec9194bddd81709ee7fca86",
+      "cards": [
+        "CORE-064",
+        "CORE-042",
+        "EXT-012",
+        "EXT-051"
+      ],
+      "down_revision": "0174",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "保留 issuer_work_id、host_call_key 和原生答覆鍵。改父項後重讀仍為原呼叫者，缺欄的舊列不補猜。",
+      "filename": "0175_delegation_ownership.py",
+      "lines": 63,
+      "path": "migrations/versions/0175_delegation_ownership.py",
+      "rollback": "按原 release 及目標查回。無法證明歸屬時只讀。",
+      "semantics": "記錄委派的真實呼叫者與每次釋放的目標集合",
+      "sha256": "ba6f8522bf17e60ae5d4d1739c2e982ebcb0ed12bcab345f3e22925f245f0e4e",
+      "version": "0175"
+    },
+    {
+      "blob_sha": "8f768cb41df498470f57ba15e455d6c986e4ac6d",
+      "cards": [
+        "CORE-064",
+        "CORE-042",
+        "EXT-017"
+      ],
+      "down_revision": "0175",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "保留 disposition、effect_key 及 interrupted_request。重啟後僅有效的 open 輸入可接管一次，舊空值不冒認已讀。",
+      "filename": "0176_foreground_inputs.py",
+      "lines": 39,
+      "path": "migrations/versions/0176_foreground_inputs.py",
+      "rollback": "按原輸入與請求復原，不新建重複目標。",
+      "semantics": "前台輸入處置與實際投遞分開",
+      "sha256": "d5cbc8b61d6315deddb1ce0e3a8e0895f50842b820281cb016871704a0e372f8",
+      "version": "0176"
+    },
+    {
+      "blob_sha": "61c0fab0b1e75705afbb06e5852b7f6df5d9dd9c",
+      "cards": [
+        "CORE-064",
+        "EXT-018",
+        "EXT-052"
+      ],
+      "down_revision": "0176",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "以 event_id、affected_json、withdrawn 跨斷線重讀。取消同一 prompt 兩次不擴及其他 session。",
+      "filename": "0177_prompt_cancellation.py",
+      "lines": 27,
+      "path": "migrations/versions/0177_prompt_cancellation.py",
+      "rollback": "保留原取消事實，斷線本身不觸發取消。",
+      "semantics": "取消 prompt 時固定受影響的工作範圍",
+      "sha256": "aa9a9760dfd7d5ef183a5e957896306f94376b68142f9e9a499a03db4f892b2f",
+      "version": "0177"
+    },
+    {
+      "blob_sha": "be0331dfa1b549022047944fa6c5b89f399c362f",
+      "cards": [
+        "CORE-064",
+        "CORE-073",
+        "CORE-042",
+        "EXT-017"
+      ],
+      "down_revision": "0177",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "比對 command_key、previous_id、目的會話、代次及 after_event_id。過時版本衝突，原執行及已受理發送不變。",
+      "filename": "0178_work_move.py",
+      "lines": 43,
+      "path": "migrations/versions/0178_work_move.py",
+      "rollback": "依移動鏈還原位置，不重置已付效果。",
+      "semantics": "個人 Work 移動使用獨立記錄",
+      "sha256": "fa38dd5cc4310295d8490421915ed49399a01bf60bb3fb13e7c553b5e53d9484",
+      "version": "0178"
+    },
+    {
+      "blob_sha": "bb92d1584f22c066b629d37ec8c5c3728ca779bf",
+      "cards": [
+        "CORE-073",
+        "EXT-011",
+        "EXT-051"
+      ],
+      "down_revision": "0178",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "帶群與範圍的舊列先核實例、機主、受授人、請求與撤銷鍵，再交 0180。",
+      "filename": "0179_external_agent_grants.py",
+      "lines": 68,
+      "path": "migrations/versions/0179_external_agent_grants.py",
+      "rollback": "只作升級輸入，不在新 API 復設群組授權。",
+      "semantics": "舊群組授權的過渡資料",
+      "sha256": "ec36678685bda3d3335a300b56fb2fda328b47a46fb0e1a4f72c6383586ff059",
+      "version": "0179"
+    },
+    {
+      "blob_sha": "d002f5372752d85bfc2006c6b715ae24911c3a1b",
+      "cards": [
+        "CORE-073",
+        "CORE-076",
+        "EXT-012",
+        "EXT-050",
+        "EXT-051"
+      ],
+      "down_revision": "0179",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "保留原 grant ID、雙方、標籤及撤銷狀態。刪除群綁定、範圍與環境欄後，續接仍沿原會話權限。",
+      "filename": "0180_grants_by_person.py",
+      "lines": 54,
+      "path": "migrations/versions/0180_grants_by_person.py",
+      "rollback": "授權表非空時禁止降回 0179。留相容版本或前向修復。",
+      "semantics": "以 Agent 實例與 Person 為授權單位",
+      "sha256": "b19f056f2e50f30eec9780de8f7e9232bad7228cd1755cf24b5fe7399a3c6935",
+      "version": "0180"
+    },
+    {
+      "blob_sha": "e76106b8bdd92935599fc8b912320f4cda5066ed",
+      "cards": [
+        "CORE-041",
+        "CORE-068",
+        "CORE-069",
+        "CORE-076",
+        "EXT-033",
+        "EXT-055"
+      ],
+      "down_revision": "0180",
+      "evidence_level": "pinned_source_verified_not_executed",
+      "failure_acceptance": "選最近有完成時間的 completed 或 partial_failed，以完成時刻前含當刻的狀態事件最大 ID 初始化。檢查四種 prompt_before 欄、成員名單、無歷史與中斷案例。",
+      "filename": "0181_dream_publication.py",
+      "lines": 69,
+      "path": "migrations/versions/0181_dream_publication.py",
+      "rollback": "保留已發布版和待發布版，不能以舊訊息時間提前發布或復活已忘內容。",
+      "semantics": "保存 Dream 發布水位、修改前投影與群成員",
+      "sha256": "09ed8baa351cada5f59707e0ae376f5bb262998e96b6a321b7e8dbe7ad47b779",
+      "version": "0181"
+    }
+  ],
+  "status": "source_only",
+  "tree": "0b09280ad1f396aee3a6dc55f46de2d8abc3b207",
+  "upstream": "9abc77ad5269ed2bb5a2bb41790bd749acef9252"
+}

@@ -1,24 +1,32 @@
-"""Verify the Linux aarch64 suite for the current GitHub PR merge checkout.
-
-The owner decided on 2026-12-07 that only Docker counts: a merge passes on Linux aarch64, in Docker on the
-Mac (ci/windows.py --linux-arm64). Linux x86_64 (hjw's WSL), macOS and Windows are not gated."""
+"""Verify the remote Linux x86-64 Docker suite on ssh win for the current PR merge."""
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
+import sys
 
 from assertions import platform_of
+from win_budget import storage_record
 from source import digest, source_identity
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'v4'))
 import budget  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'Institute-of-Agent-Life/yuki-core'
-# The gate takes only manifests of this platform, as ci/assertions.py keys them, and its runner's K16 stage.
-PLATFORM, STAGE = 'linux-aarch64', 'linux-aarch64:suite'
+CONTEXT = 'local-ci/win-docker'
+RECIPE = "ci/v4/docker/win-amd64.Dockerfile"
+PLATFORM = "linux-x86_64"
+STAGE = "win-docker:suite"
+
+
+def runner(image_id, recipe_sha256):
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id or ""):
+        raise ValueError("expected an immutable Docker image ID")
+    return dict(host="win", engine="docker", platform="linux/amd64", image_id=image_id,
+                recipe_sha256=recipe_sha256)
 
 
 def require(condition, message):
@@ -27,7 +35,7 @@ def require(condition, message):
 
 
 def verify_k16(directory, rules, suite_raw):
-    """The suite's K16 stage record: ci/windows.py keeps it in the suite's folder, suite.py --k16 beside it.
+    """The received K16 stage may be inside the suite or beside it.
     It must be the gated platform's suite stage and name the digests of this run's suite.json and of the
     checkout's own policy and roots, by which it measured; its stage must have passed, within H at
     every observation, and reclaimed first if it began over the warning line."""
@@ -48,7 +56,7 @@ def verify_k16(directory, rules, suite_raw):
             and type(record.get('peak_observed')) is int
             and 0 <= record['peak_observed'] <= policy['hard_limit_bytes']
             and not budget.validate(record, policy), f'{PLATFORM}: the K16 stage did not pass')
-    return {'k16_sha256': digest(raw), 'peak_observed': record['peak_observed'],
+    return {'k16_sha256': digest(raw), 'runner': record.get('runner'), 'peak_observed': record['peak_observed'],
             'post_cleanup': record['post_cleanup']}
 
 
@@ -57,9 +65,19 @@ def verify_suite(directory, source, registry, rules):
     k16 = verify_k16(directory, rules, suite_raw)
     suite = json.loads(suite_raw)
     cards = json.loads(registry)['cards']
-    require(suite['verified'] is True and suite['registered'] == len(cards)
+    require(cards and suite['verified'] is True and suite['registered'] == len(cards)
             and set(suite['cards']) == set(cards) and not suite['failed']
             and not suite['not_finished'], f'{PLATFORM}: incomplete suite')
+    # The SSH launcher writes this only after docker run has exited successfully. Bind it to
+    # the container's observations, both returned files and this checkout's exact recipe.
+    receipt = json.loads((directory / 'win-docker.json').read_bytes())
+    expected = runner(receipt.get('image_id'), source['files'][RECIPE])
+    usage = receipt.get('storage', {})
+    trace = json.loads((directory / 'rust-usage.json').read_bytes())
+    storage = storage_record(usage.get('before_bytes'), usage.get('after_bytes'), k16['peak_observed'],
+                             trace, usage.get('previous_peak'))
+    require(k16['runner'] == expected and receipt == dict(expected, storage=storage, k16_sha256=k16['k16_sha256'],
+            suite_sha256=digest(suite_raw)), 'wrong ssh win Docker receipt or container')
     manifests = {}
     for card, result in suite['cards'].items():
         folder = directory / card / 'ci'
@@ -67,6 +85,7 @@ def verify_suite(directory, source, registry, rules):
         require(result.get('manifest_sha256') == digest(raw), f'{PLATFORM}/{card}: not the manifest this suite ran')
         m = json.loads(raw)
         require(m['card'] == card and platform_of(m) == PLATFORM
+                and m.get('k16_environment') == {'host': 'win', 'problems': []}
                 and m['source']['commit'] == source['commit'] and not m['source']['dirty']
                 and m['source']['tree_sha256'] == source['tree_sha256']
                 and m['source']['files'] == source['files']
@@ -79,7 +98,7 @@ def verify_suite(directory, source, registry, rules):
             require(path.is_relative_to(folder.resolve()) and path.is_file()
                     and digest(path.read_bytes()) == sha, f'{PLATFORM}/{card}: invalid evidence {name}')
         manifests[card] = digest(raw)
-    return {'platform': PLATFORM, 'cards': len(cards), 'seconds': suite['seconds'], **k16,
+    return {'platform': PLATFORM, 'cards': len(cards), 'seconds': suite['seconds'], 'storage': storage, **k16,
             'manifest_sha256': manifests, 'suite_sha256': digest(suite_raw)}
 
 
@@ -107,8 +126,8 @@ def main():
     parser.add_argument('pr', type=int)
     parser.add_argument('--checkout', type=Path, default=ROOT)
     parser.add_argument('--out', required=True, type=Path)
-    parser.add_argument('--' + PLATFORM, required=True, type=Path, metavar='SUITE')
-    parser.add_argument('--publish', action='store_true', help='write CI statuses to the PR')
+    parser.add_argument('--win-docker', required=True, type=Path, metavar='SUITE')
+    parser.add_argument('--publish', action='store_true', help='write the ssh win Docker status to the PR')
     parser.add_argument('--merge', action='store_true', help='publish and merge a verified main PR')
     args = parser.parse_args()
     checkout = args.checkout.resolve()
@@ -126,7 +145,7 @@ def main():
     registry = (checkout / 'ci/checks.json').read_bytes()
     policy, roots = ((checkout / 'ci/v4' / name).read_bytes() for name in ('budget-policy.json', 'roots.json'))
     rules = {'policy': json.loads(policy), 'policy_sha256': digest(policy), 'roots_sha256': digest(roots)}  # under review
-    result = verify_suite(args.linux_aarch64, source, registry, rules)
+    result = verify_suite(args.win_docker, source, registry, rules)
     proof = {'pr': args.pr, 'base': parents[0], 'head': parents[1], 'merge': source['commit'],
              'tree_sha256': source['tree_sha256'], 'platforms': [result]}
     data = json.dumps(proof, indent=2).encode() + b'\n'
@@ -138,7 +157,7 @@ def main():
             f.write(data)
     if args.publish or args.merge:
         current()
-        context = 'local-ci/' + PLATFORM
+        context = CONTEXT
         description = f"{result['cards']} cards, merge {source['commit'][:12]}, receipt {digest(data)[:12]}"
         status = api('statuses/' + parents[1], '--method', 'POST', '-f', 'state=success',
                      '-f', 'context=' + context, '-f', 'description=' + description)

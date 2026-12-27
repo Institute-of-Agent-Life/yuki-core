@@ -644,7 +644,8 @@ mod tests {
             .unwrap();
             conn.close().await.unwrap();
         }
-        let store = Store::open(&data).await.unwrap();
+        let owner = crate::config::Owner::acquire(&data).unwrap();
+        let store = Store::open(&owner).await.unwrap();
         let head: Config = serde_json::from_value(profile(
             "head",
             "http://127.0.0.1:8/v1/chat/completions",

@@ -1346,7 +1346,12 @@ def third_review_cleanup_tests(ctx, root, budget, inventory, clean, base):
     archived_projection_tests(ctx, clean)
     hard_link_run_tests(ctx, inventory, clean, base / "hard-links")
     linked_temporary_tests(ctx, inventory, clean, base / "linked-temporary")
-    empty_file_claim_tests(ctx, inventory, clean, base / "empty-file")
+    if os.environ.get("YUKI_V4_HOST") == "win":
+        # The WSL tmpfs does not support user xattrs. Only this small no-build fixture needs ext4.
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            empty_file_claim_tests(ctx, inventory, clean, Path(directory) / "empty-file")
+    else:
+        empty_file_claim_tests(ctx, inventory, clean, base / "empty-file")
 
 
 @contextlib.contextmanager
@@ -5215,10 +5220,9 @@ def merge_gate_tests(ctx, budget, policy, base):
     matrix = load(ctx.root, "ci/local_matrix.py", "local_matrix_module")
     registry = json.dumps({"cards": {"CORE-001": {"artifact": "a.json"}}}).encode()
     work, measure = lasting(counter([10, 10, 10, 0]))
-    # The gate's one platform is linux-aarch64, whose runner names its stage linux-aarch64:suite.
-    passing = dict(budget.stage("linux-aarch64:suite", work, measure, policy, cleanup=lambda: None, interval=0),
+    passing = dict(budget.stage("win-docker:suite", work, measure, policy, cleanup=lambda: None, interval=0),
                    exit_code=0)
-    over = dict(budget.stage("linux-aarch64:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]),
+    over = dict(budget.stage("win-docker:suite", lambda: None, counter([10, policy["hard_limit_bytes"] + 1, 10, 0]),
                              policy, cleanup=lambda: None, interval=0), exit_code=0)
 
     rules = {"policy": policy, "policy_sha256": "p" * 64, "roots_sha256": "r" * 64}
@@ -5240,7 +5244,7 @@ def merge_gate_tests(ctx, budget, policy, base):
         return None
     ctx.check("the merge gate refuses a suite without a K16 stage record", "K16" in (refusal(None, True) or ""))
     ctx.check("the merge gate refuses a suite whose K16 stage went over H", "K16" in (refusal(over, True) or ""))
-    ctx.check("the merge gate reads the K16 record the Mac writes beside the suite and hjw inside it",
+    ctx.check("the merge gate reads the win Docker K16 record beside or inside the suite",
               "K16" not in (refusal(passing, True) or "K16") and "K16" not in (refusal(passing, False) or "K16"))
     # A record that skips its first measurement, or counts negative bytes, proves nothing.
     reclaimed = budget.stage("reclaimed", *lasting(counter([policy["warning_bytes"] + 1, 10, 10, 10, 0])), policy,

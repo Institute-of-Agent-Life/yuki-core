@@ -1280,10 +1280,17 @@ def approved_install(ctx):
                 owner.rows("SELECT revision,grants,enabled FROM host_installations WHERE plugin='tea'")]
     ctx.equal("an approved v63 install keeps its revision, grants and approval through the upgrade",
               installed(), [(revision, grants, 1)])
+    # Owner created the accounts in a first boot. Its ready file can outlive that peer.
+    previous = owner.rows("SELECT generation FROM host_installations WHERE plugin='tea'")[0][0]
+    ready = folder / "ready.json"
+    ready.unlink(missing_ok=True)
     with Recorder() as model:
         owner.config(model, binding=False)
         with owner.svc.running():
-            owner.until(lambda: (folder / "ready.json").is_file())
+            active = owner.until(lambda: ready.is_file() and owner.rows(
+                "SELECT generation FROM host_installations WHERE plugin='tea' AND enabled AND online "
+                "AND generation IS NOT NULL AND generation IS NOT ?", previous))
+            ctx.check("the installed peer completes a fresh handshake after restart", bool(active))
             event = owner.human("查一下茶")
             wire, answer = owner.wire(model)
             ctx.check("the upgraded install's tool is declared to the model", "tea_lookup" in wire_names(wire))
