@@ -597,7 +597,7 @@ async fn queued_host_part_survives_process_exit_as_proven_unsent() {
         args: json!({}),
     };
     let declaration = crate::memory::scope::hash(&serde_json::to_value(&install).unwrap());
-    domain::apply(conn, &Change::Configure(vec![install], false))
+    domain::apply(conn, &Change::Configure(vec![install]))
         .await
         .unwrap();
     let g = domain::apply(
@@ -960,7 +960,7 @@ async fn queued_command(
         args: json!({"text":"/game go"}),
     };
     let declaration = crate::memory::scope::hash(&serde_json::to_value(&install).unwrap());
-    domain::apply(conn, &Change::Configure(vec![install], false))
+    domain::apply(conn, &Change::Configure(vec![install]))
         .await
         .unwrap();
     let generation = domain::apply(conn, &Change::Start("game".into(), false, declaration))

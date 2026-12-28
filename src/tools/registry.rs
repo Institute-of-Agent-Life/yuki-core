@@ -126,12 +126,9 @@ async fn current(
         let id: String = row.try_get("plugin")?;
         let revision: String = row.try_get("revision")?;
         let search_tool = row.try_get::<Option<&str>, _>("search_tool")?;
-        let suppress_search = search_tool.is_some()
-            && !crate::host::can_offer_external_search(conn, &id, row.try_get("generation")?)
-                .await?;
         for mut tool in serde_json::from_str::<Vec<Tool>>(row.try_get("tools")?)? {
             // An installation recorded before a name was retired never offers it again.
-            if suppress_search && search_tool == Some(tool.name.as_str())
+            if search_tool == Some(tool.name.as_str())
                 || super::contract::retired(&tool.name)
                 || Builtin::from_name(&tool.name).is_some()
             {

@@ -1,4 +1,4 @@
-use super::{Change, Config, Mode, Query, source};
+use super::{Change, Config, Query, source};
 use crate::{
     Result,
     model::{attempt, chain},
@@ -284,12 +284,7 @@ pub async fn apply(conn: &mut SqliteConnection, c: &Change) -> Result<Value> {
 pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> Result<Value> {
     let eng = store.search.as_ref().ok_or("search_disabled")?;
     if !eng.cfg.bridge() {
-        return Err(if matches!(eng.cfg.mode, Mode::Tavily | Mode::Both) {
-            "external search requires its authorized owner"
-        } else {
-            "native bridge disabled"
-        }
-        .into());
+        return Err("native_search_unavailable".into());
     }
     let q = q.normalize()?;
     let selected = crate::model::profile_store::runtime::search(store, exec, &eng.cfg).await?;

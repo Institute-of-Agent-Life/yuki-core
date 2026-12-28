@@ -1,6 +1,5 @@
 """Exercise EXT-029 over installed SDK stdio, with independent model and provider wires."""
 
-import hashlib
 import json
 import sys
 import uuid
@@ -76,27 +75,26 @@ def search_readiness(ctx, owner, model, provider, folder):
     owner.until(lambda: (folder / "pre-handshake.json").is_file())
     ev, tools, q = offered("before search handshake")
     ctx.check(
-        "new view excludes offline search and retains the other peer",
-        "tavily_search" not in tools and "other_search" in tools,
+        "new view excludes offline and online external search",
+        "tavily_search" not in tools and "other_search" not in tools,
     )
     (folder / "withhold-handshake").unlink()
     owner.op("host", "restart", "search")
     refused(ev, q, "handshake cannot widen the original model view")
 
     ev, tools, q = offered("before disconnect")
-    ctx.check("ready search is offered", "tavily_search" in tools)
+    ctx.check("ready external search remains retired", "tavily_search" not in tools)
     owner.op("host", "enable", "search", "false")
     error = refused(ev, q, "disconnect after pinning prevents dispatch")
     ctx.equal(
         "unavailable original peer has an explicit reason",
-        # An uncoded reason reaches the model as the failure's message.
-        error.get("message"),
-        "original plugin instance unavailable",
+        error.get("error"),
+        "undeclared_tool",
     )
     owner.op("host", "enable", "search", "true")
 
     ev, tools, q = offered("before revocation")
-    ctx.check("restored search is offered", "tavily_search" in tools)
+    ctx.check("restored external search remains retired", "tavily_search" not in tools)
     approve(permissions - {"forget.owner"})
     refused(ev, q, "frozen view never grants a newly revoked dispatch")
     for missing in ("forget.owner", "tool.call", "search.external"):
@@ -105,7 +103,7 @@ def search_readiness(ctx, owner, model, provider, folder):
         ev, tools, q = offered("missing " + missing)
         ctx.check(
             "partial approval omits search without " + missing,
-            "tavily_search" not in tools and "other_search" in tools,
+            "tavily_search" not in tools and "other_search" not in tools,
         )
         reply(q, "")
         owner.finished(ev)
@@ -133,7 +131,6 @@ def exercise(ctx, sdk, profile="ci"):
     plugin = Peer(owner, ctx.working / "external-search-peer")
     foreign = Peer(owner, ctx.working / "other-search-peer")
     receipts = {}
-    seen = set()
     paid = {"provider": "tavily", "purpose": "web_search"}
     with (
         Recorder() as model,
@@ -168,34 +165,21 @@ native_web_search=true
                 and read_json(p.folder / "ready.json")["pid"] != old
             )
 
-        def tool(query):
-            ev = owner.human(query)
-            wire, q = owner.wire(model)
-            ctx.check(
-                "deployment-selected tool in original model wire",
-                any(t["function"]["name"] == "tavily_search" for t in wire["tools"]),
-            )
-            reply(q, calls=[call("external", "tavily_search", {"query": query})])
-            path = owner.until(
-                lambda: next(
-                    (
-                        p
-                        for p in plugin.folder.glob("call-*.json")
-                        if p.name not in seen
-                    ),
-                    None,
-                )
-            )
-            seen.add(path.name)
-            return ev, read_json(path)
-
-        def finish_turn(ev, frame, ok):
-            plugin.post(
-                {"id": frame["id"], "reply": {"ok": ok, "data": {"fixture": True}}}
-            )
-            _, q = owner.wire(model)
-            reply(q, "")
-            owner.finished(ev)
+        def retired(query):
+            event = owner.human(query)
+            wire, response = owner.wire(model)
+            ctx.check("no external search in the original model wire",
+                      not any(t["function"]["name"] in ("tavily_search", "other_search")
+                              for t in wire["tools"]))
+            reply(response, calls=[call("external", "tavily_search", {"query": query})])
+            wire, response = owner.wire(model)
+            result = json.loads(next(m["content"] for m in wire["messages"]
+                                      if m.get("tool_call_id") == "external"))
+            ctx.equal("retired search fails before provider dispatch", result.get("error"), "undeclared_tool")
+            reply(response, "")
+            owner.finished(event)
+            return owner.rows("SELECT m.root FROM executions x JOIN budget_members m "
+                              "ON m.execution=x.id WHERE x.source=?", event)[0][0]
 
         # An installed peer can be unavailable while the rest of Main is ready.
         hold = plugin.folder / "withhold-handshake"
@@ -227,197 +211,68 @@ native_web_search=true
                 "external_http": 0,
             }
 
-            for scenario, code, missing, data in [
-                ("success", 201, 0, {"usage": {"credits": 1, "billed_microusd": 1300}}),
-                ("rate_limit", 429, 0, {"error": "limited"}),
-                ("lost_response", 200, 80, {}),
-                ("disconnect", 200, 0, {"usage": {"credits": 1}}),
-            ]:
-                ev, frame = tool(scenario)
-                h = {"handle": frame["params"]["handle"]}
-                args = {**h, **paid}
+            h = {"handle": str(uuid.uuid4())}
+            args = {**h, **paid}
+            for scenario in ("success", "rate_limit", "lost_response", "disconnect"):
+                root = retired(scenario)
+                before = owner.rows("SELECT reserved_requests FROM root_budgets WHERE root=?", root)
                 foreign.rpc("search.begin", args, False)
                 plugin.rpc("search.begin", {**args, "purpose": "other"}, False)
                 plugin.rpc("search.begin", {**args, "handle": "guessed"}, False)
-                before = owner.rows(
-                    "SELECT b.root,b.reserved_requests FROM host_calls c JOIN budget_members m ON c.execution=m.execution JOIN root_budgets b ON b.root=m.root WHERE handle=?",
-                    h["handle"],
-                )[0]
-                a = plugin.rpc("search.begin", args)
-                first = plugin.seq
-                ctx.equal(
-                    "first permit bound to original root and deployment",
-                    (a["root"], a["endpoint"], a["dispatch_now"], a["state"]),
-                    (before[0], provider.url, True, "dispatched"),
-                )
-                ctx.equal(
-                    "duplicate logical admission only reads original attempt",
-                    plugin.rpc("search.begin", args),
-                    {**a, "dispatch_now": False},
-                )
-                ctx.equal(
-                    "one slot charged before a physical write",
-                    owner.rows(
-                        "SELECT reserved_requests FROM root_budgets WHERE root=?",
-                        a["root"],
-                    ),
-                    [(before[1] + 1,)],
-                )
-                foreign.rpc("search.status", h, False)
-                plugin.post({"dispatch_search": first})
-                raw, answer = provider.receive()
-                ctx.equal(
-                    "peer sends original query once",
-                    json.loads(raw),
-                    {"query": scenario},
-                )
-                answer.put((data, missing, code))
-                observed = plugin.folder / ("http-" + a["attempt"] + ".json")
-                owner.until(observed.is_file)
-                facts = read_json(observed)
-                if scenario == "disconnect":
-                    # Leave the Host with a paid attempt and no reported outcome.
-                    old_pid = read_json(plugin.folder / "ready.json")["pid"]
-                    break
-                record = {**h, "attempt": a["attempt"], **facts}
-                plugin.rpc("search.finish", {**record, "attempt": "other"}, False)
-                receipt = plugin.rpc("search.finish", record)
-                ctx.equal(
-                    "physical receipt is idempotent",
-                    plugin.rpc("search.finish", record),
-                    receipt,
-                )
-                other = (
-                    {"outcome": "unknown"}
-                    if not missing
-                    else {
-                        "outcome": "response",
-                        "status": 200,
-                        "response_sha256": "0" * 64,
-                    }
-                )
-                plugin.rpc(
-                    "search.finish", {**h, "attempt": a["attempt"], **other}, False
-                )
-                ctx.equal(
-                    "ledger exposes only observed cost and response",
-                    (
-                        receipt["state"],
-                        receipt["status"],
-                        receipt["usage"],
-                        receipt["response_sha256"],
-                    ),
-                    (
-                        "unknown"
-                        if missing
-                        else "rejected"
-                        if code == 429
-                        else "response",
-                        None if missing else code,
-                        data.get("usage"),
-                        None
-                        if missing
-                        else hashlib.sha256(json.dumps(data).encode()).hexdigest(),
-                    ),
-                )
-                finish_turn(ev, frame, True)
-                ctx.equal(
-                    "outer reply cannot confirm a missing or rejected provider response",
-                    owner.rows(
-                        "SELECT state FROM host_calls WHERE handle=?", h["handle"]
-                    ),
-                    [
-                        (
-                            "unknown"
-                            if missing
-                            else "failed"
-                            if code == 429
-                            else "confirmed",
-                        )
-                    ],
-                )
-                ctx.equal(
-                    "settled attempt cannot be dispatched again",
-                    plugin.rpc("search.begin", args),
-                    receipt,
-                )
-                ctx.equal(
-                    "root billing includes the same physical attempt",
-                    [
-                        item["usage"]
-                        for item in owner.op("model", "usage", a["root"])[
-                            "physical_receipts"
-                        ]
-                        if item["attempt"] == a["attempt"]
-                    ],
-                    [data.get("usage")],
-                )
-                ctx.equal(
-                    "charged child reaches its durable final state",
-                    owner.rows(
-                        "SELECT state FROM executions WHERE origin=?",
-                        receipt["logical"],
-                    ),
-                    [("held" if missing else "completed",)],
-                )
-                receipts[scenario] = receipt
-
-        with owner.svc.running():
-            ready(plugin, old_pid)
-            recovered = plugin.rpc("search.status", h)
-            ctx.equal(
-                "cold restart reads unknown without dispatch",
-                (
-                    recovered["state"],
-                    recovered["attempt"],
-                    recovered["dispatch_now"],
-                    recovered["usage"],
-                ),
-                ("unknown", a["attempt"], False, None),
-            )
-            ctx.equal(
-                "duplicate begin after restart cannot send again",
-                plugin.rpc("search.begin", args),
-                recovered,
-            )
-            ctx.equal(
-                "observed provider requests after cold restart",
-                len(provider.header_shapes),
-                4,
-            )
-            ctx.equal(
-                "disconnected paid child is held",
-                owner.rows(
-                    "SELECT state FROM executions WHERE origin=?", recovered["logical"]
-                ),
-                [("held",)],
-            )
-            ctx.equal(
-                "generic tool reader returns no provider payload",
-                plugin.rpc("tool.status", h),
-                {"handle": h["handle"], "state": "unknown", "result": None},
-            )
-            # A replacement deployment with the same manifest must not inherit a paid receipt.
-            import sqlite3
-            from contextlib import closing
-
-            with closing(sqlite3.connect(owner.svc.data / "core.sqlite")) as db:
-                (original,) = db.execute(
-                    "SELECT value FROM core_meta WHERE key='plugin-approval:search'"
-                ).fetchone()
-                db.execute(
-                    "UPDATE core_meta SET value=json_set(value,'$.deployment','other') WHERE key='plugin-approval:search'"
-                )
-                db.commit()
-                for method in ("search.status", "tool.status"):
-                    plugin.rpc(method, h, False)
                 plugin.rpc("search.begin", args, False)
-                db.execute(
-                    "UPDATE core_meta SET value=? WHERE key='plugin-approval:search'",
-                    (original,),
-                )
-                db.commit()
-            receipts["disconnect"] = recovered
+                ctx.equal("retirement blocks the first permit", owner.rows(
+                    "SELECT count(*) FROM main_origins WHERE ref LIKE 'external-search:%'"), [(0,)])
+                plugin.rpc("search.begin", args, False)
+                ctx.equal("repetition never creates a model attempt", owner.rows(
+                    "SELECT count(*) FROM model_attempts WHERE logical LIKE 'external-search:%'"), [(0,)])
+                ctx.equal("no slot charged for retired external search",
+                          owner.rows("SELECT reserved_requests FROM root_budgets WHERE root=?", root), before)
+                foreign.rpc("search.status", h, False)
+                ctx.equal("peer never receives a query", list(plugin.folder.glob("call-*.json")), [])
+                if scenario == "disconnect":
+                    break
+                record = {**h, "attempt": str(uuid.uuid4()), "outcome": "unknown"}
+                plugin.rpc("search.finish", {**record, "attempt": "other"}, False)
+                plugin.rpc("search.finish", record, False)
+                plugin.rpc("search.finish", record, False)
+                ctx.equal("duplicate completion cannot insert a physical receipt", owner.rows(
+                    "SELECT count(*) FROM model_attempts WHERE logical LIKE 'external-search:%'"), [(0,)])
+                plugin.rpc("search.finish", {**record, "outcome": "response", "status": 200,
+                                             "response_sha256": "a"*64}, False)
+                ctx.equal("no external cost or response in ledger", owner.rows(
+                    "SELECT count(*) FROM model_requests WHERE id LIKE 'external-search:%'"), [(0,)])
+                ctx.equal("no outer reply can claim provider success", owner.rows(
+                    "SELECT count(*) FROM host_calls WHERE plugin IN ('search','other') AND method='tool.call'"),
+                    [(0,)])
+                plugin.rpc("search.begin", args, False)
+                ctx.equal("denied attempt cannot be dispatched again", len(provider.header_shapes), 0)
+                usage = owner.op("model", "usage", root)["physical_receipts"]
+                ctx.check("root billing has no external attempt",
+                          all(r.get("provider") != "tavily" for r in usage))
+                ctx.equal("retired search creates no paid child", owner.rows(
+                    "SELECT count(*) FROM executions WHERE origin LIKE 'external-search:%'"), [(0,)])
+                receipts[scenario] = {"external_http": 0, "reserved": 0}
+
+            previous = [read_json(p.folder / "ready.json")["pid"] for p in (plugin, foreign)]
+        with owner.svc.running():
+            ready(plugin, previous[0])
+            ready(foreign, previous[1])
+            plugin.rpc("search.status", h, False)
+            ctx.equal("cold restart grants no fabricated receipt", owner.rows(
+                "SELECT count(*) FROM model_attempts WHERE logical LIKE 'external-search:%'"), [(0,)])
+            plugin.rpc("search.begin", args, False)
+            ctx.equal("duplicate begin after restart cannot send again", list(plugin.folder.glob("call-*.json")), [])
+            ctx.equal("observed provider requests after cold restart", len(provider.header_shapes), 0)
+            ctx.equal("no disconnected paid child exists", owner.rows(
+                "SELECT count(*) FROM executions WHERE origin LIKE 'external-search:%'"), [(0,)])
+            plugin.rpc("tool.status", h, False)
+            ctx.equal("generic tool reader returns no provider payload", owner.rows(
+                "SELECT count(*) FROM host_calls WHERE handle=?", h["handle"]), [(0,)])
+            for method in ("search.status", "tool.status"):
+                foreign.rpc(method, h, False)
+            foreign.rpc("search.begin", args, False)
+            receipts["disconnect"] = {"external_http": 0}
+
         # A fresh execution after a mode change cannot select the installed paid tool.
         conf.write_text(conf.read_text().replace('mode="both"', 'mode="native"'))
         with owner.svc.running():
@@ -444,8 +299,13 @@ native_web_search=true
                 )
                 == [(1,)]
             )
-            ev, frame = tool("exhausted original root")
-            h = {"handle": frame["params"]["handle"]}
+            ev = owner.human("exhausted original root")
+            wire, response = owner.wire(model)
+            ctx.check("no external search in the original model wire",
+                      not any(t["function"]["name"] in ("tavily_search", "other_search")
+                              for t in wire["tools"]))
+            reply(response, "")
+            owner.finished(ev)
             plugin.rpc("search.begin", {**h, **paid}, False)
             plugin.rpc("search.status", h, False)
             ctx.equal(
@@ -457,19 +317,7 @@ native_web_search=true
                 [(0,)],
             )
             ctx.equal(
-                "exhaustion creates no physical request", len(provider.header_shapes), 4
-            )
-            plugin.post(
-                {
-                    "id": frame["id"],
-                    "reply": {"ok": False, "data": {"reason": "denied"}},
-                }
-            )
-            owner.until(
-                lambda: owner.rows(
-                    "SELECT state FROM host_calls WHERE handle=?", h["handle"]
-                )
-                == [("failed",)]
+                "exhaustion creates no physical request", len(provider.header_shapes), 0
             )
             receipts["exhausted"] = {"reserved": 0, "new_http": 0}
         report = {

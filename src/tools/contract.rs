@@ -164,7 +164,7 @@ pub const RETIRED: [&str; 33] = [
     "complete",
 ];
 pub fn retired(name: &str) -> bool {
-    RETIRED.contains(&name)
+    name.eq_ignore_ascii_case("tavily_search") || RETIRED.contains(&name)
 }
 
 /// A refusal decided before dispatch: nothing ran, so nothing may have taken effect.

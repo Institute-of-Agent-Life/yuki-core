@@ -352,7 +352,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .await?;
             }
             if method == "tool.call" {
-                super::external_search::before_dispatch(conn, handle, plugin, generation).await?;
+                super::external_search::before_dispatch(conn, handle).await?;
                 // The Manager reads or writes a computer only while it is still the requester's.
                 super::devices::recheck(conn, &exec, &serde_json::from_str(row.try_get("args")?)?)
                     .await?;

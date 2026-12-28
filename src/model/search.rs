@@ -95,11 +95,6 @@ pub struct Engine {
     client: reqwest::Client,
     locks: [tokio::sync::Mutex<()>; 32],
 }
-impl Engine {
-    pub fn external_enabled(&self) -> bool {
-        matches!(self.cfg.mode, Mode::Both | Mode::Tavily)
-    }
-}
 pub fn start(cfg: Option<Config>) -> Result<Option<Arc<Engine>>> {
     cfg.map(|cfg| -> Result<_> {
         cfg.validate()?;
