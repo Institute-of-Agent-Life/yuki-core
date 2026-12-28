@@ -139,8 +139,9 @@ fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Owner {
-    _file: File,
+    _file: std::sync::Arc<File>,
     pub data: PathBuf,
 }
 
@@ -157,6 +158,9 @@ impl Owner {
         let file = options.open(data.join(".owner.lock"))?;
         file.try_lock()
             .map_err(|error| format!("data directory writer unavailable: {error}"))?;
-        Ok(Self { _file: file, data })
+        Ok(Self {
+            _file: std::sync::Arc::new(file),
+            data,
+        })
     }
 }

@@ -115,6 +115,13 @@ def guarded(out, host_name):
     policy = budget.load_policy()
     cfg = budget.host(budget.load_roots(), host_name)
     root = cfg['controlled_root']
+    name = {'macos': 'mac'}.get(cfg['platform'], cfg['platform'])
+    stage_name = name + ':suite'
+    runner = None
+    if host_name == 'win':
+        from win_docker import STAGE, container_runner
+        runner = container_runner()
+        stage_name = STAGE
     result = {}
     emptied = [Path(cfg['env_root']) / policy['controlled_env'][name] for name in budget.REGENERABLE]
     if any(out.resolve().is_relative_to(Path(path).resolve()) for path in emptied + [Path(root) / 'runs']):
@@ -125,7 +132,7 @@ def guarded(out, host_name):
 
     def stage():
         budget.fetch_crates(ROOT, dict(os.environ))  # a switch may have emptied the cache's downloads
-        result['exit_code'] = run(out)
+        result['exit_code'] = run(out, one_builder=True) if runner else run(out)
         if result['exit_code']:
             raise RuntimeError('the suite exited ' + str(result['exit_code']))
 
@@ -137,6 +144,8 @@ def guarded(out, host_name):
         except OSError:
             record['suite_sha256'] = None
         record.update(bound)
+        if runner:
+            record['runner'] = runner
         record['validation'] = budget.validate(record, policy)
         out.parent.mkdir(parents=True, exist_ok=True)  # a refused run never created it
         (out.parent / (out.name + '-k16-stage.json')).write_text(json.dumps(record, indent=2) + '\n',
@@ -146,8 +155,7 @@ def guarded(out, host_name):
     with budget.Lease(cfg['lock'], 'core:suite', policy, cfg) as lease:
         os.environ.update(budget.controlled_env(policy, root, env_root), **budget.toolchain_env(cfg),
                           YUKI_V4_HOST=cfg['name'], YUKI_V4_LEASE=lease.token)
-        name = {'macos': 'mac'}.get(cfg['platform'], cfg['platform'])  # as the merge gate and windows.py name it
-        record = budget.stage(name + ':suite', stage, lambda: budget.observe_host(cfg), policy,
+        record = budget.stage(stage_name, stage, lambda: budget.observe_host(cfg), policy,
                               reclaim=lease.reclaim, lease=lease, save=save, switch=lease.reclaim_inactive,
                               cleanup=lambda: budget.empty(env_root / policy['controlled_env']['TMPDIR']))
     print(json.dumps({'k16': record['status'], 'peak_observed': record['peak_observed'],
@@ -159,7 +167,7 @@ def guarded(out, host_name):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, type=Path)
-    parser.add_argument('--k16', metavar='HOST', help='run in HOST\'s build slot under the K16 guard (mac, hjw)')
+    parser.add_argument('--k16', metavar='HOST', help='run under the K16 guard (win via ci/win_docker.py, mac, hjw)')
     parser.add_argument('--one-builder', action='store_true',
                         help='run the cards that build one at a time, also under a held slot')
     arguments = parser.parse_args()

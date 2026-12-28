@@ -13,6 +13,8 @@ import importlib.util
 import itertools
 import json
 import pathlib
+import os
+import subprocess
 import re
 import shutil
 import sqlite3
@@ -1002,5 +1004,104 @@ def verify(ctx, oracle, whole=True):
     return result["index"]
 
 
+def reader_samples(ctx, lock):
+    """Use stopped, synthetic slices of the four schemas. No original user database is opened."""
+    effects = lock["effects"]
+    predicate = effects["predicate"]
+    rows = effects["cases"]
+    expected = sorted(key for key, row in rows.items() if row[3])
+    root = ctx.working / "0181-reader"
+    root.mkdir(parents=True)
+    files = {}
+    for version in ("0156", "0171", "0174", "0181", "0182", "branched", "missing-index", "wrong-predicate"):
+        path = root / (version + ".sqlite")
+        db = sqlite3.connect(path)
+        try:
+            db.executescript("""
+                CREATE TABLE alembic_version(version_num TEXT NOT NULL);
+                CREATE TABLE autonomy_initiative_runs(state TEXT, created_at INTEGER);
+                CREATE INDEX ix_autonomy_runs_reconcile ON autonomy_initiative_runs(created_at)
+                    WHERE state IN ('accepted','running');
+                CREATE TABLE chat_events(id INTEGER PRIMARY KEY, canonical_conversation_id TEXT,
+                    direction TEXT, native_message_id TEXT, suppression_status TEXT);
+                CREATE TABLE runtime_work_effects(work_id TEXT, effect_key TEXT, kind TEXT, state TEXT,
+                    receipt_json TEXT, PRIMARY KEY(work_id,effect_key));
+                CREATE TABLE memory_dream_runs(id INTEGER PRIMARY KEY, completed_at TEXT);
+            """)
+            rev = version if version.isdecimal() else "0174"
+            db.execute("INSERT INTO alembic_version VALUES (?)", (rev,))
+            if version == "branched":
+                db.execute("INSERT INTO alembic_version VALUES ('0156')")
+            if rev >= "0171":
+                db.execute("CREATE INDEX ix_chat_events_unreferenced_outbound ON chat_events "
+                           "(canonical_conversation_id,id) WHERE direction='outbound' "
+                           "AND native_message_id IS NULL AND suppression_status='keeper'")
+            if rev >= "0174" and version != "missing-index":
+                where = "state='prepared'" if version == "wrong-predicate" else predicate
+                db.execute("CREATE INDEX ix_runtime_effects_work_unresolved ON runtime_work_effects "
+                           "(work_id, effect_key) WHERE " + where)
+            if rev >= "0181":
+                db.executescript("""
+                    ALTER TABLE memory_dream_runs ADD COLUMN published_state_event_id INTEGER;
+                    ALTER TABLE memory_dream_runs ADD COLUMN published_at TEXT;
+                    CREATE INDEX ix_memory_dream_runs_published_state_event_id
+                        ON memory_dream_runs(published_state_event_id);
+                    CREATE INDEX ix_memory_dream_runs_published_at ON memory_dream_runs(published_at);
+                    INSERT INTO memory_dream_runs VALUES(1,'2026-10-01',7,'2026-10-01');
+                """)
+            for key, (kind, state, body, _) in rows.items():
+                db.execute("INSERT INTO runtime_work_effects VALUES ('w',?,?,?,?)",
+                           (key, kind, state, json.dumps(body, separators=(",", ":"))))
+            db.commit()
+        finally:
+            db.close()
+        files[version] = hashlib.sha256(path.read_bytes()).hexdigest()
+    executable = (ctx.output / "rust-test-executable.txt").read_text().strip()
+    result = subprocess.run([executable, "--exact", "--ignored", "--nocapture",
+                             "store::tests::upstream::read_stopped_copies"],
+                            env={**os.environ, "YUKI_WRITER_TEST_DATA": str(root)}, capture_output=True, timeout=60)
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode("utf-8", "replace")[-1000:])
+    ctx.check("the compiled Rust reader ran on the staged samples",
+              result.returncode == 0 and b"1 passed" in result.stdout)
+    reports = read(root, "readings.json")
+    ctx.equal("the Rust reader accounts for every input", sorted(reports), sorted(files))
+    for version, before in files.items():
+        ctx.equal(f"{version} retained the exact source bytes",
+                  hashlib.sha256((root / (version + ".sqlite")).read_bytes()).hexdigest(), before)
+        report = reports[version]
+        if version not in ("0156", "0171", "0174", "0181"):
+            ctx.equal(f"{version} has no handoff", report["status"], "unsupported")
+            continue
+        ctx.equal(f"{version} observed its own schema and preserved all effect keys",
+                  (report["revision"], report["effect_keys"]), (version, sorted(rows)))
+        ctx.equal(f"{version} matches all unresolved effect decisions", report["unresolved"], expected)
+        ctx.equal(f"{version} the 0174 index is used only when present", report["indexed"], version >= "0174")
+        ctx.equal(f"{version} publication boundary", report["published"], 7 if version == "0181" else None)
+        ctx.equal(f"{version} retains each original receipt without replay", report["retained_receipts"],
+                  {k: json.dumps(v[2], separators=(",", ":")) for k, v in rows.items()})
+    ctx.write("0181/reader-samples.json", {"scope": "synthetic stopped schema slices", "sha256": files,
+                                            "observed": reports})
+
+
 def run(ctx):
+    spec = importlib.util.spec_from_file_location("oracle_0181", ctx.root / "ci/v4/oracle_0181.py")
+    current = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(current)
+    lock = current.read_lock()
+    reader_samples(ctx, lock)
+    # This independent, empty owner reports the Rust reader, never an Alembic revision.
+    from tests.harness.service import Service
+    owner = Service(ctx, ctx.working / "reader-build")
+    initialized = owner.command("init", "--memory-mode", "lexical-only")
+    with owner.running():
+        native = owner.command("operator", "database-info")
+        ctx.equal("the Rust owner and the migration command report the same reader",
+                  (native["schema_version"], native["minimum_reader"]),
+                  (initialized["schema_version"], initialized["schema_version"]))
+        ctx.write("sqlite-build.json", native)
+    ctx.equal("4.2.0 checks the full parent chain separately from 0171",
+              (current.lineage(lock["chain"])[-1], len(lock["migrations"])), ("0181", 25))
+    for name, record in current.evidence(lock).items():
+        ctx.write("0181/" + name, record)
     return verify(ctx, load(ctx.root))

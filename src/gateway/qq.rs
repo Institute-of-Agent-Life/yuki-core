@@ -694,7 +694,8 @@ mod switch_tests {
         .await
         .unwrap();
         db.close().await.unwrap();
-        let store = Store::open(&data).await.unwrap();
+        let owner = crate::config::Owner::acquire(&data).unwrap();
+        let store = Store::open(&owner).await.unwrap();
         let config = Config {
             namespace: "switch".into(),
             designated_ingress: "100".into(),

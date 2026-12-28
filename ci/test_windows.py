@@ -1563,6 +1563,27 @@ class Arm64Runner(unittest.TestCase):
             finally:
                 holder.release()
 
+    def test_observer_skips_a_question_removed_after_listing(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            stale, live = directory / "a.ask", directory / "b.ask"
+            stale.touch()
+            live.touch()
+            listed = sorted(directory.glob("*.ask"))
+            # The first client consumed its reply after glob returned.
+            stale.unlink()
+            stop = threading.Event()
+            readings = iter([1234])
+
+            def measure():
+                stop.set()
+                return next(readings)
+
+            with patch.object(Path, "glob", return_value=listed):
+                budget.answer_observations(directory, measure, stop)
+            self.assertFalse(stale.with_suffix(".answer").exists())
+            self.assertEqual(json.loads(live.with_suffix(".answer").read_bytes()), {"bytes": 1234})
+
     def test_a_container_measures_the_host_through_its_holder(self):
         answers = iter([1234, OSError('2 entries could not be read')])
 

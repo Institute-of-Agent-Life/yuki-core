@@ -15,6 +15,14 @@ POLLED = 'command operator memory vector-status succeeds'
 
 
 class Normalized(unittest.TestCase):
+    def test_win_scratch_root_is_one_placeholder_and_preserves_the_rejected_path(self):
+        suffix = "/media/outside/private"
+        original = assertions.normalized("reject /tmp/yc-abcdef" + suffix)
+        observed = assertions.normalized("reject /tmp/yuki/tmp/yc-i1b9smsu" + suffix)
+        self.assertEqual(observed, original)
+        self.assertEqual(observed, "reject <tmp>" + suffix)
+        self.assertNotEqual(observed, assertions.normalized("reject /tmp/yuki/tmp/yc-abcdef/media/allowed"))
+
     def test_a_revision_counts_by_one_name_whatever_its_length(self):
         # A hashed revision runs from 1 to 2**52. The #161 gate's CORE-050 run printed 15 digits where the runs
         # behind its entry printed 16, and a 9-digit one would still have named the approval apart.

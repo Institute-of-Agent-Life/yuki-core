@@ -86,6 +86,46 @@ def urlopen(address, timeout):
     return build_opener(Hops).open(address, timeout=timeout)
 
 
+def linux_inputs(root):
+    """Read the seven immutable release assets on the SSH client. Nothing here runs the binaries."""
+    records = sc.records(root)
+    tags = [("core", sc.CORE, sc.tag(sc.LATEST))]
+    tags.extend(("extensions", sc.EXTENSIONS, tag) for tag in pending(sc.build_lock(root), "linux"))
+    for group, repo, tag in tags:
+        assets = records[group]["releases"][tag]["assets"]
+        if group == "core":
+            entries = [MAIN]
+        else:
+            archive, = [name for name in assets if sc.platform_of(name) == "linux"]
+            entries = ["SHA256SUMS", archive]
+        for name in entries:
+            entry = assets[name]
+            address = url(repo, tag, name)
+            sc.require(allowed(address) and Path(name).name == name, "download", "invalid release asset")
+            with urlopen(address, WAIT) as response:
+                sc.require(allowed(response.geturl()), "download", "invalid release host")
+                data = response.read(entry["size"] + 1)
+            digest = hashlib.sha256(data).hexdigest()
+            sc.require(len(data) == entry["size"] and digest == entry["sha256"], "download",
+                       f"{name} differs from the locked public release")
+            yield f"{digest}/{name}", data
+
+
+@contextmanager
+def release_stream(address, digest, timeout):
+    """A carried input still goes through download's length, digest and deadline checks."""
+    if os.environ.get("YUKI_V4_HOST") == "win":
+        from compat_matrix import asset_path
+        cached = asset_path({"name": Path(urlsplit(address).path).name, "sha256": digest})
+        if cached.exists():
+            with cached.open("rb") as handle:
+                yield handle
+            return
+    with urlopen(address, timeout) as response:
+        sc.require(allowed(response.geturl()), "download", "asset was served off GitHub's release hosts")
+        yield response
+
+
 def download(address, path, size, digest, deadline):
     """address's bytes at path, once they are size bytes long and hash to digest, fetched by deadline (a
     time.monotonic() value) over allowed() hops only. Whatever stops it short, an interruption included, takes
@@ -95,9 +135,8 @@ def download(address, path, size, digest, deadline):
     try:
         left = deadline - time.monotonic()
         sc.require(left > 0, "deadline", f"no time is left to fetch {path.name}")
-        with urlopen(address, min(WAIT, left)) as response, path.open("xb") as target:
+        with release_stream(address, digest, min(WAIT, left)) as response, path.open("xb") as target:
             created = True
-            sc.require(allowed(response.geturl()), "download", f"{path.name} was served off GitHub's release hosts")
             hasher, written = hashlib.sha256(), 0
             while True:
                 block = response.read1(BLOCK)

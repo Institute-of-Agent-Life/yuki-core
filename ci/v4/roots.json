@@ -73,6 +73,20 @@
         "{workspace}/gpt.md": "paid API configuration; never read or touched by v4.1 tooling"
       }
     },
+    "win": {
+      "ssh_alias": "win",
+      "platforms": {
+        "linux-x86_64": {
+          "controlled_root": "/tmp/yuki",
+          "toolchain_env": {"RUSTUP_HOME": "/usr/local/rustup", "CARGO_BUILD_JOBS": "1"}
+        }
+      },
+      "repos": {},
+      "protected": ["/usr/local"],
+      "toolchains": ["/usr/local/cargo", "/usr/local/rustup"],
+      "archive": "/tmp/yuki/archive",
+      "lock": "/tmp/yuki/lock"
+    },
     "hjw": {
       "ssh_alias": "hjw",
       "platforms": {

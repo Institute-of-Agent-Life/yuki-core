@@ -1,3 +1,5 @@
+mod upstream;
+
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Notify;
@@ -104,8 +106,69 @@ async fn fixture() -> (Temp, SqliteDriver, SqlitePool) {
 }
 
 #[tokio::test]
+async fn writer_lock_survives_canceled_shutdown_and_outstanding_reader() {
+    let (temp, inner, pool) = fixture().await;
+    let owner = crate::config::Owner::acquire(&temp.0).unwrap();
+    let close = Arc::new(Gate::default());
+    let driver = FaultDriver {
+        inner,
+        apply_gate: None,
+        commit_gate: None,
+        close_gate: Some(close.clone()),
+        fail_rollback: false,
+        fail_close: false,
+    };
+    let store = Store::start(driver, pool, &owner);
+    store
+        .write(Mutation::SetLabel("last".into()))
+        .await
+        .unwrap();
+    let reader = store.readers().acquire().await.unwrap();
+    let shutdown = tokio::spawn(async move { store.shutdown().await });
+    close.reached().await;
+    shutdown.abort();
+    let _ = shutdown.await;
+    drop(owner);
+    assert!(crate::config::Owner::acquire(&temp.0).is_err());
+    close.release.notify_one();
+    tokio::task::yield_now().await;
+    assert!(crate::config::Owner::acquire(&temp.0).is_err());
+    drop(reader);
+    let next = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(owner) = crate::config::Owner::acquire(&temp.0) {
+                break owner;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let store = Store::open(&next).await.unwrap();
+    assert_eq!(store.label().await.unwrap()["value"], "last");
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_startup_releases_the_lock_after_cleanup() {
+    let temp = Temp::new();
+    let owner = crate::config::Owner::acquire(&temp.0).unwrap();
+    assert!(Store::open(&owner).await.is_err());
+    assert!(crate::config::Owner::acquire(&temp.0).is_err());
+    drop(owner);
+    let owner = crate::config::Owner::acquire(&temp.0).unwrap();
+    bootstrap(&owner.data).await.unwrap();
+    let store = Store::open(&owner).await.unwrap();
+    drop(owner);
+    assert!(crate::config::Owner::acquire(&temp.0).is_err());
+    store.shutdown().await.unwrap();
+    assert!(crate::config::Owner::acquire(&temp.0).is_ok());
+}
+
+#[tokio::test]
 async fn r01_cancel_rollback_failure_keeps_writer_until_physical_close() {
-    let (_temp, inner, pool) = fixture().await;
+    let (temp, inner, pool) = fixture().await;
+    let owner = crate::config::Owner::acquire(&temp.0).unwrap();
     let apply = Arc::new(Gate::default());
     let close = Arc::new(Gate::default());
     let driver = FaultDriver {
@@ -116,7 +179,7 @@ async fn r01_cancel_rollback_failure_keeps_writer_until_physical_close() {
         fail_rollback: true,
         fail_close: false,
     };
-    let store = Store::start(driver, pool);
+    let store = Store::start(driver, pool, &owner);
     let mut hints = store.signals.hints.subscribe();
     let caller_store = store.clone();
     let caller = tokio::spawn(async move {
@@ -163,7 +226,8 @@ async fn r01_cancel_rollback_failure_keeps_writer_until_physical_close() {
 
 #[tokio::test]
 async fn r01_unknown_close_stops_new_writers_while_reader_works() {
-    let (_temp, inner, pool) = fixture().await;
+    let (temp, inner, pool) = fixture().await;
+    let owner = crate::config::Owner::acquire(&temp.0).unwrap();
     let store = Store::start(
         FaultDriver {
             inner,
@@ -174,6 +238,7 @@ async fn r01_unknown_close_stops_new_writers_while_reader_works() {
             fail_close: true,
         },
         pool,
+        &owner,
     );
     assert!(store.write(Mutation::Invalid).await.is_err());
     let health = store.health().await;
@@ -191,7 +256,8 @@ async fn r01_unknown_close_stops_new_writers_while_reader_works() {
 
 #[tokio::test]
 async fn root_commit_hints_exclude_savepoint_release_and_rollback() {
-    let (_temp, inner, pool) = fixture().await;
+    let (temp, inner, pool) = fixture().await;
+    let owner = crate::config::Owner::acquire(&temp.0).unwrap();
     let commit = Arc::new(Gate::default());
     let store = Store::start(
         FaultDriver {
@@ -203,6 +269,7 @@ async fn root_commit_hints_exclude_savepoint_release_and_rollback() {
             fail_close: false,
         },
         pool,
+        &owner,
     );
     let mut hints = store.signals.hints.subscribe();
     let caller_store = store.clone();
@@ -242,8 +309,8 @@ pub(crate) async fn commit_barrier(phase: &str) {
 #[ignore = "launched and killed in both phases by the CORE-008 case"]
 async fn ingress_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
-    let store = Store::open(&data).await.unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
+    let store = Store::open(&owner).await.unwrap();
     let frame = serde_json::from_str(&std::env::var("YUKI_INGRESS_TEST_FRAME").unwrap()).unwrap();
     crate::ingress::admit::record(&store, frame, true)
         .await
@@ -255,8 +322,8 @@ async fn ingress_crash_child() {
 #[ignore = "launched under the CORE-010 crash harness"]
 async fn effect_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
-    let store = Store::open(&data).await.unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
+    let store = Store::open(&owner).await.unwrap();
     let command = serde_json::from_str(&std::env::var("YUKI_EFFECT_TEST_ACTION").unwrap()).unwrap();
     crate::runtime::effects::invoke(&store, command)
         .await
@@ -268,8 +335,8 @@ async fn effect_crash_child() {
 #[ignore = "launched under the CORE-052 crash harness"]
 async fn privacy_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
-    let store = Store::open(&data).await.unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
+    let store = Store::open(&owner).await.unwrap();
     let command = serde_json::from_str(&std::env::var("YUKI_ERASE_TEST").unwrap()).unwrap();
     crate::privacy::invoke(&store, command).await.unwrap();
     panic!("receipt returned before simulated reply loss");
@@ -279,8 +346,8 @@ async fn privacy_crash_child() {
 #[ignore = "launched under the CORE-013 crash harness"]
 async fn social_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
-    let store = Store::open(&data).await.unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
+    let store = Store::open(&owner).await.unwrap();
     let [exec, id, actor]: [String; 3] =
         serde_json::from_str(&std::env::var("YUKI_SOCIAL_TEST").unwrap()).unwrap();
     store
@@ -300,8 +367,8 @@ async fn social_crash_child() {
 #[ignore = "launched and killed after the CORE-013 original recall writer claim"]
 async fn model_recall_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
-    let store = Store::open(&data).await.unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
+    let store = Store::open(&owner).await.unwrap();
     let [exec, actor, op, stage]: [String; 4] =
         serde_json::from_str(&std::env::var("YUKI_MODEL_RECALL_TEST").unwrap()).unwrap();
     store
@@ -681,9 +748,9 @@ async fn extract_crash_child() {
 #[ignore = "CORE-048 kills the original two-phase file operation"]
 async fn profile_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
     let config = crate::config::Config::read(&data).unwrap();
-    let mut store = Store::open(&data).await.unwrap();
+    let mut store = Store::open(&owner).await.unwrap();
     store.profile_files = Some(
         crate::model::profile_store::Service::open(
             &data,
@@ -713,8 +780,8 @@ async fn profile_crash_child() {
 #[ignore = "parent process kills this child at a real file commit boundary"]
 async fn soul_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
-    let mut store = Store::open(&data).await.unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
+    let mut store = Store::open(&owner).await.unwrap();
     store.control = Some(crate::operator::domain::Service::open(&data, None, "Yuki", &[]).unwrap());
     crate::operator::domain::invoke(&store, crate::operator::domain::Request::Start)
         .await
@@ -735,8 +802,8 @@ async fn soul_crash_child() {
 #[ignore = "parent kills a committed lifecycle intent before process launch"]
 async fn plugin_management_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
-    let mut store = Store::open(&data).await.unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
+    let mut store = Store::open(&owner).await.unwrap();
     store.control = Some(crate::operator::domain::Service::open(&data, None, "Yuki", &[]).unwrap());
     let body = serde_json::from_str(&std::env::var("YUKI_PLUGIN_TEST_BODY").unwrap()).unwrap();
     crate::operator::domain::save(
@@ -754,8 +821,8 @@ async fn plugin_management_crash_child() {
 #[ignore = "parent kills a committed discovery before runtime inventory refresh"]
 async fn plugin_discovery_crash_child() {
     let data = PathBuf::from(std::env::var_os("YUKI_WRITER_TEST_DATA").unwrap());
-    let _owner = crate::config::Owner::acquire(&data).unwrap();
-    let mut store = Store::open(&data).await.unwrap();
+    let owner = crate::config::Owner::acquire(&data).unwrap();
+    let mut store = Store::open(&owner).await.unwrap();
     store.control = Some(crate::operator::domain::Service::open(&data, None, "Yuki", &[]).unwrap());
     let installs = crate::config::Config::read(&data).unwrap().plugins;
     let body = serde_json::from_str(&std::env::var("YUKI_PLUGIN_TEST_BODY").unwrap()).unwrap();

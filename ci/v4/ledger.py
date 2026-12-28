@@ -1,7 +1,7 @@
 """v4.1 execution ledger: one entry per card, derived from the taskbook audit files.
 
 python ci/v4/ledger.py init
-python ci/v4/ledger.py set CORE-059 status=done commit=<sha> ci.macos.status=verified
+python ci/v4/ledger.py set CORE-059 status=done commit=<sha> ci.win-docker.status=verified
 python ci/v4/ledger.py next          # cards whose direct prerequisites are all done
 
 Only the fields below can be set, and nothing that looks like a credential is written.
@@ -24,8 +24,9 @@ TASKBOOK = ROOT / "docs/taskbook/v4.1"
 LEDGER = TASKBOOK / "execution-ledger.json"
 REPOS = {"CORE": "yuki-core", "EXT": "yuki-extensions", "DESK": "Yuki-Desktop"}
 STATUSES = {"pending", "in_progress", "blocked", "done"}
-CI_PLATFORMS = ("macos", "windows@hjw-D", "linux@hjw-D")
-K16_HOSTS = ("mac", "hjw")
+# Older receipts stay readable. New cards have just the current merge gate and its host.
+CI_PLATFORMS = ("win-docker", "macos", "windows@hjw-D", "linux@hjw-D")
+K16_HOSTS = ("win", "mac", "hjw")
 K16_FIELDS = ("pre_stage", "post_stage", "peak_observed", "post_cleanup")
 LISTS = ("witnesses", "blockers", "notes")
 # Settable card fields, as dotted paths. A digest is allowed only where a digest belongs.
@@ -98,8 +99,8 @@ def blank_card(card_id, card):
         "commit": None,
         "pr": None,
         "merged": False,
-        "ci": {name: {"status": "not_run", "receipt_sha256": None} for name in CI_PLATFORMS},
-        "k16": {host: {"peak_observed": None, "post_cleanup": None} for host in K16_HOSTS},
+        "ci": {},
+        "k16": {},
         "witnesses": [],
         "blockers": [],
         "notes": [],
@@ -120,6 +121,8 @@ def init(existing):
         entry = blank_card(card_id, card)
         entry.update({k: v for k, v in ledger["cards"].get(card_id, {}).items()
                       if k not in ("repo", "wave", "deps", "branch")})
+        entry["ci"].setdefault("win-docker", {"status": "not_run", "receipt_sha256": None})
+        entry["k16"].setdefault("win", {"peak_observed": None, "post_cleanup": None})
         ledger["cards"][card_id] = entry
     stale = set(ledger["cards"]) - set(cards)
     if stale:

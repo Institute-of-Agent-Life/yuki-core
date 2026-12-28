@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -53,6 +54,8 @@ def check_runtime(lock, emulation=None):
             raise ValueError(
                 f"original Telegram Linux packages require glibc {required}; found {name} {version}"
             )
+    elif emulation.get("emulator") == "docker-desktop":
+        guest_runtime(lock, ("linux", "arm64"), [])
     curl = shutil.which("curl")
     if curl is None:
         raise ValueError("original Telegram Linux packages require curl on PATH")
@@ -85,7 +88,7 @@ def guest_runtime(lock, target, binaries, loader=None):
     return found.group(1)
 
 
-def asset_path(asset):
+def asset_path(asset, *, cache=None):
     """Where a public input is kept: in the cache of this host's controlled environment, beside uv's and
     pip's, where K16 measures it and where a run whose checkout is read-only, as in a container, can still
     write. prepare_asset() downloads into it and original_assets() reads from it."""
@@ -93,7 +96,9 @@ def asset_path(asset):
         raise ValueError("invalid asset digest")
     if Path(asset["name"]).name != asset["name"]:
         raise ValueError("invalid asset name")
-    return budget.host(budget.load_roots())["env_root"] / budget.COMPAT_CACHE / asset["sha256"] / asset["name"]
+    if cache is None:
+        cache = budget.host(budget.load_roots())["env_root"] / budget.COMPAT_CACHE
+    return cache / asset["sha256"] / asset["name"]
 
 
 def verify_asset(path, asset):
@@ -102,8 +107,8 @@ def verify_asset(path, asset):
     return path
 
 
-def prepare_asset(asset):
-    path = asset_path(asset)
+def prepare_asset(asset, *, cache=None):
+    path = asset_path(asset, cache=cache)
     if path.exists():
         return verify_asset(path, asset)
     url = urlsplit(asset["url"])
@@ -175,6 +180,17 @@ def consumer_target(lock, native=None, handlers=BINFMT):
         if (published == system and lines[:1] == ["enabled"] and len(flags) == 1 and "F" in flags[0]
                 and globally_enabled(handlers)):
             return (published, other), {"host": f"{system}-{arch}", "emulator": entry.name}
+    # Docker Desktop can run ARM binaries without exposing its VM's binfmt_misc registry.
+    # Selection only has the platform list. Preflight uses the full runtime lock.
+    # original_assets() also resolves every verified guest binary with this loader.
+    if (native is None and handlers == BINFMT and (system, arch) == ("linux", "x86_64")
+            and "linux-arm64" in lock["platforms"] and os.environ.get("YUKI_V4_HOST") == "win"
+            and Path("/.dockerenv").is_file() and not (BINFMT / "status").exists()):
+        with Path(GUEST_LOADERS["arm64"]).open("rb") as handle:
+            elf = handle.read(20)
+        if elf[:6] != b"\x7fELF\x02\x01" or elf[18:20] != b"\xb7\x00":
+            raise ValueError("expected the AArch64 guest loader")
+        return ("linux", "arm64"), {"host": "linux-x86_64", "emulator": "docker-desktop"}
     raise ValueError(f"no published consumer for {system}-{arch}, and no enabled fixed emulator "
                      f"for a published {system} target")
 
