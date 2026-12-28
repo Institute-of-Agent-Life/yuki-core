@@ -22,6 +22,7 @@ pub(super) enum Reference {
 /// One group-scoped save_memory: its subject, normalized content and evidence.
 pub(super) struct Claim<'a> {
     pub subject: Reference,
+    pub explicit: bool,
     pub content: &'a str,
     pub evidence: &'a tools::Evidence,
 }
@@ -127,6 +128,11 @@ pub(super) async fn apply(
         _ => false,
     };
     let (subject, authority) = source_actor(db, r, *event, &claim.subject, exec).await?;
+    let authority = if authority == "explicit" && !claim.explicit {
+        "self_report"
+    } else {
+        authority
+    };
     if replied {
         proof.execution = Some(exec.into());
     }
@@ -161,7 +167,7 @@ pub(super) async fn apply(
         .bind(event)
         .execute(&mut *db)
         .await?;
-    } else {
+    } else if authority != "self_report" {
         sqlx::query("UPDATE memory_evidence SET attribution=? WHERE fact=?")
             .bind(authority)
             .bind(&id)

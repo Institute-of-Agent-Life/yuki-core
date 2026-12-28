@@ -1,9 +1,9 @@
-"""What a tool result tells the model under contract 41: business data on success, or
+"""What a tool result tells the model under contract 42: business data on success, or
 {ok: false, error, message}, with status "unknown" when the effect may have happened."""
 import json
 from pathlib import Path
 
-CONTRACT = Path(__file__).resolve().parents[2] / "src/tools/contract-41.json"
+CONTRACT = Path(__file__).resolve().parents[2] / "src/tools/contract-42.json"
 
 
 def state(payload):
@@ -31,13 +31,13 @@ def settled(owner, call_id, payload):
 
 
 def receipt(payload):
-    """A case written against receipts reads a contract-41 result through this view: the state the
+    """A case written against receipts reads a contract-42 result through this view: the state the
     result stands for, and the result itself."""
     return {"state": state(payload), "result": payload}
 
 
 def declaration(name):
-    """The wire function contract 41 pins for one built-in tool."""
+    """The wire function contract 42 pins for one built-in tool."""
     tool = next(t for t in json.loads(CONTRACT.read_text(encoding="utf-8"))["tools"] if t["name"] == name)
     return {"name": tool["name"], "description": tool["description"], "parameters": tool["parameters"]}
 
@@ -48,7 +48,7 @@ def data(value):
 
 
 def send_args(args):
-    """An old send call's arguments as contract 41 spells them: the file in file{}, as_file for a
+    """An old send call's arguments as contract 42 spells them: the file in file{}, as_file for a
     file kind, reply_to and sticker for the quoted event and the emoji."""
     out = {k: v for k, v in args.items() if k in ("text", "target", "file", "as_file", "sticker", "reply_to")}
     file = {k: args[k] for k in ("artifact_id", "name") if k in args}
@@ -69,7 +69,7 @@ def operation(owner, call_id):
 
 
 def space(owner, event):
-    """The space_id contract 41 gives the group an event arrived in."""
+    """The space_id contract 42 gives the group an event arrived in."""
     return owner.rows(
         "SELECT s.id FROM events e JOIN entries d ON d.id=e.entry_id"
         " JOIN contact_spaces s ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE e.id=?",
@@ -90,7 +90,7 @@ CODE = set("abcdefghijklmnopqrstuvwxyz0123456789_")
 
 
 def payload(receipt):
-    """The result contract 41 hands the model for a stored core receipt, as tools::contract
+    """The result contract 42 hands the model for a stored core receipt, as tools::contract
     makes it: business data without nulls, or one failure shape."""
     result = receipt.get("result")
     if receipt.get("state") == "confirmed":

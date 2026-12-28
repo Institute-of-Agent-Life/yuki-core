@@ -387,11 +387,11 @@
     },
     "CORE-063": {
       "case": "tests/cases/CORE-063.py",
-      "artifact": "tool-contract-41.json",
+      "artifact": "tool-contract-42.json",
       "timeout_seconds": 420,
       "builds": true,
       "rust": true,
-      "capabilities": ["pinned-contract-41-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
+      "capabilities": ["pinned-contract-42-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
     },
     "CORE-065": {
       "case": "tests/cases/CORE-065.py",

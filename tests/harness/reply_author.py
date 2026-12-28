@@ -44,7 +44,7 @@ def run(ctx):
 
     def args(tag, person=None, **extra):
         # v4's replied_message_author becomes the person_id of the author the message replies to.
-        return dict(content="喜欢摄影", target={"person_id": person or other_id}, group=space) | extra
+        return dict(content="喜欢摄影", target={"person_id": person or other_id}, group=space, user_requested=True) | extra
 
     def snapshot(number):
         person, space, scope, authority, body = o.rows(

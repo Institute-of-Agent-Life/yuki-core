@@ -17,7 +17,9 @@ impl Source {
     }
 }
 /// A person or group search: one of an internal ID, a reference or a name.
+#[derive(Clone)]
 pub(crate) struct Contacts {
+    pub(crate) account: Option<String>,
     pub(crate) kind: String,
     pub(crate) target_id: Option<String>,
     pub(crate) subject_ref: Option<String>,
@@ -124,7 +126,61 @@ pub(crate) async fn find_contacts(
 ) -> Result<Value> {
     let s = scope(db, exec, actor).await?;
     let entries = serde_json::to_string(&s.entries)?;
-    contacts(db, exec, &s.subject, &entries, q).await
+    if q.target_id.is_some() || q.subject_ref.is_some() {
+        return contacts(db, exec, &s.subject, &entries, q).await;
+    }
+    let cursor = match q.cursor.as_deref() {
+        Some(value) => match value.split_once(':') {
+            Some((kind @ ("person" | "group"), id)) if uuid(id) => Some((kind, id)),
+            _ => return Err("invalid contact cursor".into()),
+        },
+        None => None,
+    };
+    bounds(q.limit, None, q.source.as_ref())?;
+    let mut combined = Vec::new();
+    let mut more = false;
+    for (kind, label) in [("person", "person"), ("space", "group")] {
+        if (q.kind != "any" && q.kind != kind)
+            || (kind == "person" && matches!(cursor, Some(("group", _))))
+        {
+            continue;
+        }
+        let query = Contacts {
+            kind: kind.into(),
+            cursor: cursor
+                .filter(|(start, _)| *start == label)
+                .map(|(_, id)| id.to_owned()),
+            ..q.clone()
+        };
+        let page = contacts(db, exec, &s.subject, &entries, query).await?;
+        let rows = page["items"].as_array().ok_or("invalid contact page")?;
+        combined.extend(rows.iter().cloned());
+        if page["has_more"] == true || combined.len() > q.limit as usize {
+            more = true;
+            break;
+        }
+    }
+    combined.truncate(q.limit as usize);
+    let next = combined.last().filter(|_| more).map(|item| {
+        let label = if item["kind"] == "person" {
+            "person"
+        } else {
+            "group"
+        };
+        format!(
+            "{}:{}",
+            label,
+            item["target_id"].as_str().unwrap_or_default()
+        )
+    });
+    let empty = combined.is_empty();
+    let mut page = json!({"items":combined,"has_more":more,"next_cursor":next});
+    if empty {
+        page["note"] = json!(
+            "没有匹配。name 只匹配显示名、别名和群名，平台账号或群号用 account 精确查。也可去掉 platform、type 后再查。"
+        );
+    }
+    Ok(page)
 }
 /// find_contacts by conversation or binding, as the model reads it.
 pub(crate) async fn find_conversations(
@@ -221,9 +277,18 @@ async fn contacts(
     let platform = q.source.as_ref().and_then(|s| s.platform.as_deref());
     let scope = q.source.as_ref().and_then(|s| s.scope.as_deref());
     let sql = if q.kind == "person" {
-        "SELECT p.id,p.name FROM persons p WHERE p.enabled AND p.current_root IS NULL AND (?3 IS NULL OR p.id=?3) AND (?4 IS NULL OR p.id>?4) AND (?5 IS NULL OR ?5='private') AND EXISTS(SELECT 1 FROM events e JOIN persons author ON author.id=e.raw_actor WHERE coalesce(author.current_root,author.id)=p.id AND author.enabled AND e.entry_id IN(SELECT value FROM json_each(?1)) AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)) AND (instr(lower(p.name),lower(?2))>0 OR EXISTS(SELECT 1 FROM person_names n JOIN persons former ON former.id=n.person WHERE coalesce(former.current_root,former.id)=p.id AND instr(lower(n.name),lower(?2))>0) OR EXISTS(SELECT 1 FROM events e JOIN persons old ON old.id=e.raw_actor WHERE coalesce(old.current_root,old.id)=p.id AND e.entry_id IN(SELECT value FROM json_each(?1)) AND (instr(lower(coalesce(json_extract(e.envelope,'$.sender.nickname'),'')),lower(?2))>0 OR instr(lower(coalesce(json_extract(e.envelope,'$.sender.card'),'')),lower(?2))>0) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id))) AND (?6 IS NULL OR EXISTS(SELECT 1 FROM assignments b JOIN persons old ON old.id=b.original_person JOIN accounts a ON a.id=b.account_id WHERE coalesce(old.current_root,old.id)=p.id AND b.status='active' AND a.platform=?6)) ORDER BY p.id LIMIT ?7"
+        "SELECT p.id,p.name FROM persons p WHERE p.enabled AND p.current_root IS NULL AND (?3 IS NULL OR p.id=?3) AND (?4 IS NULL OR p.id>?4) AND (?5 IS NULL OR ?5='private') AND (?8 IS NOT NULL OR EXISTS(SELECT 1 FROM events e JOIN persons author ON author.id=e.raw_actor WHERE coalesce(author.current_root,author.id)=p.id AND author.enabled AND e.entry_id IN(SELECT value FROM json_each(?1)) AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id))) AND (instr(lower(p.name),lower(?2))>0 OR EXISTS(SELECT 1 FROM person_names n JOIN persons former ON former.id=n.person WHERE coalesce(former.current_root,former.id)=p.id AND instr(lower(n.name),lower(?2))>0) OR EXISTS(SELECT 1 FROM events e JOIN persons old ON old.id=e.raw_actor WHERE coalesce(old.current_root,old.id)=p.id AND e.entry_id IN(SELECT value FROM json_each(?1)) AND (instr(lower(coalesce(json_extract(e.envelope,'$.sender.nickname'),'')),lower(?2))>0 OR instr(lower(coalesce(json_extract(e.envelope,'$.sender.card'),'')),lower(?2))>0) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id))) AND ((?6 IS NULL AND ?8 IS NULL) OR EXISTS(
+            SELECT 1 FROM assignments b JOIN persons old ON old.id=b.original_person
+            JOIN accounts a ON a.id=b.account_id
+            WHERE coalesce(old.current_root,old.id)=p.id AND old.enabled AND b.status='active'
+              AND (?6 IS NULL OR a.platform=?6) AND (?8 IS NULL OR a.native=?8)
+        )) ORDER BY p.id LIMIT ?7"
     } else {
-        "SELECT s.id,coalesce((SELECT json_extract(e.envelope,'$.group_name') FROM events e JOIN entries d ON d.id=e.entry_id WHERE (d.space=s.space_key OR lower(d.space)=s.id) AND e.entry_id IN(SELECT value FROM json_each(?1)) AND json_extract(e.envelope,'$.group_name') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id) ORDER BY e.id DESC LIMIT 1),'') AS name FROM contact_spaces s WHERE EXISTS(SELECT 1 FROM entries d WHERE (d.space=s.space_key OR lower(d.space)=s.id) AND d.closed_at IS NULL AND d.id IN(SELECT value FROM json_each(?1))) AND instr(lower(coalesce((SELECT json_extract(e.envelope,'$.group_name') FROM events e JOIN entries d ON d.id=e.entry_id WHERE (d.space=s.space_key OR lower(d.space)=s.id) AND e.entry_id IN(SELECT value FROM json_each(?1)) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id) ORDER BY e.id DESC LIMIT 1),'')),lower(?2))>0 AND (?3 IS NULL OR s.id=?3) AND (?4 IS NULL OR s.id>?4) AND (?5 IS NULL OR ?5='group') AND (?6 IS NULL OR EXISTS(SELECT 1 FROM contact_space_bindings b JOIN observed_space_bindings o ON o.subject=b.subject AND o.platform=b.platform AND o.namespace=b.namespace AND o.native=b.native WHERE b.subject=s.id AND b.platform=?6)) ORDER BY s.id LIMIT ?7"
+        "SELECT s.id,coalesce((SELECT json_extract(e.envelope,'$.group_name') FROM events e JOIN entries d ON d.id=e.entry_id WHERE (d.space=s.space_key OR lower(d.space)=s.id) AND e.entry_id IN(SELECT value FROM json_each(?1)) AND json_extract(e.envelope,'$.group_name') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id) ORDER BY e.id DESC LIMIT 1),'') AS name FROM contact_spaces s WHERE EXISTS(SELECT 1 FROM entries d WHERE (d.space=s.space_key OR lower(d.space)=s.id) AND d.closed_at IS NULL AND d.id IN(SELECT value FROM json_each(?1))) AND instr(lower(coalesce((SELECT json_extract(e.envelope,'$.group_name') FROM events e JOIN entries d ON d.id=e.entry_id WHERE (d.space=s.space_key OR lower(d.space)=s.id) AND e.entry_id IN(SELECT value FROM json_each(?1)) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id) ORDER BY e.id DESC LIMIT 1),'')),lower(?2))>0 AND (?3 IS NULL OR s.id=?3) AND (?4 IS NULL OR s.id>?4) AND (?5 IS NULL OR ?5='group') AND ((?6 IS NULL AND ?8 IS NULL) OR EXISTS(
+            SELECT 1 FROM contact_space_bindings b JOIN observed_space_bindings o
+              ON o.subject=b.subject AND o.platform=b.platform AND o.namespace=b.namespace AND o.native=b.native
+            WHERE b.subject=s.id AND (?6 IS NULL OR b.platform=?6) AND (?8 IS NULL OR b.native=?8)
+        )) ORDER BY s.id LIMIT ?7"
     };
     let rows = sqlx::query(sql)
         .bind(entries)
@@ -233,6 +298,7 @@ async fn contacts(
         .bind(scope)
         .bind(platform)
         .bind(q.limit + 1)
+        .bind(q.account.as_deref())
         .fetch_all(&mut *db)
         .await?;
     let more = rows.len() > q.limit as usize;
@@ -244,7 +310,32 @@ async fn contacts(
         } else {
             sqlx::query_as("SELECT b.id,b.platform FROM contact_space_bindings b JOIN observed_space_bindings o ON o.subject=b.subject AND o.platform=b.platform AND o.namespace=b.namespace AND o.native=b.native WHERE b.subject=?1 AND (?2 IS NULL OR b.platform=?2) ORDER BY b.id").bind(&id).bind(platform).fetch_all(&mut *db).await?
         };
-        items.push(json!({"kind":q.kind,"target_id":id,"display_name":r.get::<String,_>("name"),"bindings":bindings.into_iter().map(|(id,platform)|json!({"binding_id":id,"platform":platform})).collect::<Vec<_>>()}));
+        // An exact account identifies the current owner even before their first message.
+        // Conversation access still goes through the reader's original entry scope.
+        let person = q.kind == "person";
+        let target = Target {
+            person_id: person.then(|| id.clone()),
+            space_id: (!person).then(|| id.clone()),
+            ..Default::default()
+        };
+        let query = Conversations {
+            target: Some(target),
+            source: q.source.clone(),
+            limit: i64::MAX - 1,
+            ..Default::default()
+        };
+        let (visible, _) = conversations(db, entries, query).await?;
+        let routes: Vec<_> = visible.iter().map(Conversation::value).collect();
+        let bindings: Vec<_> = bindings
+            .into_iter()
+            .map(|(id, platform)| json!({"binding_id":id,"platform":platform}))
+            .collect();
+        let name = r.get::<String, _>("name");
+        items.push(json!({
+            "type": if person { "person" } else { "group" },
+            "id": id, "name": name, "entries": bindings, "conversations": routes,
+            "kind": q.kind, "target_id": id, "display_name": name, "bindings": bindings
+        }));
     }
     let next = if more {
         items.last().map(|r| r["target_id"].clone())

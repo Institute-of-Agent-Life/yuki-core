@@ -36,7 +36,7 @@ impl Tool {
         json!({"type":"function","function":{"name":self.name,"description":self.description,"parameters":self.schema}})
     }
 }
-/// The tools one execution may call, frozen when it starts: contract 41 and approved plugin tools.
+/// The tools one execution may call, frozen when it starts: contract 42 and approved plugin tools.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -53,11 +53,11 @@ impl Manifest {
             }
         }
         Ok(Self {
-            contract: 41,
+            contract: 42,
             tools: all,
         })
     }
-    /// The built-in tools this deployment declares: all 27 with web, the other 25 without.
+    /// The built-in tools this deployment declares: all 29 with web, the other 27 without.
     pub fn core(web: bool) -> Self {
         Self::freeze(
             Builtin::ALL
@@ -100,13 +100,13 @@ pub fn frozen(body: &str) -> Result<Manifest> {
     if let Ok(manifest) = serde_json::from_str(body) {
         return Ok(manifest);
     }
-    // v63 froze a bare name-to-tool map. Its paid calls still settle: a name contract 41 keeps
+    // v63 froze a bare name-to-tool map. Its paid calls still settle: a name contract 42 keeps
     // runs as stored, and a retired name is refused at dispatch, never run.
     serde_json::from_str::<BTreeMap<String, Tool>>(body)
         .map(|tools| Manifest { contract: 0, tools })
         .map_err(|_| Retired.into())
 }
-/// Contract 41's core tools and every enabled plugin's, as a new execution freezes them.
+/// Contract 42's core tools and every enabled plugin's, as a new execution freezes them.
 async fn current(
     conn: &mut SqliteConnection,
     cfg: &crate::runtime::main::Config,
@@ -153,10 +153,10 @@ pub async fn under_v63(conn: &mut SqliteConnection, exec: &str) -> Result<bool> 
     };
     Ok(frozen(&body)?.contract == 0)
 }
-/// Moves a turn still frozen under v63 to contract 41's current manifest. Main calls it only in
-/// the transaction that reserves the turn's next request with contract 41's tools: a step that
+/// Moves a turn still frozen under v63 to contract 42's current manifest. Main calls it only in
+/// the transaction that reserves the turn's next request with contract 42's tools: a step that
 /// returns before that, such as a compaction, leaves the turn on v63, so its next step is given
-/// contract 41's tools again.
+/// contract 42's tools again.
 pub async fn refreeze(
     conn: &mut SqliteConnection,
     exec: &str,
@@ -179,7 +179,7 @@ pub async fn refreeze(
         .await?;
     Ok(())
 }
-/// The manifest a request of the turn declares: the one the turn froze, or contract 41's current
+/// The manifest a request of the turn declares: the one the turn froze, or contract 42's current
 /// one while the turn is still frozen under v63, whose table is never offered again.
 pub async fn pinned(
     conn: &mut SqliteConnection,
@@ -242,8 +242,8 @@ mod tests {
                 .revision()
                 .unwrap()
         );
-        assert_eq!(Manifest::core(true).tools.len(), 27);
-        assert_eq!(Manifest::core(false).tools.len(), 25);
+        assert_eq!(Manifest::core(true).tools.len(), 29);
+        assert_eq!(Manifest::core(false).tools.len(), 27);
         assert!(frozen(r#"{"get":{"name":"get"}}"#).is_err());
         let v63 = frozen(r#"{"send":{"name":"send","description":"d","schema":{"type":"object"},"parallel_read":false,"cacheable":false,"code_direct":true}}"#).unwrap();
         assert_eq!(

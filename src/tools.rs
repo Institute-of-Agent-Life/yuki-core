@@ -143,7 +143,7 @@ pub async fn perform(
         Ok(serde_json::from_str(&original)?)
     } else {
         match request {
-            lower::Request::ShortNote(_) => Ok(Value::Null),
+            lower::Request::Status | lower::Request::ShortNote(_) => Ok(Value::Null),
             lower::Request::Members(q) => {
                 history::query::members::read(&mut tx, exec, actor, &q, false).await
             }
@@ -239,6 +239,15 @@ pub(crate) async fn finish_guarded(
                 output = crate::memory::search_tool::confirm(conn, exec, actor, &q, &read)
                     .await
                     .map_err(text);
+            }
+            lower::Request::Status => {
+                // Reaching this point requires a live reader and an authorized writer.
+                let running: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM host_installations WHERE enabled AND online",
+                )
+                .fetch_one(&mut *conn)
+                .await?;
+                output = Ok(json!({"ready":true,"running_plugins":running}));
             }
             lower::Request::ShortNote(note) => {
                 output = Ok(transient::update(conn, exec, &note, transient::now()?).await?);

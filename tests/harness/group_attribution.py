@@ -172,6 +172,7 @@ def run(ctx):
                     "content": "Independent group only",
                     "target": {"person_id": o.actor},
                     "group": outcome.space(o, independent),
+                    "user_requested": True,
                 },
                 "prior-independent",
             )["result"]["fact_id"]
@@ -180,6 +181,11 @@ def run(ctx):
             origin = send("我喜欢摄影")
             _, q = o.wire(model)
             create = {"content": "喜欢摄影", "target": {"person_id": o.actor}, "group": space}
+            inferred = invoke("save_memory", dict(create, user_requested=False), "group-inferred")["result"]
+            automatic = read(inferred["fact_id"], "read-group-inferred")
+            ctx.equal("unrequested group remark stays automatic",
+                      [automatic["authority"], automatic["source_type"]], ["self_report", "automatic"])
+            create["user_requested"] = True
             old = invoke("save_memory", create, "group-original")["result"]
             n = old["fact_id"]
             projection = {"created": snapshot(n)}
@@ -236,6 +242,25 @@ def run(ctx):
                 [(1,)],
             )
             finish(evt)
+            event = send("最近喜欢读书。请记住我周末看小说。", group=None)
+            _, q = o.wire(model)
+            saved = invoke("save_memory", {
+                "content": "最近喜欢读书", "target": {"person_id": o.actor},
+            }, "personal-auto")["result"]["fact_id"]
+            automatic = read(saved, "read-personal-auto")
+            ctx.equal("omitted request is a self report",
+                      [automatic["authority"], automatic["source_type"]], ["self_report", "automatic"])
+            invoke("edit_memory", {"action": "correct", "fact_id": saved,
+                   "content": "周末看小说", "user_requested": True}, "requested-correction")
+            requested = read(saved, "read-correction")
+            ctx.equal("an explicit owner correction is retained",
+                      [requested["authority"], requested["source_type"]], ["explicit", "explicit"])
+            invoke("edit_memory", {"action": "invalidate", "fact_id": saved,
+                   "user_requested": False}, "invalidate-basis")
+            ctx.equal("invalidation leaves the correction provenance alone",
+                      o.rows("SELECT a.authority FROM memory_attributions a JOIN memory_facts f ON a.fact=f.id WHERE f.number=?", saved),
+                      [("explicit",)])
+            finish(event)
             kept = state()
         with o.svc.running():
             ctx.equal("no duplicated group attribution after recovery", state(), kept)

@@ -35,10 +35,16 @@ def run(ctx):
         ) as db:
             return db.execute(sql, vals).fetchall()
 
-    a, b, c = (str(uuid.uuid4()) for _ in range(3))
+    a, b, c, silent = (str(uuid.uuid4()) for _ in range(4))
     with svc.running():
         for person, name in [(a, "same"), (b, "same"), (c, "private stranger")]:
             op("person", "create", person, "--name", name)
+        op("person", "create", silent, "--name", "silent newcomer")
+        op("account", "open", "qq", "contact", "203", 1, "--person", silent, "--start", 1)
+        former = op("account", "open", "qq", "contact", "204", 1, "--person", c, "--start", 1)
+        op("account", "transfer", former["assignment"], 2, 3, "--person", b)
+        ended = op("account", "open", "qq", "contact", "205", 1, "--person", a, "--start", 1)
+        op("account", "end", ended["assignment"], 2)
         aa = op(
             "account", "open", "qq", "contact", "200", 1, "--person", a, "--start", 1
         )
@@ -76,7 +82,7 @@ def run(ctx):
     with Recorder() as model:
         with (svc.data / "yuki.toml").open("a") as f:
             f.write(
-                f'\n[main]\nendpoint="{model.url}"\nbinding_endpoint="http://127.0.0.1:{model.server.server_port}/binding"\nmodel="contacts"\nname="Yuki"\nmerge_ms=1\nroot_slots=12\nmax_input_units=1000000\nmax_output=128\n'
+                f'\n[main]\nendpoint="{model.url}"\nbinding_endpoint="http://127.0.0.1:{model.server.server_port}/binding"\nmodel="contacts"\nname="Yuki"\nmerge_ms=1\nroot_slots=24\nroot_tool_calls=24\nmax_input_units=1000000\nmax_output=128\n'
             )
         with svc.running():
             event = record(aa, "current", text="current contacts", accept=True)
@@ -90,48 +96,27 @@ def run(ctx):
                 outcome.declaration("find_contacts"),
             )
 
-            def invoke(name, args):
+            def invoke_many(name, arguments):
                 nonlocal q
-                key = str(uuid.uuid4())
-                q.put(
-                    (
-                        {
-                            "choices": [
-                                {
-                                    "message": {
-                                        "role": "assistant",
-                                        "content": None,
-                                        "tool_calls": [
-                                            {
-                                                "id": key,
-                                                "type": "function",
-                                                "function": {
-                                                    "name": name,
-                                                    "arguments": json.dumps(args),
-                                                },
-                                            }
-                                        ],
-                                    },
-                                    "finish_reason": "tool_calls",
-                                }
-                            ]
-                        },
-                        0,
-                    )
-                )
+                calls = [
+                    {"id": str(uuid.uuid4()), "type": "function",
+                     "function": {"name": name, "arguments": json.dumps(args)}}
+                    for args in arguments
+                ]
+                message = {"role": "assistant", "content": None, "tool_calls": calls}
+                q.put(({"choices": [{"message": message, "finish_reason": "tool_calls"}]}, 0))
                 wire, q = model.receive()
-                parsed = json.loads(wire)
-                receipt = outcome.receipt(json.loads(
-                    next(
-                        m["content"]
-                        for m in parsed["messages"]
-                        if m.get("tool_call_id") == key
-                    )
-                ))
-                ctx.equal(
-                    "normal paid " + name + " completed", receipt["state"], "confirmed"
-                )
-                return receipt["result"]
+                responses = {m["tool_call_id"]: m["content"] for m in json.loads(wire)["messages"]
+                             if m.get("tool_call_id")}
+                results = []
+                for call in calls:
+                    receipt = outcome.receipt(json.loads(responses[call["id"]]))
+                    ctx.equal("normal paid " + name + " completed", receipt["state"], "confirmed")
+                    results.append(receipt["result"])
+                return results
+
+            def invoke(name, args):
+                return invoke_many(name, [args])[0]
 
             actor = invoke("find_contacts", {"target": {"person_id": a}})
             ctx.equal(
@@ -187,6 +172,33 @@ def run(ctx):
                 1,
             )
             group_id = group["items"][0]["target_id"]
+            matched = invoke("find_contacts", {"account": "201", "platform": "qq"})
+            ctx.equal("an exact account disambiguates two people with the same name",
+                      [row["target_id"] for row in matched["items"]], [b])
+            misses = [
+                ("20", "qq", "account matching never treats a prefix as a full account"),
+                ("301", "qq", "the account and platform must match the same active binding"),
+                ("205", "qq", "an ended assignment no longer identifies an owner"),
+            ]
+            pages = invoke_many("find_contacts", [
+                {"account": number, "platform": platform} for number, platform, _ in misses
+            ])
+            for (_, _, reason), result in zip(misses, pages, strict=True):
+                ctx.equal(reason, result["items"], [])
+                ctx.check(reason + " explains an empty page", all(k in result["note"] for k in ("account", "name")))
+            active = [("203", silent), ("204", b), ("202", c)]
+            pages = invoke_many("find_contacts", [{"account": number} for number, _ in active])
+            for (number, owner), page in zip(active, pages, strict=True):
+                ctx.equal("only the active account owner is identified for " + number,
+                          [(item["id"], item["type"]) for item in page["items"]], [(owner, "person")])
+                ctx.check("no empty-page advice on match " + number, "note" not in page)
+                ctx.equal("an exact identifier never grants private history " + number,
+                          page["items"][0].get("conversations", []), [])
+            by_name = invoke("find_contacts", {"name": "silent newcomer"})
+            ctx.equal("name search does not resolve an unobserved speaker", by_name["items"], [])
+            exact_group = invoke("find_contacts", {"account": "700", "platform": "qq"})
+            ctx.equal("a group number can match without a type hint",
+                      [row["target_id"] for row in exact_group["items"]], [group_id])
             ctx.check(
                 "original contact IDs are UUIDs independent of transport group strings",
                 str(uuid.UUID(group_id)) == group_id,

@@ -3,6 +3,7 @@ mod mailbox;
 pub(crate) mod management;
 mod note;
 pub(crate) mod personal;
+mod progress;
 pub(crate) mod questions;
 pub mod schedule;
 pub mod signal;
@@ -21,6 +22,9 @@ use sqlx::{Row, SqliteConnection};
 pub enum Request {
     Get {
         id: String,
+        messages: bool,
+        limit: Option<i64>,
+        cursor: Option<String>,
     },
     List {
         parent: Option<String>,
