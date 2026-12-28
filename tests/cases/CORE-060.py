@@ -1346,12 +1346,7 @@ def third_review_cleanup_tests(ctx, root, budget, inventory, clean, base):
     archived_projection_tests(ctx, clean)
     hard_link_run_tests(ctx, inventory, clean, base / "hard-links")
     linked_temporary_tests(ctx, inventory, clean, base / "linked-temporary")
-    if os.environ.get("YUKI_V4_HOST") == "win":
-        # The WSL tmpfs does not support user xattrs. Only this small no-build fixture needs ext4.
-        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-            empty_file_claim_tests(ctx, inventory, clean, Path(directory) / "empty-file")
-    else:
-        empty_file_claim_tests(ctx, inventory, clean, base / "empty-file")
+    empty_file_claim_tests(ctx, inventory, clean, base / "empty-file")
 
 
 @contextlib.contextmanager
@@ -1500,6 +1495,10 @@ def late_written_tests(ctx, inventory, clean, repo, host, base):
                     done.append(True)
                 elif sys.platform == "darwin":
                     done.append(subprocess.run(["xattr", "-w", "org.example.kept", "v", str(place)]).returncode == 0)
+                elif os.environ.get("YUKI_V4_HOST") == "win":
+                    fixture = load(ctx.root, "ci/v4/attribute_fixture.py", "attribute_fixture")
+                    fixture.tag(place)
+                    done.append(True)
                 elif hasattr(os, "setxattr"):
                     with contextlib.suppress(OSError):
                         os.setxattr(place, "user.kept", b"v")

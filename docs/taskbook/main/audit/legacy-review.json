@@ -1,0 +1,499 @@
+[
+  {
+    "id": "CORE-001",
+    "historical_status": "DONE",
+    "owner": "CORE-062",
+    "test": "以 0187 對照驗證離線入口，舊樣本獨立重放。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-002",
+    "historical_status": "DONE",
+    "owner": "CORE-040",
+    "test": "舊負載只作歷史對照，當期以同樣輸入和成功條件比較。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-003",
+    "historical_status": "DONE",
+    "owner": "EXT-041",
+    "test": "按資料持有者對賬，停用插件但留有資料仍須列入。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-004",
+    "historical_status": "DONE",
+    "owner": "CORE-072",
+    "test": "按機器人和原生鍵確認雙入口，兩則同文訊息不能被合併。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-005",
+    "historical_status": "DONE",
+    "owner": "CORE-043",
+    "test": "驗整個切換窗只有一個 writer，第二個程序無法接管半套資料。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-006",
+    "historical_status": "DONE",
+    "owner": "CORE-073",
+    "test": "人物合併不轉授超管、原始作者或他人的電腦權限。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-007",
+    "historical_status": "DONE",
+    "owner": "CORE-073",
+    "test": "帳號轉移後重驗舊裝置、既有授權和歷史來源。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-008",
+    "historical_status": "DONE",
+    "owner": "CORE-064",
+    "test": "觀察不升格為接納，重連只接管未處理的真人輸入。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-009",
+    "historical_status": "DONE",
+    "owner": "CORE-072",
+    "test": "分開驗 OneBot 和官方 QQ 的原始引用、附件及路由。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-010",
+    "historical_status": "DONE",
+    "owner": "CORE-042",
+    "test": "匯入已送或結果不明的操作，只查原鍵，不重派。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-011",
+    "historical_status": "DONE",
+    "owner": "CORE-065",
+    "test": "每跳有自己的嘗試，費用仍歸原根且不重複扣款。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-012",
+    "historical_status": "DONE",
+    "owner": "CORE-064",
+    "test": "同一回應可產生多根，插話和取消只影響目標工作。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-013",
+    "historical_status": "DONE",
+    "owner": "CORE-072",
+    "test": "文字與每張圖片獨立結算，撤回沿原 Bot。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-014",
+    "historical_status": "DONE",
+    "owner": "CORE-067",
+    "test": "歷史翻頁與引用同時核驗當前讀權及覆蓋範圍。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-015",
+    "historical_status": "DONE",
+    "owner": "CORE-063",
+    "test": "重新比對每個工具的參數、說明和並行條件。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-016",
+    "historical_status": "DONE",
+    "owner": "CORE-064",
+    "test": "多目標各自接納，補充與移動後仍可定位原根。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-017",
+    "historical_status": "DONE",
+    "owner": "CORE-064",
+    "test": "等待批次保留原時刻，進度事件不重複喚醒已付輪。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-018",
+    "historical_status": "DONE",
+    "owner": "CORE-071",
+    "test": "編輯排程後保留已領取的執行，另驗無群 SELF 開關。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-019",
+    "historical_status": "DONE",
+    "owner": "CORE-065",
+    "test": "Responses 的私有項目只回原 Profile，切換不丟已付鍵。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-020",
+    "historical_status": "DONE",
+    "owner": "CORE-066",
+    "test": "壓縮前後保持 Messages 的思考與工具結果成對。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-021",
+    "historical_status": "DONE",
+    "owner": "CORE-066",
+    "test": "Gemini 續接沿原 parts，跨模型不複製私有狀態。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-022",
+    "historical_status": "DONE",
+    "owner": "CORE-066",
+    "test": "軟觸發先估 P，無收益時不能購買無用整理。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-023",
+    "historical_status": "DONE",
+    "owner": "CORE-066",
+    "test": "P 無效再估 E，重組後核對原工具效果與工作交接。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-024",
+    "historical_status": "DONE",
+    "owner": "CORE-065",
+    "test": "搜尋另記費用及來源，無原生搜尋仍能獨立讀頁。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-025",
+    "historical_status": "DONE",
+    "owner": "EXT-031",
+    "test": "原件失效後拒讀，影片原生與抽幀都要有版本來源。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-026",
+    "historical_status": "DONE",
+    "owner": "CORE-069",
+    "test": "逐事實查回證據，公開畫像與私聊讀權分開。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-027",
+    "historical_status": "DONE",
+    "owner": "CORE-075",
+    "test": "用新經歷、本人原話、失效來源及已購預覽驗提煉。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-028",
+    "historical_status": "DONE",
+    "owner": "CORE-070",
+    "test": "無向量可召回，舊模型的遲到向量不能覆蓋新版本。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-029",
+    "historical_status": "DONE",
+    "owner": "CORE-070",
+    "test": "先核讀權再算 IDF，無權資料不能影響排序。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-030",
+    "historical_status": "DONE",
+    "owner": "CORE-076",
+    "test": "同時清理發布前畫像、舊目錄、插件和跨人引用。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-031",
+    "historical_status": "DONE",
+    "owner": "CORE-074",
+    "test": "以不可變 Host 和 SDK 的實際方法判斷相容性。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-032",
+    "historical_status": "DONE",
+    "owner": "EXT-081",
+    "test": "重驗各平台原身份、授權、原生附件與逐圖結果。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-033",
+    "historical_status": "DONE",
+    "owner": "CORE-073",
+    "test": "個人與 Connector 憑據分開，補充原工作不取得管理權。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-034",
+    "historical_status": "RETIRED",
+    "owner": "CORE-063",
+    "test": "退役模型入口與執行器。只核舊子效果原鍵與拒絕重播。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-035",
+    "historical_status": "DONE",
+    "owner": "EXT-079",
+    "test": "維護流程僅可取得逐來源獲授權的資料，不繞過核心。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-036",
+    "historical_status": "DONE",
+    "owner": "EXT-080",
+    "test": "普通參與和無群 SELF 的發起、交付與停用分開驗。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-037",
+    "historical_status": "DONE",
+    "owner": "EXT-039",
+    "test": "管理操作由核心核實當前身分，撤權立即生效。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-038",
+    "historical_status": "DONE",
+    "owner": "EXT-031",
+    "test": "媒體投遞按原件、版本及目的重驗，不沿過期句柄。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-039",
+    "historical_status": "DONE",
+    "owner": "EXT-082",
+    "test": "從獨立候選重現真插件安裝，移除工作樹依賴。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-044",
+    "historical_status": "DONE",
+    "owner": "CORE-074",
+    "test": "1.0 底座當作歷史原件，增量能力需有消費證據。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-045",
+    "historical_status": "DONE",
+    "owner": "EXT-082",
+    "test": "不同來源的成功結果不能拼成同一組候選。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-048",
+    "historical_status": "DONE",
+    "owner": "EXT-049",
+    "test": "變更設定後，新鏈用新版本，已付鏈留在原 Profile。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-049",
+    "historical_status": "DONE",
+    "owner": "CORE-065",
+    "test": "能力探測無回覆可完成安裝，付費探測須另有授權。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-050",
+    "historical_status": "DONE",
+    "owner": "EXT-030",
+    "test": "語音逾時後查回原嘗試，未知不自動重購。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-051",
+    "historical_status": "DONE",
+    "owner": "CORE-054",
+    "test": "隔離會話依原插件與 namespace 回讀，不混入主會話。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-052",
+    "historical_status": "DONE",
+    "owner": "CORE-076",
+    "test": "離線持有者回線後才結清清除義務。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-053",
+    "historical_status": "DONE",
+    "owner": "CORE-074",
+    "test": "已發的 1.4 底座不重發，新能力按相容性單獨審查。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-055",
+    "historical_status": "DONE",
+    "owner": "CORE-046",
+    "test": "逐欄記錄用量、費用與缺口。不可把缺值當零。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-056",
+    "historical_status": "DONE",
+    "owner": "CORE-072",
+    "test": "停用群僅放行獲准的恢復事件，不能喚醒正常聊天。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-057",
+    "historical_status": "DONE",
+    "owner": "CORE-041",
+    "test": "設定已寫、來源未清時重入，保留原有憑據引用。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "CORE-058",
+    "historical_status": "DONE",
+    "owner": "EXT-027",
+    "test": "通知按原插件身分與通知鍵交付，不借真人權限。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-001",
+    "historical_status": "DONE",
+    "owner": "EXT-082",
+    "test": "保持單插件可獨立測試、封裝和升級。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-002",
+    "historical_status": "DONE",
+    "owner": "EXT-082",
+    "test": "用實際套件驗 Host 往返、拒權及重啟。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-003",
+    "historical_status": "DONE",
+    "owner": "EXT-004",
+    "test": "Telegram 仍沿原 Bot、chat 和 topic 定位出站。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-005",
+    "historical_status": "DONE",
+    "owner": "EXT-069",
+    "test": "飛書與 Lark 的租戶隔離、停群和恢復都要驗。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-006",
+    "historical_status": "DONE",
+    "owner": "EXT-081",
+    "test": "媒體按原應用取回，跨租戶引用必須拒絕。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-007",
+    "historical_status": "DONE",
+    "owner": "EXT-075",
+    "test": "重用原連接器安裝器，換版保留 journal 與原登入。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-008",
+    "historical_status": "DONE",
+    "owner": "EXT-075",
+    "test": "Codex 原生會話按原設備續接，退出後復原設定。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-009",
+    "historical_status": "DONE",
+    "owner": "EXT-075",
+    "test": "Claude 回報與模型請求分開，保留原生會話。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-010",
+    "historical_status": "DONE",
+    "owner": "EXT-075",
+    "test": "ACP 的實際能力與中途發言獨立驗，不把發現當執行。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-019",
+    "historical_status": "DONE",
+    "owner": "EXT-078",
+    "test": "以 Desktop #124 及本次上游原件驗 rev21，前兩版僅驗降級。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-023",
+    "historical_status": "RETIRED",
+    "owner": "EXT-074",
+    "test": "舊 VM 和啟動器退出候選，只保留必要解碼。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-024",
+    "historical_status": "RETIRED",
+    "owner": "EXT-074",
+    "test": "查原有子操作，禁止靠重跑 VM 補回結果。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-025",
+    "historical_status": "DONE",
+    "owner": "EXT-080",
+    "test": "真人續聊與自發機會不可互換，明確提及仍能接入。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-026",
+    "historical_status": "DONE",
+    "owner": "EXT-080",
+    "test": "無群 SELF 須明選，停用後不補發過期機會。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-028",
+    "historical_status": "DONE",
+    "owner": "EXT-082",
+    "test": "已發 web-fetch 按原包驗讀頁，不充作搜尋服務。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-029",
+    "historical_status": "RETIRED",
+    "owner": "EXT-074",
+    "test": "Tavily 已退役。只用模型 API 原生搜尋，舊回條可讀，零新增請求或付款。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-036",
+    "historical_status": "DONE",
+    "owner": "EXT-079",
+    "test": "已發 Rust 品質維護與 Python 工作流分工，禁止雙寫。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-043",
+    "historical_status": "DONE",
+    "owner": "EXT-082",
+    "test": "單插件升級與整組部署資格分開，重用原有見證。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-064",
+    "historical_status": "RETIRED",
+    "owner": "EXT-074",
+    "test": "禁止匯入後執行 VM 腳本，僅對賬歷史效果。",
+    "current_status": "review_required"
+  },
+  {
+    "id": "EXT-067",
+    "historical_status": "SUPERSEDED",
+    "owner": "EXT-082",
+    "test": "原消費者見證併入本卡，不另排發布或重算完成數。",
+    "current_status": "review_required"
+  }
+]

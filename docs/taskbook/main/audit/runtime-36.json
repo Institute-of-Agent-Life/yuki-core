@@ -1,0 +1,6221 @@
+{
+  "commit": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "axis_order": {
+    "T2003": {
+      "ending": [
+        "message",
+        "timer",
+        "fallback",
+        "all",
+        "finish",
+        "fail",
+        "cancel",
+        "pause"
+      ],
+      "restart": [
+        false,
+        true
+      ]
+    },
+    "T2940": {
+      "name": [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY"
+      ],
+      "source": [
+        "file",
+        "shell",
+        "mixed",
+        "empty"
+      ]
+    },
+    "T3801": {
+      "platform": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "mismatch": [
+        null,
+        "version",
+        "revision",
+        "architecture"
+      ]
+    },
+    "T4051": {
+      "replace_original": [
+        false,
+        true
+      ],
+      "cache_ready": [
+        false,
+        true
+      ]
+    }
+  },
+  "groups": {
+    "T0005": {
+      "title": "Echo 匯入",
+      "condition": "掃描 Echo 全檔的 import 和 from，根模組只限 __future__、typing、pydantic、yuki_plugin_sdk。另由 Host 實載及卸載。",
+      "steps": "讀 echo_plugin.py → ast.parse → ast.walk 兩類匯入 → 取根名稱比對。另由 SDK 契約測試核 manifest、授權、註冊、啟動、停止與卸載。範例的匯入清單只約束 Echo。",
+      "support": [
+        "T0003",
+        "T0004"
+      ],
+      "references": [
+        "examples/plugins/com.example.echo/echo_plugin.py#L3-L28",
+        "src/yuki_plugin_sdk/testing/contract.py#L20-L63",
+        "src/yuki/plugin_host/loader.py#L38-L86"
+      ]
+    },
+    "T0006": {
+      "title": "Echo 權限",
+      "condition": "範例未申請兩種 network.http 權限或 onebot.mutate。核七項實際權限、註冊、設定優先序和事件計數。",
+      "steps": "讀 plugin.toml → tomllib.loads → permissions 取交集。獨立跑 load_manifest、批准、綁定 registrar、載入並呼叫 EchoPlugin。FakePluginContext 測群優先於本人及全域，工具與回覆事件分別計一次，命令回原文。",
+      "support": [
+        "T0003",
+        "T0004"
+      ],
+      "references": [
+        "examples/plugins/com.example.echo/plugin.toml#L1-L23",
+        "src/yuki_plugin_sdk/testing/contract.py#L20-L63",
+        "examples/plugins/com.example.echo/echo_plugin.py#L51-L161"
+      ]
+    },
+    "T2033": {
+      "title": "請求位元組",
+      "condition": "Gemini 與 Responses 各造一對原始位元組不同但正規化單元相同的請求。另以正式轉接器離線編碼，逐位元組對照已送到測試端的 HTTP 本文。",
+      "steps": "json.dumps 的原始編碼與 _wire_units 分開量。後者用 _strip 遞迴移除三種快取標記，再按協議拆單元及排序鍵。T2028 的 _review 以 httpx 重建請求比對 Story.raw。T2029 查相同快照冷重放，T2030 查未配對工具只在原鏈追加。這些量測不能推算供應商實際快取命中或費用。",
+      "support": [
+        "T2028",
+        "T2029",
+        "T2030",
+        "T2032"
+      ],
+      "references": [
+        "tests/integration/test_work_wake_cache_layout_e2e.py#L950-L973",
+        "tests/integration/test_work_wake_rebase_e2e.py#L70-L70",
+        "tests/integration/test_work_wake_rebase_e2e.py#L103-L108",
+        "tests/integration/test_work_wake_cache_layout_e2e.py#L1820-L1826",
+        "src/yuki/llm/gemini.py#L211-L227",
+        "src/yuki/llm/openai_responses.py#L92-L118",
+        "src/yuki/llm/deepseek_responses.py#L77-L95"
+      ]
+    },
+    "T2034": {
+      "title": "視窗外回條",
+      "condition": "同一 Work 樹快照以 updated、effect_key 排序求最新項，k1、k2 的樣本視窗外仍須得 k3。正式視窗合併最近 32 筆與全部未決項，按鍵去重。",
+      "steps": "_latest 直接從完整 times 求最大值，_losses 核最新與未決鍵。另跑 WorkSession.execution_evidence → WorkRepository.effect_window → 同一讀交易兩次 _read_effect_evidence → 合併未決鍵 → _r6 重建視窗。切勿用已裁切清單自證完整。",
+      "support": [
+        "T2028",
+        "T2031",
+        "T2035"
+      ],
+      "references": [
+        "tests/integration/test_work_wake_cache_layout_e2e.py#L1100-L1103",
+        "tests/integration/test_work_wake_cache_layout_e2e.py#L1243-L1255",
+        "tests/integration/test_work_wake_cache_layout_e2e.py#L1955-L1976",
+        "src/yuki/runtime/work_session.py#L839-L844",
+        "src/yuki/runtime/work_repository.py#L2472-L2542"
+      ]
+    },
+    "T2406": {
+      "title": "新裝基礎服務",
+      "condition": "基礎和本機覆蓋各驗 WebUI 設定可寫、預設只有 Bot 與 Manager。Bot 啟動時把 WebUI 設定目錄交給執行身分。",
+      "steps": "_render 複製兩份 Compose 和 .env.example → 指定檔案組合 → config --format json → 核 Bot 的掛載目標與服務清單。再把實際設定交給 start.sh，記錄目錄與執行身分交接命令。另核設定寫入與遷移。",
+      "support": [
+        "T2543",
+        "T2544"
+      ],
+      "references": [
+        "tests/unit/test_compose_template.py#L15-L46",
+        "docker-compose.yml#L54-L65",
+        "docker-compose.local.yml#L1-L25",
+        "scripts/start.sh#L4-L16"
+      ]
+    },
+    "T2407": {
+      "title": "未提供 SnowLuma 映像",
+      "condition": "選定 snowluma 且沒有使用者映像時，Compose 在設定階段失敗，錯誤要能定位 snowluma 和 image。",
+      "steps": "_render → --profile snowluma → 檢查 config 的非零退出與診斷。另由 setup 驗新裝及啟用缺少映像均拒絕。這個失敗點早於容器啟動。",
+      "support": [
+        "T2540",
+        "T2542"
+      ],
+      "references": [
+        "tests/unit/test_compose_template.py#L49-L54",
+        "docker-compose.yml#L127-L144",
+        "tests/unit/test_deployment_setup.py#L107-L177"
+      ]
+    },
+    "T2408": {
+      "title": "共用資料與啟動條件",
+      "condition": "兩個範本都要核對共享來源。只加 --profile 能列服務，Bot 的 COMPOSE_PROFILES 仍為空。另驗真正啟用後合併 OneBot 設定與唯讀執行目錄。",
+      "steps": "_render → 同一資料來源分別掛入 Bot /app/snowluma-data、SnowLuma /app/data。以同一輸入再明設 COMPOSE_PROFILES=snowluma。start.sh 在清單含 snowluma 且輸出路徑非空時才呼叫 render-snowluma-config。另在臨時目錄實跑寫檔、合併、錯誤保留。與 snowluma-runtime 的讀寫方向分開。未啟動真實 QQ。",
+      "support": [
+        "T1609",
+        "T2538",
+        "T2541",
+        "T2569"
+      ],
+      "references": [
+        "tests/unit/test_compose_template.py#L57-L79",
+        "docker-compose.yml#L22-L45",
+        "docker-compose.yml#L169-L175",
+        "scripts/start.sh#L18-L39",
+        "src/yuki/cli.py#L145-L209",
+        "src/yuki/deployment_setup/service.py#L270-L300"
+      ]
+    },
+    "T2409": {
+      "title": "容器日誌輪替",
+      "condition": "Bot、Manager、SnowLuma 各自使用 json-file，僅有 max-size=10m、max-file=5。基礎和本機覆蓋各驗一次。",
+      "steps": "_render → Compose 合併 logging 錨點 → 各服務檢查 driver 及 options。原測試只核選項名稱，補查渲染值。這裡量到的是設定，實際輪替仍待部署驗證。",
+      "support": [
+        "T1609"
+      ],
+      "references": [
+        "tests/unit/test_compose_template.py#L85-L108",
+        "docker-compose.yml#L3-L8",
+        "docker-compose.local.yml#L1-L25"
+      ]
+    },
+    "T2940": {
+      "title": "四種代理來源",
+      "condition": "HTTP_PROXY、HTTPS_PROXY、ALL_PROXY、NO_PROXY 逐鍵驗檔案、Shell、混合和明示空值。Compose 注入與原生程序載入分開核對。",
+      "steps": "臨時 .env 與程序變數 → Compose 插值優先小寫，包含空值 → Bot 同時取得大小寫別名，SnowLuma 不繼承這對代理鍵。用實際展開的兩個值再跑 load_http_environment，對照跳過 Compose 的直接啟動。直接啟動只要程序已有任一大小寫就保留，否則才讀檔案並設定大寫。另驗 Bot、CLI 和 setup 的載入根與時點。",
+      "support": [
+        "T2937",
+        "T2938",
+        "T2939"
+      ],
+      "references": [
+        "tests/unit/test_http_environment.py#L113-L170",
+        "docker-compose.yml#L16-L30",
+        "src/yuki/http_environment.py#L32-L51",
+        "src/yuki/deployment_setup/command.py#L155-L160"
+      ]
+    },
+    "T3794": {
+      "title": "PowerShell 既有部署升級",
+      "condition": "四種 Docker 宿主架構各驗平台、雙映像、卷、設定保留、先遷移再啟動、/livez 及環境檢查。已有主人不再配對。",
+      "steps": "_deployment、_bundle → PowerShell 上游 harness → install.ps1 → docker info → 依 Linux 宿主選平台 → 升級包與既有設定合併 → 拉 Bot、查六卷、拉環境映像 → platforms-migrate → compose up → /livez → environment-check → _assert_upgrade。PowerShell 真執行，Docker 為上游測試函式。T1317 另驗 ASGI 回應，T3020、T3021 另驗 Unix socket。未連正式 Docker Engine。",
+      "support": [
+        "T2544",
+        "T2569",
+        "T1317",
+        "T3020",
+        "T3021"
+      ],
+      "references": [
+        "tests/unit/test_release_platforms.py#L21-L104",
+        "tests/unit/test_release_platforms.py#L106-L152",
+        "install.ps1#L25-L41",
+        "install.ps1#L115-L125",
+        "install.ps1#L155-L244",
+        "src/yuki/deployment_setup/command.py#L155-L207",
+        "src/yuki/main.py#L36-L48",
+        "src/yuki/sandbox/deployment_check.py#L27-L70"
+      ]
+    },
+    "T3799": {
+      "title": "非互動安裝拒絕",
+      "condition": "缺終端且未傳 --yes 時提示確認選項，退出 1。拒絕發生在 Docker 探測或建立目標目錄之前。",
+      "steps": "stdin 接 DEVNULL → sh install.sh --dir → 解析與校驗 → 互動檢查 → fail → exit 1。核實目標目錄未建立。此例到拒絕即為完整預期路徑。",
+      "support": [],
+      "references": [
+        "tests/unit/test_release_platforms.py#L494-L505",
+        "install.sh#L40-L77"
+      ]
+    },
+    "T3802": {
+      "title": "未給映像及空字串",
+      "condition": "完全省略映像與顯式空字串都要印用法並退出 2。.env 位元組不變，Docker 呼叫為零。",
+      "steps": "_snowluma_deployment → _run_snowluma → sh deploy/snowluma.sh → 先查引數數量，再視需要查空字串 → usage → exit 2。有效映像、重入和停用由獨立測試承接，拒絕分支不進入 Docker。",
+      "support": [
+        "T3803",
+        "T3804",
+        "T1609"
+      ],
+      "references": [
+        "tests/unit/test_release_platforms.py#L561-L613",
+        "deploy/snowluma.sh#L1-L42",
+        "src/yuki/deployment_setup/command.py#L160-L170"
+      ]
+    },
+    "T3818": {
+      "title": "兩份模型設定範例",
+      "condition": "原測試逐檔檢查 utility_structured、conversation_compaction 字串。另載入兩份範例，補驗 memory_extraction 在內的三條退役路由及備援鏈。",
+      "steps": "檔案字串檢查後另走 load_model_profile_catalog → parse_model_profile_catalog → normalize_model_profile_document → 建立現行路由。兩個範例各注入三個舊名稱及其備援鏈，驗同名只警告一次、空備援表省略。此步只做離線解析，未呼叫任何供應商。",
+      "support": [
+        "T3816",
+        "T3817",
+        "T3819"
+      ],
+      "references": [
+        "config/model_profiles.example.toml#L67-L71",
+        "config/model_profiles.providers.example.toml#L96-L100",
+        "src/yuki/model_runtime/profiles.py#L231-L305",
+        "src/yuki/model_runtime/profiles.py#L311-L357",
+        "src/yuki/model_runtime/models.py#L19-L30"
+      ]
+    }
+  },
+  "items": {
+    "T0005-1": {
+      "test": "T0005",
+      "ordinal": 1,
+      "coordinate": "",
+      "node_digest": "4168d7e5521103cf31c86086893a991c2d07cb3939207c52e9ef6f0ab25e1498",
+      "owner": "EXT-047",
+      "case": "E46",
+      "supporting": [
+        "T0003-1",
+        "T0004-1"
+      ],
+      "consumers": [],
+      "imports": [
+        "__future__",
+        "pydantic",
+        "typing",
+        "yuki_plugin_sdk"
+      ],
+      "label": "原始碼匯入",
+      "outcome": "四個匯入根符合範例限制。Host 契約的六個檢查點皆通過。"
+    },
+    "T0006-1": {
+      "test": "T0006",
+      "ordinal": 1,
+      "coordinate": "",
+      "node_digest": "6239ffd54f21da0ca3c69496d01b45d4cc87035e8ecd11b8462426eb38c39f14",
+      "owner": "EXT-047",
+      "case": "E46",
+      "supporting": [
+        "T0003-1",
+        "T0004-1"
+      ],
+      "consumers": [],
+      "permissions": [
+        "tool.register",
+        "command.register",
+        "event.subscribe",
+        "prompt.context.register",
+        "plugin.config.read",
+        "plugin.config.write",
+        "storage.private"
+      ],
+      "label": "manifest 及回呼",
+      "outcome": "七項權限不含三項禁用能力。群設定優先。工具和 reply_sent 各記一次。"
+    },
+    "T2033-1": {
+      "test": "T2033",
+      "ordinal": 1,
+      "coordinate": "1",
+      "node_digest": "39623f930e6e976ad3fb0cfa72c626780fa431dcc9f48284bd5a4fc9aac16051",
+      "owner": "CORE-066",
+      "case": "E33",
+      "supporting": [
+        "T2028-1",
+        "T2029-1",
+        "T2030-1",
+        "T2032-1",
+        "T2032-2"
+      ],
+      "consumers": [],
+      "label": "Gemini",
+      "outcome": "反例的原始本文不同、單元相同。正式轉接器的離線編碼與測試端收件逐位元組一致。"
+    },
+    "T2033-2": {
+      "test": "T2033",
+      "ordinal": 2,
+      "coordinate": "2",
+      "node_digest": "4cb6eb5586715395ac4f28f6ed2ec6085b9e549a38099a039691c14bdc50d8c8",
+      "owner": "CORE-066",
+      "case": "E33",
+      "supporting": [
+        "T2028-2",
+        "T2029-2",
+        "T2030-2",
+        "T2032-1",
+        "T2032-2"
+      ],
+      "consumers": [],
+      "label": "Responses",
+      "outcome": "反例的原始本文不同、單元相同。正式轉接器的離線編碼與測試端收件逐位元組一致。"
+    },
+    "T2034-1": {
+      "test": "T2034",
+      "ordinal": 1,
+      "coordinate": "",
+      "node_digest": "06b121469f12403cdb92b831df7a3e5be1915875408d2087274ecca9bc842cbb",
+      "owner": "CORE-066",
+      "case": "E33",
+      "supporting": [
+        "T2028-1",
+        "T2028-2",
+        "T2031-1",
+        "T2035-1"
+      ],
+      "consumers": [],
+      "label": "視窗只有 k1、k2",
+      "outcome": "完整快照選出 k3。兩協議另驗最近 32 筆加全部未決回條，按原鍵去重。"
+    },
+    "T2406-1": {
+      "test": "T2406",
+      "ordinal": 1,
+      "coordinate": "1",
+      "node_digest": "5feb821b2f8868baeff19201e9b1d3af58cff17021b00bc5bceac9b36dc8bc7a",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2543-1",
+        "T2544-1",
+        "T2544-2",
+        "T2544-3"
+      ],
+      "consumers": [
+        "T2406-1-default"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": false,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "profile_flag": false,
+        "profiles": "",
+        "profiles_gate": false,
+        "services": [
+          "bot",
+          "manager"
+        ],
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "基礎檔",
+      "outcome": "WebUI 目錄可寫，只有 Bot、Manager。啟動腳本要求交接目錄，未要求輸出 OneBot。"
+    },
+    "T2406-2": {
+      "test": "T2406",
+      "ordinal": 2,
+      "coordinate": "2",
+      "node_digest": "9a4e58e83bd27aa76ffdeba497eea1530e58bd07eb2d66b5c32d9f3b47585886",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2543-1",
+        "T2544-1",
+        "T2544-2",
+        "T2544-3"
+      ],
+      "consumers": [
+        "T2406-2-default"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": false,
+        "host_gateway": true,
+        "local": true,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "profile_flag": false,
+        "profiles": "",
+        "profiles_gate": false,
+        "services": [
+          "bot",
+          "manager"
+        ],
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "基礎＋本機覆蓋",
+      "outcome": "WebUI 目錄可寫，只有 Bot、Manager。啟動腳本要求交接目錄，未要求輸出 OneBot。"
+    },
+    "T2407-1": {
+      "test": "T2407",
+      "ordinal": 1,
+      "coordinate": "",
+      "node_digest": "85c89c1bfbf3b042d2c69344011a35f78c1ba6b618bd65d04cbe1c2389bd1749",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2540-1",
+        "T2542-1"
+      ],
+      "consumers": [],
+      "compose": {
+        "code": 1,
+        "env_file": false,
+        "image_error": true,
+        "local": false,
+        "profile_flag": true,
+        "snowluma_error": true
+      },
+      "label": "啟用但未給映像",
+      "outcome": "config 回 1，診斷同時指出 snowluma 與 image，沒有建立服務。"
+    },
+    "T2408-1": {
+      "test": "T2408",
+      "ordinal": 1,
+      "coordinate": "1",
+      "node_digest": "7d477cefa85c997bc2acab7fe128a41abc61ef6084b4d6368e0e444bfa60d4bb",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2538-1",
+        "T2569-1",
+        "T2569-2",
+        "T2569-3",
+        "T2541-1",
+        "T2541-2",
+        "T1609-1"
+      ],
+      "consumers": [
+        "T2408-1-default",
+        "T2408-1-enabled"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": false,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "profile_control": {
+          "bot_loopback": true,
+          "config": "/app/snowluma-data/config/onebot.json",
+          "host_gateway": true,
+          "log": {
+            "bot": {
+              "driver": "json-file",
+              "options": {
+                "max-file": "5",
+                "max-size": "10m"
+              }
+            },
+            "manager": {
+              "driver": "json-file",
+              "options": {
+                "max-file": "5",
+                "max-size": "10m"
+              }
+            },
+            "snowluma": {
+              "driver": "json-file",
+              "options": {
+                "max-file": "5",
+                "max-size": "10m"
+              }
+            }
+          },
+          "profiles": "snowluma",
+          "profiles_gate": true,
+          "runtime_reader_read_only": true,
+          "runtime_shared": true,
+          "runtime_writer_read_only": false,
+          "services": [
+            "bot",
+            "manager",
+            "snowluma"
+          ],
+          "shared_data": true,
+          "webui_target": "/app/webui-config",
+          "webui_writable": true
+        },
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "基礎檔",
+      "outcome": "兩端掛載同源。僅 CLI profile 未觸發寫檔，另傳入 snowluma 才要求輸出。實測合併後只有一筆 yuki，保留其他設定。"
+    },
+    "T2408-2": {
+      "test": "T2408",
+      "ordinal": 2,
+      "coordinate": "2",
+      "node_digest": "7ac7af8a097f86d1bdc1e16d6653a3368af999ee65d6fefddf48c034f0336e06",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2538-1",
+        "T2569-1",
+        "T2569-2",
+        "T2569-3",
+        "T2541-1",
+        "T2541-2",
+        "T1609-1"
+      ],
+      "consumers": [
+        "T2408-2-default",
+        "T2408-2-enabled"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": false,
+        "host_gateway": true,
+        "local": true,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "profile_control": {
+          "bot_loopback": true,
+          "config": "/app/snowluma-data/config/onebot.json",
+          "host_gateway": true,
+          "log": {
+            "bot": {
+              "driver": "json-file",
+              "options": {
+                "max-file": "5",
+                "max-size": "10m"
+              }
+            },
+            "manager": {
+              "driver": "json-file",
+              "options": {
+                "max-file": "5",
+                "max-size": "10m"
+              }
+            },
+            "snowluma": {
+              "driver": "json-file",
+              "options": {
+                "max-file": "5",
+                "max-size": "10m"
+              }
+            }
+          },
+          "profiles": "snowluma",
+          "profiles_gate": true,
+          "runtime_reader_read_only": true,
+          "runtime_shared": true,
+          "runtime_writer_read_only": false,
+          "services": [
+            "bot",
+            "manager",
+            "snowluma"
+          ],
+          "shared_data": true,
+          "webui_target": "/app/webui-config",
+          "webui_writable": true
+        },
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "基礎＋本機覆蓋",
+      "outcome": "兩端掛載同源。僅 CLI profile 未觸發寫檔，另傳入 snowluma 才要求輸出。實測合併後只有一筆 yuki，保留其他設定。"
+    },
+    "T2409-1": {
+      "test": "T2409",
+      "ordinal": 1,
+      "coordinate": "1",
+      "node_digest": "daf5406869847e0cc40a35b32989c4845581424cdaad574aeefd63a82b393e70",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T1609-1"
+      ],
+      "consumers": [],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": false,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "基礎檔",
+      "outcome": "三個服務均為 json-file，max-size 為 10m，max-file 為 5。"
+    },
+    "T2409-2": {
+      "test": "T2409",
+      "ordinal": 2,
+      "coordinate": "2",
+      "node_digest": "d26b045d349c0a067ecb540429c7cfe9ebc682d51292777701213e6316712d72",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T1609-1"
+      ],
+      "consumers": [],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": false,
+        "host_gateway": true,
+        "local": true,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "基礎＋本機覆蓋",
+      "outcome": "三個服務均為 json-file，max-size 為 10m，max-file 為 5。"
+    },
+    "T2940-1": {
+      "test": "T2940",
+      "ordinal": 1,
+      "coordinate": "1,1",
+      "node_digest": "71e5c419128723049b2f6d6d571a284501606b505bac87cbe221e69c78846270",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-1"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "file-value",
+        "name": "HTTP_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "file",
+        "upper": "file-value",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "HTTP_PROXY · file",
+      "outcome": "Bot 大小寫均為 `file-value`，SnowLuma 無該鍵。直接啟動時大寫為 `file-value`，未另設小寫。"
+    },
+    "T2940-2": {
+      "test": "T2940",
+      "ordinal": 2,
+      "coordinate": "2,1",
+      "node_digest": "6399d9ba23cd8342e1ba2967901d13f7467849d1a8adb66ec934818681395b36",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-2"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "file-value",
+        "name": "HTTPS_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "file",
+        "upper": "file-value",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "HTTPS_PROXY · file",
+      "outcome": "Bot 大小寫均為 `file-value`，SnowLuma 無該鍵。直接啟動時大寫為 `file-value`，未另設小寫。"
+    },
+    "T2940-3": {
+      "test": "T2940",
+      "ordinal": 3,
+      "coordinate": "3,1",
+      "node_digest": "f86b2ae48a1d94ab4ab582f1270ed65bd36c3fac1bfc019fde83e43daeced095",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-3"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "file-value",
+        "name": "ALL_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "file",
+        "upper": "file-value",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "ALL_PROXY · file",
+      "outcome": "Bot 大小寫均為 `file-value`，SnowLuma 無該鍵。直接啟動時大寫為 `file-value`，未另設小寫。"
+    },
+    "T2940-4": {
+      "test": "T2940",
+      "ordinal": 4,
+      "coordinate": "4,1",
+      "node_digest": "f8424ff8470aeafeacc7a081d4e5be2162e4dfd0d0481df43ca1a3ae0c7f0c43",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-4"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "file-value",
+        "name": "NO_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "file",
+        "upper": "file-value",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "NO_PROXY · file",
+      "outcome": "Bot 大小寫均為 `file-value`，SnowLuma 無該鍵。直接啟動時大寫為 `file-value`，未另設小寫。"
+    },
+    "T2940-5": {
+      "test": "T2940",
+      "ordinal": 5,
+      "coordinate": "1,2",
+      "node_digest": "a691a25160e607e3a78b076ac6b8a89a4bdbeefd3b78734ac5009b5f4442ddc3",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-5"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "shell-value",
+        "name": "HTTP_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "shell",
+        "upper": "shell-value",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "HTTP_PROXY · shell",
+      "outcome": "Bot 大小寫均為 `shell-value`，SnowLuma 無該鍵。直接啟動時大寫為 `shell-value`，未另設小寫。"
+    },
+    "T2940-6": {
+      "test": "T2940",
+      "ordinal": 6,
+      "coordinate": "2,2",
+      "node_digest": "7310ad9be74e39f0881d4549d3b14346deaeffccbcf147b751637c2f8ae8a766",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-6"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "shell-value",
+        "name": "HTTPS_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "shell",
+        "upper": "shell-value",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "HTTPS_PROXY · shell",
+      "outcome": "Bot 大小寫均為 `shell-value`，SnowLuma 無該鍵。直接啟動時大寫為 `shell-value`，未另設小寫。"
+    },
+    "T2940-7": {
+      "test": "T2940",
+      "ordinal": 7,
+      "coordinate": "3,2",
+      "node_digest": "9acc645c30554237bbc7cf36d5c80027c5429a59a208f99a1e39a00c6ebd5bf1",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-7"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "shell-value",
+        "name": "ALL_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "shell",
+        "upper": "shell-value",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "ALL_PROXY · shell",
+      "outcome": "Bot 大小寫均為 `shell-value`，SnowLuma 無該鍵。直接啟動時大寫為 `shell-value`，未另設小寫。"
+    },
+    "T2940-8": {
+      "test": "T2940",
+      "ordinal": 8,
+      "coordinate": "4,2",
+      "node_digest": "33c6b2ae51ef45f768fc6d86193ebc0d963930e1edb682aee2dfc2d9b3f3f0cd",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-8"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "shell-value",
+        "name": "NO_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "shell",
+        "upper": "shell-value",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "NO_PROXY · shell",
+      "outcome": "Bot 大小寫均為 `shell-value`，SnowLuma 無該鍵。直接啟動時大寫為 `shell-value`，未另設小寫。"
+    },
+    "T2940-9": {
+      "test": "T2940",
+      "ordinal": 9,
+      "coordinate": "1,3",
+      "node_digest": "4d26762129074465541f280354afdcdf8b8711268c74c05a12147bb39f4adcd0",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-9"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "file-lower",
+        "name": "HTTP_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "mixed",
+        "upper": "file-lower",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "HTTP_PROXY · mixed",
+      "outcome": "Bot 大小寫均為 `file-lower`，SnowLuma 無該鍵。直接啟動時大寫為 `shell-upper`，未另設小寫。"
+    },
+    "T2940-10": {
+      "test": "T2940",
+      "ordinal": 10,
+      "coordinate": "2,3",
+      "node_digest": "96b6809a118e01c327bfcba024a428315ff2f0e3a80fabf7ab99ecb6f935de72",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-10"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "file-lower",
+        "name": "HTTPS_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "mixed",
+        "upper": "file-lower",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "HTTPS_PROXY · mixed",
+      "outcome": "Bot 大小寫均為 `file-lower`，SnowLuma 無該鍵。直接啟動時大寫為 `shell-upper`，未另設小寫。"
+    },
+    "T2940-11": {
+      "test": "T2940",
+      "ordinal": 11,
+      "coordinate": "3,3",
+      "node_digest": "09178d03b2dcfdf8cd3dcf8e0cf457b6e764793b23245eb558d279cd280b701d",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-11"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "file-lower",
+        "name": "ALL_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "mixed",
+        "upper": "file-lower",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "ALL_PROXY · mixed",
+      "outcome": "Bot 大小寫均為 `file-lower`，SnowLuma 無該鍵。直接啟動時大寫為 `shell-upper`，未另設小寫。"
+    },
+    "T2940-12": {
+      "test": "T2940",
+      "ordinal": 12,
+      "coordinate": "4,3",
+      "node_digest": "3d6da869fac86efdd1391a97ddb9082b61fce889610256a8d8b4cb213d6d6307",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-12"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "file-lower",
+        "name": "NO_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "mixed",
+        "upper": "file-lower",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "NO_PROXY · mixed",
+      "outcome": "Bot 大小寫均為 `file-lower`，SnowLuma 無該鍵。直接啟動時大寫為 `shell-upper`，未另設小寫。"
+    },
+    "T2940-13": {
+      "test": "T2940",
+      "ordinal": 13,
+      "coordinate": "1,4",
+      "node_digest": "eb7543206f01da406a6ba8f4cee984899e5bb2b0115f8d121f32b3be223bf186",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-13"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "",
+        "name": "HTTP_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "empty",
+        "upper": "",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "HTTP_PROXY · empty",
+      "outcome": "Bot 大小寫均為空字串，SnowLuma 無該鍵。直接啟動時大寫為空字串，未另設小寫。"
+    },
+    "T2940-14": {
+      "test": "T2940",
+      "ordinal": 14,
+      "coordinate": "2,4",
+      "node_digest": "6cb2f0a868811e4eafec5fa641bb6a63e071aed5daf90d7e0a2bf535e10b9e3f",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-14"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "",
+        "name": "HTTPS_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "empty",
+        "upper": "",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "HTTPS_PROXY · empty",
+      "outcome": "Bot 大小寫均為空字串，SnowLuma 無該鍵。直接啟動時大寫為空字串，未另設小寫。"
+    },
+    "T2940-15": {
+      "test": "T2940",
+      "ordinal": 15,
+      "coordinate": "3,4",
+      "node_digest": "a72dee152dbece3bf208da3c2875d48a4799fa7e2c26e5f0ef596517bc9054c6",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-15"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "",
+        "name": "ALL_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "empty",
+        "upper": "",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "ALL_PROXY · empty",
+      "outcome": "Bot 大小寫均為空字串，SnowLuma 無該鍵。直接啟動時大寫為空字串，未另設小寫。"
+    },
+    "T2940-16": {
+      "test": "T2940",
+      "ordinal": 16,
+      "coordinate": "4,4",
+      "node_digest": "2fc5ff5ab4cf90a81c1ce9e60a1a56ade1294905572ccf26cddfb8d191cf88e7",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2937-1",
+        "T2938-1",
+        "T2939-1"
+      ],
+      "consumers": [
+        "T2940-16"
+      ],
+      "compose": {
+        "bot_loopback": true,
+        "code": 0,
+        "config": "/app/snowluma-data/config/onebot.json",
+        "env_file": true,
+        "excluded": true,
+        "host_gateway": true,
+        "local": false,
+        "log": {
+          "bot": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "manager": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          },
+          "snowluma": {
+            "driver": "json-file",
+            "options": {
+              "max-file": "5",
+              "max-size": "10m"
+            }
+          }
+        },
+        "lower": "",
+        "name": "NO_PROXY",
+        "profile_flag": true,
+        "profiles": "",
+        "profiles_gate": false,
+        "runtime_reader_read_only": true,
+        "runtime_shared": true,
+        "runtime_writer_read_only": false,
+        "services": [
+          "bot",
+          "manager",
+          "snowluma"
+        ],
+        "shared_data": true,
+        "source": "empty",
+        "upper": "",
+        "webui_target": "/app/webui-config",
+        "webui_writable": true
+      },
+      "label": "NO_PROXY · empty",
+      "outcome": "Bot 大小寫均為空字串，SnowLuma 無該鍵。直接啟動時大寫為空字串，未另設小寫。"
+    },
+    "T3794-1": {
+      "test": "T3794",
+      "ordinal": 1,
+      "coordinate": "1",
+      "node_digest": "7f54d84ccf4eaa896bb71fa1446735b169a36ed0d6a68ce40b531343edf2eb6f",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2569-1",
+        "T2569-2",
+        "T2569-3",
+        "T2544-1",
+        "T2544-2",
+        "T2544-3",
+        "T3020-1",
+        "T3021-1",
+        "T1317-1",
+        "T1317-2"
+      ],
+      "consumers": [],
+      "script": {
+        "code": 0,
+        "arch": "amd64",
+        "emulated": true,
+        "actions": [
+          [
+            "compose",
+            "version"
+          ],
+          [
+            "info"
+          ],
+          [
+            "info",
+            "--format",
+            "{{.OSType}}"
+          ],
+          [
+            "info",
+            "--format",
+            "{{.Architecture}}"
+          ],
+          [
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"io.yuki.sandbox\"}}/{{index .Config.Labels \"io.yuki.sandbox.project\"}}",
+            "yuki-environment"
+          ],
+          [
+            "image",
+            "inspect",
+            "ghcr.io/yuanyeyoutao/yuki:9.8.7"
+          ],
+          [
+            "pull",
+            "--quiet",
+            "--platform",
+            "linux/amd64",
+            "ghcr.io/yuanyeyoutao/yuki:9.8.7"
+          ],
+          [
+            "info",
+            "--format",
+            "{{json .Runtimes}}"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-state"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-home"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-runtime"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-code"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-snapshots"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-media-cache"
+          ],
+          [
+            "image",
+            "inspect",
+            "ghcr.io/yuanyeyoutao/yuki-environment:9.8.7-desktop"
+          ],
+          [
+            "pull",
+            "--quiet",
+            "--platform",
+            "linux/amd64",
+            "ghcr.io/yuanyeyoutao/yuki-environment:9.8.7-desktop"
+          ],
+          [
+            "compose",
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "yuki",
+            "--volume",
+            "$ROOT:/deploy",
+            "bot",
+            "setup",
+            "platforms-migrate",
+            "--deployment-root",
+            "/deploy"
+          ],
+          [
+            "compose",
+            "up",
+            "-d",
+            "--pull",
+            "missing",
+            "--remove-orphans"
+          ],
+          [
+            "compose",
+            "exec",
+            "-T",
+            "bot",
+            "python",
+            "-c",
+            "GET /livez"
+          ],
+          [
+            "compose",
+            "exec",
+            "-T",
+            "--user",
+            "10001:10001",
+            "bot",
+            "yuki",
+            "setup",
+            "environment-check"
+          ]
+        ],
+        "lines": [
+          18,
+          18,
+          18,
+          18,
+          18,
+          18,
+          19,
+          20,
+          21,
+          25,
+          25,
+          26,
+          29,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          37,
+          37,
+          37,
+          38,
+          39,
+          37,
+          37,
+          43,
+          43,
+          50,
+          50,
+          51,
+          52,
+          52,
+          54,
+          57,
+          57,
+          58,
+          60,
+          60,
+          61,
+          64,
+          64,
+          65,
+          66,
+          67,
+          81,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          85,
+          86,
+          85,
+          86,
+          88,
+          88,
+          91,
+          91,
+          93,
+          93,
+          94,
+          98,
+          98,
+          124,
+          124,
+          125,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          122,
+          122,
+          126,
+          127,
+          155,
+          155,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          156,
+          158,
+          158,
+          160,
+          160,
+          173,
+          173,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          174,
+          99,
+          100,
+          101,
+          102,
+          103,
+          176,
+          176,
+          99,
+          100,
+          101,
+          102,
+          103,
+          177,
+          178,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          181,
+          181,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          185,
+          185,
+          99,
+          100,
+          101,
+          102,
+          103,
+          186,
+          187,
+          188,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          122,
+          122,
+          189,
+          192,
+          192,
+          192,
+          194,
+          196,
+          196,
+          197,
+          199,
+          199,
+          200,
+          99,
+          100,
+          101,
+          102,
+          103,
+          201,
+          99,
+          100,
+          101,
+          102,
+          103,
+          202,
+          204,
+          204,
+          205,
+          206,
+          207,
+          217,
+          217,
+          218,
+          99,
+          100,
+          101,
+          102,
+          103,
+          223,
+          223,
+          99,
+          100,
+          101,
+          102,
+          103,
+          244,
+          244
+        ],
+        "env_keys": [
+          "USER_CONFIG",
+          "YUKI_VERSION",
+          "YUKI_SANDBOX_PROFILE",
+          "YUKI_SANDBOX_RUNTIME"
+        ],
+        "before_override": true
+      },
+      "label": "amd64 → linux/amd64",
+      "outcome": "退出 0。兩次 pull 同平台。保留 .env 和覆蓋檔，先遷移、再啟動與雙重探測，沒有重新配對。"
+    },
+    "T3794-2": {
+      "test": "T3794",
+      "ordinal": 2,
+      "coordinate": "2",
+      "node_digest": "5ec5c652f7f47be5b4e2cb82e78d2901830045f9180af4f99deac1185d01343d",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2569-1",
+        "T2569-2",
+        "T2569-3",
+        "T2544-1",
+        "T2544-2",
+        "T2544-3",
+        "T3020-1",
+        "T3021-1",
+        "T1317-1",
+        "T1317-2"
+      ],
+      "consumers": [],
+      "script": {
+        "code": 0,
+        "arch": "x86_64",
+        "emulated": true,
+        "actions": [
+          [
+            "compose",
+            "version"
+          ],
+          [
+            "info"
+          ],
+          [
+            "info",
+            "--format",
+            "{{.OSType}}"
+          ],
+          [
+            "info",
+            "--format",
+            "{{.Architecture}}"
+          ],
+          [
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"io.yuki.sandbox\"}}/{{index .Config.Labels \"io.yuki.sandbox.project\"}}",
+            "yuki-environment"
+          ],
+          [
+            "image",
+            "inspect",
+            "ghcr.io/yuanyeyoutao/yuki:9.8.7"
+          ],
+          [
+            "pull",
+            "--quiet",
+            "--platform",
+            "linux/amd64",
+            "ghcr.io/yuanyeyoutao/yuki:9.8.7"
+          ],
+          [
+            "info",
+            "--format",
+            "{{json .Runtimes}}"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-state"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-home"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-runtime"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-code"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-snapshots"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-media-cache"
+          ],
+          [
+            "image",
+            "inspect",
+            "ghcr.io/yuanyeyoutao/yuki-environment:9.8.7-desktop"
+          ],
+          [
+            "pull",
+            "--quiet",
+            "--platform",
+            "linux/amd64",
+            "ghcr.io/yuanyeyoutao/yuki-environment:9.8.7-desktop"
+          ],
+          [
+            "compose",
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "yuki",
+            "--volume",
+            "$ROOT:/deploy",
+            "bot",
+            "setup",
+            "platforms-migrate",
+            "--deployment-root",
+            "/deploy"
+          ],
+          [
+            "compose",
+            "up",
+            "-d",
+            "--pull",
+            "missing",
+            "--remove-orphans"
+          ],
+          [
+            "compose",
+            "exec",
+            "-T",
+            "bot",
+            "python",
+            "-c",
+            "GET /livez"
+          ],
+          [
+            "compose",
+            "exec",
+            "-T",
+            "--user",
+            "10001:10001",
+            "bot",
+            "yuki",
+            "setup",
+            "environment-check"
+          ]
+        ],
+        "lines": [
+          18,
+          18,
+          18,
+          18,
+          18,
+          18,
+          19,
+          20,
+          21,
+          25,
+          25,
+          26,
+          29,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          37,
+          37,
+          37,
+          38,
+          39,
+          37,
+          37,
+          43,
+          43,
+          50,
+          50,
+          51,
+          52,
+          52,
+          54,
+          57,
+          57,
+          58,
+          60,
+          60,
+          61,
+          64,
+          64,
+          65,
+          66,
+          67,
+          81,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          85,
+          86,
+          85,
+          86,
+          88,
+          88,
+          91,
+          91,
+          93,
+          93,
+          94,
+          98,
+          98,
+          124,
+          124,
+          125,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          122,
+          122,
+          126,
+          127,
+          155,
+          155,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          156,
+          158,
+          158,
+          160,
+          160,
+          173,
+          173,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          174,
+          99,
+          100,
+          101,
+          102,
+          103,
+          176,
+          176,
+          99,
+          100,
+          101,
+          102,
+          103,
+          177,
+          178,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          181,
+          181,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          185,
+          185,
+          99,
+          100,
+          101,
+          102,
+          103,
+          186,
+          187,
+          188,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          122,
+          122,
+          189,
+          192,
+          192,
+          192,
+          194,
+          196,
+          196,
+          197,
+          199,
+          199,
+          200,
+          99,
+          100,
+          101,
+          102,
+          103,
+          201,
+          99,
+          100,
+          101,
+          102,
+          103,
+          202,
+          204,
+          204,
+          205,
+          206,
+          207,
+          217,
+          217,
+          218,
+          99,
+          100,
+          101,
+          102,
+          103,
+          223,
+          223,
+          99,
+          100,
+          101,
+          102,
+          103,
+          244,
+          244
+        ],
+        "env_keys": [
+          "USER_CONFIG",
+          "YUKI_VERSION",
+          "YUKI_SANDBOX_PROFILE",
+          "YUKI_SANDBOX_RUNTIME"
+        ],
+        "before_override": true
+      },
+      "label": "x86_64 → linux/amd64",
+      "outcome": "退出 0。兩次 pull 同平台。保留 .env 和覆蓋檔，先遷移、再啟動與雙重探測，沒有重新配對。"
+    },
+    "T3794-3": {
+      "test": "T3794",
+      "ordinal": 3,
+      "coordinate": "3",
+      "node_digest": "1f83e7d14fe68fc6834154af3d21a986677b3aa14c09388dddd5518d550bd02d",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2569-1",
+        "T2569-2",
+        "T2569-3",
+        "T2544-1",
+        "T2544-2",
+        "T2544-3",
+        "T3020-1",
+        "T3021-1",
+        "T1317-1",
+        "T1317-2"
+      ],
+      "consumers": [],
+      "script": {
+        "code": 0,
+        "arch": "arm64",
+        "emulated": true,
+        "actions": [
+          [
+            "compose",
+            "version"
+          ],
+          [
+            "info"
+          ],
+          [
+            "info",
+            "--format",
+            "{{.OSType}}"
+          ],
+          [
+            "info",
+            "--format",
+            "{{.Architecture}}"
+          ],
+          [
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"io.yuki.sandbox\"}}/{{index .Config.Labels \"io.yuki.sandbox.project\"}}",
+            "yuki-environment"
+          ],
+          [
+            "image",
+            "inspect",
+            "ghcr.io/yuanyeyoutao/yuki:9.8.7"
+          ],
+          [
+            "pull",
+            "--quiet",
+            "--platform",
+            "linux/arm64",
+            "ghcr.io/yuanyeyoutao/yuki:9.8.7"
+          ],
+          [
+            "info",
+            "--format",
+            "{{json .Runtimes}}"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-state"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-home"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-runtime"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-code"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-snapshots"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-media-cache"
+          ],
+          [
+            "image",
+            "inspect",
+            "ghcr.io/yuanyeyoutao/yuki-environment:9.8.7-desktop"
+          ],
+          [
+            "pull",
+            "--quiet",
+            "--platform",
+            "linux/arm64",
+            "ghcr.io/yuanyeyoutao/yuki-environment:9.8.7-desktop"
+          ],
+          [
+            "compose",
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "yuki",
+            "--volume",
+            "$ROOT:/deploy",
+            "bot",
+            "setup",
+            "platforms-migrate",
+            "--deployment-root",
+            "/deploy"
+          ],
+          [
+            "compose",
+            "up",
+            "-d",
+            "--pull",
+            "missing",
+            "--remove-orphans"
+          ],
+          [
+            "compose",
+            "exec",
+            "-T",
+            "bot",
+            "python",
+            "-c",
+            "GET /livez"
+          ],
+          [
+            "compose",
+            "exec",
+            "-T",
+            "--user",
+            "10001:10001",
+            "bot",
+            "yuki",
+            "setup",
+            "environment-check"
+          ]
+        ],
+        "lines": [
+          18,
+          18,
+          18,
+          18,
+          18,
+          18,
+          19,
+          20,
+          21,
+          25,
+          25,
+          26,
+          29,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          37,
+          37,
+          37,
+          38,
+          39,
+          37,
+          37,
+          43,
+          43,
+          50,
+          50,
+          51,
+          52,
+          52,
+          54,
+          57,
+          57,
+          58,
+          60,
+          60,
+          61,
+          64,
+          64,
+          65,
+          66,
+          67,
+          81,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          85,
+          86,
+          85,
+          86,
+          88,
+          88,
+          91,
+          91,
+          93,
+          93,
+          94,
+          98,
+          98,
+          124,
+          124,
+          125,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          122,
+          122,
+          126,
+          127,
+          155,
+          155,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          156,
+          158,
+          158,
+          160,
+          160,
+          173,
+          173,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          174,
+          99,
+          100,
+          101,
+          102,
+          103,
+          176,
+          176,
+          99,
+          100,
+          101,
+          102,
+          103,
+          177,
+          178,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          181,
+          181,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          185,
+          185,
+          99,
+          100,
+          101,
+          102,
+          103,
+          186,
+          187,
+          188,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          122,
+          122,
+          189,
+          192,
+          192,
+          192,
+          194,
+          196,
+          196,
+          197,
+          199,
+          199,
+          200,
+          99,
+          100,
+          101,
+          102,
+          103,
+          201,
+          99,
+          100,
+          101,
+          102,
+          103,
+          202,
+          204,
+          204,
+          205,
+          206,
+          207,
+          217,
+          217,
+          218,
+          99,
+          100,
+          101,
+          102,
+          103,
+          223,
+          223,
+          99,
+          100,
+          101,
+          102,
+          103,
+          244,
+          244
+        ],
+        "env_keys": [
+          "USER_CONFIG",
+          "YUKI_VERSION",
+          "YUKI_SANDBOX_PROFILE",
+          "YUKI_SANDBOX_RUNTIME"
+        ],
+        "before_override": true
+      },
+      "label": "arm64 → linux/arm64",
+      "outcome": "退出 0。兩次 pull 同平台。保留 .env 和覆蓋檔，先遷移、再啟動與雙重探測，沒有重新配對。"
+    },
+    "T3794-4": {
+      "test": "T3794",
+      "ordinal": 4,
+      "coordinate": "4",
+      "node_digest": "e441ef64295cfe28073a4513fa2f643a12cc180354eda80a7448ae6c5abc9053",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T2569-1",
+        "T2569-2",
+        "T2569-3",
+        "T2544-1",
+        "T2544-2",
+        "T2544-3",
+        "T3020-1",
+        "T3021-1",
+        "T1317-1",
+        "T1317-2"
+      ],
+      "consumers": [],
+      "script": {
+        "code": 0,
+        "arch": "aarch64",
+        "emulated": true,
+        "actions": [
+          [
+            "compose",
+            "version"
+          ],
+          [
+            "info"
+          ],
+          [
+            "info",
+            "--format",
+            "{{.OSType}}"
+          ],
+          [
+            "info",
+            "--format",
+            "{{.Architecture}}"
+          ],
+          [
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"io.yuki.sandbox\"}}/{{index .Config.Labels \"io.yuki.sandbox.project\"}}",
+            "yuki-environment"
+          ],
+          [
+            "image",
+            "inspect",
+            "ghcr.io/yuanyeyoutao/yuki:9.8.7"
+          ],
+          [
+            "pull",
+            "--quiet",
+            "--platform",
+            "linux/arm64",
+            "ghcr.io/yuanyeyoutao/yuki:9.8.7"
+          ],
+          [
+            "info",
+            "--format",
+            "{{json .Runtimes}}"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-state"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-home"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-runtime"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-code"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-sandbox-snapshots"
+          ],
+          [
+            "volume",
+            "inspect",
+            "yuki-media-cache"
+          ],
+          [
+            "image",
+            "inspect",
+            "ghcr.io/yuanyeyoutao/yuki-environment:9.8.7-desktop"
+          ],
+          [
+            "pull",
+            "--quiet",
+            "--platform",
+            "linux/arm64",
+            "ghcr.io/yuanyeyoutao/yuki-environment:9.8.7-desktop"
+          ],
+          [
+            "compose",
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "yuki",
+            "--volume",
+            "$ROOT:/deploy",
+            "bot",
+            "setup",
+            "platforms-migrate",
+            "--deployment-root",
+            "/deploy"
+          ],
+          [
+            "compose",
+            "up",
+            "-d",
+            "--pull",
+            "missing",
+            "--remove-orphans"
+          ],
+          [
+            "compose",
+            "exec",
+            "-T",
+            "bot",
+            "python",
+            "-c",
+            "GET /livez"
+          ],
+          [
+            "compose",
+            "exec",
+            "-T",
+            "--user",
+            "10001:10001",
+            "bot",
+            "yuki",
+            "setup",
+            "environment-check"
+          ]
+        ],
+        "lines": [
+          18,
+          18,
+          18,
+          18,
+          18,
+          18,
+          19,
+          20,
+          21,
+          25,
+          25,
+          26,
+          29,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          37,
+          37,
+          37,
+          38,
+          39,
+          37,
+          37,
+          43,
+          43,
+          50,
+          50,
+          51,
+          52,
+          52,
+          54,
+          57,
+          57,
+          58,
+          60,
+          60,
+          61,
+          64,
+          64,
+          65,
+          66,
+          67,
+          81,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          85,
+          86,
+          85,
+          86,
+          88,
+          88,
+          91,
+          91,
+          93,
+          93,
+          94,
+          98,
+          98,
+          124,
+          124,
+          125,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          122,
+          122,
+          126,
+          127,
+          155,
+          155,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          156,
+          158,
+          158,
+          160,
+          160,
+          173,
+          173,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          174,
+          99,
+          100,
+          101,
+          102,
+          103,
+          176,
+          176,
+          99,
+          100,
+          101,
+          102,
+          103,
+          177,
+          178,
+          104,
+          105,
+          106,
+          107,
+          110,
+          110,
+          112,
+          112,
+          113,
+          181,
+          181,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          182,
+          183,
+          185,
+          185,
+          99,
+          100,
+          101,
+          102,
+          103,
+          186,
+          187,
+          188,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          122,
+          122,
+          189,
+          192,
+          192,
+          192,
+          194,
+          196,
+          196,
+          197,
+          199,
+          199,
+          200,
+          99,
+          100,
+          101,
+          102,
+          103,
+          201,
+          99,
+          100,
+          101,
+          102,
+          103,
+          202,
+          204,
+          204,
+          205,
+          206,
+          207,
+          217,
+          217,
+          218,
+          99,
+          100,
+          101,
+          102,
+          103,
+          223,
+          223,
+          99,
+          100,
+          101,
+          102,
+          103,
+          244,
+          244
+        ],
+        "env_keys": [
+          "USER_CONFIG",
+          "YUKI_VERSION",
+          "YUKI_SANDBOX_PROFILE",
+          "YUKI_SANDBOX_RUNTIME"
+        ],
+        "before_override": true
+      },
+      "label": "aarch64 → linux/arm64",
+      "outcome": "退出 0。兩次 pull 同平台。保留 .env 和覆蓋檔，先遷移、再啟動與雙重探測，沒有重新配對。"
+    },
+    "T3799-1": {
+      "test": "T3799",
+      "ordinal": 1,
+      "coordinate": "",
+      "node_digest": "1e139f1fa0071a04e91dc01f9455dac736828a307121141b50d5a72cf592959d",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [],
+      "consumers": [],
+      "script": {
+        "code": 1,
+        "trace": [
+          "set",
+          "var",
+          "var",
+          "var",
+          "var",
+          "var",
+          "var",
+          "var",
+          "var",
+          "var",
+          "var",
+          "var",
+          "var",
+          "[",
+          "[",
+          "var",
+          "shift",
+          "[",
+          "printf",
+          "grep",
+          "[",
+          "[",
+          "fail",
+          "printf",
+          "exit"
+        ],
+        "argc": 2,
+        "script_sha256": "cda1a01720a5bff1932e976fae0e7294c7a9d1d1c6e4346e852971179bbc1f2e",
+        "stop_reason": "yes_required"
+      },
+      "label": "未確認、無終端",
+      "outcome": "退出 1，提示 --yes。沒有建立目錄，未呼叫 Docker。"
+    },
+    "T3802-1": {
+      "test": "T3802",
+      "ordinal": 1,
+      "coordinate": "1",
+      "node_digest": "700b4c8e6cdfc8e2706daaf0a510e831225456429a551e9825eac9aeed8fbfe4",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T3803-1",
+        "T3804-1",
+        "T1609-1"
+      ],
+      "consumers": [],
+      "script": {
+        "code": 2,
+        "trace": [
+          "set",
+          "dirname",
+          "cd",
+          "[",
+          "usage",
+          "cat",
+          "exit"
+        ],
+        "argc": 0,
+        "script_sha256": "80927d289c42c01a2819b76512cb8d41b2a324969bf875df0ed5a25862ec8135",
+        "stop_reason": "missing_image"
+      },
+      "label": "未傳引數",
+      "outcome": "退出 2，列出用法，.env 逐位元組相同，Docker 呼叫記錄為空。"
+    },
+    "T3802-2": {
+      "test": "T3802",
+      "ordinal": 2,
+      "coordinate": "2",
+      "node_digest": "a6aed82941932319a970f53f20921686b3e0a4d85723eba09f76649df1af0eb0",
+      "owner": "EXT-040",
+      "case": "E44",
+      "supporting": [
+        "T3803-1",
+        "T3804-1",
+        "T1609-1"
+      ],
+      "consumers": [],
+      "script": {
+        "code": 2,
+        "trace": [
+          "set",
+          "dirname",
+          "cd",
+          "[",
+          "[",
+          "usage",
+          "cat",
+          "exit"
+        ],
+        "argc": 1,
+        "script_sha256": "80927d289c42c01a2819b76512cb8d41b2a324969bf875df0ed5a25862ec8135",
+        "stop_reason": "missing_image"
+      },
+      "label": "傳入空字串",
+      "outcome": "退出 2，列出用法，.env 逐位元組相同，Docker 呼叫記錄為空。"
+    },
+    "T3818-1": {
+      "test": "T3818",
+      "ordinal": 1,
+      "coordinate": "",
+      "node_digest": "671503cb0f39158f7d9b04e148f009cbf3448e5bb7c3c0f83aeb6282c75a824b",
+      "owner": "EXT-049",
+      "case": "E44",
+      "supporting": [
+        "T3816-1",
+        "T3816-2",
+        "T3817-1",
+        "T3819-1"
+      ],
+      "consumers": [
+        "T3818-basic",
+        "T3818-providers"
+      ],
+      "label": "基本版與供應商版",
+      "outcome": "兩份都載入四項必要路由。加回三個舊名稱後，各警告一次，現行路由保留，空備援表省略。"
+    }
+  },
+  "evidence": {
+    "nodes": {
+      "T2028-1": {
+        "digest": "5475e959de64c494488ff047ff35ed92f8be7744bb8665e9fbae9c482b2449bf",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            8089,
+            1379351,
+            10
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 60,
+          "unique_stacks": 43757,
+          "production_sites": 1858,
+          "test_entered": true
+        }
+      },
+      "T2028-2": {
+        "digest": "4e5ece93378c2e4718a6916a60db4beb63a7f1d374d95ce6ea772782f2e39f7b",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            19,
+            1394048,
+            10
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 43109,
+          "production_sites": 1685,
+          "test_entered": true
+        }
+      },
+      "T2029-1": {
+        "digest": "6330c372a12c87d87dbcf6829914a8e6ff2b2e4a5e0b4fa57848e2dd184f6ae9",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            19,
+            123750,
+            7
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 16200,
+          "production_sites": 1509,
+          "test_entered": true
+        }
+      },
+      "T2029-2": {
+        "digest": "70e2bff44531d74ac6531961522ba37479e380db8d4b8f025c64413e9a3fa289",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            19,
+            122891,
+            7
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 16126,
+          "production_sites": 1519,
+          "test_entered": true
+        }
+      },
+      "T2030-1": {
+        "digest": "db2d1d3ceb7037c5411c390bd84b4fba97f96aa2e8d0d68362958f29887a5bff",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            19,
+            92175,
+            5
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 16531,
+          "production_sites": 1521,
+          "test_entered": true
+        }
+      },
+      "T2030-2": {
+        "digest": "7cba6fe29b69482b45fda7611813e7e6cb21879e024c68e79a43da592d0ddd4e",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            19,
+            91701,
+            5
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 16455,
+          "production_sites": 1531,
+          "test_entered": true
+        }
+      },
+      "T2031-1": {
+        "digest": "1f54b76899476d47352d82c924ffc2ec2696ed07e0f7c00b17120d518b4c0e3b",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            15,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 17,
+          "production_sites": 7,
+          "test_entered": true
+        }
+      },
+      "T2032-1": {
+        "digest": "24d50c92a7e300c40cf3692024c03311d9e763f579f69bb74f77380fbcab0e34",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            39,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 25,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2032-2": {
+        "digest": "a72fc6381f8c5a1fb8edf1add6cae58c1a8a901f5312394484f64da53aa486f4",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            39,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 25,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2033-1": {
+        "digest": "39623f930e6e976ad3fb0cfa72c626780fa431dcc9f48284bd5a4fc9aac16051",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            20,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 12,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2033-2": {
+        "digest": "4cb6eb5586715395ac4f28f6ed2ec6085b9e549a38099a039691c14bdc50d8c8",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            16,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 10,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2034-1": {
+        "digest": "06b121469f12403cdb92b831df7a3e5be1915875408d2087274ecca9bc842cbb",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            6,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 6,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2035-1": {
+        "digest": "8b61b0138233d4042c755a0ff07194598000dd294a08741034a6777c074ea36f",
+        "run": "wake",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            24,
+            4
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 3,
+          "resources": 0,
+          "unique_stacks": 30,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T0003-1": {
+        "digest": "5c24468392a6b4452a053915d82512c35b51709e06dcee493329729c09306908",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            0,
+            87,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 3,
+          "unique_stacks": 87,
+          "production_sites": 72,
+          "test_entered": true
+        }
+      },
+      "T0004-1": {
+        "digest": "a6080a65cc70618ab8a6806e9cfefe5eaab6c8f8dd96a774593956c53ad1fdb8",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            0,
+            65,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 65,
+          "production_sites": 43,
+          "test_entered": true
+        }
+      },
+      "T0005-1": {
+        "digest": "4168d7e5521103cf31c86086893a991c2d07cb3939207c52e9ef6f0ab25e1498",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            0,
+            2,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 2,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T0006-1": {
+        "digest": "6239ffd54f21da0ca3c69496d01b45d4cc87035e8ecd11b8462426eb38c39f14",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            0,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 1,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2538-1": {
+        "digest": "328cb792f763ff4a69a7e6552ece06868e2fcb62591ac5e6a7f64d7df4e6e6ed",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            4,
+            87,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 82,
+          "production_sites": 32,
+          "test_entered": true
+        }
+      },
+      "T2569-1": {
+        "digest": "6f100b00f587a11b902f995f6f7801274438d9bb8469d99937cbe5196190bcf6",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            124,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 56,
+          "production_sites": 32,
+          "test_entered": true
+        }
+      },
+      "T2569-2": {
+        "digest": "1f5d857307c755e000c69abd52a1a898068486f3fbdeb6006d09d136cc31656a",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            107,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 47,
+          "production_sites": 26,
+          "test_entered": true
+        }
+      },
+      "T2569-3": {
+        "digest": "0828e82845e22db3dec3e68ab8e81f938cfba36ab6b6b977226f7a5ca448d504",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            95,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 47,
+          "production_sites": 26,
+          "test_entered": true
+        }
+      },
+      "T2937-1": {
+        "digest": "dc2b9dbe14f935c7be681d54e0323f04d7002ef5f3691e4a4717338f19506c9f",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            554,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 134,
+          "unique_stacks": 550,
+          "production_sites": 544,
+          "test_entered": true
+        }
+      },
+      "T2938-1": {
+        "digest": "969e7d74634e9322395c1e7d2a541919be9277444ed74356bfa5fa87c427d546",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            137,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 20,
+          "unique_stacks": 129,
+          "production_sites": 92,
+          "test_entered": true
+        }
+      },
+      "T2939-1": {
+        "digest": "57d331b44cb9c31f7a0aa310e5704dbd1e89c470760070afabf8e1b851803e2b",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            8,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 10,
+          "production_sites": 5,
+          "test_entered": true
+        }
+      },
+      "T3816-1": {
+        "digest": "8f03b20ca96ed17e5d4ab5d567bdd0bdf4462b9ebdf9705af6d090c4f9c4221a",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            53,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 28,
+          "production_sites": 17,
+          "test_entered": true
+        }
+      },
+      "T3816-2": {
+        "digest": "f336ccf002b45f4b4f4a1cb82025865f99b09d5e859192264eaca0c3f62c1610",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            53,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 28,
+          "production_sites": 17,
+          "test_entered": true
+        }
+      },
+      "T3817-1": {
+        "digest": "265281f424b95e5315d1e41d05b5eb5c4391b0a1416eaae8d99a0f78bc53fcf4",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            54,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 29,
+          "production_sites": 17,
+          "test_entered": true
+        }
+      },
+      "T3818-1": {
+        "digest": "671503cb0f39158f7d9b04e148f009cbf3448e5bb7c3c0f83aeb6282c75a824b",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 2,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T3819-1": {
+        "digest": "0ae66f20c65f890666cb39f7a5266b9c4b979f95ce1d7350dbf7e87a183298ae",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            14,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 10,
+          "production_sites": 7,
+          "test_entered": true
+        }
+      },
+      "T2540-1": {
+        "digest": "bc7cf3dcc5e6ca3d44fe9939e9fc428428484a4a47aa1c55e7975af6b058df54",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            532,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 92,
+          "production_sites": 36,
+          "test_entered": true
+        }
+      },
+      "T2541-1": {
+        "digest": "399e816e790f6c727cdfcdcf18057f5a29c67ed89576b3fe74ac91a16fea2c61",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            212,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 178,
+          "production_sites": 65,
+          "test_entered": true
+        }
+      },
+      "T2541-2": {
+        "digest": "57cbff2eba7f22d2cc834519d11704bc1ccba78e17dd30d1cb9843f845d4c26b",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            221,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 173,
+          "production_sites": 65,
+          "test_entered": true
+        }
+      },
+      "T2542-1": {
+        "digest": "4acc8fcf6d6301daef7dea2599d0bf0d5774df0dc0592b455bbfe9f98b1ea343",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            27,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 29,
+          "production_sites": 22,
+          "test_entered": true
+        }
+      },
+      "T2543-1": {
+        "digest": "1a5a5c31712f0007c0c8cedb9df2bd6788580b2f56d42c131e3ade9d65428d87",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            1759,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 2,
+          "unique_stacks": 504,
+          "production_sites": 162,
+          "test_entered": true
+        }
+      },
+      "T2544-1": {
+        "digest": "0b2ac17ae785e1ce42c0be324eeb29ef404c8ed4dd90d65882a93e268b2e611f",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            73,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 65,
+          "production_sites": 37,
+          "test_entered": true
+        }
+      },
+      "T2544-2": {
+        "digest": "2a2679404d44fb64c5cc994ddd96fbcbd4784688ee1269a2e0fb0e7644a9be1c",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            22,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 23,
+          "production_sites": 17,
+          "test_entered": true
+        }
+      },
+      "T2544-3": {
+        "digest": "64850cc3c617eb1acdf314f931faeef59bdc9b66b9b7d8ac32a84b21aec4de04",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            45,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 41,
+          "production_sites": 26,
+          "test_entered": true
+        }
+      },
+      "T3020-1": {
+        "digest": "2896334ad231e9965dc981709ea289f3ef5500d8656e0bd0bb97441e8dcce87b",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            6,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 9,
+          "production_sites": 4,
+          "test_entered": true
+        }
+      },
+      "T3021-1": {
+        "digest": "1eac31dbeee47c6e4b5444d63f879d4d020f3ebae3c0ae3b0bf48b0f5c6a637e",
+        "run": "contracts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            7,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 0,
+          "unique_stacks": 10,
+          "production_sites": 4,
+          "test_entered": true
+        }
+      },
+      "T3794-1": {
+        "digest": "7f54d84ccf4eaa896bb71fa1446735b169a36ed0d6a68ce40b531343edf2eb6f",
+        "run": "scripts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            12,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 15,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T3794-2": {
+        "digest": "5ec5c652f7f47be5b4e2cb82e78d2901830045f9180af4f99deac1185d01343d",
+        "run": "scripts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            12,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 14,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T3794-3": {
+        "digest": "1f83e7d14fe68fc6834154af3d21a986677b3aa14c09388dddd5518d550bd02d",
+        "run": "scripts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            12,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 14,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T3794-4": {
+        "digest": "e441ef64295cfe28073a4513fa2f643a12cc180354eda80a7448ae6c5abc9053",
+        "run": "scripts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            12,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 14,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T3799-1": {
+        "digest": "1e139f1fa0071a04e91dc01f9455dac736828a307121141b50d5a72cf592959d",
+        "run": "scripts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T3802-1": {
+        "digest": "700b4c8e6cdfc8e2706daaf0a510e831225456429a551e9825eac9aeed8fbfe4",
+        "run": "scripts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            5,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 2,
+          "unique_stacks": 7,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T3802-2": {
+        "digest": "a6aed82941932319a970f53f20921686b3e0a4d85723eba09f76649df1af0eb0",
+        "run": "scripts",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            5,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 2,
+          "unique_stacks": 7,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T3803-1": {
+        "digest": "42e88ff2f56902941ad02d4190f05684a17580198ea9bb1ce73f5a5d773b985b",
+        "run": "health",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            2486,
+            0
+          ],
+          "child_events": 2446,
+          "child_segments": 3,
+          "open_ends": 0,
+          "starts": 2,
+          "resources": 635,
+          "unique_stacks": 2441,
+          "production_sites": 2316,
+          "test_entered": true
+        }
+      },
+      "T3804-1": {
+        "digest": "15e9bbaf46b5120d5bec638ccdda4bba60d68688b4add3ab228fad4f491565ae",
+        "run": "health",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            4942,
+            0
+          ],
+          "child_events": 4901,
+          "child_segments": 6,
+          "open_ends": 0,
+          "starts": 4,
+          "resources": 1256,
+          "unique_stacks": 2429,
+          "production_sites": 2316,
+          "test_entered": true
+        }
+      },
+      "T1317-1": {
+        "digest": "b9224416b7d6355c6c9b681eb0e6a019b17b4cd936747687a5b3e19b33244d13",
+        "run": "health",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            8088,
+            8432,
+            18
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 22,
+          "unique_stacks": 4553,
+          "production_sites": 982,
+          "test_entered": true
+        }
+      },
+      "T1317-2": {
+        "digest": "80ca25315f244b54d975c53b2a2ea37c62fb401fb23b262679ca6f3cec3c39bc",
+        "run": "health",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            20,
+            8387,
+            18
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 0,
+          "resources": 1,
+          "unique_stacks": 4224,
+          "production_sites": 938,
+          "test_entered": true
+        }
+      },
+      "T2406-1": {
+        "digest": "5feb821b2f8868baeff19201e9b1d3af58cff17021b00bc5bceac9b36dc8bc7a",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            4,
+            2,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 2,
+          "resources": 3,
+          "unique_stacks": 6,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2406-2": {
+        "digest": "9a4e58e83bd27aa76ffdeba497eea1530e58bd07eb2d66b5c32d9f3b47585886",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            2,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 3,
+          "unique_stacks": 4,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2407-1": {
+        "digest": "85c89c1bfbf3b042d2c69344011a35f78c1ba6b618bd65d04cbe1c2389bd1749",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            2,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 3,
+          "unique_stacks": 4,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2408-1": {
+        "digest": "7d477cefa85c997bc2acab7fe128a41abc61ef6084b4d6368e0e444bfa60d4bb",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            2,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 2,
+          "resources": 3,
+          "unique_stacks": 4,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2408-2": {
+        "digest": "7ac7af8a097f86d1bdc1e16d6653a3368af999ee65d6fefddf48c034f0336e06",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            2,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 2,
+          "resources": 3,
+          "unique_stacks": 4,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2409-1": {
+        "digest": "daf5406869847e0cc40a35b32989c4845581424cdaad574aeefd63a82b393e70",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            2,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 3,
+          "unique_stacks": 4,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2409-2": {
+        "digest": "d26b045d349c0a067ecb540429c7cfe9ebc682d51292777701213e6316712d72",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            2,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 3,
+          "unique_stacks": 4,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-1": {
+        "digest": "71e5c419128723049b2f6d6d571a284501606b505bac87cbe221e69c78846270",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            3,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 2,
+          "resources": 1,
+          "unique_stacks": 4,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-2": {
+        "digest": "6399d9ba23cd8342e1ba2967901d13f7467849d1a8adb66ec934818681395b36",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-3": {
+        "digest": "f86b2ae48a1d94ab4ab582f1270ed65bd36c3fac1bfc019fde83e43daeced095",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-4": {
+        "digest": "f8424ff8470aeafeacc7a081d4e5be2162e4dfd0d0481df43ca1a3ae0c7f0c43",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-5": {
+        "digest": "a691a25160e607e3a78b076ac6b8a89a4bdbeefd3b78734ac5009b5f4442ddc3",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-6": {
+        "digest": "7310ad9be74e39f0881d4549d3b14346deaeffccbcf147b751637c2f8ae8a766",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-7": {
+        "digest": "9acc645c30554237bbc7cf36d5c80027c5429a59a208f99a1e39a00c6ebd5bf1",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-8": {
+        "digest": "33c6b2ae51ef45f768fc6d86193ebc0d963930e1edb682aee2dfc2d9b3f3f0cd",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-9": {
+        "digest": "4d26762129074465541f280354afdcdf8b8711268c74c05a12147bb39f4adcd0",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-10": {
+        "digest": "96b6809a118e01c327bfcba024a428315ff2f0e3a80fabf7ab99ecb6f935de72",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-11": {
+        "digest": "09178d03b2dcfdf8cd3dcf8e0cf457b6e764793b23245eb558d279cd280b701d",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-12": {
+        "digest": "3d6da869fac86efdd1391a97ddb9082b61fce889610256a8d8b4cb213d6d6307",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-13": {
+        "digest": "eb7543206f01da406a6ba8f4cee984899e5bb2b0115f8d121f32b3be223bf186",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-14": {
+        "digest": "6cb2f0a868811e4eafec5fa641bb6a63e071aed5daf90d7e0a2bf535e10b9e3f",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-15": {
+        "digest": "a72dee152dbece3bf208da3c2875d48a4799fa7e2c26e5f0ef596517bc9054c6",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T2940-16": {
+        "digest": "2fc5ff5ab4cf90a81c1ce9e60a1a56ade1294905572ccf26cddfb8d191cf88e7",
+        "run": "compose",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            2,
+            1,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 1,
+          "resources": 1,
+          "unique_stacks": 3,
+          "production_sites": 0,
+          "test_entered": true
+        }
+      },
+      "T1609-1": {
+        "digest": "3c17332bc3a417afb3648caef7a8efbef07c027f13df2a47d69862e989b85412",
+        "run": "snowluma",
+        "pytest": [
+          "passed",
+          "passed",
+          "passed"
+        ],
+        "observed": {
+          "phases": [
+            4,
+            1856,
+            0
+          ],
+          "child_events": 0,
+          "child_segments": 0,
+          "open_ends": 0,
+          "starts": 11,
+          "resources": 5,
+          "unique_stacks": 115,
+          "production_sites": 55,
+          "test_entered": true
+        }
+      }
+    },
+    "definitions": {
+      "T2028": {
+        "file": "tests/integration/test_work_wake_cache_layout_e2e.py",
+        "test": "test_wake_first_request_layout_story",
+        "span": [
+          2131,
+          2357
+        ],
+        "owner": "CORE-066",
+        "case": "E33"
+      },
+      "T2029": {
+        "file": "tests/integration/test_work_wake_cache_layout_e2e.py",
+        "test": "test_identical_snapshot_replays_are_byte_identical",
+        "span": [
+          2381,
+          2439
+        ],
+        "owner": "CORE-066",
+        "case": "E33"
+      },
+      "T2030": {
+        "file": "tests/integration/test_work_wake_cache_layout_e2e.py",
+        "test": "test_unpaired_recovery_only_appends_to_the_original_chain",
+        "span": [
+          2442,
+          2507
+        ],
+        "owner": "CORE-066",
+        "case": "E33"
+      },
+      "T2031": {
+        "file": "tests/integration/test_work_wake_cache_layout_e2e.py",
+        "test": "test_receipt_between_two_public_updates",
+        "span": [
+          2517,
+          2549
+        ],
+        "owner": "CORE-066",
+        "case": "E33"
+      },
+      "T2032": {
+        "file": "tests/integration/test_work_wake_cache_layout_e2e.py",
+        "test": "test_review_r2a_first_offset_is_the_true_first_difference",
+        "span": [
+          2556,
+          2582
+        ],
+        "owner": "CORE-066",
+        "case": "E33"
+      },
+      "T2033": {
+        "file": "tests/integration/test_work_wake_cache_layout_e2e.py",
+        "test": "test_review_r2b_normalized_units_cannot_see_raw_http_differences",
+        "span": [
+          2585,
+          2602
+        ],
+        "owner": "CORE-066",
+        "case": "E33"
+      },
+      "T2034": {
+        "file": "tests/integration/test_work_wake_cache_layout_e2e.py",
+        "test": "test_review_r4a_latest_is_judged_outside_the_window",
+        "span": [
+          2605,
+          2614
+        ],
+        "owner": "CORE-066",
+        "case": "E33"
+      },
+      "T2035": {
+        "file": "tests/integration/test_work_wake_cache_layout_e2e.py",
+        "test": "test_review_r4e_capture_takes_its_own_snapshot",
+        "span": [
+          2617,
+          2654
+        ],
+        "owner": "CORE-066",
+        "case": "E33"
+      },
+      "T0003": {
+        "file": "examples/plugins/com.example.echo/tests/test_echo_plugin.py",
+        "test": "test_example_plugin_passes_host_contract",
+        "span": [
+          73,
+          83
+        ],
+        "owner": "EXT-047",
+        "case": "E46"
+      },
+      "T0004": {
+        "file": "examples/plugins/com.example.echo/tests/test_echo_plugin.py",
+        "test": "test_echo_extensions_use_fake_context_without_network",
+        "span": [
+          86,
+          124
+        ],
+        "owner": "EXT-047",
+        "case": "E46"
+      },
+      "T0005": {
+        "file": "examples/plugins/com.example.echo/tests/test_echo_plugin.py",
+        "test": "test_plugin_source_imports_only_public_sdk_and_standard_library",
+        "span": [
+          127,
+          142
+        ],
+        "owner": "EXT-047",
+        "case": "E46"
+      },
+      "T0006": {
+        "file": "examples/plugins/com.example.echo/tests/test_echo_plugin.py",
+        "test": "test_manifest_requests_no_network_or_host_mutation_permission",
+        "span": [
+          145,
+          154
+        ],
+        "owner": "EXT-047",
+        "case": "E46"
+      },
+      "T2538": {
+        "file": "tests/unit/test_deployment_setup.py",
+        "test": "test_snowluma_selection_prepares_only_its_real_credentials",
+        "span": [
+          68,
+          77
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2569": {
+        "file": "tests/unit/test_deployment_setup.py",
+        "test": "test_platform_migration_keeps_qq_login_of_the_bundled_snowluma",
+        "span": [
+          851,
+          883
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2937": {
+        "file": "tests/unit/test_http_environment.py",
+        "test": "test_bot_loads_http_environment_before_initialization",
+        "span": [
+          18,
+          39
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2938": {
+        "file": "tests/unit/test_http_environment.py",
+        "test": "test_management_cli_loads_http_environment_without_exporting_keys",
+        "span": [
+          42,
+          66
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2939": {
+        "file": "tests/unit/test_http_environment.py",
+        "test": "test_setup_loads_proxy_from_deployment_root_before_http",
+        "span": [
+          69,
+          98
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T3816": {
+        "file": "tests/unit/test_retired_model_profile_route.py",
+        "test": "test_legacy_route_is_ignored_with_one_warning",
+        "span": [
+          19,
+          25
+        ],
+        "owner": "EXT-049",
+        "case": "E44"
+      },
+      "T3817": {
+        "file": "tests/unit/test_retired_model_profile_route.py",
+        "test": "test_legacy_structured_fallback_chain_is_ignored",
+        "span": [
+          28,
+          37
+        ],
+        "owner": "EXT-049",
+        "case": "E44"
+      },
+      "T3818": {
+        "file": "tests/unit/test_retired_model_profile_route.py",
+        "test": "test_examples_route_only_live_tasks",
+        "span": [
+          40,
+          44
+        ],
+        "owner": "EXT-049",
+        "case": "E44"
+      },
+      "T3819": {
+        "file": "tests/unit/test_retired_model_profile_route.py",
+        "test": "test_admin_normalization_drops_retired_route_and_chain",
+        "span": [
+          47,
+          59
+        ],
+        "owner": "EXT-049",
+        "case": "E44"
+      },
+      "T2540": {
+        "file": "tests/unit/test_deployment_setup.py",
+        "test": "test_new_install_selecting_snowluma_requires_the_users_own_image",
+        "span": [
+          107,
+          119
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2541": {
+        "file": "tests/unit/test_deployment_setup.py",
+        "test": "test_setup_snowluma_command_writes_what_the_gateway_page_writes",
+        "span": [
+          122,
+          162
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2542": {
+        "file": "tests/unit/test_deployment_setup.py",
+        "test": "test_setup_snowluma_command_requires_an_image",
+        "span": [
+          165,
+          176
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2543": {
+        "file": "tests/unit/test_deployment_setup.py",
+        "test": "test_new_setup_writes_platform_credentials_to_the_platform_document",
+        "span": [
+          179,
+          240
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2544": {
+        "file": "tests/unit/test_deployment_setup.py",
+        "test": "test_platform_migration_maps_the_old_domain_and_refuses_unpaired_credentials",
+        "span": [
+          243,
+          275
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T3020": {
+        "file": "tests/unit/test_manager_deployment.py",
+        "test": "test_stale_socket_file_does_not_pass_manager_deployment_check",
+        "span": [
+          15,
+          26
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T3021": {
+        "file": "tests/unit/test_manager_deployment.py",
+        "test": "test_live_manager_status_is_read_without_starting_a_job",
+        "span": [
+          29,
+          51
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T3794": {
+        "file": "tests/unit/test_release_platforms.py",
+        "test": "test_powershell_installer_selects_docker_host_platform",
+        "span": [
+          106,
+          152
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T3799": {
+        "file": "tests/unit/test_release_platforms.py",
+        "test": "test_shell_installer_without_terminal_or_yes_refuses_before_writing",
+        "span": [
+          494,
+          505
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T3802": {
+        "file": "tests/unit/test_release_platforms.py",
+        "test": "test_snowluma_script_without_an_image_prints_usage_and_changes_nothing",
+        "span": [
+          603,
+          613
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T3803": {
+        "file": "tests/unit/test_release_platforms.py",
+        "test": "test_snowluma_script_enables_the_users_image_and_starts_it",
+        "span": [
+          616,
+          652
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T3804": {
+        "file": "tests/unit/test_release_platforms.py",
+        "test": "test_snowluma_script_again_keeps_credentials_and_profiles",
+        "span": [
+          655,
+          666
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T1317": {
+        "file": "tests/integration/test_participation_latency_health_runtime.py",
+        "test": "test_public_health_does_not_wait_for_work_or_automation_history",
+        "span": [
+          482,
+          569
+        ],
+        "owner": "EXT-046",
+        "case": "E39"
+      },
+      "T2406": {
+        "file": "tests/unit/test_compose_template.py",
+        "test": "test_fresh_deployment_bot_can_write_webui_config_and_starts_no_qq",
+        "span": [
+          34,
+          46
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2407": {
+        "file": "tests/unit/test_compose_template.py",
+        "test": "test_snowluma_has_no_default_image",
+        "span": [
+          49,
+          54
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2408": {
+        "file": "tests/unit/test_compose_template.py",
+        "test": "test_enabled_snowluma_reads_the_onebot_config_the_bot_writes",
+        "span": [
+          57,
+          79
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2409": {
+        "file": "tests/unit/test_compose_template.py",
+        "test": "test_long_running_services_rotate_their_container_logs",
+        "span": [
+          85,
+          108
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T2940": {
+        "file": "tests/unit/test_http_environment.py",
+        "test": "test_compose_preserves_proxy_alias_selection_without_starting_containers",
+        "span": [
+          113,
+          170
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      },
+      "T1609": {
+        "file": "tests/integration/test_snowluma_lifecycle_e2e.py",
+        "test": "test_compose_runtime_volume_mem_limit_setup_disable_and_script_e2e",
+        "span": [
+          1035,
+          1222
+        ],
+        "owner": "EXT-040",
+        "case": "E44"
+      }
+    },
+    "events": {
+      "all": 3251328,
+      "pytest": 3251135,
+      "opened": 0
+    }
+  },
+  "wake": {
+    "source_revision": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+    "scenarios_failed": [],
+    "scenarios_passed": [
+      "fixtures:review:R2a_clock_one_minute",
+      "fixtures:review:R2a_long_identifier",
+      "fixtures:review:R2b_limit_gemini",
+      "fixtures:review:R2b_limit_responses",
+      "fixtures:review:R4a_window_excludes_latest",
+      "fixtures:review:R4e_future_snapshot",
+      "fixtures:review:W5_W6_receipts_between_updates",
+      "gemini:F10_offline_serialization",
+      "gemini:F11_started_subtask_settled",
+      "gemini:F5_meters_and_receipts",
+      "gemini:F6_tool_declarations",
+      "gemini:F7_private_material",
+      "gemini:F9_child_original_chain",
+      "gemini:L0_identical_replay",
+      "gemini:L0_only_clock_changes",
+      "gemini:L8_unpaired_exact_recovery",
+      "gemini:R7f_replay_unfinished_subtask_ids",
+      "gemini:previous_chain_appends_only",
+      "gemini:review:R1a_no_x_l_dyn_equals_l_root",
+      "gemini:review:R1b_single_variable_pairs",
+      "gemini:review:R2b_raw_http_equal_offline",
+      "gemini:review:R3_compaction_breaks_every_old_boundary",
+      "gemini:review:R3_h_x_equal_projection",
+      "gemini:review:R3_note_hidden_after_forget",
+      "gemini:review:R3_s7_matrix",
+      "gemini:review:R4b_projection_equals_facts",
+      "gemini:review:R4b_run_receipt_state",
+      "gemini:review:R4c_unobserved_original_keys",
+      "gemini:review:R4d_B_without_A_note",
+      "gemini:review:R4e_snapshot_matches_material",
+      "gemini:review:R5a_controls_measured",
+      "gemini:review:R5a_l_dyn_b_order_and_pending",
+      "gemini:review:R5c_current_facts_only",
+      "gemini:review:R5c_fair_c_measured",
+      "gemini:review:R5w_window_receipt_measure",
+      "gemini:review:R5x_no_losses_except_c_changed",
+      "gemini:review:R6a_hold_is_real_pending",
+      "gemini:review:R6b_hold_crosses_window",
+      "gemini:review:R6c_hold_visible_outside_window",
+      "gemini:review:R6d_window_by_snapshot",
+      "gemini:review:R6e_real_pending_after_compaction",
+      "gemini:review:R7a_unfinished_ids_equal_truth",
+      "gemini:review:R7b_unfinished_ids_creation_order",
+      "gemini:review:R7c_B_without_A_subtask_ids",
+      "gemini:review:R7d_unfinished_situations",
+      "gemini:review:R7g_every_variant_keeps_unfinished_ids",
+      "gemini:setup:L3_receipt_settled",
+      "gemini:setup:L4_window_full",
+      "gemini:setup:child_result_cards",
+      "gemini:setup:compaction_breaks_old_H",
+      "gemini:setup:revocation_hides_note",
+      "gemini:story_evaluated",
+      "gemini:wake:A1",
+      "gemini:wake:A10",
+      "gemini:wake:A11",
+      "gemini:wake:A12",
+      "gemini:wake:A13",
+      "gemini:wake:A14",
+      "gemini:wake:A15",
+      "gemini:wake:A16",
+      "gemini:wake:A17",
+      "gemini:wake:A18",
+      "gemini:wake:A19",
+      "gemini:wake:A2",
+      "gemini:wake:A3",
+      "gemini:wake:A4",
+      "gemini:wake:A5",
+      "gemini:wake:A6",
+      "gemini:wake:A7",
+      "gemini:wake:A8",
+      "gemini:wake:A9",
+      "gemini:wake:B1",
+      "gemini:wake:B2",
+      "gemini:wake:B3",
+      "responses:F10_offline_serialization",
+      "responses:F11_started_subtask_settled",
+      "responses:F5_meters_and_receipts",
+      "responses:F6_tool_declarations",
+      "responses:F7_private_material",
+      "responses:F9_child_original_chain",
+      "responses:L0_identical_replay",
+      "responses:L0_only_clock_changes",
+      "responses:L8_unpaired_exact_recovery",
+      "responses:R7f_replay_unfinished_subtask_ids",
+      "responses:previous_chain_appends_only",
+      "responses:review:R1a_no_x_l_dyn_equals_l_root",
+      "responses:review:R1b_single_variable_pairs",
+      "responses:review:R2b_raw_http_equal_offline",
+      "responses:review:R3_compaction_breaks_every_old_boundary",
+      "responses:review:R3_h_x_equal_projection",
+      "responses:review:R3_note_hidden_after_forget",
+      "responses:review:R3_s7_matrix",
+      "responses:review:R4b_projection_equals_facts",
+      "responses:review:R4b_run_receipt_state",
+      "responses:review:R4c_unobserved_original_keys",
+      "responses:review:R4d_B_without_A_note",
+      "responses:review:R4e_snapshot_matches_material",
+      "responses:review:R5a_controls_measured",
+      "responses:review:R5a_l_dyn_b_order_and_pending",
+      "responses:review:R5c_current_facts_only",
+      "responses:review:R5c_fair_c_measured",
+      "responses:review:R5w_window_receipt_measure",
+      "responses:review:R5x_no_losses_except_c_changed",
+      "responses:review:R6a_hold_is_real_pending",
+      "responses:review:R6b_hold_crosses_window",
+      "responses:review:R6c_hold_visible_outside_window",
+      "responses:review:R6d_window_by_snapshot",
+      "responses:review:R6e_real_pending_after_compaction",
+      "responses:review:R7a_unfinished_ids_equal_truth",
+      "responses:review:R7b_unfinished_ids_creation_order",
+      "responses:review:R7c_B_without_A_subtask_ids",
+      "responses:review:R7d_unfinished_situations",
+      "responses:review:R7g_every_variant_keeps_unfinished_ids",
+      "responses:setup:L3_receipt_settled",
+      "responses:setup:L4_window_full",
+      "responses:setup:child_result_cards",
+      "responses:setup:compaction_breaks_old_H",
+      "responses:setup:revocation_hides_note",
+      "responses:story_evaluated",
+      "responses:wake:A1",
+      "responses:wake:A10",
+      "responses:wake:A11",
+      "responses:wake:A12",
+      "responses:wake:A13",
+      "responses:wake:A14",
+      "responses:wake:A15",
+      "responses:wake:A16",
+      "responses:wake:A17",
+      "responses:wake:A18",
+      "responses:wake:A19",
+      "responses:wake:A2",
+      "responses:wake:A3",
+      "responses:wake:A4",
+      "responses:wake:A5",
+      "responses:wake:A6",
+      "responses:wake:A7",
+      "responses:wake:A8",
+      "responses:wake:A9",
+      "responses:wake:B1",
+      "responses:wake:B2",
+      "responses:wake:B3"
+    ],
+    "scenarios_missing": [],
+    "all_scenarios_passed": true,
+    "runs_sha256": {
+      "fixtures": "7ae10e23f8450df698eec1d5bd724bf8993507b867af9540ab677646841fcf4e",
+      "gemini": "0b9c603c124bec289449583a905f46085ff9ffed2fc807179386a20fb78e0650",
+      "responses": "540586e519e965aa1338f2e51ae85cdcb7d49a639bdda68d4cbb6f370a2464cc"
+    },
+    "artifact_sha256": "f9d4c62bdc29752273c7416d7f9d80f57c3b6e9ba9515191faefb417594cb28c"
+  },
+  "consumers": {
+    "T2940-1": {
+      "after_compose": {
+        "upper": "file-value",
+        "lower": "file-value"
+      },
+      "direct": {
+        "upper": "file-value",
+        "lower": null
+      }
+    },
+    "T2940-10": {
+      "after_compose": {
+        "upper": "file-lower",
+        "lower": "file-lower"
+      },
+      "direct": {
+        "upper": "shell-upper",
+        "lower": null
+      }
+    },
+    "T2940-11": {
+      "after_compose": {
+        "upper": "file-lower",
+        "lower": "file-lower"
+      },
+      "direct": {
+        "upper": "shell-upper",
+        "lower": null
+      }
+    },
+    "T2940-12": {
+      "after_compose": {
+        "upper": "file-lower",
+        "lower": "file-lower"
+      },
+      "direct": {
+        "upper": "shell-upper",
+        "lower": null
+      }
+    },
+    "T2940-13": {
+      "after_compose": {
+        "upper": "",
+        "lower": ""
+      },
+      "direct": {
+        "upper": "",
+        "lower": null
+      }
+    },
+    "T2940-14": {
+      "after_compose": {
+        "upper": "",
+        "lower": ""
+      },
+      "direct": {
+        "upper": "",
+        "lower": null
+      }
+    },
+    "T2940-15": {
+      "after_compose": {
+        "upper": "",
+        "lower": ""
+      },
+      "direct": {
+        "upper": "",
+        "lower": null
+      }
+    },
+    "T2940-16": {
+      "after_compose": {
+        "upper": "",
+        "lower": ""
+      },
+      "direct": {
+        "upper": "",
+        "lower": null
+      }
+    },
+    "T2940-2": {
+      "after_compose": {
+        "upper": "file-value",
+        "lower": "file-value"
+      },
+      "direct": {
+        "upper": "file-value",
+        "lower": null
+      }
+    },
+    "T2940-3": {
+      "after_compose": {
+        "upper": "file-value",
+        "lower": "file-value"
+      },
+      "direct": {
+        "upper": "file-value",
+        "lower": null
+      }
+    },
+    "T2940-4": {
+      "after_compose": {
+        "upper": "file-value",
+        "lower": "file-value"
+      },
+      "direct": {
+        "upper": "file-value",
+        "lower": null
+      }
+    },
+    "T2940-5": {
+      "after_compose": {
+        "upper": "shell-value",
+        "lower": "shell-value"
+      },
+      "direct": {
+        "upper": "shell-value",
+        "lower": null
+      }
+    },
+    "T2940-6": {
+      "after_compose": {
+        "upper": "shell-value",
+        "lower": "shell-value"
+      },
+      "direct": {
+        "upper": "shell-value",
+        "lower": null
+      }
+    },
+    "T2940-7": {
+      "after_compose": {
+        "upper": "shell-value",
+        "lower": "shell-value"
+      },
+      "direct": {
+        "upper": "shell-value",
+        "lower": null
+      }
+    },
+    "T2940-8": {
+      "after_compose": {
+        "upper": "shell-value",
+        "lower": "shell-value"
+      },
+      "direct": {
+        "upper": "shell-value",
+        "lower": null
+      }
+    },
+    "T2940-9": {
+      "after_compose": {
+        "upper": "file-lower",
+        "lower": "file-lower"
+      },
+      "direct": {
+        "upper": "shell-upper",
+        "lower": null
+      }
+    },
+    "T3818-basic": {
+      "valid": {
+        "chat_agent": "primary_agent",
+        "memory_self_reflection": "background_tasks",
+        "memory_dream": "background_tasks",
+        "plugin_agent_session": "primary_agent"
+      },
+      "dropped": [
+        "conversation_compaction",
+        "memory_extraction",
+        "utility_structured"
+      ],
+      "empty_fallbacks_omitted": true
+    },
+    "T3818-providers": {
+      "valid": {
+        "chat_agent": "main",
+        "plugin_agent_session": "main",
+        "memory_self_reflection": "self_reflection",
+        "memory_dream": "background_tasks"
+      },
+      "dropped": [
+        "conversation_compaction",
+        "memory_extraction",
+        "utility_structured"
+      ],
+      "empty_fallbacks_omitted": true
+    },
+    "T2406-1-default": {
+      "shell_actions": [
+        "mkdir -p /app/data",
+        "mkdir -p /app/workspace /app/social-transfer",
+        "mkdir -p /app/character /app/webui-config",
+        "chown -R 10001:10001 /app/character",
+        "chown -R 10001:10001 /app/webui-config",
+        "chmod 750 /app/character",
+        "chown 10001:10001 /app/workspace /app/social-transfer",
+        "chmod 755 /app/social-transfer",
+        "chown -R 10001:10001 /app/data",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki init-db",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki-bot"
+      ],
+      "render_requested": false
+    },
+    "T2406-2-default": {
+      "shell_actions": [
+        "mkdir -p /app/data",
+        "mkdir -p /app/workspace /app/social-transfer",
+        "mkdir -p /app/character /app/webui-config",
+        "chown -R 10001:10001 /app/character",
+        "chown -R 10001:10001 /app/webui-config",
+        "chmod 750 /app/character",
+        "chown 10001:10001 /app/workspace /app/social-transfer",
+        "chmod 755 /app/social-transfer",
+        "chown -R 10001:10001 /app/data",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki init-db",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki-bot"
+      ],
+      "render_requested": false
+    },
+    "T2408-1-default": {
+      "shell_actions": [
+        "mkdir -p /app/data",
+        "mkdir -p /app/workspace /app/social-transfer",
+        "mkdir -p /app/character /app/webui-config",
+        "chown -R 10001:10001 /app/character",
+        "chown -R 10001:10001 /app/webui-config",
+        "chmod 750 /app/character",
+        "chown 10001:10001 /app/workspace /app/social-transfer",
+        "chmod 755 /app/social-transfer",
+        "chown -R 10001:10001 /app/data",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki init-db",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki-bot"
+      ],
+      "render_requested": false
+    },
+    "T2408-1-enabled": {
+      "shell_actions": [
+        "mkdir -p /app/data",
+        "mkdir -p /app/workspace /app/social-transfer",
+        "mkdir -p /app/character /app/webui-config",
+        "chown -R 10001:10001 /app/character",
+        "chown -R 10001:10001 /app/webui-config",
+        "chmod 750 /app/character",
+        "chown 10001:10001 /app/workspace /app/social-transfer",
+        "chmod 755 /app/social-transfer",
+        "chown -R 10001:10001 /app/data",
+        "mkdir -p /app/snowluma-data/config",
+        "yuki render-snowluma-config --output /app/snowluma-data/config/onebot.json",
+        "chown -R 1000:1000 /app/snowluma-data/config",
+        "chmod 600 /app/snowluma-data/config/onebot.json",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki init-db",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki-bot"
+      ],
+      "render_requested": true,
+      "unique": true,
+      "other_unchanged": true,
+      "mode": "0600",
+      "reconnect_ms": 1000,
+      "invalid_preserved": true
+    },
+    "T2408-2-default": {
+      "shell_actions": [
+        "mkdir -p /app/data",
+        "mkdir -p /app/workspace /app/social-transfer",
+        "mkdir -p /app/character /app/webui-config",
+        "chown -R 10001:10001 /app/character",
+        "chown -R 10001:10001 /app/webui-config",
+        "chmod 750 /app/character",
+        "chown 10001:10001 /app/workspace /app/social-transfer",
+        "chmod 755 /app/social-transfer",
+        "chown -R 10001:10001 /app/data",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki init-db",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki-bot"
+      ],
+      "render_requested": false
+    },
+    "T2408-2-enabled": {
+      "shell_actions": [
+        "mkdir -p /app/data",
+        "mkdir -p /app/workspace /app/social-transfer",
+        "mkdir -p /app/character /app/webui-config",
+        "chown -R 10001:10001 /app/character",
+        "chown -R 10001:10001 /app/webui-config",
+        "chmod 750 /app/character",
+        "chown 10001:10001 /app/workspace /app/social-transfer",
+        "chmod 755 /app/social-transfer",
+        "chown -R 10001:10001 /app/data",
+        "mkdir -p /app/snowluma-data/config",
+        "yuki render-snowluma-config --output /app/snowluma-data/config/onebot.json",
+        "chown -R 1000:1000 /app/snowluma-data/config",
+        "chmod 600 /app/snowluma-data/config/onebot.json",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki init-db",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups yuki-bot"
+      ],
+      "render_requested": true,
+      "unique": true,
+      "other_unchanged": true,
+      "mode": "0600",
+      "reconnect_ms": 1000,
+      "invalid_preserved": true
+    }
+  },
+  "sources": {
+    ".env.example": "350f18a9db740b566d58afedc75ee022e9b1902a",
+    "config/model_profiles.example.toml": "0646b30a11c9ca1d14fa594ac00ed3197fed6c02",
+    "config/model_profiles.providers.example.toml": "7a9e9311a8935226e44d95ae6b218b0377b85950",
+    "deploy/snowluma.sh": "b88bc58ae16e4f15fbbf8cc4435e94a9e3703af4",
+    "docker-compose.local.yml": "3e4812ce7846b20cd016f1ad0e10953db2094611",
+    "docker-compose.yml": "39b111545c67984df89cfcafbffd06946c680f0d",
+    "examples/plugins/com.example.echo/echo_plugin.py": "87971f7223ab217c534d65c037d5170b98f25117",
+    "examples/plugins/com.example.echo/plugin.toml": "07b27965c4a5c80db27c35756b53ce69f52ef876",
+    "examples/plugins/com.example.echo/tests/test_echo_plugin.py": "8f1e6dc0d2e8611cef59457a5b137011344d2eee",
+    "install.ps1": "d5d093a549c3e55ca2e218adf02a3be056c2d10f",
+    "install.sh": "a15976ca37abb18b62b4995610a5b97da85c720c",
+    "scripts/start.sh": "8fee260116a15e88743bf5e9c19a51c8d66716aa",
+    "src/yuki/cli.py": "edcd4c8fe2cc523be52e4a7e4dc0d18cc71d3607",
+    "src/yuki/deployment_setup/command.py": "fb8ae6faec894539994f23187422c4fc5714206f",
+    "src/yuki/deployment_setup/service.py": "e589fee613de724ba0958ab4c52a9556e264d491",
+    "src/yuki/http_environment.py": "fca5484e354004fcc5930ac40a78faeed95f2f3c",
+    "src/yuki/llm/deepseek_responses.py": "e08ad08ffa093051fddeaf452bb89a578b6f8416",
+    "src/yuki/llm/gemini.py": "1f74bc557ad0142f8f3f10e1860e602e94731bed",
+    "src/yuki/llm/openai_responses.py": "fc224a0912ee579177eae866fc6d39a4744ee7da",
+    "src/yuki/main.py": "01ea404d21076aa98b9575f02fb7d633ea1dbfd8",
+    "src/yuki/model_runtime/models.py": "7ebb2271b0043c8c1b0d61f44a4663e4a605abb8",
+    "src/yuki/model_runtime/profiles.py": "cd7a23eafaa49b1b6f839e08a5e435147a243c75",
+    "src/yuki/plugin_host/loader.py": "351f5ef9ca59016e2ee744b278414dba851e1b0f",
+    "src/yuki/runtime/work_repository.py": "7966e550aaee447325568eb35affcaea12ee7b95",
+    "src/yuki/runtime/work_session.py": "eede748045b1cf66fa3757a4d4cdcd2397088477",
+    "src/yuki/sandbox/deployment_check.py": "328acbf004e9936f5235ea7d9ca2ace4b0774a3c",
+    "src/yuki_plugin_sdk/testing/contract.py": "61640e23b4d8925d9574fba19d24ddd85988c8e9",
+    "tests/integration/test_participation_latency_health_runtime.py": "49a20c1be6f25fc455c5afd2a20bc7a45009f102",
+    "tests/integration/test_snowluma_lifecycle_e2e.py": "ee23e68c99e78949c4c64471b5988cf46d9e31a3",
+    "tests/integration/test_work_wake_cache_layout_e2e.py": "e8646e5f9d68b1c273564637f0735564679e3b79",
+    "tests/integration/test_work_wake_rebase_e2e.py": "a592f9aae67caeaf6b7952e74ccd2747aea066a3",
+    "tests/unit/test_compose_template.py": "051083d95180380971a31d78cd4f6e7134ca2a13",
+    "tests/unit/test_deployment_setup.py": "7c66e9f5787167124bf7645d5e3a0e235783d7e6",
+    "tests/unit/test_http_environment.py": "a7afc8a0dbf2f459ef041fb771857d3064209e72",
+    "tests/unit/test_manager_deployment.py": "827cc9960fe96b876e17d1929bd2edbc7c6fc2ec",
+    "tests/unit/test_release_platforms.py": "83c433cf7ab9a2be49212d9f4c638e4fa53bb32a",
+    "tests/unit/test_retired_model_profile_route.py": "dd2c0bbbd78a05b053ca4c49f8e974ef2558296d"
+  }
+}

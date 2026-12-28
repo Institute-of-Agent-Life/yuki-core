@@ -1,0 +1,5579 @@
+{
+  "previous": "9abc77ad5269ed2bb5a2bb41790bd749acef9252",
+  "current": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "entries": {
+    "T0005": {
+      "previous_path": "examples/plugins/com.example.echo/tests/test_echo_plugin.py#L132-L147",
+      "status": "same",
+      "owner": "EXT-047",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0005"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-047"
+      ]
+    },
+    "T0006": {
+      "previous_path": "examples/plugins/com.example.echo/tests/test_echo_plugin.py#L150-L159",
+      "status": "same",
+      "owner": "EXT-047",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0006"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-047"
+      ]
+    },
+    "T0007": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_absolute_callback_paths.py#L29-L93",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0007"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0008": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_detach_keeps_scope.py#L54-L202",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0008"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0026": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_followup_idle.py#L46-L84",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0026"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0027": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_followup_idle.py#L87-L116",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0027"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0028": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_followup_idle.py#L119-L145",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0028"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0029": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_followup_idle.py#L148-L221",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0029"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0030": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_followup_idle.py#L224-L267",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0030"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0031": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_followup_idle.py#L270-L304",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0031"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0045": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_steer_reject_resume.py#L148-L162",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0045"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0046": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_steer_reject_resume.py#L165-L187",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0046"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0047": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_acp_steer_reject_resume.py#L190-L213",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0047"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0081": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_models.py#L69-L116",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0081"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0082": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_native_tasks.py#L176-L307",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0082"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0083": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_native_tasks.py#L310-L362",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0083"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0084": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_native_tasks.py#L365-L406",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0084"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0085": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_native_tasks.py#L409-L445",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0085"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0086": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_native_tasks.py#L448-L495",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0086"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0087": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_native_tasks.py#L586-L664",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0087"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0088": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_native_tasks.py#L667-L730",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0088"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0089": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_claude_native_tasks.py#L733-L817",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0089"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0130": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_codex_file_change_scope.py#L82-L177",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0130"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0144": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_codex_real_compound.py#L36-L95",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 0,
+      "current_trace": "pending_native",
+      "current_ids": [
+        "T0144"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0156": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_codex_shell_wrapper.py#L79-L96",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 29,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0156"
+      ],
+      "current_variants": 29,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0157": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_codex_shell_wrapper.py#L99-L107",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0157"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0208": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_full_access.py#L70-L110",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0208"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0210": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_full_access.py#L145-L182",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0210"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0211": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_full_access.py#L188-L224",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0211"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0213": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_full_access.py#L246-L290",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 3,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0213"
+      ],
+      "current_variants": 3,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0215": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_home_relative_cwd.py#L35-L49",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0215"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0216": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_home_relative_cwd.py#L52-L72",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0216"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0217": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_home_relative_cwd.py#L75-L85",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0217"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0280": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L269-L285",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0280"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0281": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L288-L304",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0281"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0282": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L307-L335",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0282"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0283": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L338-L406",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0283"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0284": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L409-L444",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0284"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0289": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L585-L605",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0289"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0290": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L608-L641",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0290"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0291": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L644-L668",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0291"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0292": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_review_fixes.py#L671-L693",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0292"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0297": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_scope_compound_commands.py#L290-L327",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0297"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0300": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_scope_user_allow_rules.py#L68-L101",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0300"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0303": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_scope_user_allow_rules.py#L194-L207",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0303"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0305": {
+      "previous_path": "packages/yuki-agent-connector/tests/test_scope_user_allow_rules.py#L237-L255",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0305"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0344": {
+      "previous_path": "tests/acceptance/test_a2_observe_regression.py#L83-L333",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 0,
+      "current_trace": "pending_native",
+      "current_ids": [
+        "T0344"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0359": {
+      "previous_path": "tests/integration/test_acp_prompt_subject_e2e.py#L299-L336",
+      "status": "same",
+      "owner": "EXT-018",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0359"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-018"
+      ]
+    },
+    "T0374": {
+      "previous_path": "tests/integration/test_acp_stdio.py#L88-L127",
+      "status": "same",
+      "owner": "EXT-018",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0374"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-018"
+      ]
+    },
+    "T0375": {
+      "previous_path": "tests/integration/test_acp_stdio.py#L130-L163",
+      "status": "same",
+      "owner": "EXT-018",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0375"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-018"
+      ]
+    },
+    "T0376": {
+      "previous_path": "tests/integration/test_acp_stdio.py#L166-L210",
+      "status": "same",
+      "owner": "EXT-018",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0376"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-018"
+      ]
+    },
+    "T0404": {
+      "previous_path": "tests/integration/test_automation_definition_store.py#L15-L60",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0404"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T0424": {
+      "previous_path": "tests/integration/test_automation_lifecycle.py#L762-L800",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0424"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T0427": {
+      "previous_path": "tests/integration/test_automation_lifecycle.py#L856-L889",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0427"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T0433": {
+      "previous_path": "tests/integration/test_automation_lifecycle.py#L1129-L1173",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0433"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T0451": {
+      "previous_path": "tests/integration/test_busy_delegate_hints_e2e.py#L126-L148",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0451"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0452": {
+      "previous_path": "tests/integration/test_busy_delegate_hints_e2e.py#L151-L173",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0452"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0463": {
+      "previous_path": "tests/integration/test_canonical_social_history.py#L137-L139",
+      "status": "same",
+      "owner": "CORE-067",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0463"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-067"
+      ]
+    },
+    "T0497": {
+      "previous_path": "tests/integration/test_claude_model_selection_e2e.py#L50-L199",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 5,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0497"
+      ],
+      "current_variants": 5,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0516": {
+      "previous_path": "tests/integration/test_client_person_identity.py#L442-L460",
+      "status": "same",
+      "owner": "CORE-073",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0516"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-073"
+      ]
+    },
+    "T0517": {
+      "previous_path": "tests/integration/test_client_person_identity.py#L463-L488",
+      "status": "same",
+      "owner": "CORE-073",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0517"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-073"
+      ]
+    },
+    "T0546": {
+      "previous_path": "tests/integration/test_computer_snapshot_http.py#L86-L192",
+      "status": "modified",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0546"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T0590": {
+      "previous_path": "tests/integration/test_delegation_next_result_e2e.py#L1060-L1085",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0590"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0592": {
+      "previous_path": "tests/integration/test_delegation_next_result_e2e.py#L1130-L1156",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0592"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0594": {
+      "previous_path": "tests/integration/test_delegation_next_result_e2e.py#L1228-L1270",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0594"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0596": {
+      "previous_path": "tests/integration/test_delegation_next_result_e2e.py#L1300-L1330",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0596"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0604": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L373-L399",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0604"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0605": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L405-L419",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0605"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0606": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L422-L445",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0606"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0609": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L558-L578",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0609"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0610": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L584-L605",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0610"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0611": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L608-L621",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0611"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0612": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L624-L637",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0612"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0613": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L651-L693",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0613"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0614": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L696-L710",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0614"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0615": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L713-L738",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0615"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0616": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L741-L758",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0616"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0617": {
+      "previous_path": "tests/integration/test_delegation_owner_e2e.py#L761-L779",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0617"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0621": {
+      "previous_path": "tests/integration/test_delegation_ownership_e2e.py#L297-L312",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0621"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0622": {
+      "previous_path": "tests/integration/test_delegation_ownership_e2e.py#L315-L337",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0622"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0623": {
+      "previous_path": "tests/integration/test_delegation_ownership_e2e.py#L340-L365",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0623"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0627": {
+      "previous_path": "tests/integration/test_delegation_ownership_e2e.py#L513-L544",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0627"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0628": {
+      "previous_path": "tests/integration/test_delegation_ownership_e2e.py#L547-L582",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0628"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0629": {
+      "previous_path": "tests/integration/test_delegation_ownership_e2e.py#L585-L593",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0629"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0637": {
+      "previous_path": "tests/integration/test_delegation_parallel_requests.py#L310-L327",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0637"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0638": {
+      "previous_path": "tests/integration/test_delegation_parallel_requests.py#L332-L375",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0638"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0639": {
+      "previous_path": "tests/integration/test_delegation_parallel_requests.py#L379-L405",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0639"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0643": {
+      "previous_path": "tests/integration/test_delegation_progress_e2e.py#L175-L237",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0643"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0660": {
+      "previous_path": "tests/integration/test_delegation_wait_ownership_e2e.py#L244-L285",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 3,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0660"
+      ],
+      "current_variants": 3,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0661": {
+      "previous_path": "tests/integration/test_delegation_wait_ownership_e2e.py#L291-L323",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0661"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0663": {
+      "previous_path": "tests/integration/test_delegation_wait_ownership_e2e.py#L349-L384",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0663"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0667": {
+      "previous_path": "tests/integration/test_delegation_wait_ownership_e2e.py#L608-L623",
+      "status": "modified",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0667"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0668": {
+      "previous_path": "tests/integration/test_delegation_wait_ownership_e2e.py#L629-L660",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0668"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0669": {
+      "previous_path": "tests/integration/test_delegation_wait_ownership_e2e.py#L666-L698",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0669"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0670": {
+      "previous_path": "tests/integration/test_delegation_wait_ownership_e2e.py#L704-L721",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0670"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T0674": {
+      "previous_path": "tests/integration/test_desktop_local_superuser.py#L21-L179",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0674"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T0675": {
+      "previous_path": "tests/integration/test_desktop_native_routes.py#L22-L79",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0675"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T0676": {
+      "previous_path": "tests/integration/test_desktop_native_routes.py#L82-L114",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0676"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T0677": {
+      "previous_path": "tests/integration/test_desktop_native_routes.py#L117-L162",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0677"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T0678": {
+      "previous_path": "tests/integration/test_desktop_native_routes.py#L165-L182",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0678"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T0679": {
+      "previous_path": "tests/integration/test_desktop_native_routes.py#L185-L199",
+      "status": "same",
+      "owner": "EXT-011",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0679"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-011"
+      ]
+    },
+    "T0680": {
+      "previous_path": "tests/integration/test_desktop_native_routes.py#L202-L240",
+      "status": "same",
+      "owner": "EXT-011",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0680"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-011"
+      ]
+    },
+    "T0681": {
+      "previous_path": "tests/integration/test_desktop_native_routes.py#L243-L284",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0681"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T0683": {
+      "previous_path": "tests/integration/test_desktop_session_e2e.py#L171-L404",
+      "status": "same",
+      "owner": "EXT-077",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0683"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-077"
+      ]
+    },
+    "T0684": {
+      "previous_path": "tests/integration/test_desktop_session_e2e.py#L407-L429",
+      "status": "same",
+      "owner": "EXT-077",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0684"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-077"
+      ]
+    },
+    "T0690": {
+      "previous_path": "tests/integration/test_device_first_read_e2e.py#L61-L123",
+      "status": "same",
+      "owner": "EXT-014",
+      "previous_variants": 5,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0690"
+      ],
+      "current_variants": 5,
+      "current_owners": [
+        "EXT-014"
+      ]
+    },
+    "T0691": {
+      "previous_path": "tests/integration/test_device_terminal_offline_e2e.py#L53-L138",
+      "status": "same",
+      "owner": "EXT-014",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0691"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-014"
+      ]
+    },
+    "T0692": {
+      "previous_path": "tests/integration/test_device_terminal_offline_e2e.py#L141-L185",
+      "status": "same",
+      "owner": "EXT-014",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0692"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-014"
+      ]
+    },
+    "T0693": {
+      "previous_path": "tests/integration/test_device_terminal_offline_e2e.py#L188-L217",
+      "status": "same",
+      "owner": "EXT-014",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0693"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-014"
+      ]
+    },
+    "T0694": {
+      "previous_path": "tests/integration/test_device_terminal_offline_e2e.py#L220-L251",
+      "status": "same",
+      "owner": "EXT-014",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0694"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-014"
+      ]
+    },
+    "T0786": {
+      "previous_path": "tests/integration/test_external_agent_observability_e2e.py#L85-L169",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0786"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0787": {
+      "previous_path": "tests/integration/test_external_agent_observability_e2e.py#L209-L362",
+      "status": "modified",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0787"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0802": {
+      "previous_path": "tests/integration/test_external_agent_protocol5.py#L29-L41",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0802"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0803": {
+      "previous_path": "tests/integration/test_external_agent_protocol5.py#L44-L82",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0803"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0804": {
+      "previous_path": "tests/integration/test_external_agent_protocol5.py#L85-L119",
+      "status": "same",
+      "owner": "EXT-075",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0804"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-075"
+      ]
+    },
+    "T0809": {
+      "previous_path": "tests/integration/test_external_agent_release_settlement.py#L344-L359",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0809"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0813": {
+      "previous_path": "tests/integration/test_external_agent_release_settlement.py#L460-L486",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0813"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0814": {
+      "previous_path": "tests/integration/test_external_agent_release_settlement.py#L490-L512",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0814"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0816": {
+      "previous_path": "tests/integration/test_external_agent_release_settlement.py#L553-L578",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0816"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0817": {
+      "previous_path": "tests/integration/test_external_agent_release_settlement.py#L582-L608",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0817"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0819": {
+      "previous_path": "tests/integration/test_external_agent_release_settlement.py#L650-L667",
+      "status": "same",
+      "owner": "EXT-013",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0819"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0824": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L159-L178",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0824"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0826": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L199-L219",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0826"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0827": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L223-L237",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0827"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0832": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L381-L397",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0832"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0836": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L529-L549",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0836"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0837": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L553-L586",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0837"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0838": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L591-L610",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0838"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0839": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L614-L626",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0839"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0840": {
+      "previous_path": "tests/integration/test_external_agent_review_fixes.py#L630-L643",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0840"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T0866": {
+      "previous_path": "tests/integration/test_feishu_ingress_content.py#L147-L152",
+      "status": "same",
+      "owner": "EXT-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0866"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-069"
+      ]
+    },
+    "T0916": {
+      "previous_path": "tests/integration/test_history_interfaces.py#L396-L422",
+      "status": "same",
+      "owner": "CORE-067",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0916"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-067"
+      ]
+    },
+    "T0918": {
+      "previous_path": "tests/integration/test_history_scope_indexes.py#L29-L59",
+      "status": "same",
+      "owner": "CORE-067",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0918"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-067"
+      ]
+    },
+    "T0958": {
+      "previous_path": "tests/integration/test_long_text_split_delivery.py#L39-L52",
+      "status": "same",
+      "owner": "CORE-072",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0958"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-072"
+      ]
+    },
+    "T0959": {
+      "previous_path": "tests/integration/test_long_text_split_delivery.py#L55-L63",
+      "status": "same",
+      "owner": "CORE-072",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0959"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-072"
+      ]
+    },
+    "T0971": {
+      "previous_path": "tests/integration/test_media_cache_owner_regressions.py#L29-L55",
+      "status": "same",
+      "owner": "EXT-031",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0971"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-031"
+      ]
+    },
+    "T0973": {
+      "previous_path": "tests/integration/test_media_cache_owner_regressions.py#L85-L106",
+      "status": "same",
+      "owner": "EXT-031",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0973"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-031"
+      ]
+    },
+    "T0982": {
+      "previous_path": "tests/integration/test_memory_dream_publication_e2e.py#L97-L138",
+      "status": "same",
+      "owner": "EXT-033",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0982"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-033"
+      ]
+    },
+    "T0983": {
+      "previous_path": "tests/integration/test_memory_dream_publication_e2e.py#L141-L160",
+      "status": "same",
+      "owner": "EXT-033",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0983"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-033"
+      ]
+    },
+    "T0984": {
+      "previous_path": "tests/integration/test_memory_dream_publication_e2e.py#L163-L184",
+      "status": "same",
+      "owner": "EXT-033",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0984"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-033"
+      ]
+    },
+    "T0987": {
+      "previous_path": "tests/integration/test_memory_dream_publication_e2e.py#L287-L303",
+      "status": "same",
+      "owner": "EXT-033",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0987"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-033"
+      ]
+    },
+    "T0988": {
+      "previous_path": "tests/integration/test_memory_dream_publication_e2e.py#L306-L344",
+      "status": "same",
+      "owner": "EXT-033",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0988"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-033"
+      ]
+    },
+    "T0991": {
+      "previous_path": "tests/integration/test_memory_dream_publication_migration_e2e.py#L109-L191",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0991"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T0997": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L210-L271",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0997"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T0998": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L275-L293",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0998"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T0999": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L297-L342",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T0999"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1001": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L389-L408",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1001"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1003": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L445-L487",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1003"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1004": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L491-L544",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1004"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1006": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L585-L618",
+      "status": "modified",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1006"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1007": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L622-L656",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1007"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1008": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L660-L694",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1008"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1009": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L698-L739",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1009"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1010": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L743-L778",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1010"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1012": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L829-L840",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1012"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1020": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L1351-L1392",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1020"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1022": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L1520-L1605",
+      "status": "modified",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1022"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1023": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L1609-L1630",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1023"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1024": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L1634-L1728",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1024"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1025": {
+      "previous_path": "tests/integration/test_memory_episode_index_e2e.py#L1732-L1803",
+      "status": "modified",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1025"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1026": {
+      "previous_path": "tests/integration/test_memory_episode_index_scale_e2e.py#L150-L187",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1026"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1032": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L438-L482",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1032"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1033": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L486-L500",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1033"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1034": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L504-L539",
+      "status": "modified",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1034"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1035": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L543-L575",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1035"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1036": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L579-L636",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1036"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1037": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L640-L696",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1037"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1042": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L907-L954",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 4,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1042"
+      ],
+      "current_variants": 4,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1043": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L958-L1038",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1043"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1044": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1042-L1060",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1044"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1045": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1064-L1092",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1045"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1047": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1163-L1212",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1047"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1051": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1389-L1417",
+      "status": "modified",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1051"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1052": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1421-L1449",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1052"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1053": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1453-L1532",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1053"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1054": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1535-L1572",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1054"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1055": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1576-L1601",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1055"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1057": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1629-L1640",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1057"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1059": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1685-L1728",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1059"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1061": {
+      "previous_path": "tests/integration/test_memory_episode_memorable_e2e.py#L1843-L1870",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1061"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1062": {
+      "previous_path": "tests/integration/test_memory_evidence_lookup_e2e.py#L162-L205",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1062"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1063": {
+      "previous_path": "tests/integration/test_memory_evidence_lookup_e2e.py#L209-L220",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1063"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1065": {
+      "previous_path": "tests/integration/test_memory_evidence_lookup_e2e.py#L244-L254",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1065"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1067": {
+      "previous_path": "tests/integration/test_memory_evidence_lookup_e2e.py#L276-L298",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1067"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1068": {
+      "previous_path": "tests/integration/test_memory_evidence_lookup_e2e.py#L302-L312",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1068"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1088": {
+      "previous_path": "tests/integration/test_memory_profiles_cli_e2e.py#L616-L691",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1088"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1090": {
+      "previous_path": "tests/integration/test_memory_profiles_e2e.py#L276-L354",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1090"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1094": {
+      "previous_path": "tests/integration/test_memory_profiles_e2e.py#L623-L685",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1094"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1099": {
+      "previous_path": "tests/integration/test_memory_profiles_scale_e2e.py#L105-L161",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1099"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1101": {
+      "previous_path": "tests/integration/test_memory_profiles_turns_e2e.py#L196-L315",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1101"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1103": {
+      "previous_path": "tests/integration/test_memory_profiles_turns_e2e.py#L394-L467",
+      "status": "modified",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1103"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1104": {
+      "previous_path": "tests/integration/test_memory_profiles_turns_e2e.py#L471-L547",
+      "status": "modified",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1104"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1106": {
+      "previous_path": "tests/integration/test_memory_profiles_turns_e2e.py#L598-L672",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1106"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1108": {
+      "previous_path": "tests/integration/test_memory_profiles_turns_e2e.py#L750-L782",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1108"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1110": {
+      "previous_path": "tests/integration/test_memory_profiles_turns_e2e.py#L831-L869",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1110"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1114": {
+      "previous_path": "tests/integration/test_memory_profiles_turns_e2e.py#L1014-L1073",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1114"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1116": {
+      "previous_path": "tests/integration/test_memory_profiles_turns_e2e.py#L1146-L1188",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1116"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1118": {
+      "previous_path": "tests/integration/test_memory_recall_topics_e2e.py#L221-L270",
+      "status": "absent",
+      "owner": "CORE-069",
+      "previous_variants": 7,
+      "current_trace": "reference_passed",
+      "follow_up": [
+        "T4638"
+      ],
+      "current_ids": [
+        "T4638"
+      ],
+      "current_variants": 4,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1120": {
+      "previous_path": "tests/integration/test_memory_recall_topics_e2e.py#L304-L338",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1120"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1121": {
+      "previous_path": "tests/integration/test_memory_recall_topics_e2e.py#L348-L422",
+      "status": "same",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1121"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1123": {
+      "previous_path": "tests/integration/test_memory_recall_topics_e2e.py#L471-L508",
+      "status": "modified",
+      "owner": "CORE-069",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1123"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-069"
+      ]
+    },
+    "T1137": {
+      "previous_path": "tests/integration/test_memory_resident_e2e.py#L555-L584",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1137"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1139": {
+      "previous_path": "tests/integration/test_memory_resident_e2e.py#L682-L715",
+      "status": "modified",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1139"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1140": {
+      "previous_path": "tests/integration/test_memory_resident_e2e.py#L719-L748",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1140"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1142": {
+      "previous_path": "tests/integration/test_memory_resident_e2e.py#L863-L913",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1142"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1149": {
+      "previous_path": "tests/integration/test_memory_resident_e2e.py#L1326-L1370",
+      "status": "modified",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1149"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1152": {
+      "previous_path": "tests/integration/test_memory_resident_selection_e2e.py#L96-L148",
+      "status": "absent",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "follow_up": [
+        "T4643"
+      ],
+      "current_ids": [
+        "T4643"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1154": {
+      "previous_path": "tests/integration/test_memory_resident_selection_e2e.py#L210-L249",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1154"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1155": {
+      "previous_path": "tests/integration/test_memory_resident_selection_e2e.py#L253-L269",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1155"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1157": {
+      "previous_path": "tests/integration/test_memory_resident_selection_e2e.py#L315-L363",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1157"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1159": {
+      "previous_path": "tests/integration/test_memory_resident_selection_e2e.py#L396-L430",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1159"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1160": {
+      "previous_path": "tests/integration/test_memory_resident_selection_e2e.py#L434-L452",
+      "status": "same",
+      "owner": "CORE-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1160"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-068"
+      ]
+    },
+    "T1178": {
+      "previous_path": "tests/integration/test_model_editable_contract.py#L21-L40",
+      "status": "same",
+      "owner": "EXT-049",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1178"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-049"
+      ]
+    },
+    "T1179": {
+      "previous_path": "tests/integration/test_model_editable_contract.py#L43-L58",
+      "status": "same",
+      "owner": "EXT-049",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1179"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-049"
+      ]
+    },
+    "T1225": {
+      "previous_path": "tests/integration/test_model_transport_failure_e2e.py#L445-L472",
+      "status": "same",
+      "owner": "CORE-065",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1225"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-065"
+      ]
+    },
+    "T1235": {
+      "previous_path": "tests/integration/test_model_usage_http.py#L324-L350",
+      "status": "same",
+      "owner": "EXT-049",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1235"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-049"
+      ]
+    },
+    "T1294": {
+      "previous_path": "tests/integration/test_other_running_works_e2e.py#L422-L429",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1294"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T1296": {
+      "previous_path": "tests/integration/test_other_running_works_e2e.py#L461-L489",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1296"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T1336": {
+      "previous_path": "tests/integration/test_participation_latency_projection.py#L20-L69",
+      "status": "same",
+      "owner": "EXT-080",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1336"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-080"
+      ]
+    },
+    "T1368": {
+      "previous_path": "tests/integration/test_permanent_history_scope.py#L220-L234",
+      "status": "same",
+      "owner": "CORE-067",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1368"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-067"
+      ]
+    },
+    "T1370": {
+      "previous_path": "tests/integration/test_person_admin_http.py#L20-L124",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1370"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T1371": {
+      "previous_path": "tests/integration/test_person_authority_http.py#L79-L214",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1371"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T1383": {
+      "previous_path": "tests/integration/test_person_model_connections.py#L12-L146",
+      "status": "same",
+      "owner": "EXT-049",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1383"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-049"
+      ]
+    },
+    "T1410": {
+      "previous_path": "tests/integration/test_platform_event_logging.py#L106-L108",
+      "status": "same",
+      "owner": "EXT-037",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1410"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-037"
+      ]
+    },
+    "T1411": {
+      "previous_path": "tests/integration/test_platform_event_logging.py#L111-L116",
+      "status": "same",
+      "owner": "EXT-037",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1411"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-037"
+      ]
+    },
+    "T1412": {
+      "previous_path": "tests/integration/test_platform_event_logging.py#L147-L171",
+      "status": "same",
+      "owner": "EXT-037",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1412"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-037"
+      ]
+    },
+    "T1421": {
+      "previous_path": "tests/integration/test_platform_prompt_context.py#L27-L40",
+      "status": "same",
+      "owner": "CORE-067",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1421"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-067"
+      ]
+    },
+    "T1471": {
+      "previous_path": "tests/integration/test_provider_presets.py#L141-L160",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1471"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T1541": {
+      "previous_path": "tests/integration/test_self_common_capabilities.py#L186-L222",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1541"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T1584": {
+      "previous_path": "tests/integration/test_send_image_separately.py#L406-L420",
+      "status": "same",
+      "owner": "CORE-072",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1584"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-072"
+      ]
+    },
+    "T1623": {
+      "previous_path": "tests/integration/test_soul_reference_server.py#L13-L118",
+      "status": "same",
+      "owner": "EXT-038",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1623"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-038"
+      ]
+    },
+    "T1624": {
+      "previous_path": "tests/integration/test_soul_reference_server.py#L121-L236",
+      "status": "same",
+      "owner": "EXT-038",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1624"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-038"
+      ]
+    },
+    "T1656": {
+      "previous_path": "tests/integration/test_sse_shared_snapshot_e2e.py#L366-L376",
+      "status": "same",
+      "owner": "EXT-016",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1656"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-016"
+      ]
+    },
+    "T1657": {
+      "previous_path": "tests/integration/test_sse_shared_snapshot_e2e.py#L379-L413",
+      "status": "same",
+      "owner": "EXT-016",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1657"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-016"
+      ]
+    },
+    "T1661": {
+      "previous_path": "tests/integration/test_sse_shutdown_e2e.py#L116-L190",
+      "status": "same",
+      "owner": "EXT-016",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1661"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-016"
+      ]
+    },
+    "T1679": {
+      "previous_path": "tests/integration/test_streamed_media_cache.py#L57-L106",
+      "status": "same",
+      "owner": "EXT-031",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1679"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-031"
+      ]
+    },
+    "T1717": {
+      "previous_path": "tests/integration/test_telegram_ingress_content.py#L139-L161",
+      "status": "same",
+      "owner": "EXT-068",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1717"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-068"
+      ]
+    },
+    "T1746": {
+      "previous_path": "tests/integration/test_terminal_finish_policy_e2e.py#L146-L180",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 6,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1746"
+      ],
+      "current_variants": 6,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T1747": {
+      "previous_path": "tests/integration/test_terminal_finish_policy_e2e.py#L183-L207",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1747"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T1749": {
+      "previous_path": "tests/integration/test_terminal_finish_policy_e2e.py#L224-L243",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1749"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T1750": {
+      "previous_path": "tests/integration/test_terminal_finish_policy_e2e.py#L246-L261",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1750"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T1751": {
+      "previous_path": "tests/integration/test_terminal_finish_policy_e2e.py#L264-L271",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1751"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T1752": {
+      "previous_path": "tests/integration/test_terminal_finish_policy_e2e.py#L274-L283",
+      "status": "absent",
+      "owner": "EXT-020",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "follow_up": [
+        "T4527",
+        "T4528",
+        "T4529",
+        "T4530"
+      ],
+      "current_ids": [
+        "T4527",
+        "T4528",
+        "T4529",
+        "T4530"
+      ],
+      "current_variants": 6,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T1755": {
+      "previous_path": "tests/integration/test_terminal_finish_policy_e2e.py#L333-L357",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1755"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T1767": {
+      "previous_path": "tests/integration/test_tool_intent_873_e2e.py#L161-L319",
+      "status": "same",
+      "owner": "CORE-063",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1767"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-063"
+      ]
+    },
+    "T1768": {
+      "previous_path": "tests/integration/test_tool_intent_873_e2e.py#L322-L350",
+      "status": "same",
+      "owner": "CORE-063",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1768"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-063"
+      ]
+    },
+    "T1779": {
+      "previous_path": "tests/integration/test_tool_result_delivery_e2e.py#L420-L453",
+      "status": "same",
+      "owner": "CORE-063",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1779"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-063"
+      ]
+    },
+    "T1798": {
+      "previous_path": "tests/integration/test_turn_drop_e2e.py#L131-L172",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1798"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T1840": {
+      "previous_path": "tests/integration/test_watchdog_capacity_incident_e2e.py#L699-L719",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1840"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T1846": {
+      "previous_path": "tests/integration/test_watchdog_capacity_incident_e2e.py#L882-L905",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1846"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T1850": {
+      "previous_path": "tests/integration/test_watchdog_capacity_incident_e2e.py#L1059-L1070",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1850"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T1853": {
+      "previous_path": "tests/integration/test_watchdog_capacity_incident_e2e.py#L1157-L1166",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1853"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T1859": {
+      "previous_path": "tests/integration/test_watchdog_capacity_incident_e2e.py#L1288-L1328",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1859"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T1890": {
+      "previous_path": "tests/integration/test_work_authority_e2e.py#L688-L728",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1890"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T1894": {
+      "previous_path": "tests/integration/test_work_authority_e2e.py#L880-L905",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1894"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T1982": {
+      "previous_path": "tests/integration/test_work_pause_e2e.py#L129-L158",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1982"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T1983": {
+      "previous_path": "tests/integration/test_work_pause_e2e.py#L161-L182",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T1983"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T2003": {
+      "previous_path": "tests/integration/test_work_seen_inputs_e2e.py#L198-L217",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 16,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2003"
+      ],
+      "current_variants": 16,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T2004": {
+      "previous_path": "tests/integration/test_work_seen_inputs_e2e.py#L220-L230",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2004"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T2008": {
+      "previous_path": "tests/integration/test_work_seen_inputs_e2e.py#L376-L410",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2008"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T2033": {
+      "previous_path": "tests/integration/test_work_wake_cache_layout_e2e.py#L2582-L2599",
+      "status": "same",
+      "owner": "CORE-066",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2033"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-066"
+      ]
+    },
+    "T2034": {
+      "previous_path": "tests/integration/test_work_wake_cache_layout_e2e.py#L2602-L2611",
+      "status": "same",
+      "owner": "CORE-066",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2034"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-066"
+      ]
+    },
+    "T2036": {
+      "previous_path": "tests/integration/test_work_wake_facts_e2e.py#L200-L233",
+      "status": "same",
+      "owner": "CORE-066",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2036"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-066"
+      ]
+    },
+    "T2039": {
+      "previous_path": "tests/integration/test_work_wake_facts_e2e.py#L285-L297",
+      "status": "same",
+      "owner": "CORE-066",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2039"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-066"
+      ]
+    },
+    "T2052": {
+      "previous_path": "tests/unit/test_account_assignment_migration_data.py#L74-L98",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2052"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T2053": {
+      "previous_path": "tests/unit/test_account_assignment_migration_data.py#L101-L141",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 4,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2053"
+      ],
+      "current_variants": 4,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T2054": {
+      "previous_path": "tests/unit/test_account_assignment_migration_data.py#L144-L148",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2054"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T2055": {
+      "previous_path": "tests/unit/test_account_assignment_migration_data.py#L151-L164",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2055"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T2056": {
+      "previous_path": "tests/unit/test_account_assignment_schema_migration.py#L19-L83",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2056"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T2127": {
+      "previous_path": "tests/unit/test_admin_control_review.py#L142-L216",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2127"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2129": {
+      "previous_path": "tests/unit/test_admin_control_review.py#L258-L270",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2129"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2134": {
+      "previous_path": "tests/unit/test_admin_external_effects.py#L68-L91",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2134"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2135": {
+      "previous_path": "tests/unit/test_admin_external_effects.py#L94-L119",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2135"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2136": {
+      "previous_path": "tests/unit/test_admin_external_effects.py#L122-L134",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2136"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2138": {
+      "previous_path": "tests/unit/test_admin_identity_lifecycle.py#L32-L54",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2138"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2139": {
+      "previous_path": "tests/unit/test_admin_identity_lifecycle.py#L57-L80",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2139"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2141": {
+      "previous_path": "tests/unit/test_admin_identity_lifecycle.py#L140-L167",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2141"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2146": {
+      "previous_path": "tests/unit/test_admin_identity_lifecycle.py#L300-L323",
+      "status": "same",
+      "owner": "EXT-039",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2146"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-039"
+      ]
+    },
+    "T2384": {
+      "previous_path": "tests/unit/test_compact_checkpoint_regressions.py#L390-L425",
+      "status": "same",
+      "owner": "CORE-066",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2384"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-066"
+      ]
+    },
+    "T2403": {
+      "previous_path": "tests/unit/test_compact_trigger_configuration.py#L29-L31",
+      "status": "same",
+      "owner": "CORE-066",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2403"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-066"
+      ]
+    },
+    "T2406": {
+      "previous_path": "tests/unit/test_compose_template.py#L34-L46",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2406"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T2407": {
+      "previous_path": "tests/unit/test_compose_template.py#L49-L54",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2407"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T2408": {
+      "previous_path": "tests/unit/test_compose_template.py#L57-L79",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2408"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T2409": {
+      "previous_path": "tests/unit/test_compose_template.py#L85-L108",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2409"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T2410": {
+      "previous_path": "tests/unit/test_computer_actions.py#L113-L132",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2410"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2411": {
+      "previous_path": "tests/unit/test_computer_actions.py#L135-L150",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2411"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2412": {
+      "previous_path": "tests/unit/test_computer_actions.py#L153-L161",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2412"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2413": {
+      "previous_path": "tests/unit/test_computer_actions.py#L164-L188",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2413"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2415": {
+      "previous_path": "tests/unit/test_computer_actions.py#L211-L236",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2415"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2416": {
+      "previous_path": "tests/unit/test_computer_actions.py#L239-L250",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2416"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2448": {
+      "previous_path": "tests/unit/test_computer_driver.py#L903-L936",
+      "status": "same",
+      "owner": "EXT-076",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2448"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-076"
+      ]
+    },
+    "T2449": {
+      "previous_path": "tests/unit/test_computer_driver.py#L939-L966",
+      "status": "same",
+      "owner": "EXT-076",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2449"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-076"
+      ]
+    },
+    "T2459": {
+      "previous_path": "tests/unit/test_computer_runtime.py#L16-L45",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2459"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2460": {
+      "previous_path": "tests/unit/test_computer_runtime.py#L48-L71",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2460"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2461": {
+      "previous_path": "tests/unit/test_computer_runtime.py#L74-L90",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2461"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2462": {
+      "previous_path": "tests/unit/test_computer_runtime.py#L93-L104",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2462"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2463": {
+      "previous_path": "tests/unit/test_computer_runtime.py#L107-L163",
+      "status": "same",
+      "owner": "EXT-022",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2463"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-022"
+      ]
+    },
+    "T2465": {
+      "previous_path": "tests/unit/test_computer_transport.py#L94-L123",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2465"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T2467": {
+      "previous_path": "tests/unit/test_computer_transport.py#L150-L163",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2467"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T2468": {
+      "previous_path": "tests/unit/test_computer_transport.py#L166-L189",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2468"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T2469": {
+      "previous_path": "tests/unit/test_computer_transport.py#L192-L242",
+      "status": "same",
+      "owner": "EXT-050",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2469"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-050"
+      ]
+    },
+    "T2614": {
+      "previous_path": "tests/unit/test_dream_recovery_snapshot.py#L27-L30",
+      "status": "same",
+      "owner": "EXT-033",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2614"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-033"
+      ]
+    },
+    "T2620": {
+      "previous_path": "tests/unit/test_duplicate_receipt_reads.py#L109-L118",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2620"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T2735": {
+      "previous_path": "tests/unit/test_external_agent_progress_query.py#L71-L83",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2735"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T2736": {
+      "previous_path": "tests/unit/test_external_agent_progress_query.py#L86-L95",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2736"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T2758": {
+      "previous_path": "tests/unit/test_external_agent_supervision.py#L55-L73",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2758"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T2760": {
+      "previous_path": "tests/unit/test_external_agent_supervision.py#L111-L114",
+      "status": "same",
+      "owner": "EXT-012",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2760"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-012"
+      ]
+    },
+    "T2834": {
+      "previous_path": "tests/unit/test_forward_history.py#L61-L65",
+      "status": "same",
+      "owner": "CORE-067",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2834"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-067"
+      ]
+    },
+    "T2940": {
+      "previous_path": "tests/unit/test_http_environment.py#L113-L170",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 16,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T2940"
+      ],
+      "current_variants": 16,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3002": {
+      "previous_path": "tests/unit/test_local_device_read_storage.py#L27-L58",
+      "status": "same",
+      "owner": "EXT-014",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3002"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-014"
+      ]
+    },
+    "T3003": {
+      "previous_path": "tests/unit/test_local_device_read_storage.py#L61-L111",
+      "status": "same",
+      "owner": "EXT-014",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3003"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-014"
+      ]
+    },
+    "T3004": {
+      "previous_path": "tests/unit/test_local_device_read_storage.py#L114-L136",
+      "status": "same",
+      "owner": "EXT-014",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3004"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-014"
+      ]
+    },
+    "T3225": {
+      "previous_path": "tests/unit/test_migration_0110.py#L64-L409",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 3,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3225"
+      ],
+      "current_variants": 3,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3234": {
+      "previous_path": "tests/unit/test_migration_0120.py#L12-L66",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3234"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3235": {
+      "previous_path": "tests/unit/test_migration_0120.py#L69-L82",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3235"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3236": {
+      "previous_path": "tests/unit/test_migration_0120.py#L109-L133",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3236"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3237": {
+      "previous_path": "tests/unit/test_migration_0121.py#L12-L73",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3237"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3238": {
+      "previous_path": "tests/unit/test_migration_0122.py#L10-L36",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3238"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3239": {
+      "previous_path": "tests/unit/test_migration_0123.py#L12-L58",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3239"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3242": {
+      "previous_path": "tests/unit/test_migration_0127.py#L13-L96",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3242"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3244": {
+      "previous_path": "tests/unit/test_migration_0129.py#L11-L71",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3244"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3246": {
+      "previous_path": "tests/unit/test_migration_0131.py#L11-L84",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3246"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3249": {
+      "previous_path": "tests/unit/test_migration_0133.py#L100-L120",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3249"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3252": {
+      "previous_path": "tests/unit/test_migration_0136.py#L12-L58",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3252"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3253": {
+      "previous_path": "tests/unit/test_migration_0137.py#L11-L47",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3253"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3254": {
+      "previous_path": "tests/unit/test_migration_0138.py#L12-L101",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3254"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3255": {
+      "previous_path": "tests/unit/test_migration_0140.py#L10-L43",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3255"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3257": {
+      "previous_path": "tests/unit/test_migration_0142.py#L166-L198",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3257"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3261": {
+      "previous_path": "tests/unit/test_migration_0145.py#L153-L156",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3261"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3263": {
+      "previous_path": "tests/unit/test_migration_0145.py#L206-L260",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3263"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3264": {
+      "previous_path": "tests/unit/test_migration_0145.py#L263-L299",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3264"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3269": {
+      "previous_path": "tests/unit/test_migration_0150.py#L13-L46",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3269"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3270": {
+      "previous_path": "tests/unit/test_migration_0151.py#L19-L285",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3270"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3272": {
+      "previous_path": "tests/unit/test_migration_0152.py#L10-L49",
+      "status": "same",
+      "owner": "CORE-041",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3272"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-041"
+      ]
+    },
+    "T3274": {
+      "previous_path": "tests/unit/test_migration_0159.py#L20-L75",
+      "status": "same",
+      "owner": "CORE-062",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3274"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-062"
+      ]
+    },
+    "T3276": {
+      "previous_path": "tests/unit/test_migration_0161.py#L71-L73",
+      "status": "same",
+      "owner": "CORE-062",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3276"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-062"
+      ]
+    },
+    "T3277": {
+      "previous_path": "tests/unit/test_migration_0169.py#L52-L136",
+      "status": "same",
+      "owner": "CORE-062",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3277"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-062"
+      ]
+    },
+    "T3278": {
+      "previous_path": "tests/unit/test_migration_0170.py#L65-L163",
+      "status": "same",
+      "owner": "CORE-062",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3278"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-062"
+      ]
+    },
+    "T3286": {
+      "previous_path": "tests/unit/test_model_bundle_revision.py#L25-L42",
+      "status": "same",
+      "owner": "EXT-049",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3286"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-049"
+      ]
+    },
+    "T3358": {
+      "previous_path": "tests/unit/test_offline_database_owners.py#L11-L30",
+      "status": "same",
+      "owner": "CORE-043",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3358"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-043"
+      ]
+    },
+    "T3434": {
+      "previous_path": "tests/unit/test_participation_foreground_preparation.py#L45-L73",
+      "status": "same",
+      "owner": "EXT-080",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3434"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-080"
+      ]
+    },
+    "T3443": {
+      "previous_path": "tests/unit/test_participation_incremental.py#L67-L109",
+      "status": "same",
+      "owner": "EXT-080",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3443"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-080"
+      ]
+    },
+    "T3444": {
+      "previous_path": "tests/unit/test_participation_incremental.py#L112-L126",
+      "status": "same",
+      "owner": "EXT-080",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3444"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-080"
+      ]
+    },
+    "T3448": {
+      "previous_path": "tests/unit/test_participation_mention_snapshot.py#L76-L91",
+      "status": "same",
+      "owner": "EXT-080",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3448"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-080"
+      ]
+    },
+    "T3475": {
+      "previous_path": "tests/unit/test_participation_scope_lifecycle.py#L109-L127",
+      "status": "same",
+      "owner": "EXT-080",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3475"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-080"
+      ]
+    },
+    "T3523": {
+      "previous_path": "tests/unit/test_personal_entry_contract.py#L213-L226",
+      "status": "same",
+      "owner": "CORE-073",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3523"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-073"
+      ]
+    },
+    "T3628": {
+      "previous_path": "tests/unit/test_plugin_runner_isolation.py#L357-L422",
+      "status": "same",
+      "owner": "EXT-045",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3628"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-045"
+      ]
+    },
+    "T3629": {
+      "previous_path": "tests/unit/test_plugin_runner_isolation.py#L425-L518",
+      "status": "same",
+      "owner": "EXT-045",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3629"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-045"
+      ]
+    },
+    "T3654": {
+      "previous_path": "tests/unit/test_prepare_person_authority.py#L17-L63",
+      "status": "same",
+      "owner": "CORE-073",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3654"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-073"
+      ]
+    },
+    "T3655": {
+      "previous_path": "tests/unit/test_prepare_person_authority.py#L66-L90",
+      "status": "same",
+      "owner": "CORE-073",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3655"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-073"
+      ]
+    },
+    "T3790": {
+      "previous_path": "tests/unit/test_release_packaging.py#L22-L24",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3790"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3791": {
+      "previous_path": "tests/unit/test_release_packaging.py#L27-L80",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3791"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3792": {
+      "previous_path": "tests/unit/test_release_packaging.py#L83-L87",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3792"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3793": {
+      "previous_path": "tests/unit/test_release_packaging.py#L90-L98",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3793"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3794": {
+      "previous_path": "tests/unit/test_release_platforms.py#L106-L152",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 4,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3794"
+      ],
+      "current_variants": 4,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3795": {
+      "previous_path": "tests/unit/test_release_platforms.py#L265-L303",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 4,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3795"
+      ],
+      "current_variants": 4,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3796": {
+      "previous_path": "tests/unit/test_release_platforms.py#L323-L394",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3796"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3797": {
+      "previous_path": "tests/unit/test_release_platforms.py#L397-L460",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3797"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3798": {
+      "previous_path": "tests/unit/test_release_platforms.py#L463-L491",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3798"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3799": {
+      "previous_path": "tests/unit/test_release_platforms.py#L494-L505",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3799"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3800": {
+      "previous_path": "tests/unit/test_release_platforms.py#L508-L513",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3800"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3801": {
+      "previous_path": "tests/unit/test_release_platforms.py#L516-L557",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 8,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3801"
+      ],
+      "current_variants": 8,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3802": {
+      "previous_path": "tests/unit/test_release_platforms.py#L603-L613",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3802"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3805": {
+      "previous_path": "tests/unit/test_release_platforms.py#L669-L685",
+      "status": "same",
+      "owner": "EXT-040",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3805"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-040"
+      ]
+    },
+    "T3818": {
+      "previous_path": "tests/unit/test_retired_model_profile_route.py#L40-L44",
+      "status": "same",
+      "owner": "EXT-049",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3818"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-049"
+      ]
+    },
+    "T3878": {
+      "previous_path": "tests/unit/test_schema_guard_startup.py#L122-L144",
+      "status": "same",
+      "owner": "CORE-043",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3878"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-043"
+      ]
+    },
+    "T3879": {
+      "previous_path": "tests/unit/test_schema_guard_startup.py#L147-L187",
+      "status": "same",
+      "owner": "CORE-043",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3879"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-043"
+      ]
+    },
+    "T3919": {
+      "previous_path": "tests/unit/test_self_initiative_sources.py#L150-L165",
+      "status": "same",
+      "owner": "CORE-071",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3919"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-071"
+      ]
+    },
+    "T3984": {
+      "previous_path": "tests/unit/test_social_delivery_integrity.py#L387-L406",
+      "status": "same",
+      "owner": "CORE-072",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3984"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-072"
+      ]
+    },
+    "T3985": {
+      "previous_path": "tests/unit/test_social_identity_contracts.py#L8-L35",
+      "status": "same",
+      "owner": "CORE-073",
+      "previous_variants": 17,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3985"
+      ],
+      "current_variants": 17,
+      "current_owners": [
+        "CORE-073"
+      ]
+    },
+    "T3986": {
+      "previous_path": "tests/unit/test_social_identity_contracts.py#L38-L40",
+      "status": "same",
+      "owner": "CORE-073",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3986"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-073"
+      ]
+    },
+    "T3987": {
+      "previous_path": "tests/unit/test_social_illustration_recovery.py#L52-L101",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3987"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T3989": {
+      "previous_path": "tests/unit/test_social_illustration_recovery.py#L153-L189",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3989"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T3990": {
+      "previous_path": "tests/unit/test_social_illustration_recovery.py#L192-L242",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3990"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T3991": {
+      "previous_path": "tests/unit/test_social_illustration_recovery.py#L245-L294",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 3,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T3991"
+      ],
+      "current_variants": 3,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4000": {
+      "previous_path": "tests/unit/test_social_illustration_recovery.py#L717-L753",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4000"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4001": {
+      "previous_path": "tests/unit/test_social_illustration_recovery.py#L756-L784",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4001"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4003": {
+      "previous_path": "tests/unit/test_social_illustration_recovery.py#L821-L851",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4003"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4008": {
+      "previous_path": "tests/unit/test_social_illustrations.py#L265-L278",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4008"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4020": {
+      "previous_path": "tests/unit/test_social_illustrations.py#L682-L707",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4020"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4021": {
+      "previous_path": "tests/unit/test_social_illustrations.py#L710-L731",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4021"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4036": {
+      "previous_path": "tests/unit/test_social_source_keys.py#L175-L188",
+      "status": "same",
+      "owner": "CORE-072",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4036"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-072"
+      ]
+    },
+    "T4051": {
+      "previous_path": "tests/unit/test_sticker_deletion.py#L46-L62",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 4,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4051"
+      ],
+      "current_variants": 4,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4052": {
+      "previous_path": "tests/unit/test_sticker_deletion.py#L65-L79",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4052"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4104": {
+      "previous_path": "tests/unit/test_sticker_search_terms.py#L20-L35",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4104"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4105": {
+      "previous_path": "tests/unit/test_sticker_search_terms.py#L38-L47",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4105"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4106": {
+      "previous_path": "tests/unit/test_sticker_search_terms.py#L50-L71",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4106"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4107": {
+      "previous_path": "tests/unit/test_sticker_text_admission_recovery.py#L43-L56",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4107"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4108": {
+      "previous_path": "tests/unit/test_sticker_text_admission_recovery.py#L59-L84",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4108"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4115": {
+      "previous_path": "tests/unit/test_sticker_text_admission_recovery.py#L404-L424",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4115"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4116": {
+      "previous_path": "tests/unit/test_sticker_text_admission_recovery.py#L427-L493",
+      "status": "same",
+      "owner": "EXT-032",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4116"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "EXT-032"
+      ]
+    },
+    "T4191": {
+      "previous_path": "tests/unit/test_terminal_environment.py#L599-L623",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4191"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T4192": {
+      "previous_path": "tests/unit/test_terminal_environment.py#L626-L646",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4192"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T4193": {
+      "previous_path": "tests/unit/test_terminal_environment.py#L649-L657",
+      "status": "same",
+      "owner": "EXT-020",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4193"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "EXT-020"
+      ]
+    },
+    "T4259": {
+      "previous_path": "tests/unit/test_work_control_transitions.py#L96-L121",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 2,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4259"
+      ],
+      "current_variants": 2,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T4353": {
+      "previous_path": "tests/unit/test_work_protocol_continuity.py#L230-L266",
+      "status": "same",
+      "owner": "CORE-064",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4353"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-064"
+      ]
+    },
+    "T4485": {
+      "previous_path": "tests/unit/test_writer_c_source_atomicity.py#L190-L214",
+      "status": "same",
+      "owner": "CORE-043",
+      "previous_variants": 1,
+      "current_trace": "reference_passed",
+      "current_ids": [
+        "T4485"
+      ],
+      "current_variants": 1,
+      "current_owners": [
+        "CORE-043"
+      ]
+    }
+  }
+}

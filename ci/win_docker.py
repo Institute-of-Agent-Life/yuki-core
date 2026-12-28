@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
+from decimal import Decimal
 import shlex
 import shutil
 import subprocess
@@ -21,6 +23,21 @@ DOCKER = "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"
 HISTORY = Path.home() / ".yuki-v41" / "yuki-rust-usage.jsonl"
 
 
+def cache_reserve(images):
+    """Refuse leftover CI containers. Bound unattributed builder cache without touching it."""
+    filters = [arg for iid in images for arg in ("--filter", "ancestor=" + iid)]
+    if remote("ps", "-aq", *filters, stdout=subprocess.PIPE, check=True).stdout.strip():
+        raise ValueError("a Yuki CI container still holds the slot")
+    report = remote("system", "df", "--format", "{{.Type}} {{.Size}}",
+                    stdout=subprocess.PIPE, check=True).stdout.decode().splitlines()
+    rows = [line for line in report if line.startswith("Build Cache ")]
+    match = re.fullmatch(r"Build Cache ([0-9]+(?:[.][0-9]+)?)([kMGT]?)B", rows[0]) if len(rows) == 1 else None
+    if not match:
+        raise ValueError("unknown build cache usage")
+    # Docker prints rounded decimal units. Reserve an extra display unit.
+    return int((Decimal(match[1]) + 1) * 1000 ** (" kMGT".index(match[2]) if match[2] else 0))
+
+
 def image_bytes(selected):
     """The CI toolchain only. Docker counts inherited layers in each image's full size."""
     def query(*args):
@@ -30,6 +47,7 @@ def image_bytes(selected):
                            "reference=yuki-core/ci-win:*", "--filter", "label=io.yuki.ci.recipe")))
     if selected not in ids:
         raise ValueError("missing CI image")
+    reserve = cache_reserve(ids)
     images = {}
     for row in query("image", "inspect", "--format", "{{.Id}} {{.Size}} {{json .RootFS.Layers}}", *ids):
         iid, size, layers = row.split(" ", 2)
@@ -39,7 +57,7 @@ def image_bytes(selected):
     # The older toolchain is a prefix of the image with the compatibility fixtures.
     size, longest = max(images.values(), key=lambda pair: len(pair[1]))
     if all(layers == longest[:len(layers)] and 0 < count <= size for count, layers in images.values()):
-        return size
+        return size + reserve
     unique = {}
     for iid, (count, layers) in images.items():
         sizes = [int(n) for n in query("image", "history", "--no-trunc", "--human=false",
@@ -49,7 +67,7 @@ def image_bytes(selected):
         for i, length in enumerate(reversed(sizes)):
             if unique.setdefault(tuple(layers[:i+1]), length) != length:
                 raise ValueError("inconsistent layer size")
-    return sum(unique.values())
+    return sum(unique.values()) + reserve
 
 
 def container_runner():
@@ -62,7 +80,8 @@ def container_runner():
 def remote(*args, **kwargs):
     command = shlex.join([DOCKER, "--context", "desktop-linux", *args])
     return subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes",
-                           "-o", "ConnectTimeout=60", "win", command], **kwargs)
+                           "-o", "ConnectTimeout=60", "-o", "ServerAliveInterval=25",
+                           "-o", "ServerAliveCountMax=12", "win", command], **kwargs)
 
 
 def build_image(recipe):
@@ -186,12 +205,11 @@ def run(image, out, packed, history, command=RUN, stage_name=STAGE):
     measurements = {"peak_kind": "reservation_bound"}
     reason = "interrupted"
     try:
-        # The outer anonymous volume is for xattr fixtures. Rust, its packages, source and outputs
-        # share the nested bounded filesystem. --rm releases both mounts when the process exits.
+        # Never mount an unbounded scratch volume alongside the measured slot.
         # Reap orphaned stage children so a dead holder cannot keep the K16 slot busy.
         result = remote("run", "--rm", "-i", "--name", "yuki-core-win-ci", "--init", "--pull=never",
                         "--platform", "linux/amd64", "--cpus=16", "--memory=32g", "--pids-limit=1024",
-                        "--read-only", "--mount", "type=volume,dst=/tmp", "--tmpfs", MOUNT, "--log-driver=none",
+                        "--read-only", "--ipc=none", "--tmpfs", MOUNT, "--log-driver=none",
                         "--user", "1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                         "-e", "TMPDIR=/tmp/yuki/tmp", "-e", "HOME=/tmp/yuki/home", "-e", "YUKI_WIN_IMAGE=" + image["image_id"],
                         "-e", "CARGO_HOME=/tmp/yuki/cargo-home", "-e", "CARGO_TARGET_DIR=/tmp/yuki/cargo-target",

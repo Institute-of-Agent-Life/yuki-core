@@ -1,0 +1,6842 @@
+{
+  "commit": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "scripts": {
+    "yuki": "yuki.cli:main",
+    "yuki-bot": "yuki.main:run",
+    "yuki-agent-connector": "yuki_agent_connector.cli:main"
+  },
+  "commands": {
+    "yuki init-db": {
+      "arguments": [
+        {
+          "name": "character_name",
+          "flags": [
+            "--character-name"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L1434",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-040",
+      "source": "src/yuki/cli.py#L1433"
+    },
+    "yuki render-snowluma-config": {
+      "arguments": [
+        {
+          "name": "output",
+          "flags": [
+            "--output"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L1439",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": true,
+      "owner": "CORE-072",
+      "source": "src/yuki/cli.py#L1435"
+    },
+    "yuki render-snowluma-runtime": {
+      "arguments": [
+        {
+          "name": "output",
+          "flags": [
+            "--output"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L1444",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": true,
+      "owner": "CORE-072",
+      "source": "src/yuki/cli.py#L1440"
+    },
+    "yuki gateway doctor": {
+      "arguments": [
+        {
+          "name": "provider",
+          "flags": [
+            "--provider"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "snowluma"
+          ],
+          "source": "src/yuki/cli.py#L1451",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "CORE-072",
+      "source": "src/yuki/cli.py#L1447"
+    },
+    "yuki gateway": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "CORE-072",
+      "source": "src/yuki/cli.py#L1445"
+    },
+    "yuki setup": {
+      "arguments": [
+        {
+          "name": "setup_action",
+          "flags": [],
+          "required": false,
+          "nargs": "?",
+          "choices": [
+            "configure",
+            "validate",
+            "apply-pending",
+            "verify",
+            "environment-check",
+            "desktop-configure",
+            "desktop-pair",
+            "provider-presets",
+            "platforms-migrate",
+            "snowluma"
+          ],
+          "source": "src/yuki/deployment_setup/command.py#L111",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "deployment_root",
+          "flags": [
+            "--deployment-root"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L128",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "no_color",
+          "flags": [
+            "--no-color"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L129",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "health_url",
+          "flags": [
+            "--health-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L130",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "timeout",
+          "flags": [
+            "--timeout"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L131",
+          "action": "_StoreAction",
+          "type": "float"
+        },
+        {
+          "name": "json",
+          "flags": [
+            "--json"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L132",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "image",
+          "flags": [
+            "--image"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L133",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "disable",
+          "flags": [
+            "--disable"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L134",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "network",
+          "flags": [
+            "--network"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L139",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "url",
+          "flags": [
+            "--url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/deployment_setup/command.py#L142",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-040",
+      "source": "src/yuki/deployment_setup/command.py#L110"
+    },
+    "yuki secret set": {
+      "arguments": [
+        {
+          "name": "person_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L1459",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "name",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L1460",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "from_env",
+          "flags": [
+            "--from-env"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L1461",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/cli.py#L1458"
+    },
+    "yuki secret": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/cli.py#L1457"
+    },
+    "yuki plugin list": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L216"
+    },
+    "yuki plugin discover": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L217"
+    },
+    "yuki plugin inspect": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L220",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L219"
+    },
+    "yuki plugin permissions": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L220",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L219"
+    },
+    "yuki plugin approve": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L220",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "permission",
+          "flags": [
+            "--permission"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L222",
+          "action": "_AppendAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L219"
+    },
+    "yuki plugin enable": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L220",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L219"
+    },
+    "yuki plugin disable": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L220",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L219"
+    },
+    "yuki plugin doctor": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L220",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L219"
+    },
+    "yuki plugin validate": {
+      "arguments": [
+        {
+          "name": "path",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L224",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L223"
+    },
+    "yuki plugin docs": {
+      "arguments": [
+        {
+          "name": "path",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L226",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L225"
+    },
+    "yuki plugin test": {
+      "arguments": [
+        {
+          "name": "path",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L228",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L227"
+    },
+    "yuki plugin configuration": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L230",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "scope",
+          "flags": [
+            "--scope"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [
+            "global",
+            "user",
+            "group"
+          ],
+          "source": "src/yuki/cli.py#L231",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "owner",
+          "flags": [
+            "--owner"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L232",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L229"
+    },
+    "yuki plugin configure": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L234",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "file",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L235",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L236",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L237",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L233"
+    },
+    "yuki plugin observe": {
+      "arguments": [
+        {
+          "name": "plugin_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L239",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "cursor",
+          "flags": [
+            "--cursor"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L240",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L241",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L238"
+    },
+    "yuki plugin retry-outbox": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L243",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L244",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L245",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L242"
+    },
+    "yuki plugin": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-047",
+      "source": "src/yuki/cli.py#L212"
+    },
+    "yuki model routes": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/cli.py#L253"
+    },
+    "yuki model profiles": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/cli.py#L254"
+    },
+    "yuki model stats": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/cli.py#L255"
+    },
+    "yuki model": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-049",
+      "source": "src/yuki/cli.py#L251"
+    },
+    "yuki runtime snapshot": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-037",
+      "source": "src/yuki/cli.py#L259"
+    },
+    "yuki runtime memory-session": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-037",
+      "source": "src/yuki/cli.py#L260"
+    },
+    "yuki runtime": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-037",
+      "source": "src/yuki/cli.py#L257"
+    },
+    "yuki memory audit": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L267",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L266"
+    },
+    "yuki memory stats": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L269",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "hours",
+          "flags": [
+            "--hours"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L270",
+          "action": "_StoreAction",
+          "type": "float"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L268"
+    },
+    "yuki memory hygiene scan": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L274",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L273"
+    },
+    "yuki memory hygiene apply": {
+      "arguments": [
+        {
+          "name": "fingerprint",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L276",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L277",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L275"
+    },
+    "yuki memory hygiene rebuild-fts": {
+      "arguments": [
+        {
+          "name": "fingerprint",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L279",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L280",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L278"
+    },
+    "yuki memory hygiene task-scoped show": {
+      "arguments": [
+        {
+          "name": "plan",
+          "flags": [
+            "--plan"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L301",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L302",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "content",
+          "flags": [
+            "--content"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L304",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L300"
+    },
+    "yuki memory hygiene task-scoped apply": {
+      "arguments": [
+        {
+          "name": "plan",
+          "flags": [
+            "--plan"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L301",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L302",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L300"
+    },
+    "yuki memory hygiene task-scoped revert": {
+      "arguments": [
+        {
+          "name": "plan",
+          "flags": [
+            "--plan"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L301",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L302",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L300"
+    },
+    "yuki memory hygiene task-scoped": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L290"
+    },
+    "yuki memory hygiene": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L271"
+    },
+    "yuki memory resident show": {
+      "arguments": [
+        {
+          "name": "space",
+          "flags": [
+            "--space"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L321",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "self_owner",
+          "flags": [
+            "--self"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L323",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L324",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "content",
+          "flags": [
+            "--content"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L331",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L328"
+    },
+    "yuki memory resident render": {
+      "arguments": [
+        {
+          "name": "conversation",
+          "flags": [
+            "--conversation"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L333",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L334",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L332"
+    },
+    "yuki memory resident check": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L338",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L335"
+    },
+    "yuki memory resident set": {
+      "arguments": [
+        {
+          "name": "space",
+          "flags": [
+            "--space"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L321",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "self_owner",
+          "flags": [
+            "--self"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L323",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L324",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "facts",
+          "flags": [
+            "--facts"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L343",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L340"
+    },
+    "yuki memory resident unlock": {
+      "arguments": [
+        {
+          "name": "space",
+          "flags": [
+            "--space"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L321",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L324",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L345"
+    },
+    "yuki memory resident select": {
+      "arguments": [
+        {
+          "name": "space",
+          "flags": [
+            "--space"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L321",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L324",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "dry_run",
+          "flags": [
+            "--dry-run"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L353",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "content",
+          "flags": [
+            "--content"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L354",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L348"
+    },
+    "yuki memory resident status": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L356",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L355"
+    },
+    "yuki memory resident": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L312"
+    },
+    "yuki memory episodes render": {
+      "arguments": [
+        {
+          "name": "conversation",
+          "flags": [
+            "--conversation"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L368",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L367"
+    },
+    "yuki memory episodes check": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L369"
+    },
+    "yuki memory episodes show": {
+      "arguments": [
+        {
+          "name": "conversation",
+          "flags": [
+            "--conversation"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L375",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "content",
+          "flags": [
+            "--content"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L376",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L372"
+    },
+    "yuki memory episodes set": {
+      "arguments": [
+        {
+          "name": "conversation",
+          "flags": [
+            "--conversation"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L380",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "facts",
+          "flags": [
+            "--facts"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L381",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L377"
+    },
+    "yuki memory episodes lock": {
+      "arguments": [
+        {
+          "name": "conversation",
+          "flags": [
+            "--conversation"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L383",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L382"
+    },
+    "yuki memory episodes unlock": {
+      "arguments": [
+        {
+          "name": "conversation",
+          "flags": [
+            "--conversation"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L385",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L384"
+    },
+    "yuki memory episodes generate": {
+      "arguments": [
+        {
+          "name": "conversation",
+          "flags": [
+            "--conversation"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L390",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "all",
+          "flags": [
+            "--all"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L391",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "out",
+          "flags": [
+            "--out"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L392",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L386"
+    },
+    "yuki memory episodes apply": {
+      "arguments": [
+        {
+          "name": "plan",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L396",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L393"
+    },
+    "yuki memory episodes backfill-titles": {
+      "arguments": [
+        {
+          "name": "dry_run",
+          "flags": [
+            "--dry-run"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L401",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L402",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L397"
+    },
+    "yuki memory episodes set-title": {
+      "arguments": [
+        {
+          "name": "fact",
+          "flags": [
+            "--fact"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L404",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "text",
+          "flags": [
+            "--text"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L405",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L403"
+    },
+    "yuki memory episodes status": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L423",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L406"
+    },
+    "yuki memory episodes": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L362"
+    },
+    "yuki memory profile show": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L436",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "audience",
+          "flags": [
+            "--audience"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "public",
+            "private"
+          ],
+          "source": "src/yuki/cli.py#L437",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "content",
+          "flags": [
+            "--content"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L441",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L440"
+    },
+    "yuki memory profile history": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L436",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "audience",
+          "flags": [
+            "--audience"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "public",
+            "private"
+          ],
+          "source": "src/yuki/cli.py#L437",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L442"
+    },
+    "yuki memory profile diff": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L436",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "audience",
+          "flags": [
+            "--audience"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "public",
+            "private"
+          ],
+          "source": "src/yuki/cli.py#L437",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "from_version",
+          "flags": [
+            "--from"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L444",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "to_version",
+          "flags": [
+            "--to"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L445",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "content",
+          "flags": [
+            "--content"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L446",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L443"
+    },
+    "yuki memory profile rollback": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L436",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "audience",
+          "flags": [
+            "--audience"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "public",
+            "private"
+          ],
+          "source": "src/yuki/cli.py#L437",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "to_version",
+          "flags": [
+            "--to"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L452",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L448"
+    },
+    "yuki memory profile lock": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L436",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "audience",
+          "flags": [
+            "--audience"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "public",
+            "private"
+          ],
+          "source": "src/yuki/cli.py#L437",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L453"
+    },
+    "yuki memory profile unlock": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L436",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "audience",
+          "flags": [
+            "--audience"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "public",
+            "private"
+          ],
+          "source": "src/yuki/cli.py#L437",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L454"
+    },
+    "yuki memory profile generate": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L459",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "displayed",
+          "flags": [
+            "--displayed"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L460",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "audience",
+          "flags": [
+            "--audience"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [
+            "public",
+            "private"
+          ],
+          "source": "src/yuki/cli.py#L461",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "out",
+          "flags": [
+            "--out"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L464",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L455"
+    },
+    "yuki memory profile apply": {
+      "arguments": [
+        {
+          "name": "plan",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L468",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L465"
+    },
+    "yuki memory profile members": {
+      "arguments": [
+        {
+          "name": "space",
+          "flags": [
+            "--space"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L470",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "pin",
+          "flags": [
+            "--pin"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L472",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "unpin",
+          "flags": [
+            "--unpin"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/cli.py#L473",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L469"
+    },
+    "yuki memory profile check": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L474"
+    },
+    "yuki memory profile status": {
+      "arguments": [
+        {
+          "name": "database_url",
+          "flags": [
+            "--database-url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/cli.py#L494",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L478"
+    },
+    "yuki memory profile": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L429"
+    },
+    "yuki memory": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-079",
+      "source": "src/yuki/cli.py#L264"
+    },
+    "yuki admin health": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L45"
+    },
+    "yuki admin character show": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L49"
+    },
+    "yuki admin character update": {
+      "arguments": [
+        {
+          "name": "display_name",
+          "flags": [
+            "--display-name"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L51",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "slug",
+          "flags": [
+            "--slug"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L52",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "bio",
+          "flags": [
+            "--bio"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L53",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L50"
+    },
+    "yuki admin character soul show": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L56"
+    },
+    "yuki admin character soul set": {
+      "arguments": [
+        {
+          "name": "file",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L58",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L59",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L57"
+    },
+    "yuki admin character soul reload": {
+      "arguments": [
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L61"
+    },
+    "yuki admin character soul": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L55"
+    },
+    "yuki admin character": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L46"
+    },
+    "yuki admin operation": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L63",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L62"
+    },
+    "yuki admin trace": {
+      "arguments": [
+        {
+          "name": "kind",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "turn",
+            "work",
+            "event"
+          ],
+          "source": "src/yuki/admin_api/cli.py#L65",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L66",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "content",
+          "flags": [
+            "--content"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L67",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "after",
+          "flags": [
+            "--after"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L68",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L69",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L64"
+    },
+    "yuki admin person list": {
+      "arguments": [
+        {
+          "name": "after",
+          "flags": [
+            "--after"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L38",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L39",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L71"
+    },
+    "yuki admin person create": {
+      "arguments": [
+        {
+          "name": "display_name",
+          "flags": [
+            "--display-name"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L73",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L72"
+    },
+    "yuki admin person show": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L76",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L75"
+    },
+    "yuki admin person enable": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L79",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L78"
+    },
+    "yuki admin person disable": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L79",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L78"
+    },
+    "yuki admin person forget": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L82",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L81"
+    },
+    "yuki admin person merge": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L85",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "to_person",
+          "flags": [
+            "--to-person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L86",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L84"
+    },
+    "yuki admin person rename": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L89",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "display_name",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L90",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L88"
+    },
+    "yuki admin person superuser grant": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L95",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L94"
+    },
+    "yuki admin person superuser revoke": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L95",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L94"
+    },
+    "yuki admin person superuser": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L92"
+    },
+    "yuki admin person": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L70"
+    },
+    "yuki admin client pair": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L99",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "purpose",
+          "flags": [
+            "--purpose"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [
+            "chat",
+            "connector"
+          ],
+          "source": "src/yuki/admin_api/cli.py#L100",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L98"
+    },
+    "yuki admin client revoke": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L104",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L103"
+    },
+    "yuki admin client delete": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L104",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L103"
+    },
+    "yuki admin client": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L97"
+    },
+    "yuki admin binding list": {
+      "arguments": [
+        {
+          "name": "after",
+          "flags": [
+            "--after"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L38",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L39",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L109",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "platform",
+          "flags": [
+            "--platform"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L110",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "account",
+          "flags": [
+            "--account"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L111",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L107"
+    },
+    "yuki admin binding attach": {
+      "arguments": [
+        {
+          "name": "person",
+          "flags": [
+            "--person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L113",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "platform",
+          "flags": [
+            "--platform"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L114",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "account",
+          "flags": [
+            "--account"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L115",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "display_name",
+          "flags": [
+            "--display-name"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L116",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L112"
+    },
+    "yuki admin binding show": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L119",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L118"
+    },
+    "yuki admin binding enable": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L122",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L121"
+    },
+    "yuki admin binding disable": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L122",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L121"
+    },
+    "yuki admin binding unbind": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L122",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L121"
+    },
+    "yuki admin binding transfer": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L125",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "to_person",
+          "flags": [
+            "--to-person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L126",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L124"
+    },
+    "yuki admin binding": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L106"
+    },
+    "yuki admin presence list": {
+      "arguments": [
+        {
+          "name": "after",
+          "flags": [
+            "--after"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L38",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L39",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L129"
+    },
+    "yuki admin presence show": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L131",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L130"
+    },
+    "yuki admin presence register": {
+      "arguments": [
+        {
+          "name": "platform",
+          "flags": [
+            "--platform"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L133",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "account",
+          "flags": [
+            "--account"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L134",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "expected_assignment",
+          "flags": [
+            "--expected-assignment"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L135",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "display_name",
+          "flags": [
+            "--display-name"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L136",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L132"
+    },
+    "yuki admin presence transfer": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L139",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "to_person",
+          "flags": [
+            "--to-person"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L140",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L138"
+    },
+    "yuki admin presence unregister": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L143",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L142"
+    },
+    "yuki admin presence enable": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L147",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L146"
+    },
+    "yuki admin presence disable": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L147",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L146"
+    },
+    "yuki admin presence ingest": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L147",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "state",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "on",
+            "off"
+          ],
+          "source": "src/yuki/admin_api/cli.py#L150",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L146"
+    },
+    "yuki admin presence": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L128"
+    },
+    "yuki admin model show": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L152"
+    },
+    "yuki admin model migrate-legacy": {
+      "arguments": [
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L154",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L153"
+    },
+    "yuki admin model apply": {
+      "arguments": [
+        {
+          "name": "file",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L156",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L155"
+    },
+    "yuki admin model secret set": {
+      "arguments": [
+        {
+          "name": "name",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L160",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "from_env",
+          "flags": [
+            "--from-env"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L161",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L159"
+    },
+    "yuki admin model secret": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L158"
+    },
+    "yuki admin model oauth status": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L165"
+    },
+    "yuki admin model oauth login": {
+      "arguments": [
+        {
+          "name": "account",
+          "flags": [
+            "--account"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L170",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L170"
+    },
+    "yuki admin model oauth logout": {
+      "arguments": [
+        {
+          "name": "account",
+          "flags": [
+            "--account"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L170",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L170"
+    },
+    "yuki admin model oauth": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L163"
+    },
+    "yuki admin model semantic use": {
+      "arguments": [
+        {
+          "name": "provider",
+          "flags": [
+            "--provider"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "jev",
+            "tencent_jev",
+            "aliyun_decision",
+            "custom"
+          ],
+          "source": "src/yuki/admin_api/cli.py#L173",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "name",
+          "flags": [
+            "--name"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L174",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "endpoint",
+          "flags": [
+            "--endpoint"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L175",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_model",
+          "flags": [
+            "--request-model"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L176",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "response_model",
+          "flags": [
+            "--response-model"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L177",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "timeout",
+          "flags": [
+            "--timeout"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L178",
+          "action": "_StoreAction",
+          "type": "float"
+        },
+        {
+          "name": "key_env",
+          "flags": [
+            "--key-env"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L179",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "from_env",
+          "flags": [
+            "--from-env"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L180",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L172"
+    },
+    "yuki admin model semantic": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L171"
+    },
+    "yuki admin model": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-049",
+      "source": "src/yuki/admin_api/cli.py#L151"
+    },
+    "yuki admin work list": {
+      "arguments": [
+        {
+          "name": "after",
+          "flags": [
+            "--after"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L38",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L39",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "state",
+          "flags": [
+            "--state"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L185",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L183"
+    },
+    "yuki admin work show": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L187",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L186"
+    },
+    "yuki admin work cancel": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L190",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L189"
+    },
+    "yuki admin work resume": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L190",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L32",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/admin_api/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L189"
+    },
+    "yuki admin work": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L182"
+    },
+    "yuki admin": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-039",
+      "source": "src/yuki/admin_api/cli.py#L43"
+    },
+    "yuki client openapi": {
+      "arguments": [
+        {
+          "name": "output",
+          "flags": [
+            "--output"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-078",
+      "source": "src/yuki/client_sdk/cli.py#L33"
+    },
+    "yuki client pair": {
+      "arguments": [
+        {
+          "name": "code_env",
+          "flags": [
+            "--code-env"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L36",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "label",
+          "flags": [
+            "--label"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L37",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L35"
+    },
+    "yuki client me": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L39"
+    },
+    "yuki client home": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L39"
+    },
+    "yuki client watch": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L39"
+    },
+    "yuki client pending": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L39"
+    },
+    "yuki client link-code": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L39"
+    },
+    "yuki client send": {
+      "arguments": [
+        {
+          "name": "text",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L41",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "attachment",
+          "flags": [
+            "--attachment"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L42",
+          "action": "_AppendAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L43",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "draft",
+          "flags": [
+            "--draft"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L44",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L40"
+    },
+    "yuki client input": {
+      "arguments": [
+        {
+          "name": "work_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L46",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "text",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L47",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L48",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "draft",
+          "flags": [
+            "--draft"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L49",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L45"
+    },
+    "yuki client cancel": {
+      "arguments": [
+        {
+          "name": "work_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L51",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "revision",
+          "flags": [
+            "--revision"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L52",
+          "action": "_StoreAction",
+          "type": "int"
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L53",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L50"
+    },
+    "yuki client upload": {
+      "arguments": [
+        {
+          "name": "file",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L55",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "kind",
+          "flags": [
+            "--kind"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [
+            "file",
+            "image",
+            "video",
+            "record"
+          ],
+          "source": "src/yuki/client_sdk/cli.py#L56",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L57",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L54"
+    },
+    "yuki client retry": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L59",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L59"
+    },
+    "yuki client request": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L59",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L59"
+    },
+    "yuki client work": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L59",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L59"
+    },
+    "yuki client revoke": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L59",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L59"
+    },
+    "yuki client events": {
+      "arguments": [
+        {
+          "name": "conversation_id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L61",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "after",
+          "flags": [
+            "--after"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L62",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L60"
+    },
+    "yuki client artifact": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L64",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "version",
+          "flags": [
+            "--version"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L65",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "output",
+          "flags": [
+            "--output"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L66",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L63"
+    },
+    "yuki client": {
+      "arguments": [
+        {
+          "name": "url",
+          "flags": [
+            "--url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L22",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "token_env",
+          "flags": [
+            "--token-env"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L23",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "entry_binding",
+          "flags": [
+            "--entry-binding"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L24",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "state",
+          "flags": [
+            "--state"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/client_sdk/cli.py#L25",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": false,
+      "owner": "EXT-015",
+      "source": "src/yuki/client_sdk/cli.py#L21"
+    },
+    "yuki acp": {
+      "arguments": [
+        {
+          "name": "url",
+          "flags": [
+            "--url"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/acp_adapter/cli.py#L21",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "token_env",
+          "flags": [
+            "--token-env"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/acp_adapter/cli.py#L22",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "entry_binding",
+          "flags": [
+            "--entry-binding"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/acp_adapter/cli.py#L23",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "state_dir",
+          "flags": [
+            "--state-dir"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "src/yuki/acp_adapter/cli.py#L24",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-018",
+      "source": "src/yuki/acp_adapter/cli.py#L20"
+    },
+    "yuki": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-046",
+      "source": "src/yuki/cli.py#L1431"
+    },
+    "yuki-agent-connector pair": {
+      "arguments": [
+        {
+          "name": "url",
+          "flags": [
+            "--url"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L38",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "label",
+          "flags": [
+            "--label"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L39",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "code_stdin",
+          "flags": [
+            "--code-stdin"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L40",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L37"
+    },
+    "yuki-agent-connector server": {
+      "arguments": [
+        {
+          "name": "url",
+          "flags": [
+            "--url"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L42",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L41"
+    },
+    "yuki-agent-connector instance list": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L45"
+    },
+    "yuki-agent-connector instance configure": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L46"
+    },
+    "yuki-agent-connector instance add": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [
+            "--id"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L48",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "label",
+          "flags": [
+            "--label"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L49",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "driver",
+          "flags": [
+            "--driver"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "codex",
+            "claude",
+            "acp"
+          ],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L50",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "command",
+          "flags": [
+            "--command"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L51",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "cwd",
+          "flags": [
+            "--cwd"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L52",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "socket",
+          "flags": [
+            "--socket"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L55",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "endpoint",
+          "flags": [
+            "--endpoint"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L56",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "agent_arg",
+          "flags": [
+            "--agent-arg"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L57",
+          "action": "_AppendAction",
+          "type": null
+        },
+        {
+          "name": "env",
+          "flags": [
+            "--env"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L58",
+          "action": "_AppendAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L47"
+    },
+    "yuki-agent-connector instance remove": {
+      "arguments": [
+        {
+          "name": "id",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L60",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L59"
+    },
+    "yuki-agent-connector instance": {
+      "arguments": [],
+      "leaf": false,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L43"
+    },
+    "yuki-agent-connector doctor": {
+      "arguments": [
+        {
+          "name": "instance",
+          "flags": [
+            "--instance"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L64",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L61"
+    },
+    "yuki-agent-connector status": {
+      "arguments": [
+        {
+          "name": "json",
+          "flags": [
+            "--json"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L66",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L65"
+    },
+    "yuki-agent-connector full-access": {
+      "arguments": [
+        {
+          "name": "enabled",
+          "flags": [
+            "--enabled"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L68",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "json",
+          "flags": [
+            "--json"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L69",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L67"
+    },
+    "yuki-agent-connector discover": {
+      "arguments": [
+        {
+          "name": "json",
+          "flags": [
+            "--json"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L73",
+          "action": "_StoreTrueAction",
+          "type": null
+        },
+        {
+          "name": "instance",
+          "flags": [
+            "--instance"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L74",
+          "action": "_StoreAction",
+          "type": null
+        },
+        {
+          "name": "driver",
+          "flags": [
+            "--driver"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [
+            "codex",
+            "claude",
+            "acp"
+          ],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L75",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L70"
+    },
+    "yuki-agent-connector diagnose": {
+      "arguments": [
+        {
+          "name": "instance",
+          "flags": [
+            "--instance"
+          ],
+          "required": true,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L77",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L76"
+    },
+    "yuki-agent-connector run": {
+      "arguments": [
+        {
+          "name": "desktop_stdin",
+          "flags": [
+            "--desktop-stdin"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L79",
+          "action": "_StoreTrueAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L78"
+    },
+    "yuki-agent-connector logs": {
+      "arguments": [
+        {
+          "name": "lines",
+          "flags": [
+            "--lines"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L83",
+          "action": "_StoreAction",
+          "type": "int"
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L82"
+    },
+    "yuki-agent-connector service": {
+      "arguments": [
+        {
+          "name": "operation",
+          "flags": [],
+          "required": true,
+          "nargs": null,
+          "choices": [
+            "install",
+            "start",
+            "stop",
+            "status",
+            "uninstall"
+          ],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L85",
+          "action": "_StoreAction",
+          "type": null
+        }
+      ],
+      "leaf": true,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L84"
+    },
+    "yuki-agent-connector": {
+      "arguments": [
+        {
+          "name": "version",
+          "flags": [
+            "--version"
+          ],
+          "required": false,
+          "nargs": 0,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L33",
+          "action": "_VersionAction",
+          "type": null
+        },
+        {
+          "name": "data_dir",
+          "flags": [
+            "--data-dir"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L34",
+          "action": "_StoreAction",
+          "type": "Path"
+        },
+        {
+          "name": "config",
+          "flags": [
+            "--config"
+          ],
+          "required": false,
+          "nargs": null,
+          "choices": [],
+          "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L35",
+          "action": "_StoreAction",
+          "type": "Path"
+        }
+      ],
+      "leaf": false,
+      "owner": "EXT-075",
+      "source": "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L32"
+    },
+    "yuki-bot": {
+      "arguments": [],
+      "leaf": true,
+      "owner": "EXT-040",
+      "source": "src/yuki/main.py#L183"
+    }
+  },
+  "settings": {
+    "YUKI_VERSION": {
+      "template_line": 6,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "COMPOSE_PROFILES": {
+      "template_line": 8,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "YUKI_PORT": {
+      "template_line": 12,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_CHARACTER_NAME": {
+      "template_line": 16,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_PROFILE": {
+      "template_line": 23,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_RUNTIME": {
+      "template_line": 26,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_MEMORY_MIB": {
+      "template_line": 29,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_SWAP_MIB": {
+      "template_line": 30,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_CPUS": {
+      "template_line": 31,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_PIDS": {
+      "template_line": 32,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_TMP_MIB": {
+      "template_line": 33,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_SHM_MIB": {
+      "template_line": 34,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_PACKAGES": {
+      "template_line": 36,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_PROXY": {
+      "template_line": 40,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_RESOLV_CONF": {
+      "template_line": 42,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_DISPLAY_IDLE_MINUTES": {
+      "template_line": 44,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_SNAPSHOT_KEEP": {
+      "template_line": 46,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "YUKI_SANDBOX_SNAPSHOT_INTERVAL_HOURS": {
+      "template_line": 48,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "ALL_PROXY": {
+      "template_line": 54,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "NO_PROXY": {
+      "template_line": 55,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "HTTPS_PROXY": {
+      "template_line": 56,
+      "enabled_example": false,
+      "owner": "EXT-040"
+    },
+    "ONEBOT_ACCESS_TOKEN": {
+      "template_line": 62,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "onebot_access_token",
+      "required": false,
+      "alias": false
+    },
+    "CONTROL_OPERATORS_FILE": {
+      "template_line": 70,
+      "enabled_example": false,
+      "owner": "EXT-039",
+      "field": "control_operators_file",
+      "required": false,
+      "alias": false
+    },
+    "ADMIN_API_URL": {
+      "template_line": 73,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "admin_api_url",
+      "required": false,
+      "alias": false
+    },
+    "CLIENT_PUBLIC_URL": {
+      "template_line": 76,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "client_public_url",
+      "required": false,
+      "alias": false
+    },
+    "SNOWLUMA_IMAGE": {
+      "template_line": 79,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_VNC_HOST": {
+      "template_line": 82,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_UID": {
+      "template_line": 83,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_GID": {
+      "template_line": 84,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_MEMORY_LIMIT": {
+      "template_line": 85,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_MEMORY_SOFT_LIMIT_MIB": {
+      "template_line": 86,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_RESTART_INTERVAL_HOURS": {
+      "template_line": 87,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_RESTART_QUIET_SECONDS": {
+      "template_line": 88,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_RESTART_COOLDOWN_SECONDS": {
+      "template_line": 89,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_ONEBOT_RECONNECT_INTERVAL_MS": {
+      "template_line": 90,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS": {
+      "template_line": 91,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "onebot_reconnect_catchup_max_age_seconds",
+      "required": false,
+      "alias": false
+    },
+    "SNOWLUMA_SHM_SIZE": {
+      "template_line": 92,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_VNC_PASSWORD": {
+      "template_line": 93,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_WEBUI_BIND_ADDRESS": {
+      "template_line": 94,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_WEBUI_HOST_PORT": {
+      "template_line": 95,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_LOG_LEVEL": {
+      "template_line": 96,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_SCREEN": {
+      "template_line": 97,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_HOOK_AUTOLOAD": {
+      "template_line": 98,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_QQ_FLAGS": {
+      "template_line": 99,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "SNOWLUMA_EXTRA_QQ_HOMES": {
+      "template_line": 102,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "ENABLED_GROUPS": {
+      "template_line": 106,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "enabled_groups_csv",
+      "required": false,
+      "alias": false
+    },
+    "IGNORED_BOT_USERS": {
+      "template_line": 107,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "ignored_bot_users_csv",
+      "required": false,
+      "alias": false
+    },
+    "AI_PREFIX": {
+      "template_line": 108,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "ai_prefix",
+      "required": false,
+      "alias": false
+    },
+    "LLM_PROVIDER": {
+      "template_line": 111,
+      "enabled_example": true,
+      "owner": "EXT-040"
+    },
+    "LLM_BASE_URL": {
+      "template_line": 112,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "llm_base_url",
+      "required": false,
+      "alias": false
+    },
+    "LLM_API_KEY": {
+      "template_line": 113,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "llm_api_key",
+      "required": false,
+      "alias": false
+    },
+    "LLM_MODEL": {
+      "template_line": 114,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "llm_model",
+      "required": false,
+      "alias": false
+    },
+    "EXECUTION_TRACE_RETENTION_DAYS": {
+      "template_line": 116,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "execution_trace_retention_days",
+      "required": false,
+      "alias": false
+    },
+    "EXECUTION_TRACE_MAX_PAYLOAD_BYTES": {
+      "template_line": 117,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "execution_trace_max_payload_bytes",
+      "required": false,
+      "alias": false
+    },
+    "LLM_TEMPERATURE": {
+      "template_line": 118,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "llm_temperature",
+      "required": false,
+      "alias": false
+    },
+    "LLM_MAX_OUTPUT_TOKENS": {
+      "template_line": 119,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "llm_max_output_tokens",
+      "required": false,
+      "alias": false
+    },
+    "MODEL_PROFILES_FILE": {
+      "template_line": 121,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "model_profiles_file",
+      "required": false,
+      "alias": false
+    },
+    "LLM_FLASH_BASE_URL": {
+      "template_line": 123,
+      "enabled_example": false,
+      "owner": "EXT-039",
+      "field": "llm_flash_base_url",
+      "required": false,
+      "alias": false
+    },
+    "LLM_FLASH_API_KEY": {
+      "template_line": 124,
+      "enabled_example": false,
+      "owner": "EXT-039",
+      "field": "llm_flash_api_key",
+      "required": false,
+      "alias": false
+    },
+    "LLM_FLASH_MODEL": {
+      "template_line": 125,
+      "enabled_example": false,
+      "owner": "EXT-039",
+      "field": "llm_flash_model",
+      "required": false,
+      "alias": false
+    },
+    "MODEL_STATS_RECENT_ERROR_LIMIT": {
+      "template_line": 126,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "model_stats_recent_error_limit",
+      "required": false,
+      "alias": false
+    },
+    "LLM_THINKING_ENABLED": {
+      "template_line": 128,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "llm_thinking_enabled",
+      "required": false,
+      "alias": false
+    },
+    "LLM_REASONING_EFFORT": {
+      "template_line": 131,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "llm_reasoning_effort",
+      "required": false,
+      "alias": false
+    },
+    "SOUL_FILE": {
+      "template_line": 133,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "soul_file",
+      "required": false,
+      "alias": false
+    },
+    "BOT_ALIASES": {
+      "template_line": 137,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "bot_aliases_csv",
+      "required": false,
+      "alias": false
+    },
+    "LOG_LEVEL": {
+      "template_line": 141,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "log_level",
+      "required": false,
+      "alias": false
+    },
+    "CONTEXT_COMPACT_TRIGGER_TOKENS": {
+      "template_line": 143,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "context_compact_trigger_tokens",
+      "required": false,
+      "alias": false
+    },
+    "WORK_PROTOCOL_TOTAL_MAX_BYTES": {
+      "template_line": 145,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "work_protocol_total_max_bytes",
+      "required": false,
+      "alias": false
+    },
+    "WORK_PROTOCOL_OBJECT_MAX_BYTES": {
+      "template_line": 146,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "work_protocol_object_max_bytes",
+      "required": false,
+      "alias": false
+    },
+    "WORK_PROTOCOL_DISK_RESERVE_BYTES": {
+      "template_line": 147,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "work_protocol_disk_reserve_bytes",
+      "required": false,
+      "alias": false
+    },
+    "WATCHDOG_CHECK_INTERVAL_SECONDS": {
+      "template_line": 150,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "watchdog_check_interval_seconds",
+      "required": false,
+      "alias": false
+    },
+    "WATCHDOG_NO_PROGRESS_SECONDS": {
+      "template_line": 151,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "watchdog_no_progress_seconds",
+      "required": false,
+      "alias": false
+    },
+    "WATCHDOG_NOTIFY_MIN_INTERVAL_SECONDS": {
+      "template_line": 152,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "watchdog_notify_min_interval_seconds",
+      "required": false,
+      "alias": false
+    },
+    "WATCHDOG_PROTOCOL_STORAGE_WARN_RATIO": {
+      "template_line": 153,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "watchdog_protocol_storage_warn_ratio",
+      "required": false,
+      "alias": false
+    },
+    "GLOBAL_LLM_CONCURRENCY": {
+      "template_line": 154,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "global_llm_concurrency",
+      "required": false,
+      "alias": false
+    },
+    "PER_USER_REQUESTS_PER_MINUTE": {
+      "template_line": 155,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "per_user_requests_per_minute",
+      "required": false,
+      "alias": false
+    },
+    "PER_GROUP_REQUESTS_PER_MINUTE": {
+      "template_line": 156,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "per_group_requests_per_minute",
+      "required": false,
+      "alias": false
+    },
+    "MAX_INPUT_CHARACTERS": {
+      "template_line": 158,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "max_input_characters",
+      "required": false,
+      "alias": false
+    },
+    "MAX_OUTPUT_CHARACTERS": {
+      "template_line": 159,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "max_output_characters",
+      "required": false,
+      "alias": false
+    },
+    "MAX_QQ_MESSAGE_CHARS": {
+      "template_line": 160,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "max_qq_message_chars",
+      "required": false,
+      "alias": false
+    },
+    "DAILY_CHAT_MESSAGE_DELAY_MIN_SECONDS": {
+      "template_line": 161,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "daily_chat_message_delay_min_seconds",
+      "required": false,
+      "alias": false
+    },
+    "DAILY_CHAT_MESSAGE_DELAY_MAX_SECONDS": {
+      "template_line": 162,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "daily_chat_message_delay_max_seconds",
+      "required": false,
+      "alias": false
+    },
+    "OBSERVE_ENABLED_GROUPS": {
+      "template_line": 163,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "observe_enabled_groups",
+      "required": false,
+      "alias": false
+    },
+    "RECENT_HISTORY_TOOL_LIMIT": {
+      "template_line": 164,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "recent_history_tool_limit",
+      "required": false,
+      "alias": false
+    },
+    "LOCAL_CONTEXT_EVENT_LIMIT": {
+      "template_line": 166,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "local_context_event_limit",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_RETRIEVAL_ENABLED": {
+      "template_line": 170,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_retrieval_enabled",
+      "required": false,
+      "alias": false
+    },
+    "SELF_MEMORY_ENABLED": {
+      "template_line": 171,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "self_memory_enabled",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_ENABLED": {
+      "template_line": 172,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_enabled",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_SCHEDULE_HOURS": {
+      "template_line": 173,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_schedule_hours",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_TIMEZONE": {
+      "template_line": 174,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_timezone",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_POLL_SECONDS": {
+      "template_line": 175,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_poll_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_QUIET_SECONDS": {
+      "template_line": 177,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_quiet_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_MAX_BATCHES_PER_RUN": {
+      "template_line": 178,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_max_batches_per_run",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_MAX_DAILY_CALLS": {
+      "template_line": 179,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_max_daily_calls",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_EVENT_THRESHOLD": {
+      "template_line": 180,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_event_threshold",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_CHARACTER_THRESHOLD": {
+      "template_line": 181,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_character_threshold",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_MAX_WAIT_SECONDS": {
+      "template_line": 182,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_max_wait_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_MAX_EVENTS": {
+      "template_line": 183,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_max_events",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_MAX_CHARACTERS": {
+      "template_line": 184,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_max_characters",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_MAX_OUTPUT_TOKENS": {
+      "template_line": 185,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_max_output_tokens",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_TIMEOUT_SECONDS": {
+      "template_line": 186,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_TOOL_RECEIPT_CHARACTERS": {
+      "template_line": 187,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_tool_receipt_characters",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SELF_REFLECTION_TOOL_RECEIPT_RETENTION_DAYS": {
+      "template_line": 188,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_self_reflection_tool_receipt_retention_days",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_LEXICAL_CANDIDATE_LIMIT": {
+      "template_line": 189,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_lexical_candidate_limit",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_CONTEXT_LIMIT_PER_ENTITY": {
+      "template_line": 190,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_context_limit_per_entity",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_OVERVIEW_LIMIT_PER_ENTITY": {
+      "template_line": 191,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_overview_limit_per_entity",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_QUERY_TERM_LIMIT": {
+      "template_line": 192,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_query_term_limit",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SEMANTIC_ENABLED": {
+      "template_line": 194,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_semantic_enabled",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SEMANTIC_CANDIDATE_LIMIT": {
+      "template_line": 195,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_semantic_candidate_limit",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_HYBRID_LEXICAL_WEIGHT": {
+      "template_line": 196,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_hybrid_lexical_weight",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_HYBRID_SEMANTIC_WEIGHT": {
+      "template_line": 197,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_hybrid_semantic_weight",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_HYBRID_RRF_K": {
+      "template_line": 198,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_hybrid_rrf_k",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_ENABLED": {
+      "template_line": 202,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_enabled",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_SCHEDULE_HOUR": {
+      "template_line": 203,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_schedule_hour",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_TIMEZONE": {
+      "template_line": 204,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_timezone",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_POLL_SECONDS": {
+      "template_line": 205,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_poll_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_MAX_CLUSTERS_PER_RUN": {
+      "template_line": 207,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_max_clusters_per_run",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN": {
+      "template_line": 208,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_max_model_calls_per_run",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_SIMILARITY_THRESHOLD": {
+      "template_line": 209,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_similarity_threshold",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_MAX_CLUSTER_SIZE": {
+      "template_line": 210,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_max_cluster_size",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_MAX_INPUT_CHARACTERS": {
+      "template_line": 211,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_max_input_characters",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_MAX_OUTPUT_TOKENS": {
+      "template_line": 212,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_max_output_tokens",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_EVIDENCE_PER_FACT": {
+      "template_line": 213,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_evidence_per_fact",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_DREAM_EVIDENCE_EXCERPT_CHARACTERS": {
+      "template_line": 214,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_dream_evidence_excerpt_characters",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_MAINTENANCE_ENABLED": {
+      "template_line": 217,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_maintenance_enabled",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_MAINTENANCE_INTERVAL_SECONDS": {
+      "template_line": 218,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_maintenance_interval_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_MAINTENANCE_BATCH_LIMIT": {
+      "template_line": 219,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_maintenance_batch_limit",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_RESIDENT_MAX_SELECTIONS_PER_RUN": {
+      "template_line": 223,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_resident_max_selections_per_run",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_SKILL_DIRECTORY_SEATS": {
+      "template_line": 225,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_skill_directory_seats",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_ENABLED": {
+      "template_line": 230,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_enabled",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_PROVIDER": {
+      "template_line": 231,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_provider",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_BASE_URL": {
+      "template_line": 232,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_base_url",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_API_KEY": {
+      "template_line": 233,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_api_key",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_MODEL": {
+      "template_line": 234,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_model",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_DIMENSIONS": {
+      "template_line": 235,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_dimensions",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_OUTPUT_TYPE": {
+      "template_line": 236,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_output_type",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_DOCUMENT_TEMPLATE_VERSION": {
+      "template_line": 237,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_document_template_version",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_QUERY_INSTRUCT": {
+      "template_line": 238,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_query_instruct",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_REQUEST_TIMEOUT_SECONDS": {
+      "template_line": 239,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_request_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS": {
+      "template_line": 240,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_max_text_characters",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_WORKER_ENABLED": {
+      "template_line": 241,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_worker_enabled",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_WORKER_INTERVAL_SECONDS": {
+      "template_line": 242,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_worker_interval_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_WORKER_CLAIM_LIMIT": {
+      "template_line": 243,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_worker_claim_limit",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_RETRY_INITIAL_SECONDS": {
+      "template_line": 244,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_retry_initial_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_HTTP_CONCURRENCY": {
+      "template_line": 245,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_http_concurrency",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_QUERY_CACHE_TTL_SECONDS": {
+      "template_line": 246,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_query_cache_ttl_seconds",
+      "required": false,
+      "alias": false
+    },
+    "MEMORY_EMBEDDING_QUERY_CACHE_MAX_ENTRIES": {
+      "template_line": 247,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "memory_embedding_query_cache_max_entries",
+      "required": false,
+      "alias": false
+    },
+    "AGENT_TOOL_RESULT_MAX_CHARACTERS": {
+      "template_line": 251,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "agent_tool_result_max_characters",
+      "required": false,
+      "alias": false
+    },
+    "TOOLING_MAX_PARALLEL_CALLS": {
+      "template_line": 254,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "tooling_max_parallel_calls",
+      "required": false,
+      "alias": false
+    },
+    "TOOLING_RESULT_TOKEN_BUDGET": {
+      "template_line": 255,
+      "enabled_example": false,
+      "owner": "EXT-039",
+      "field": "tooling_result_token_budget",
+      "required": false,
+      "alias": false
+    },
+    "TOOLING_RESULT_ITEM_LIMIT": {
+      "template_line": 256,
+      "enabled_example": false,
+      "owner": "EXT-039",
+      "field": "tooling_result_item_limit",
+      "required": false,
+      "alias": false
+    },
+    "TOOLING_RESULT_ARTIFACT_ENABLED": {
+      "template_line": 257,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "tooling_result_artifact_enabled",
+      "required": false,
+      "alias": false
+    },
+    "TOOLING_RESULT_ARTIFACT_RETENTION_SECONDS": {
+      "template_line": 258,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "tooling_result_artifact_retention_seconds",
+      "required": false,
+      "alias": false
+    },
+    "COMPUTER_SCREENSHOT_MAX_DIMENSION": {
+      "template_line": 262,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "computer_screenshot_max_dimension",
+      "required": false,
+      "alias": false
+    },
+    "COMPUTER_SCREENSHOT_MAX_PIXELS": {
+      "template_line": 263,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "computer_screenshot_max_pixels",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_AUTO_REPLY_ENABLED": {
+      "template_line": 266,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_auto_reply_enabled",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_PROACTIVE_WAKEUP_ENABLED": {
+      "template_line": 267,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_proactive_wakeup_enabled",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_AUTONOMOUS_ENABLED": {
+      "template_line": 268,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_autonomous_enabled",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_SELF_WAKEUP_INTERVAL_SECONDS": {
+      "template_line": 271,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_self_wakeup_interval_seconds",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_AUTONOMOUS_DEBOUNCE_SECONDS": {
+      "template_line": 272,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_autonomous_debounce_seconds",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_INTERRUPT_AUTONOMOUS_ON_NEW_MESSAGE": {
+      "template_line": 273,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_interrupt_autonomous_on_new_message",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_EFFECT_GATE_TIMEOUT_SECONDS": {
+      "template_line": 275,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_effect_gate_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_HISTORY_AROUND_CONTEXT": {
+      "template_line": 276,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_history_around_context",
+      "required": false,
+      "alias": false
+    },
+    "REPLY_HARD_MAX_MESSAGES": {
+      "template_line": 278,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "reply_hard_max_messages",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_SYSTEM_ENABLED": {
+      "template_line": 281,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_system_enabled",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_DIRECTORY": {
+      "template_line": 282,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_directory",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_DIRECT_COMMAND_BINDINGS": {
+      "template_line": 285,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_direct_command_bindings",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_HOOK_TIMEOUT_SECONDS": {
+      "template_line": 286,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_hook_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_START_TIMEOUT_SECONDS": {
+      "template_line": 287,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_start_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_STOP_TIMEOUT_SECONDS": {
+      "template_line": 288,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_stop_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_BACKGROUND_TASK_LIMIT": {
+      "template_line": 289,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_background_task_limit",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_FAILURE_DISABLE_THRESHOLD": {
+      "template_line": 290,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_failure_disable_threshold",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_HTTP_MAX_RESPONSE_BYTES": {
+      "template_line": 291,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_http_max_response_bytes",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_HTTP_TIMEOUT_SECONDS": {
+      "template_line": 292,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_http_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "PLUGIN_AI_SESSION_MAX_HISTORY_MESSAGES": {
+      "template_line": 293,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "plugin_ai_session_max_history_messages",
+      "required": false,
+      "alias": false
+    },
+    "AUTOMATION_ENABLED": {
+      "template_line": 296,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "automation_enabled",
+      "required": false,
+      "alias": false
+    },
+    "DEFAULT_TIMEZONE": {
+      "template_line": 297,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "default_timezone",
+      "required": false,
+      "alias": false
+    },
+    "AUTOMATION_POLL_SECONDS": {
+      "template_line": 298,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "automation_poll_seconds",
+      "required": false,
+      "alias": false
+    },
+    "AUTOMATION_LEASE_SECONDS": {
+      "template_line": 299,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "automation_lease_seconds",
+      "required": false,
+      "alias": false
+    },
+    "WEB_ENABLED": {
+      "template_line": 307,
+      "enabled_example": false,
+      "owner": "EXT-039",
+      "field": "web_enabled",
+      "required": false,
+      "alias": false
+    },
+    "WEB_MODE": {
+      "template_line": 308,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_mode",
+      "required": false,
+      "alias": false
+    },
+    "WEB_SEARCH_BACKEND": {
+      "template_line": 312,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_search_backend",
+      "required": false,
+      "alias": false
+    },
+    "WEB_SEARCH_BRIDGE_STATE_PATH": {
+      "template_line": 314,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_search_bridge_state_path",
+      "required": false,
+      "alias": false
+    },
+    "TAVILY_API_KEY": {
+      "template_line": 317,
+      "enabled_example": true,
+      "owner": "EXT-074",
+      "field": "tavily_api_key",
+      "required": false,
+      "alias": false
+    },
+    "WEB_SEARCH_DEPTH": {
+      "template_line": 318,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_search_depth",
+      "required": false,
+      "alias": false
+    },
+    "WEB_SEARCH_MAX_RESULTS": {
+      "template_line": 319,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_search_max_results",
+      "required": false,
+      "alias": false
+    },
+    "WEB_TIMEOUT_SECONDS": {
+      "template_line": 321,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "WEB_DOH_URL": {
+      "template_line": 325,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_doh_url",
+      "required": false,
+      "alias": false
+    },
+    "WEB_MAX_RETRIES": {
+      "template_line": 326,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_max_retries",
+      "required": false,
+      "alias": false
+    },
+    "WEB_GLOBAL_CONCURRENCY": {
+      "template_line": 327,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_global_concurrency",
+      "required": false,
+      "alias": false
+    },
+    "WEB_SOURCE_RETENTION_DAYS": {
+      "template_line": 328,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "web_source_retention_days",
+      "required": false,
+      "alias": false
+    },
+    "VISION_ENABLED": {
+      "template_line": 333,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_enabled",
+      "required": false,
+      "alias": false
+    },
+    "VISION_PROVIDER": {
+      "template_line": 334,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_provider",
+      "required": false,
+      "alias": false
+    },
+    "VISION_BASE_URL": {
+      "template_line": 335,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_base_url",
+      "required": false,
+      "alias": false
+    },
+    "VISION_API_KEY": {
+      "template_line": 336,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_api_key",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MODEL": {
+      "template_line": 337,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_model",
+      "required": false,
+      "alias": false
+    },
+    "VISION_TIMEOUT_SECONDS": {
+      "template_line": 338,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "VISION_GLOBAL_CONCURRENCY": {
+      "template_line": 339,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_global_concurrency",
+      "required": false,
+      "alias": false
+    },
+    "VISION_QUEUE_MAX_PENDING": {
+      "template_line": 340,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_queue_max_pending",
+      "required": false,
+      "alias": false
+    },
+    "VISION_QUEUE_TIMEOUT_SECONDS": {
+      "template_line": 341,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_queue_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MEDIA_DOWNLOAD_TIMEOUT_SECONDS": {
+      "template_line": 342,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_media_download_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "VISION_ALLOW_PRIVATE_URLS": {
+      "template_line": 344,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_allow_private_urls",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MAX_OUTPUT_TOKENS": {
+      "template_line": 345,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_max_output_tokens",
+      "required": false,
+      "alias": false
+    },
+    "VISION_THINKING_ENABLED": {
+      "template_line": 346,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_thinking_enabled",
+      "required": false,
+      "alias": false
+    },
+    "VISION_THINKING_BUDGET": {
+      "template_line": 347,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_thinking_budget",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MAX_IMAGES_PER_TURN": {
+      "template_line": 348,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_max_images_per_turn",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MAX_FRAMES_PER_TURN": {
+      "template_line": 349,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_max_frames_per_turn",
+      "required": false,
+      "alias": false
+    },
+    "VISION_GIF_MAX_FRAMES": {
+      "template_line": 350,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_gif_max_frames",
+      "required": false,
+      "alias": false
+    },
+    "VISION_VIDEO_MAX_DURATION_SECONDS": {
+      "template_line": 352,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_video_max_duration_seconds",
+      "required": false,
+      "alias": false
+    },
+    "VISION_VIDEO_SAMPLE_INTERVAL_SECONDS": {
+      "template_line": 353,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_video_sample_interval_seconds",
+      "required": false,
+      "alias": false
+    },
+    "VISION_VIDEO_MAX_FRAMES": {
+      "template_line": 354,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_video_max_frames",
+      "required": false,
+      "alias": false
+    },
+    "VISION_VIDEO_MAX_DOWNLOAD_BYTES": {
+      "template_line": 355,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_video_max_download_bytes",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MAX_DOWNLOAD_BYTES": {
+      "template_line": 356,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_max_download_bytes",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MAX_PREPARED_BYTES": {
+      "template_line": 357,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_max_prepared_bytes",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MAX_DIMENSION": {
+      "template_line": 358,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_max_dimension",
+      "required": false,
+      "alias": false
+    },
+    "VISION_MAX_PIXELS": {
+      "template_line": 359,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_max_pixels",
+      "required": false,
+      "alias": false
+    },
+    "VISION_PER_USER_REQUESTS_PER_MINUTE": {
+      "template_line": 360,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_per_user_requests_per_minute",
+      "required": false,
+      "alias": false
+    },
+    "VISION_PER_GROUP_REQUESTS_PER_MINUTE": {
+      "template_line": 361,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_per_group_requests_per_minute",
+      "required": false,
+      "alias": false
+    },
+    "VISION_ANALYSIS_RETENTION_DAYS": {
+      "template_line": 362,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "vision_analysis_retention_days",
+      "required": false,
+      "alias": false
+    },
+    "ASR_ENABLED": {
+      "template_line": 369,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_enabled",
+      "required": false,
+      "alias": false
+    },
+    "ASR_PROTOCOL": {
+      "template_line": 370,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_protocol",
+      "required": false,
+      "alias": false
+    },
+    "ASR_BASE_URL": {
+      "template_line": 371,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_base_url",
+      "required": false,
+      "alias": false
+    },
+    "ASR_API_KEY": {
+      "template_line": 372,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_api_key",
+      "required": false,
+      "alias": false
+    },
+    "ASR_MODEL": {
+      "template_line": 373,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_model",
+      "required": false,
+      "alias": false
+    },
+    "ASR_TIMEOUT_SECONDS": {
+      "template_line": 374,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_timeout_seconds",
+      "required": false,
+      "alias": false
+    },
+    "ASR_MAX_DOWNLOAD_BYTES": {
+      "template_line": 375,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_max_download_bytes",
+      "required": false,
+      "alias": false
+    },
+    "ASR_MAX_DURATION_SECONDS": {
+      "template_line": 376,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_max_duration_seconds",
+      "required": false,
+      "alias": false
+    },
+    "ASR_GLOBAL_CONCURRENCY": {
+      "template_line": 377,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_global_concurrency",
+      "required": false,
+      "alias": false
+    },
+    "ASR_QUEUE_MAX_PENDING": {
+      "template_line": 378,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "asr_queue_max_pending",
+      "required": false,
+      "alias": false
+    },
+    "PROCESSED_EVENT_CLEANUP_SECONDS": {
+      "template_line": 381,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "processed_event_cleanup_seconds",
+      "required": false,
+      "alias": false
+    },
+    "RUNTIME_WORK_ENABLED": {
+      "template_line": 389,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "runtime_work_enabled",
+      "required": false,
+      "alias": false
+    },
+    "SUBAGENTS_ENABLED": {
+      "template_line": 392,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "subagents_enabled",
+      "required": false,
+      "alias": false
+    },
+    "SUBAGENT_CONCURRENCY": {
+      "template_line": 394,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "subagent_concurrency",
+      "required": false,
+      "alias": false
+    },
+    "CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED": {
+      "template_line": 397,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "conversation_semantic_participation_enabled",
+      "required": false,
+      "alias": false
+    },
+    "SEMANTIC_PARTICIPATION_API_KEY": {
+      "template_line": 398,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "semantic_participation_api_key",
+      "required": false,
+      "alias": false
+    },
+    "SEMANTIC_PARTICIPATION_MODEL": {
+      "template_line": 399,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "semantic_participation_model",
+      "required": false,
+      "alias": false
+    },
+    "SEMANTIC_PARTICIPATION_STATE_PATH": {
+      "template_line": 400,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "semantic_participation_state_path",
+      "required": false,
+      "alias": false
+    },
+    "SEMANTIC_PARTICIPATION_MODEL_CONFIG_FILE": {
+      "template_line": 403,
+      "enabled_example": true,
+      "owner": "EXT-039",
+      "field": "semantic_participation_model_config_file",
+      "required": false,
+      "alias": false
+    },
+    "APP_HOST": {
+      "field": "app_host",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "APP_PORT": {
+      "field": "app_port",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "WORKSPACE_DIRECTORY": {
+      "field": "workspace_directory",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "CONVERSATION_MEDIA_CACHE_DIRECTORY": {
+      "field": "conversation_media_cache_directory",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "SOCIAL_TRANSFER_DIRECTORY": {
+      "field": "social_transfer_directory",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "SOCIAL_GATEWAY_TRANSFER_DIRECTORY": {
+      "field": "social_gateway_transfer_directory",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "SANDBOX_SOCKET": {
+      "field": "sandbox_socket",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "PLATFORMS_FILE": {
+      "field": "platforms_file",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "DATABASE_URL": {
+      "field": "database_url",
+      "required": false,
+      "alias": false,
+      "owner": "EXT-039"
+    },
+    "MEMORY_SELF_REFLECTION_MAX_SESSIONS_PER_RUN": {
+      "field": "memory_self_reflection_max_batches_per_run",
+      "required": false,
+      "alias": true,
+      "owner": "EXT-039"
+    }
+  }
+}

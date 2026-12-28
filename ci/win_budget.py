@@ -61,13 +61,13 @@ def project_outputs(checkout):
     for name in ("yuki-core", "yuki-extensions", "Yuki-Desktop"):
         repo = workspace/name
         if not (repo / ".git").exists():
-            continue
+            raise ValueError("missing project checkout: " + name)
         for entry in git(repo, "worktree", "list", "--porcelain", "-z").split("\0"):
             if entry.startswith("worktree "):
                 tree = Path(entry[9:])
-                for part in ("artifacts", "target", "sdk/rust/target", "dist", "node_modules",
-                             ".ci-transfer", ".cache", ".venv", "out", "release-packages"):
-                    paths.add(tree / part)
+                # Count the entire checkout, including ignored build directories at any depth.
+                paths.add(tree)
+    paths.add(Path.home() / ".yuki-v41" / "worktrees")
     return paths
 
 
@@ -107,7 +107,10 @@ class Journal:
         seen, total = set(), 0
         def failed(error):
             raise error
-        for root in self.outputs:
+        roots = {p.absolute() for p in self.outputs}
+        for root in roots:
+            if any(parent in roots for parent in root.parents):
+                continue
             try:
                 root.lstat()
             except FileNotFoundError:
@@ -115,6 +118,9 @@ class Journal:
             if root.is_symlink() or not root.is_dir():
                 raise ValueError("changed evidence directory")
             for base, dirs, files in os.walk(root, onerror=failed):
+                if Path(base) == root:
+                    info = root.stat()
+                    total += max(info.st_size, info.st_blocks * 512)
                 for name in dirs + files:
                     path = Path(base) / name
                     info = path.lstat()
@@ -153,15 +159,19 @@ def guest():
     root = Path("/tmp/yuki")
     limit = int(sys.argv[1])
     samples = []
+    # Keep epoch timestamps in receipts, but measure gaps independently of VM clock corrections.
+    epoch_offset = time.time_ns() - time.monotonic_ns()
 
     def measure():
         vfs = os.statvfs(root)
-        now = time.time_ns()
+        now = epoch_offset + time.monotonic_ns()
         if vfs.f_blocks * vfs.f_frsize != limit or (samples and not 0 < now - samples[-1][0] <= 5_000_000_000):
             raise RuntimeError("lost Yuki Rust quota or monitor")
         used = (vfs.f_blocks - vfs.f_bfree) * vfs.f_frsize
         if not 0 <= used <= limit:
             raise RuntimeError("invalid Yuki Rust usage")
+        if used >= 5 * 1024**3 // 2 and (not samples or samples[-1][1] < 5 * 1024**3 // 2):
+            print(f"Yuki build slot reached 2.5 GiB: {used} bytes", file=sys.stderr, flush=True)
         samples.append([now, used])
 
     mounts = [s.split() for s in Path("/proc/self/mounts").read_text().splitlines()]

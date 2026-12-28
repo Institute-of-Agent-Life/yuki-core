@@ -1,0 +1,105 @@
+{
+  "upstream": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "reference": "refs/heads/main",
+  "observed_utc": "2026-12-28",
+  "implementation": {
+    "CORE": "5e07f0850b0ae61b7816e14f51831fcf483618e1",
+    "EXT": "fe56f05eda5ef9336841310fd557437b4ea7422b",
+    "DESK": "4157b0bb6064b39faffda2aa4323ae7b02a28c27"
+  },
+  "selected_candidate": null,
+  "remote_ci": "authorized_with_budget_guard",
+  "project_hard_limit_bytes": 60000000000,
+  "slot_hard_limit_bytes": 3221225472,
+  "slot_warning_bytes": 2684354560,
+  "max_observation_interval_seconds": 5,
+  "platform": "ssh win / Docker linux/amd64",
+  "tools": {
+    "EXT": {
+      "repo": "yuki-core",
+      "commit": "452b48a41adc34bb117bd7e3fb675bb2fa2446c0",
+      "files": {
+        "ci/v4/budget.py": "3a93cdf95471d869f96813d23a3c012fa8239636a9752a30ccda829420498849",
+        "ci/v4/inventory.py": "67e262af0fac61b1cbaf4628055cabcf883da688217b23dcc6348f55f32b0437",
+        "ci/v4/clean.py": "b768421b6aad2c3accdf547e35cea47a4068a26b41e182284b6bb0891b7662a6",
+        "ci/v4/budget-policy.json": "a41eb6da1b50d9f4ee5451c8de938b03c7fcef94362974dfa42573a6ae9491d3",
+        "ci/v4/roots.json": "41775ce86fddc497af388ba7c557e0aa2867c2de4bd283b621541b81d4e35bb7",
+        "docs/taskbook/v4.1/audit/card-registry.json": "039c67b28be28465b1cf393ba26a2c1657b0ec4e98f5005d06751816798168b8",
+        "docs/taskbook/v4.1/execution-ledger.json": "3a15f4f7b4f2a10a6109d65ba107fe3cf65f48dd738b9fb7be54364b0c97e426"
+      },
+      "comparison": {
+        "ci/v4/budget.py": {
+          "core_main_sha256": "3a93cdf95471d869f96813d23a3c012fa8239636a9752a30ccda829420498849",
+          "same": true
+        },
+        "ci/v4/inventory.py": {
+          "core_main_sha256": "67e262af0fac61b1cbaf4628055cabcf883da688217b23dcc6348f55f32b0437",
+          "same": true
+        },
+        "ci/v4/clean.py": {
+          "core_main_sha256": "b768421b6aad2c3accdf547e35cea47a4068a26b41e182284b6bb0891b7662a6",
+          "same": true
+        },
+        "ci/v4/budget-policy.json": {
+          "core_main_sha256": "a41eb6da1b50d9f4ee5451c8de938b03c7fcef94362974dfa42573a6ae9491d3",
+          "same": true
+        },
+        "ci/v4/roots.json": {
+          "core_main_sha256": "41775ce86fddc497af388ba7c557e0aa2867c2de4bd283b621541b81d4e35bb7",
+          "same": true
+        },
+        "docs/taskbook/v4.1/audit/card-registry.json": {
+          "core_main_sha256": "039c67b28be28465b1cf393ba26a2c1657b0ec4e98f5005d06751816798168b8",
+          "same": true
+        },
+        "docs/taskbook/v4.1/execution-ledger.json": {
+          "core_main_sha256": "3a15f4f7b4f2a10a6109d65ba107fe3cf65f48dd738b9fb7be54364b0c97e426",
+          "same": true
+        }
+      }
+    },
+    "DESK": {
+      "repo": "yuki-core",
+      "commit": "d335475803579362f05d8f7503e1ae3ad833fe5b",
+      "files": {
+        "ci/v4/budget.py": "fe35bb6c7e071d52fbb4c925294f66d676400c5f0161b8ccbbeee3bb66f05888",
+        "ci/v4/clean.py": "44142ed90d8c5944bace1cd88a9dd868d0bc2ee0f54b0c0843add5db3c9fcc80",
+        "ci/v4/inventory.py": "511159e4ff5862ba19158cdb3e3d75c2eec7d7c0408f3cc1d62977c8e39a3867",
+        "ci/v4/budget-policy.json": "d5b5c208504f5c941779c5baf970e6ef66530e79989a73010fbdb4b8279fd075",
+        "ci/v4/roots.json": "c195a67671956327593a0fb2cb4fb23a26c8aaa2ff719090af4bd0b79b6011f0",
+        "docs/taskbook/v4.1/audit/desktop-integration-lock.json": "4a452d00c5009008854a721f9d5612656659fd6d582f3ae0bcd9d47d43d33380",
+        "docs/taskbook/v4.1/execution-ledger.json": "9348b0f61058df1ea95e54290a2cc3804de6b981fc1a792a651b510e63f0d04e"
+      },
+      "comparison": {
+        "ci/v4/budget.py": {
+          "core_main_sha256": "3a93cdf95471d869f96813d23a3c012fa8239636a9752a30ccda829420498849",
+          "same": false
+        },
+        "ci/v4/clean.py": {
+          "core_main_sha256": "b768421b6aad2c3accdf547e35cea47a4068a26b41e182284b6bb0891b7662a6",
+          "same": false
+        },
+        "ci/v4/inventory.py": {
+          "core_main_sha256": "67e262af0fac61b1cbaf4628055cabcf883da688217b23dcc6348f55f32b0437",
+          "same": false
+        },
+        "ci/v4/budget-policy.json": {
+          "core_main_sha256": "a41eb6da1b50d9f4ee5451c8de938b03c7fcef94362974dfa42573a6ae9491d3",
+          "same": false
+        },
+        "ci/v4/roots.json": {
+          "core_main_sha256": "41775ce86fddc497af388ba7c557e0aa2867c2de4bd283b621541b81d4e35bb7",
+          "same": false
+        },
+        "docs/taskbook/v4.1/audit/desktop-integration-lock.json": {
+          "core_main_sha256": "4a452d00c5009008854a721f9d5612656659fd6d582f3ae0bcd9d47d43d33380",
+          "same": true
+        },
+        "docs/taskbook/v4.1/execution-ledger.json": {
+          "core_main_sha256": "3a15f4f7b4f2a10a6109d65ba107fe3cf65f48dd738b9fb7be54364b0c97e426",
+          "same": false
+        }
+      }
+    }
+  }
+}

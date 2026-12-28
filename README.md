@@ -55,6 +55,18 @@ target/debug/yuki-core --data ./data operator set-label "local instance"
 target/debug/yuki-core --data ./data operator shutdown
 ```
 
+## Main intake
+
+The [current taskbook](docs/taskbook/main/Yuki-多語言重構總任務書-main.md)
+pins upstream main at `704dd0bb48d25cd2997aa7cb1deb61aa456221d8`. Keep the three
+implementation baselines separate from the candidate. After fetching the four
+repositories, check the pinned objects and record worktree differences from
+a checkout containing this taskbook.
+
+```sh
+python3.12 -B ci/v4/intake_main.py --workspace /path/to/workspace --out artifacts/ci/main-intake-01
+```
+
 ## Core CI
 
 From the Mac, run the whole suite in Docker on `ssh win`. This is the sole PR
@@ -72,7 +84,10 @@ python3.12 -B ci/win_docker.py --out artifacts/ci/win-01
 
 The Yuki Rust refactor has one **60 GB budget** (60,000,000,000 bytes)
 across core, extensions, Desktop and their worktrees. It covers retained build
-outputs, caches, exported evidence and this project's CI image layers. Shared
+outputs, complete worktrees, exported evidence and the CI image layers.
+The launcher reserves an upper bound for unattributed builder cache. It
+refuses a second container using the CI images. The 3 GiB scratch filesystem
+warns at 2.5 GiB. Sample intervals use the monotonic clock. Shared
 layers and hard links count once. Other projects and services are excluded.
 
 The launcher uses the installed image matching the Dockerfile and compatibility
@@ -96,19 +111,9 @@ head requires a fresh run. Verification alone does not post anything. When
 authorized, `--publish` posts just `local-ci/win-docker` and `--merge` also merges
 a verified main PR. Native checks and hosted candidate builds remain optional.
 
-For separate yuki-extensions or Yuki-Desktop diagnostics, the legacy Windows
-helper runs a card from its own checkout on `hjw`. The snapshot carries the
-yuki-core files pinned by that checkout's `ci/v4/core-tools.lock.json`.
-
-```text
-python3 ci/windows.py EXT-071 --repo ../yuki-extensions --out OUTPUT [--linux]
-```
-
-Each attempt writes a manifest and named evidence. Output directories are never
-reused. The Windows helper verifies the snapshot's SHA-256 and every source file,
-then retrieves the original evidence. See [evidence](docs/evidence.md),
-[implementation progress](docs/implementation-progress.md), and the
-[taskbook](docs/taskbook/v3.2/Yuki-Rust重寫總任務書-v3.2.md).
+Run extension and Desktop checks through the same guarded win Docker slot.
+Retain each attempt in a new directory, including unsuccessful attempts.
+See [evidence](docs/evidence.md) and the [acceptance index](docs/taskbook/main/audit/README.md).
 
 ## Private operator
 
