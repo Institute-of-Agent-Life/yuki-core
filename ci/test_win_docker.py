@@ -28,6 +28,35 @@ def archive(files):
 
 
 class WinDocker(unittest.TestCase):
+    def test_busy_project_image_and_unknown_cache_prevent_a_run(self):
+        with patch.object(win, "remote") as call:
+            call.return_value.stdout = b"container-id\n"
+            with self.assertRaises(ValueError):
+                win.cache_reserve(["sha256:" + "f"*64])
+            call.return_value.stdout = b""
+            with self.assertRaises(ValueError):
+                win.cache_reserve(["sha256:" + "f"*64])
+            call.side_effect = [subprocess.CompletedProcess([], 0, stdout=data)
+                                for data in (b"", b"Build Cache 34.92MB\n")]
+            self.assertGreaterEqual(win.cache_reserve(["sha256:" + "f"*64]), 34920000)
+
+    def test_single_nonblocking_slot_across_repositories(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "usage.jsonl"
+            with win.Journal(path):
+                with self.assertRaises(BlockingIOError):
+                    with win.Journal(path):
+                        self.fail("a second checkout obtained the slot")
+            with win.Journal(path):
+                pass
+
+    def test_evidence_cannot_grow_one_byte_beyond_capacity(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ValueError):
+                win.receive(archive({"extra": b"x"}), root, win.TOTAL_BYTES)
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_our_images_only_and_each_layer_once(self):
         a, b = ("sha256:" + c * 64 for c in ("a", "b"))
         calls = []
@@ -42,10 +71,33 @@ class WinDocker(unittest.TestCase):
             else:
                 self.fail(args)
             return subprocess.CompletedProcess(args, 0, stdout=data.encode())
-        with patch.object(win,"remote",side_effect=docker):
+        with patch.object(win,"remote",side_effect=docker), patch.object(win, "cache_reserve", return_value=0):
             self.assertEqual(win.image_bytes(b),41)
             with self.assertRaises(ValueError):
                 win.image_bytes("sha256:" + "c"*64)
+
+    def test_guest_measures_elapsed_time_across_wall_clock_corrections(self):
+        from types import SimpleNamespace
+        from unittest.mock import mock_open
+        from win_budget import SLOT_BYTES, guest, storage_record
+
+        vfs = SimpleNamespace(f_blocks=SLOT_BYTES, f_frsize=1, f_bfree=SLOT_BYTES - 7)
+        output = mock_open()
+        with (patch("sys.argv", ["guest", str(SLOT_BYTES), "true"]),
+              patch.object(Path, "read_text", return_value="tmpfs /tmp/yuki tmpfs rw 0 0"),
+              patch.object(Path, "mkdir"), patch.object(Path, "open", output),
+              patch("os.statvfs", return_value=vfs, create=True),
+              patch("time.time_ns", side_effect=[10**10, 8 * 10**9, 20 * 10**9]),
+              patch("time.monotonic_ns", side_effect=[0, 10, 20, 30]),
+              patch("subprocess.Popen") as start, patch("subprocess.run")):
+            start.return_value.wait.return_value = 0
+            with self.assertRaises(SystemExit) as stopped:
+                guest()
+        self.assertEqual(stopped.exception.code, 0)
+        trace = json.loads("".join(call.args[0] for call in output().write.call_args_list))
+        record = storage_record(0, 0, 0, trace)
+        self.assertEqual(record["ended_ns"] - record["started_ns"], 20)
+        self.assertEqual(record["peak_bytes"], 7)
 
     def test_monitor_rejects_spikes_discontinuities_and_unbounded_writes(self):
         from win_budget import storage_record, SLOT_BYTES, TOTAL_BYTES
@@ -77,7 +129,9 @@ class WinDocker(unittest.TestCase):
             with Journal(root / "history.jsonl") as task:
                 task.outputs.update(root / r for r in ("core", "extensions", "desktop"))
                 item = (root / "core/package").stat()
-                self.assertEqual(task.retained(), 3 * max(item.st_size, item.st_blocks * 512))
+                dirs = [r.stat() for r in task.outputs]
+                self.assertEqual(task.retained(), 3 * max(item.st_size, item.st_blocks * 512)
+                                 + sum(max(d.st_size, d.st_blocks * 512) for d in dirs))
 
     def test_restart_preserves_peak_and_unknown_history_stops_writes(self):
         from win_budget import Journal, TOTAL_BYTES
@@ -221,7 +275,9 @@ class WinDocker(unittest.TestCase):
                     self.assertEqual(stdout, subprocess.PIPE)
                     self.assertIn(image["image_id"], args)
                     self.assertIn("linux/amd64", args)
-                    self.assertIn("type=volume,dst=/tmp", args)
+                    self.assertNotIn("--mount", args)
+                    self.assertIn("--ipc=none", args)
+                    self.assertIn("--read-only", args)
                     self.assertIn(win.MOUNT, args)
                     self.assertIn("--pull=never",args)
                     self.assertIn("--rm", args)

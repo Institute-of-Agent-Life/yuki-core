@@ -1721,6 +1721,14 @@ def volume_cache_tests(ctx, inventory, base):
 
 
 def run(ctx):
+    sys.path.insert(0, str(ctx.root / "ci"))
+    try:
+        from v4 import intake_main
+        intake_main.verify_book(ctx.root / "docs/taskbook/main")
+        ctx.equal("main intake uses the approved upstream revision",
+                  intake_main.PINS["Yuki"], "704dd0bb48d25cd2997aa7cb1deb61aa456221d8")
+    finally:
+        sys.path.pop(0)
     inventory = load(ctx.root)
     fixture_result = fixture(ctx, inventory, ctx.working / "fixture")
     source_identity_readonly(ctx, ctx.root, ctx.working / "fixture")

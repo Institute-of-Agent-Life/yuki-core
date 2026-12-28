@@ -1,0 +1,1616 @@
+[
+  {
+    "id": "E01",
+    "scenario": "入站去重與停群恢復",
+    "failure_timing": "同文同秒兩則、雙 Bot、提交前斷線、ACK 遺失、Telegram 游標與飛書分片。停用群後嘗試恢復。",
+    "assertions": "每則保留原生來源。只觀察的事件不進主迴圈。停用群只接納獲授權的恢復命令。",
+    "cards": [
+      "CORE-072",
+      "EXT-004",
+      "EXT-068",
+      "EXT-069",
+      "EXT-081",
+      "EXT-080",
+      "CORE-073",
+      "CORE-063"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E01-main.json",
+    "lead": "CORE-072"
+  },
+  {
+    "id": "E02",
+    "scenario": "身份、入口與原作者",
+    "failure_timing": "合併人物、轉移綁定、撤銷裝置，再用原入口與新入口重送相同 UUID。依次合併 A、B、C 再撤銷合併，停用操作者，分別接收有、無可信時間的遲到事件。",
+    "assertions": "原作者與歷史資格不變。原入口同鍵同內容只接納一次，不同內容拒絕。新使用者不得讀舊私聊。",
+    "cards": [
+      "CORE-072",
+      "CORE-073",
+      "EXT-015",
+      "EXT-052",
+      "EXT-048"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E02-main.json",
+    "lead": "CORE-073"
+  },
+  {
+    "id": "E03",
+    "scenario": "操作鍵與根額度",
+    "failure_timing": "同參兩次合法呼叫，送出後失聯，圖片部分成功，再從另一端查證。讀、寫、再讀後，分別在派發前、派發後和回條已落庫時中斷。兩個子項同時爭用最後一筆額度。",
+    "assertions": "不同呼叫各有一筆。重試查原回條，未知效果不重做，已付金額只計一次。最後一筆額度只能被一方取得。舊讀取不得覆蓋新操作。",
+    "cards": [
+      "CORE-064",
+      "CORE-072",
+      "EXT-004",
+      "EXT-081",
+      "CORE-065",
+      "EXT-032"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E03-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E04",
+    "scenario": "公共前綴與私有尾",
+    "failure_timing": "在工具輪未配對、已配對及包含未知效果時分別壓縮，再以四種協議續接。另驗手動 P、公共壓縮已足夠時跳過 E、已付後連續兩次冷啟，再重置或遺忘。",
+    "assertions": "保留原操作與工作關係。未配對項不轉換。共用摘要不含私有資料，未覆蓋事件仍可見。P 已達標時 E 零次購買，兩次重啟均不得重演效果。",
+    "cards": [
+      "CORE-066",
+      "CORE-067"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E04-main.json",
+    "lead": "CORE-066"
+  },
+  {
+    "id": "E05",
+    "scenario": "原生搜尋與讀頁",
+    "failure_timing": "分別給有來源、無來源、無搜尋能力的回應，另以同一網址測讀頁、逾時及撤權。四種協議分驗部分回覆、空回應、簽名、派發後斷線與快取命中或過期。另測預設橋接、明選內聯、明選舊後端、殘留金鑰及插件熱載入。",
+    "assertions": "搜尋只走模型 API。逐協議查來源、用量與回條。獨立搜尋無來源須報錯且不轉送，讀頁沿 web-fetch。Tavily 零請求、零新費用。舊付費記錄可查，未知結果不重買。T2970 的 14 組參數中保留 12 組模型路徑，另 2 組驗退役。",
+    "cards": [
+      "CORE-065",
+      "EXT-082",
+      "EXT-074",
+      "EXT-040",
+      "EXT-049",
+      "EXT-047"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E05-main.json",
+    "lead": "CORE-065"
+  },
+  {
+    "id": "E06",
+    "scenario": "雙向插件協議",
+    "failure_timing": "同一套件測交握、越權、斷線重啟、離線清除與只提供一側 SDK 的候選。驗原 Rust 和新 Python 真包、假冒管理身份、替換句柄、等待後撤權、雙向背壓與錯誤 schema 重握。",
+    "assertions": "按簽名來源、方向與權限逐方法驗證。缺真實消費者不晉級。未確認的清除義務持續存在。",
+    "cards": [
+      "CORE-074",
+      "CORE-076",
+      "EXT-073",
+      "EXT-074",
+      "EXT-082",
+      "EXT-047",
+      "CORE-062",
+      "CORE-054",
+      "CORE-063"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E06-main.json",
+    "lead": "CORE-074"
+  },
+  {
+    "id": "E07",
+    "scenario": "等待與排程",
+    "failure_timing": "訊號先於等待、重複進度、跨日光節約時間、領取後編輯、委派待批准和無群 SELF。連續十次進度和無關輸入穿插。父項仍有待答批准時嘗試等待同一委派。",
+    "assertions": "每個 occurrence 只執行一次，進度不重購模型。分清機主批准、父項等待與真人補充。另驗訂閱監控的游標、通知去重及收件人當前權限。",
+    "cards": [
+      "CORE-064",
+      "CORE-071",
+      "EXT-012",
+      "EXT-013",
+      "EXT-027",
+      "EXT-080",
+      "EXT-037",
+      "CORE-073"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E07-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E08",
+    "scenario": "記憶召回與更正",
+    "failure_timing": "混入同鍵事實、無權候選、不同向量模型、繁簡字與晚到的轉寫。刪除分頁末項。混入 500 筆不可見候選和一筆可讀事實。換同維度的向量 Profile，另查引述、單字與繁簡差異。",
+    "assertions": "先核權再排名。證據不可見時不洩露來源 ID。只更正選中的事實，存量維護只接受已審閱項。不可見資料不影響排序、詞頻和分頁。相同維度不代表可重用原向量。T4638 四組不合格話題保留可核實條目及待處理狀態。T1123 以缺引用觸發修復，九字合法話題能進畫像。",
+    "cards": [
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-030",
+      "EXT-034",
+      "EXT-048",
+      "CORE-068"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E08-main.json",
+    "lead": "CORE-069"
+  },
+  {
+    "id": "E09",
+    "scenario": "忘記與遲到回呼",
+    "failure_timing": "先區分待預覽、待確認與已確認，再於清除期間保留轉寫、摘要、向量、畫像、提煉與診斷等在途操作。離線持有者稍後恢復。在話題、舊畫像和引文中放入可識別的合成標記，回查全部輸出與日誌。",
+    "assertions": "只預覽、答錯號及他人代答皆不刪除。原請求人另發「确认 N」完成確認後，立即拒讀，待清與已清分列。回呼及快照不能復活正文。保留無內容的效果鍵和無關資料。",
+    "cards": [
+      "CORE-076",
+      "EXT-041",
+      "EXT-045",
+      "EXT-079",
+      "EXT-011",
+      "EXT-037"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E09-main.json",
+    "lead": "CORE-076"
+  },
+  {
+    "id": "E10",
+    "scenario": "跨設備接續",
+    "failure_timing": "第二台裝置補充 QQ 原工作。原生事件亂序，插件確認後中斷，再換址、撤銷設備或取消 ACP。先到第 3 號、再到第 2 號事件。在插件已確認而核心尚未通知時終止，再載入 ACP 會話。",
+    "assertions": "原根、實例和 journal 不變，逐段 ACK 可查。重連只補缺口，私下提問不送回群。游標不得越過缺號，已確認事件只能通知一次。",
+    "cards": [
+      "CORE-064",
+      "CORE-073",
+      "EXT-017",
+      "EXT-018",
+      "EXT-044",
+      "EXT-070",
+      "EXT-075",
+      "DESK-005",
+      "EXT-014",
+      "EXT-013",
+      "EXT-011",
+      "EXT-015"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E10-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E11",
+    "scenario": "環境與媒體",
+    "failure_timing": "大輸出輪轉、啟動中取消、讀取逾時、重啟、交付檔案被替換、截圖撤權、語音慢於文字。另測讀取取消、交付時符號連結改指及授權過期。",
+    "assertions": "依原位元組游標回讀，缺頁和終態分開。取消不被遲到啟動覆寫。核對 HOME、檔案摘要與文字送達時點。",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-022",
+      "EXT-030",
+      "EXT-031",
+      "EXT-077",
+      "EXT-032"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E11-main.json",
+    "lead": "EXT-031"
+  },
+  {
+    "id": "E12",
+    "scenario": "匯入與版本切換",
+    "failure_timing": "對 0156、0171、0174、0181、0187 的一致副本各匯入兩次，另測未知版、缺持有者與切換後新寫、付款或忘記。新 Host 載入舊插件，核相容 reader 與持有者的接管範圍。",
+    "assertions": "原讀取器核對鍵、筆數、引用、付款與遺忘。重入零新增效果。缺來源停在唯讀，已有新寫只允許相容接管或前向修復。按實際前置版本判斷缺檔，保留上游三處合法跳號。",
+    "cards": [
+      "CORE-041",
+      "CORE-042",
+      "CORE-043",
+      "CORE-054",
+      "EXT-041",
+      "EXT-045",
+      "EXT-082",
+      "CORE-062",
+      "EXT-051",
+      "EXT-052",
+      "EXT-053",
+      "EXT-054",
+      "EXT-055",
+      "EXT-056",
+      "EXT-057",
+      "EXT-058",
+      "EXT-059",
+      "EXT-060",
+      "EXT-061",
+      "EXT-062",
+      "EXT-066",
+      "CORE-073",
+      "EXT-038",
+      "EXT-033"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E12-main.json",
+    "lead": "CORE-041"
+  },
+  {
+    "id": "E13",
+    "scenario": "等價比較與總成本",
+    "failure_timing": "交錯冷暖測試，加入少送一段的快版、背景未收尾、用量缺失與無授權端點。加入固定自動接續、喚醒首請求與前綴滿窗的實驗輸入。",
+    "assertions": "先判定輸出與投遞等價，再比較延遲與費用。分報失敗、缺口、估算與實測，退役項不算提速。上游離線重放數據與候選實測分列。",
+    "cards": [
+      "CORE-040",
+      "CORE-046",
+      "CORE-047",
+      "EXT-042",
+      "DESK-005",
+      "CORE-062",
+      "CORE-066"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E13-main.json",
+    "lead": "CORE-040"
+  },
+  {
+    "id": "E14",
+    "scenario": "三倉共用建置槽",
+    "failure_timing": "同機搶槽、開場預留不足、超過硬線一個位元組、暫存外逃、中斷、清理計畫過期與單項超過軟參考。在隔離環境模擬 SIGKILL、ENOSPC、未提交變更及仍有引用的工作樹。切換前後核對受保護原件。",
+    "assertions": "依序保留 pre_stage、post_stage、peak_observed、post_cleanup。總量曾超線即失敗。軟參考不得單獨判失敗。保留使用者工作與唯一證據。軟參考超額單列警示。總量超限、量測缺失或預留不足均阻止通過。",
+    "cards": [
+      "CORE-059",
+      "CORE-060",
+      "CORE-061",
+      "EXT-071",
+      "EXT-072",
+      "EXT-073",
+      "DESK-001",
+      "DESK-005"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E14-main.json",
+    "lead": "CORE-060"
+  },
+  {
+    "id": "E15",
+    "scenario": "工具版本 42 與退役入口",
+    "failure_timing": "混入舊清單、漏掉 yuki 或 draw、更動順序或私參、同時指定兩個目標。匯入已付及結果未知的舊 Code。",
+    "assertions": "核 29 項完整宣告、權限、實際派發及回讀。拒絕 execute_code，舊效果只查證。插件和能力關閉時另記凍結指紋。",
+    "cards": [
+      "CORE-063",
+      "CORE-074",
+      "EXT-074",
+      "CORE-042",
+      "CORE-062",
+      "CORE-071",
+      "EXT-014",
+      "EXT-032",
+      "EXT-039"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E15-main.json",
+    "lead": "CORE-063"
+  },
+  {
+    "id": "E16",
+    "scenario": "經歷分層、提煉和品質維護",
+    "failure_timing": "用公私話題、本人原話、工作指令與過時預覽交叉測記憶寫入。",
+    "assertions": "核來源、水位、名單、目錄和版本。不得越權讀取，未審閱的存量候選不得套用。核對自省寫入與 Dream 發布兩個時點。T1034 的未知及重複別名不推進印象索引，合法重試仍可選。另驗 T1160 的常駐選擇上限。",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079",
+      "EXT-034"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E16-main.json",
+    "lead": "CORE-068"
+  },
+  {
+    "id": "E17",
+    "scenario": "備用模型",
+    "failure_timing": "確定未受理、送出後失答、超額、504、錯誤格式，以及鏈中途更改 Profile。",
+    "assertions": "每跳分開記錄並沿用原根額度。確認整跳未受理才可換跳。私有狀態、已購操作和未知效果不可跨鏈重播。",
+    "cards": [
+      "CORE-065",
+      "EXT-049"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E17-main.json",
+    "lead": "CORE-065"
+  },
+  {
+    "id": "E18",
+    "scenario": "事件呈現與工具配對",
+    "failure_timing": "把觸發訊息移入歷史，改名、改時區、使附件失效，再變更摘要覆蓋內外的事件。另驗 0169 舊呈現、引文壓縮、D 重組時存在未知付款及私有回條。",
+    "assertions": "同一凍結輸入產生相同呈現。自有發言保持 assistant。覆蓋外變動不撤銷有效摘要，配對重組不改付款鍵。",
+    "cards": [
+      "CORE-066",
+      "CORE-067"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E18-main.json",
+    "lead": "CORE-067"
+  },
+  {
+    "id": "E19",
+    "scenario": "委派與原生權限",
+    "failure_timing": "三種驅動各驗觀察、委派、接管、原生批准、範圍收窄，另測批准後撤權與分離。以無副作用輸入檢查命令分段、非 ASCII 空白、管線、重導、變數和超出原範圍的批准。提問後分別斷開或釋放。",
+    "assertions": "明示省略範圍的實際預設。續接不擴權，越權零效果。批准只用於原操作，驅動不支援時清楚回報。使用者批准不能擴大委派範圍。每個驅動附上拒絕和恢復證據。T0144 須用真實 Codex 對照範圍內外的包裝命令與實際回報。重開既有 ACP 遺失回條，只將符合原因的未結算項改為 unknown 且 pending=false。watch 與 SDK 分開驗。T0799、T0800、T0801 共九個協議節點須逐組對照。T0144–T0147、T0214、T0299、T0306–T0309 逐一核原生權限與操作回條。",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013",
+      "EXT-075"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E19-main.json",
+    "lead": "EXT-012"
+  },
+  {
+    "id": "E20",
+    "scenario": "環境、快照與背景視窗",
+    "failure_timing": "在三檔環境間切換、移除視窗或顯示器、中斷快照並嘗試載入含已忘資料的舊副本。按 lite、desktop、headless 順序保留 HOME。缺 runsc 時檢查實際 runtime。",
+    "assertions": "沿用 HOME，核實實際隔離能力。背景窗失效不得切到前景，舊快照不得回退核心帳或復活私料。T2449 先備妥 Chromium 視窗，再分開驗不存在與最小化，核整屏清單。在可解析執行身分的顯示環境驗 D-Bus、Xvnc、瀏覽器、租約終止、背景進程與重新喚醒。區分會話啟動失敗與產品回報失敗。",
+    "cards": [
+      "EXT-076",
+      "EXT-077",
+      "EXT-040",
+      "EXT-014",
+      "EXT-022"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E20-main.json",
+    "lead": "EXT-077"
+  },
+  {
+    "id": "E21",
+    "scenario": "Client rev21 與跨平台投遞",
+    "failure_timing": "逐圖發送、私聊文件與群文件各用原生定位。切換憑據，撤銷後刪除裝置。分驗私聊的原生訊息鍵與群文件的 file_id。 再測草稿、提交後失聯、同人換入口、漏終態提示與撤權。",
+    "assertions": "保留原身份與原操作。撤銷前拒絕刪除。逐張圖片與文件結果可查，管理憑據和聊天憑據分開。 各入口出站佇列隔離，原 UUID 對上指紋才續接。watch 重建後不重送，失權即停。",
+    "cards": [
+      "CORE-072",
+      "CORE-073",
+      "EXT-078",
+      "EXT-081",
+      "EXT-044",
+      "DESK-005",
+      "EXT-039",
+      "EXT-046",
+      "EXT-048",
+      "EXT-004",
+      "EXT-015",
+      "EXT-016",
+      "EXT-018"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E21-main.json",
+    "lead": "CORE-072"
+  },
+  {
+    "id": "E22",
+    "scenario": "兩份 OpenAPI 與生成型別",
+    "failure_timing": "交換其中一份契約、修改位元組、漏路由、用過期型別或要求舊單體環境。從錯誤的生產者混入同名文件，另測 rev20 混入 rev21、BOM 與錯誤編碼。",
+    "assertions": "驗原件、候選清單、生成碼及實際處理端。每個 HTTP 操作有唯一主責卡，Admin 版本獨立。 另核 OpenAPI 外三個 GET 和三個 WebSocket。別名不重複計數。T0546 的 rev21 和 computer_snapshots 分開判定。核對重放、輪替、restore 與閒置休眠的原回條。",
+    "cards": [
+      "EXT-078",
+      "DESK-002",
+      "EXT-044",
+      "DESK-005",
+      "EXT-046",
+      "EXT-015",
+      "EXT-016",
+      "EXT-017",
+      "EXT-018",
+      "EXT-039",
+      "EXT-048",
+      "EXT-049",
+      "EXT-050",
+      "CORE-072",
+      "CORE-047",
+      "EXT-011",
+      "DESK-001"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E22-main.json",
+    "lead": "EXT-078"
+  },
+  {
+    "id": "E23",
+    "scenario": "Connector 封裝與協議",
+    "failure_timing": "試協議 4、5、6，替換原生依賴或簽名，升級後重連並查舊操作。加入錯誤架構、舊快取、配錯來源與簽名後非簽名區域的檔案異動。",
+    "assertions": "協議只接受 5。基本相容與 0.10.14 的完整能力分列。保留設備、實例、journal 與原登入。拒絕舊快取、錯誤架構、來源混用和未解釋的包內差異。核發行包內 16 個 ACP 登錄項和 Antigravity 的中途發言。",
+    "cards": [
+      "EXT-075",
+      "DESK-003",
+      "DESK-005",
+      "EXT-070",
+      "EXT-011",
+      "EXT-013"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E23-main.json",
+    "lead": "EXT-075"
+  },
+  {
+    "id": "E24",
+    "scenario": "真實桌面部署",
+    "failure_timing": "本機及 SSH 測中斷重試、手動設定、遺失原生依賴、後端混用和必要測試被跳過。另外核實實際載入的後端、頁面選集和測試退出碼。",
+    "assertions": "以真實 Rust 核心、已選插件和同組安裝包驗頁面與投遞。既有設定及原卷不重置。漏測的組合不得放行。",
+    "cards": [
+      "EXT-040",
+      "EXT-044",
+      "DESK-004",
+      "DESK-005",
+      "CORE-047"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E24-main.json",
+    "lead": "DESK-005"
+  },
+  {
+    "id": "E25",
+    "scenario": "多目標與插話",
+    "failure_timing": "一次付費回應建立兩個目標，在工具間插話後重啟，分別回放已讀、未讀、撤回及轉交",
+    "assertions": "每個獨立目標僅一根。接管只一次，取消不跨目標，已送與已付不重做。本人私聊喚醒和通知只列仍有權讀取的工作。個別依據失效時保留仍可讀的筆記。",
+    "cards": [
+      "CORE-064",
+      "EXT-017",
+      "EXT-018",
+      "DESK-005",
+      "DESK-002",
+      "CORE-063"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E25-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E26",
+    "scenario": "跨入口移動",
+    "failure_timing": "本人兩個私聊同時移動同一根，送出已受理時斷線重送。另測群、他人與子項",
+    "assertions": "原鍵重讀，過期 previous_id 衝突。保留來源、原執行、預算及舊投遞，更新後續交付位置",
+    "cards": [
+      "CORE-064",
+      "CORE-073",
+      "EXT-017",
+      "DESK-005",
+      "DESK-002"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E26-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E27",
+    "scenario": "委派與等待",
+    "failure_timing": "同根並行原生與外部子項，續接後有新結果，原終端仍忙，停機重連",
+    "assertions": "由續接方接收並讀過結果再結案。全部等待保留批次，三種模型名稱及背景進度各有原始依據。T0667 移轉後舊父項可先完成，P、W 各收到 D 一次。T0787 的 after_result 分別為 0、8、5、0，驗跨頁、續接和晚到進度。T1957 核單工作程序和三工作程序兩種配置下的結果歸屬。",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-013",
+      "EXT-075",
+      "DESK-005",
+      "DESK-002",
+      "CORE-063"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E27-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E28",
+    "scenario": "按人授權與撤銷",
+    "failure_timing": "跨入口委派，機主待批准時撤銷，派發前離線或撤銷後有結果，另測越權續接",
+    "assertions": "機主批准與業務提問分流。未送出記未執行，晚返正文不外送。終端、畫面和觀察權不外借。只在桌面授權頁開啟時隨 refresh 重讀待批項。撤權與實際停止分開驗。",
+    "cards": [
+      "CORE-073",
+      "CORE-076",
+      "EXT-011",
+      "EXT-012",
+      "EXT-013",
+      "EXT-050",
+      "DESK-005",
+      "DESK-002"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E28-main.json",
+    "lead": "CORE-073"
+  },
+  {
+    "id": "E29",
+    "scenario": "事件流與補讀",
+    "failure_timing": "同裝置多流、同人第二設備、長歷史、提交競態、關停與撤權",
+    "assertions": "每裝置每提交共用同步。只見活動根，終態走分頁，游標不退。撤權立即斷開受影響流。驗 既有版本升至 rev21。命令列 watch 收到 refresh 不重建個人投影。T1661 以 SIGTERM、SIGINT 各驗一次。SIGINT 回 0，SIGTERM 回 0 或 -SIGTERM。進行中的普通請求完整結束、SSE 見 EOF、訂閱清空、資料庫關閉，日誌不含私密探針。",
+    "cards": [
+      "CORE-073",
+      "EXT-015",
+      "EXT-016",
+      "EXT-078",
+      "DESK-005",
+      "DESK-002"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E29-main.json",
+    "lead": "EXT-016"
+  },
+  {
+    "id": "E30",
+    "scenario": "單 API 安裝與媒體",
+    "failure_timing": "空安裝、保留舊 false、探測無回應、無搜尋來源、看圖及影片支援或拒絕、已發檔案回讀",
+    "assertions": "安裝可完成。獨立計費、無來源不造引用、原生與抽幀正確分流。保留原人格與明設能力。逐平台回讀原角色的名稱、頭像版本與同步失敗。",
+    "cards": [
+      "CORE-065",
+      "EXT-030",
+      "EXT-031",
+      "EXT-032",
+      "EXT-038",
+      "EXT-040",
+      "DESK-004",
+      "DESK-005"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E30-main.json",
+    "lead": "EXT-040"
+  },
+  {
+    "id": "E31",
+    "scenario": "訂閱、備用與費用",
+    "failure_timing": "同帳戶多 Profile 達週限，登入失效、私有續接拒絕、串流斷開、工具已付款",
+    "assertions": "只擋新鏈，重啟不清零。已派發結果不明不重買。分別記邏輯跳、實體派發與未知用量，輸出無秘密",
+    "cards": [
+      "CORE-065",
+      "EXT-037",
+      "EXT-049",
+      "EXT-078",
+      "DESK-005",
+      "DESK-002"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E31-main.json",
+    "lead": "CORE-065"
+  },
+  {
+    "id": "E32",
+    "scenario": "Dream 發布與忘記",
+    "failure_timing": "無向量跨日補跑、同義新舊事實、同日二改、部分失敗、取消、忘記後重啟",
+    "assertions": "只補最近時段。事實即查，收尾一次切換版本。撤權即隱藏，合併與畫像／目錄分賬，舊預覽不重購。提交前跨 512 筆分批重讀計畫來源和根身份，來源變更或歸屬不全均不得發布。",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-076",
+      "EXT-033",
+      "EXT-035",
+      "EXT-055",
+      "EXT-079"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E32-main.json",
+    "lead": "EXT-033"
+  },
+  {
+    "id": "E33",
+    "scenario": "喚醒與壓縮",
+    "failure_timing": "回條滿窗、舊語音補轉寫、連發插話、P 或 E 或皆無收益、硬容量",
+    "assertions": "覆蓋外更新保留檢查點。無缺漏與重複，對照下筆請求順序、未讀子項、預算和實際派發次數。驗每個既有會話升級後首次快取重建及其後的重用。T2033 用兩個協議各驗「協議單元相同、原始位元組不同」。另用 T2028 逐位元組核對正式編碼與離線 HTTP 收件內容。T2034 從完整快照找最新回條，再查實際視窗同時保有最近 32 筆與全部未決項，按鍵去重。",
+    "cards": [
+      "CORE-040",
+      "CORE-064",
+      "CORE-066",
+      "CORE-067"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E33-main.json",
+    "lead": "CORE-066"
+  },
+  {
+    "id": "E34",
+    "scenario": "升級與重連",
+    "failure_timing": "0171、0174、0181、0187 各重導兩次，另測 0179 舊授權、錯鏈、SnowLuma 掉線與殘缺群綁定。測反向 WebSocket 兩種尾斜線寫法、未配置、無效憑據、同帳號並發與遲到的斷線。",
+    "assertions": "來源不改寫。保留原撤銷、位置及發布水位，無新外送與付款。補收按原鍵去重，其他群可用。驗生命週期專用狀態入口的 401、503 和 200。無 token 設定不註冊。重複連線以 1008 provider_conflict 拒絕，原連線及其後繼連線不被誤清。",
+    "cards": [
+      "CORE-041",
+      "CORE-042",
+      "CORE-043",
+      "CORE-072",
+      "EXT-040",
+      "EXT-041",
+      "EXT-051",
+      "EXT-052",
+      "EXT-055",
+      "DESK-004",
+      "EXT-046",
+      "EXT-077"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E34-main.json",
+    "lead": "CORE-041"
+  },
+  {
+    "id": "E35",
+    "scenario": "兩份 Rust 0073",
+    "failure_timing": "將 Work 與畫像分支的兩份同號 SQL 放入隔離測試庫的遷移清單。另測已套用相異內容的舊庫。",
+    "assertions": "先拒絕碰號。按主線空號整合後，新裝、從 0072 升級和重開均可讀回兩種資料。錯誤分支不得改寫歷史。",
+    "cards": [
+      "CORE-064",
+      "CORE-069",
+      "CORE-041",
+      "CORE-043"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E35-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E36",
+    "scenario": "工具鎖與總量限制",
+    "failure_timing": "逐檔核擴展鎖 452b48a 和桌面鎖 d335475 對核心 5e07f08，測錯政策、預留不足和 win 守衛未接入。",
+    "assertions": "以候選鎖、逐檔摘要、共用硬限和預留順序決定可否啟動。不能僅因提交可達而認定一致。",
+    "cards": [
+      "CORE-059",
+      "CORE-060",
+      "CORE-061",
+      "EXT-071",
+      "EXT-072",
+      "EXT-073",
+      "EXT-082",
+      "DESK-001"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E36-main.json",
+    "lead": "CORE-059"
+  },
+  {
+    "id": "E37",
+    "scenario": "能力協商與降級",
+    "failure_timing": "同一桌面接 rev19、rev20、rev21 後退回舊端。換設備與連線再測。",
+    "assertions": "rev19 保持基本分享與檔案，rev20 起按能力開放獨立互傳，rev21 才有託管更新。帳戶、功能和結果快取不跨端。",
+    "cards": [
+      "CORE-073",
+      "EXT-050",
+      "EXT-078",
+      "EXT-046",
+      "DESK-001",
+      "DESK-002",
+      "DESK-003",
+      "DESK-005",
+      "EXT-015",
+      "EXT-016",
+      "DESK-004"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E37-main.json",
+    "lead": "CORE-073"
+  },
+  {
+    "id": "E38",
+    "scenario": "圖片意圖到平台回條",
+    "failure_timing": "送出文字後中斷。分別在挑圖前、平台確認前及確認後重連，再送相同子操作。",
+    "assertions": "意圖、已派發和已送達分列。未知先查證。僅已確認的圖片可產生回聲，相同子操作最多確認一次。",
+    "cards": [
+      "CORE-072",
+      "CORE-074",
+      "EXT-032",
+      "EXT-056",
+      "EXT-081",
+      "EXT-042"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E38-main.json",
+    "lead": "EXT-032"
+  },
+  {
+    "id": "E39",
+    "scenario": "單一寫入者與健康",
+    "failure_timing": "同庫第二個寫入者、線上操作與離線工具競爭。持鎖交易取消、關閉未完成或資料庫不可寫。以未設定 QQ 的空庫啟動。",
+    "assertions": "第二個寫入者拒絕接手。回滾及關閉完成才釋鎖。公開 /livez 回 {\"status\":\"alive\"}，/healthz 逐欄核對。另查 Rust 內部 /readyz，存活不代表資料庫或 QQ 已就緒。T1317 分別阻塞 Work 和 Automation 歷史查詢，在放行前完成 /healthz 和 /livez。向量細項、Dream 和自省歷史另測，公開探針不得等候，授權詳情仍須回報正確數據。",
+    "cards": [
+      "CORE-043",
+      "CORE-047",
+      "CORE-059",
+      "CORE-062",
+      "CORE-064",
+      "EXT-040",
+      "EXT-044",
+      "EXT-046",
+      "DESK-004"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E39-main.json",
+    "lead": "CORE-043"
+  },
+  {
+    "id": "E40",
+    "scenario": "裝置與畫面的 WebSocket",
+    "failure_timing": "分別測裝置連接及桌面顯示。裝置憑據無效，目錄被新連線替換，畫面票證過期、重用、撤權或服務停止。",
+    "assertions": "/agents/v1/connect 只認原裝置，落庫後才 ACK。/client/v1/computer/display 限單次票證，機主與管理畫面分權。無權連線不傳畫面或輸入。",
+    "cards": [
+      "CORE-073",
+      "EXT-011",
+      "EXT-013",
+      "EXT-022",
+      "EXT-046",
+      "EXT-050",
+      "EXT-075",
+      "EXT-078",
+      "DESK-002",
+      "DESK-005"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E40-main.json",
+    "lead": "CORE-073"
+  },
+  {
+    "id": "E41",
+    "scenario": "供應商預設與第一個請求",
+    "failure_timing": "逐一使用 25 個模型預設，從安裝產物送出含 send 的首個請求。另測服務無回應、輸出限制、無搜尋、獨立 Vision 與訂閱不收影片。",
+    "assertions": "核對協議、能力、參數和真正使用的 Profile。讀頁不產搜尋費，看圖不重複付費。無可驗來源不得產生引用。",
+    "cards": [
+      "CORE-065",
+      "EXT-030",
+      "EXT-031",
+      "EXT-032",
+      "EXT-040",
+      "EXT-049",
+      "EXT-082",
+      "DESK-004"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E41-main.json",
+    "lead": "CORE-065"
+  },
+  {
+    "id": "E42",
+    "scenario": "重送、換模型與重排",
+    "failure_timing": "依次注入連線失敗、429 限流、餘額耗盡、401／403、402、504、帶用量的 5xx 與流中斷。對首跳、私有續接和子工作各測一次。",
+    "assertions": "三種決策分欄。只對確認未受理且符合條件的請求再派發。保留 Retry-After、原根額度、未知用量與工具回條。",
+    "cards": [
+      "CORE-042",
+      "CORE-065",
+      "EXT-037",
+      "EXT-049",
+      "DESK-005"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E42-main.json",
+    "lead": "CORE-065"
+  },
+  {
+    "id": "E43",
+    "scenario": "終端與工作收尾",
+    "failure_timing": "在 Yuki 環境分別啟動普通、TTY、明選 wait／keep／close 的命令。驗無 Work、本人設備、讀取取消和晚到的退出事件。",
+    "assertions": "預設普通命令等待退出，TTY 保留。close 限有歸屬工作。原 run、游標、退出狀態可查，無關工作不受阻。T4193 在 Linux 驗逾時後非零退出、failed 與 timeout 落盤及原先寫檔仍在。本人電腦也執行 T4527 的三組策略。work 完成提交前不得關閉，exec 不帶策略。同一請求改策略拒絕，離線只補原命令一次。",
+    "cards": [
+      "CORE-063",
+      "CORE-064",
+      "EXT-014",
+      "EXT-020",
+      "EXT-021",
+      "EXT-077"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E43-main.json",
+    "lead": "EXT-020"
+  },
+  {
+    "id": "E44",
+    "scenario": "跨版安裝與復原",
+    "failure_timing": "以 4.0.2、4.1.0、4.2.0 及開發版副本驗升級。故意漏一份 Compose 覆蓋、殘留舊映像、缺 WAL 或命名卷、安裝器等候超時。分驗平台設定兩檔皆無、已有一檔、掛載唯讀、舊路由和環境重建。",
+    "assertions": "升級前識別缺件並停下。保留原項目、資料庫、服務及卷。Bot、Manager 同步核對，拒絕第二個寫入者。已發操作不因復原而重送。在有未合併交易時必須保全 WAL，乾淨關閉後沒有旁檔須另判。設定遷移不覆蓋既有檔案，重建中斷的命令不得自行重放。以 T2406–T2409 查兩套 Compose 掛載、缺映像、選服務與實際寫檔的差別。T3794 核四種宿主回報、雙映像平台、六卷、遷移、啟動、存活與環境檢查的順序。T3799、T3802 逐一核退出碼 1、2、2 及零寫入、零 Docker 呼叫。成功啟用、重入、停用中斷和升級復原另驗。",
+    "cards": [
+      "CORE-041",
+      "CORE-042",
+      "CORE-043",
+      "CORE-047",
+      "CORE-062",
+      "EXT-040",
+      "EXT-041",
+      "EXT-045",
+      "EXT-053",
+      "EXT-077",
+      "DESK-004",
+      "DESK-005",
+      "CORE-071",
+      "EXT-037",
+      "EXT-049",
+      "EXT-039"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E44-main.json",
+    "lead": "EXT-040"
+  },
+  {
+    "id": "E45",
+    "scenario": "設備跨版與重啟",
+    "failure_timing": "按協議 4、5 及連接器 0.10.11 至 0.10.14 分組測握手、改址、收件、取回和未確認委派。",
+    "assertions": "拒絕協議 4。協議 5 仍要核實功能。未完成操作沿原 journal 與裝置身份續查。",
+    "cards": [
+      "CORE-064",
+      "CORE-073",
+      "EXT-011",
+      "EXT-013",
+      "EXT-070",
+      "EXT-075",
+      "DESK-003",
+      "DESK-005"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E45-main.json",
+    "lead": "EXT-075"
+  },
+  {
+    "id": "E46",
+    "scenario": "插件身份與相容性",
+    "failure_timing": "舊 Host、候選 Host 與新舊消費者交叉。加入 8.x 宣告、空原生 ID、超過 128 字元的原生 ID、接納前事件、撤權與離線清除。",
+    "assertions": "Plugin API 10.0 和重構 SDK 分別核實。原生 ID 不能代替事件鍵。拒權立即生效，舊承諾保留，新增能力只計已證方法。插件背景恢復、原操作確認和使用者資料清除分開核對。T0005、T0006 逐一核 Echo 匯入與七項權限。另在 Host 跑批准、註冊、啟停及卸載，分開驗設定優先序、原文回覆和兩個獨立計數。",
+    "cards": [
+      "CORE-074",
+      "CORE-076",
+      "EXT-042",
+      "EXT-045",
+      "EXT-047",
+      "EXT-074",
+      "EXT-079",
+      "EXT-082"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E46-main.json",
+    "lead": "EXT-047"
+  },
+  {
+    "id": "E47",
+    "scenario": "記憶工具與人工維護",
+    "failure_timing": "以同一事實測明確請求和經歷提煉。對常駐集合、畫像、經歷、FTS 和品質維護計畫測過期版本、部分套用、撤權與遲到結果。",
+    "assertions": "user_requested 不改變權限。只套用已批准且來源未變的項目。人工鎖可控，忘記優先，已付預覽不重買，索引可由可讀資料重建。自省批次須保留原事件與操作回條，與人工維護分別結算。T1139 刪一條事實立即生效，回 /ai memory restore <id>。本人資料清除另走預覽及確認。",
+    "cards": [
+      "CORE-063",
+      "CORE-068",
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "CORE-076",
+      "EXT-033",
+      "EXT-034",
+      "EXT-035",
+      "EXT-048",
+      "EXT-079"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E47-main.json",
+    "lead": "EXT-079"
+  },
+  {
+    "id": "E48",
+    "scenario": "多設備原生 Agent",
+    "failure_timing": "覆核上游 tests/acceptance 的 7 份檔案。兩台裝置、三種驅動、純觀察、共用會話、忙碌拒絕、交接、執行器消失及重啟。",
+    "assertions": "按驅動核原生 thread、輸入、工作關係與操作次數。觀察不注入，離線不重派。實機、隔離測試端、未取得授權逐格分列。T0344 要逐端對原生人類輸入、雙側操作帳、兩份通知和 observe_only 拒絕。觀察只能 watch、detach，不能代為拒絕。停止觀察保持原生會話運行。T0343–T0351 及 T0955 共十個原生情境須各附實機證據。",
+    "cards": [
+      "CORE-064",
+      "CORE-073",
+      "EXT-011",
+      "EXT-012",
+      "EXT-013",
+      "EXT-075",
+      "DESK-003",
+      "DESK-005"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E48-main.json",
+    "lead": "EXT-075"
+  },
+  {
+    "id": "E49",
+    "scenario": "問題、任務和查詢游標",
+    "failure_timing": "同輪出現兩個輸入、兩個問題及待讀子項。分頁讀取發言與時間線，使用過期位置版本、其他人的事件或錯誤的問題鍵。",
+    "assertions": "event_id 選定已見委託，question_event_id 只匹配原問題。頁面保留 view，原生用量按讀權提供。未讀交回結果不可結案。看不到的其他工作不得從筆記或自動裝配外洩。",
+    "cards": [
+      "CORE-063",
+      "CORE-064",
+      "CORE-073",
+      "EXT-012",
+      "EXT-013",
+      "EXT-017",
+      "EXT-018",
+      "DESK-002",
+      "DESK-005"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E49-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E50",
+    "scenario": "管理入口與命令回讀",
+    "failure_timing": "對相同管理操作分別用獲授權操作員、聊天裝置和已撤權帳戶查詢與提交。途中重啟，帶同一請求重試，改動內容再重送。在隔離實例核對測試模型、設定與原始回條。交叉測停用操作員、已撤權聊天設備、connector、舊 Cookie 與空設定。",
+    "assertions": "CLI、管理 API 與桌面顯示同一原結果。參數衝突不覆寫。列明設定是否已載入、診斷可見性及實際生效範圍。只有操作員認證回 UNAUTHENTICATED 才驗聊天身份。確認舊管理頁、私聊登入交換及會話建立均已移除，webui-config/ 寫入與重載仍正常。",
+    "cards": [
+      "CORE-047",
+      "CORE-065",
+      "CORE-068",
+      "CORE-069",
+      "CORE-071",
+      "CORE-073",
+      "CORE-074",
+      "EXT-037",
+      "EXT-039",
+      "EXT-040",
+      "EXT-047",
+      "EXT-049",
+      "DESK-002",
+      "DESK-005",
+      "EXT-079",
+      "CORE-062",
+      "EXT-046",
+      "EXT-073"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E50-main.json",
+    "lead": "EXT-039"
+  },
+  {
+    "id": "E51",
+    "scenario": "原生操作的唯一回條",
+    "failure_timing": "協議 5 握手後中斷確認、切換設備並重連，分別送相同與不同參數。釋放期間插入待批准請求。",
+    "assertions": "異參衝突，同鍵回原結果。查詢、修改、控制與原生終態各核一次。未確定是否已送出的動作不重派，核恢復設定和資源釋放。T0501 核真實 Claude 拒權及 CLI 退出，不得用替身簽收。",
+    "cards": [
+      "EXT-011",
+      "EXT-012",
+      "EXT-013",
+      "EXT-075",
+      "DESK-003"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E51-main.json",
+    "lead": "EXT-013"
+  },
+  {
+    "id": "E52",
+    "scenario": "訂閱源輪詢",
+    "failure_timing": "RSS 2、Atom、JSON Feed 1 與 1.1 各測首次基線與 replay_recent。以單次快照中的大量條目形成待發積壓，另測同鍵異文、缺日期、提交衝突、304、來源換址及送出後失聯。",
+    "assertions": "預設首次只建基線，明選回放限指定筆數。衝突不推進游標，重啟只交付應發項。跨去重窗口仍不重發，來源已移除的舊文不跨頁回填。核來源順序、原文讀權與重試。",
+    "cards": [
+      "EXT-027",
+      "EXT-059",
+      "EXT-047"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E52-main.json",
+    "lead": "EXT-027"
+  },
+  {
+    "id": "E53",
+    "scenario": "失敗工作與協議物件回收",
+    "failure_timing": "失敗、已完成、已取消和已封存各設根與子工作。恢復和放棄並發，歸檔時插入新引用。",
+    "assertions": "A1–A7 各缺一項時不放棄。合法放棄只改原版本。仍存活的引用不可回收，已封存不接受新引用，跨頁重啟後持有量和實物一致。",
+    "cards": [
+      "CORE-064",
+      "CORE-071",
+      "CORE-076",
+      "EXT-017"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E53-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E54",
+    "scenario": "排程領取與前景優先",
+    "failure_timing": "在前景工具等待、靜默期、跨日和排程領取後重啟，插入真人輸入與同時領取。",
+    "assertions": "同一時段只執行一次。忙碌範圍不擋其他範圍，前景完成重新計時。未派發不消耗執行次數，已付檢查點續原批。",
+    "cards": [
+      "CORE-064",
+      "CORE-071",
+      "EXT-035",
+      "EXT-047"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E54-main.json",
+    "lead": "CORE-071"
+  },
+  {
+    "id": "E55",
+    "scenario": "歷史與大結果回讀",
+    "failure_timing": "同批呼叫取兩個不同原結果，跨越分頁、時間窗及很長的多位元文字。途中更正、刪除或換讀者。",
+    "assertions": "偏移按實際單位，後頁不重複或漏項。各引用回到原版本。分開驗空頁、不可讀、已過期和來源不存在，不觸發再次執行。T0463 所經引用刷新另驗合併等待中的改寫及刪除。帳內目標失效時清空引用文字、分段與附件，帳外快照按原收件保留。",
+    "cards": [
+      "CORE-063",
+      "CORE-067",
+      "EXT-016"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E55-main.json",
+    "lead": "CORE-063"
+  },
+  {
+    "id": "E56",
+    "scenario": "登入、續期與週額度",
+    "failure_timing": "登入回呼重入、兩個請求同時刷新、串流前連續兩次拒絕。跨時區切週，各放一條新鏈及一條在途鏈。",
+    "assertions": "回呼只用一次，並發只輪替一次。第二次拒絕停止並保留兩次記錄。週統計分開列未回報用量，新舊鏈依各自派發事實處理。",
+    "cards": [
+      "CORE-065",
+      "EXT-049",
+      "DESK-002"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E56-main.json",
+    "lead": "EXT-049"
+  },
+  {
+    "id": "E57",
+    "scenario": "記憶發布與已付續跑",
+    "failure_timing": "提煉後換領取者，畫像首次不合格式，發布前撤權或中斷，於額度用盡時恢復已付款成果。",
+    "assertions": "過期工作者不得寫入。結構修正樣本最多補一次且兩次均計費。已購成果不重買。未完成發布不得前移水位，失效來源禁止讀取。T1104 以缺 facts 觸發結構修復。再次失敗保留原版和簽名，只更新嘗試時間。T1103 原文不變只更新簽名，重排升版。",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-075",
+      "CORE-076",
+      "EXT-033",
+      "EXT-035",
+      "EXT-079",
+      "CORE-071"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E57-main.json",
+    "lead": "CORE-068"
+  },
+  {
+    "id": "E58",
+    "scenario": "看門狗主動私聊",
+    "failure_timing": "待報時解除事故或換入口。各試純讀、目前私聊表情、改目標、一般修改、工作控制。送達前後分別中斷。",
+    "assertions": "無事故不報。讀取須有權。只可 send 至目前私聊。改目標回 permission_denied，其餘寫入回 report_only_source，工作控制回 work_control_unavailable。未知不重送，沒有成功回條不記已報。",
+    "cards": [
+      "CORE-071",
+      "CORE-072",
+      "EXT-037"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E58-main.json",
+    "lead": "CORE-071"
+  },
+  {
+    "id": "E59",
+    "scenario": "工作區檔案重放",
+    "failure_timing": "複製確認遺失、原檔換版、快照仍被引用時執行清理。並行上傳、移交與回讀。",
+    "assertions": "同鍵仍回原件和版本，異參或摘要不符拒絕。傳輸失敗可追到確切階段。保留仍被引用的內容，撤權後不得提供原位元組。",
+    "cards": [
+      "EXT-020",
+      "EXT-021",
+      "EXT-053",
+      "EXT-016"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E59-main.json",
+    "lead": "EXT-021"
+  },
+  {
+    "id": "E60",
+    "scenario": "插件通知與背景工作恢復",
+    "failure_timing": "發布清單後中斷，變更附件次序、替換相同內容的控制代碼或刪掉子項。鎖住資料庫後重啟背景工作者。",
+    "assertions": "同內容沿原回條，異序或異摘要回衝突。已刪子項不補送。未知派發只對帳，確知未派發才重試。逐頁保留原工作、用量、通知與結果。",
+    "cards": [
+      "CORE-054",
+      "EXT-013",
+      "EXT-047",
+      "EXT-035"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E60-main.json",
+    "lead": "EXT-047"
+  },
+  {
+    "id": "E61",
+    "scenario": "逐命令與參數核對",
+    "failure_timing": "按 release-interfaces.json 逐路徑組裝父層與本層參數。驗省略、互斥、缺必填、無效選項、無權、失聯與同鍵重試。",
+    "assertions": "逐入口記原行為、候選命令、輸出、錯誤碼與副作用。線上命令沿 API，離線操作遵守原鎖。不可用的命令明列差異。父命令選項須在正確層級驗證。個人端、ACP、Connector 與管理 CLI 的輸入來源分案，另驗離線模型遷移。380 項參數與可選值按實際宣告層級及所屬命令分驗，沙箱 Manager 六個內部旗標另歸 E62。",
+    "cards": [
+      "CORE-072",
+      "EXT-015",
+      "EXT-018",
+      "EXT-037",
+      "EXT-039",
+      "EXT-040",
+      "EXT-046",
+      "EXT-047",
+      "EXT-049",
+      "EXT-075",
+      "EXT-078",
+      "EXT-079"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E61-main.json",
+    "lead": "EXT-039"
+  },
+  {
+    "id": "E62",
+    "scenario": "設定來源與升級保留",
+    "failure_timing": "比較範本新裝、缺值、空值、顯式 false 或 0、越界、舊別名及既有設定升級。重載與重啟各驗一次。",
+    "assertions": "逐鍵交來源、解析與實際生效值、拒絕原因和重啟需求。保留明寫值及私密引用，機密只核存在與來源。Tavily 僅列歷史差異。另核 Compose 覆蓋、程序環境、啟動腳本和自省舊鍵。設定說明不可混入值。預設、自省、Dream 時區逐鍵驗 IANA 名稱。自省時段各項須在 0 至 23，空項、非數字和越界拒絕。T2940 的四鍵各跑四個來源，逐格交 Compose、Bot 與直接啟動讀值。混合組核小寫檔案值與大寫程序值的差別，明示空值不得回填預設。SnowLuma 不繼承代理。另核 SnowLuma 四鍵、沙箱與桌面四鍵及 Manager 六個路徑旗標。工作監督程序三鍵見 E76。",
+    "cards": [
+      "CORE-043",
+      "CORE-063",
+      "CORE-064",
+      "CORE-065",
+      "CORE-066",
+      "CORE-067",
+      "CORE-068",
+      "CORE-070",
+      "CORE-071",
+      "CORE-072",
+      "EXT-015",
+      "EXT-021",
+      "EXT-030",
+      "EXT-031",
+      "EXT-033",
+      "EXT-035",
+      "EXT-037",
+      "EXT-038",
+      "EXT-039",
+      "EXT-040",
+      "EXT-046",
+      "EXT-047",
+      "EXT-074",
+      "EXT-077",
+      "EXT-080"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E62-main.json",
+    "lead": "EXT-039"
+  },
+  {
+    "id": "E63",
+    "scenario": "聊天命令與平台入口",
+    "failure_timing": "按清單逐條測普通人、具權者、撤權、缺參、重複事件、私聊、群聊及停群。覆蓋平台原生提及、短指令與未知命令。",
+    "assertions": "驗實際聊天回覆、授權和領域讀寫。別名與原命令同效。拒絕不改狀態，重複操作查原回條。CLI 或 HTTP 通過不能代替聊天入口。分驗私聊簽發和認領、群目標、插件直達前綴、回滾種類、自省重試與人物／群搜尋。本人 /ai forgetme 先顯示範圍及編號。去除提及和允許的標點後另訊確認，拒絕他人代答、混入其他文字和錯號。核 253 條入口、26 個短形式。本人私聊補核八個畫像與記憶狀態入口、兩個省略操作的 list 預設。另拒群聊取畫像及代查他人。",
+    "cards": [
+      "CORE-064",
+      "CORE-066",
+      "CORE-067",
+      "CORE-071",
+      "CORE-072",
+      "CORE-073",
+      "CORE-076",
+      "EXT-004",
+      "EXT-013",
+      "EXT-033",
+      "EXT-034",
+      "EXT-035",
+      "EXT-037",
+      "EXT-039",
+      "EXT-047",
+      "EXT-048",
+      "EXT-049",
+      "EXT-068",
+      "EXT-069",
+      "EXT-079",
+      "EXT-080",
+      "EXT-081",
+      "EXT-020",
+      "EXT-040",
+      "EXT-012",
+      "EXT-050",
+      "EXT-038"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E63-main.json",
+    "lead": "EXT-039"
+  },
+  {
+    "id": "E64",
+    "scenario": "運行中設定的讀寫與回退",
+    "failure_timing": "逐鍵驗允許和禁止的作用域、別名、缺值、越界、並行更新、撤銷、撤權及重啟。",
+    "assertions": "回讀來源、有效值、版本及變更歷史。熱更新、只影響未來、重啟、不可變與私密分列。退役項不得再啟用。ASR 六個協議逐值核正規化及重啟。敏感標記獨立檢查。",
+    "cards": [
+      "CORE-065",
+      "CORE-072",
+      "EXT-037",
+      "EXT-039",
+      "EXT-040",
+      "EXT-049",
+      "EXT-074",
+      "EXT-080"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E64-main.json",
+    "lead": "EXT-039"
+  },
+  {
+    "id": "E65",
+    "scenario": "原版 Python 插件相容性",
+    "failure_timing": "安裝原版範例與隨附插件。逐方法、事件、權限、功能探測核對，加入錯版、未批准、撤權、重啟和停用。",
+    "assertions": "驗原導入名、註冊、調用時序、事件資料、授權、回傳與出錯行為。SDK 測試替身另驗。改寫範例、保留舊 Host 或僅有協議表均不合格。逐項驗兩個包入口共 27 個匯出和模組內 16 個公開常數或型別別名。用實包匯入 JsonScalar、JsonValue 與 JsonObject，核遞迴值。",
+    "cards": [
+      "CORE-054",
+      "CORE-074",
+      "CORE-076",
+      "EXT-013",
+      "EXT-027",
+      "EXT-045",
+      "EXT-047",
+      "EXT-066",
+      "EXT-073",
+      "EXT-074",
+      "EXT-082"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E65-main.json",
+    "lead": "CORE-074"
+  },
+  {
+    "id": "E66",
+    "scenario": "公開部署包與日常操作",
+    "failure_timing": "依建包程式清單核兩種壓縮包與獨立資產。用原生平台安裝、首次配對、換碼、升級及重啟。遺漏設定、選配腳本或隨附插件各測一次。",
+    "assertions": "安裝器、範本、設定、預建目錄與插件可用。樣本資料及個人設定不隨包發佈。驗不同效期與用途、服務狀態和操作結果。三倉候選另交自己的摘要。另核 SHA256SUMS 檔本身與已有主人時的重跑。重驗交付包內的兩套 Compose 設定和模型範例。三服務各核 json-file 的 10m 與 5 份上限，實際輪替須交部署記錄。檢查出包的雙映像平台與使用者自備的 SnowLuma 映像。",
+    "cards": [
+      "CORE-047",
+      "CORE-072",
+      "CORE-073",
+      "DESK-004",
+      "DESK-005",
+      "EXT-027",
+      "EXT-040",
+      "EXT-042",
+      "EXT-044",
+      "EXT-077",
+      "EXT-082"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E66-main.json",
+    "lead": "EXT-082"
+  },
+  {
+    "id": "E67",
+    "scenario": "逐工具實際派發與回讀",
+    "failure_timing": "29 項各交成功、無權或無效輸入、派發後出錯及重試案例。枚舉逐值測，按支援的裝置與平台組合實測。",
+    "assertions": "每個工具由真實消費者發起。對照輸入、實際狀態、結果、計費及後續回讀。已送出但狀態未知不得重新購買。定義相同仍須執行。比對 169 個頂層欄位及子結構。分驗等待、記憶目標和結果路徑的非枚舉分支。已派發的分段傳送重入只回讀。逐一驗 12 個工具的 72 個巢狀欄位，包含陣列、互斥分支、必要來源和參照型別。拒絕路徑核零副作用。",
+    "cards": [
+      "CORE-047",
+      "CORE-063",
+      "CORE-064",
+      "CORE-065",
+      "CORE-067",
+      "CORE-069",
+      "CORE-070",
+      "CORE-071",
+      "CORE-072",
+      "CORE-073",
+      "EXT-012",
+      "EXT-014",
+      "EXT-020",
+      "EXT-021",
+      "EXT-031",
+      "EXT-032",
+      "EXT-042",
+      "EXT-076",
+      "EXT-077",
+      "EXT-081",
+      "EXT-082",
+      "EXT-039"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E67-main.json",
+    "lead": "CORE-063"
+  },
+  {
+    "id": "E68",
+    "scenario": "整組候選簽收",
+    "failure_timing": "逐一移除一組參數、舊功能、回條或平台。混入原版代答、錯 SHA、舊執行期追蹤、只跑模擬及誤列退役。",
+    "assertions": "缺一項即報責任卡。按本版清冊核對每項結果、真實執行範圍、參數及其證據。T2970 只將第 10 和 12 組改驗退役。T0144、T0344 等需額外授權的實測保留待驗，不能用其他模型抵算。本次重追的 400 個當前定義按 573 個節點摘要逐項比對。舊項、分工副本與參照結果均不重複計入。缺少子程序退出標記時查原操作、程序終態與外部效果。全表須覆蓋 4,787 個定義、8,173 個參照節點及額外平台節點。21 個原生定義分列回條，缺一即列待驗。",
+    "cards": [
+      "CORE-046",
+      "CORE-047",
+      "DESK-005",
+      "EXT-042",
+      "EXT-044",
+      "EXT-082"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E68-main.json",
+    "lead": "CORE-047"
+  },
+  {
+    "id": "E69",
+    "scenario": "六步資料升級",
+    "failure_timing": "在 0181 副本放入舊重建待辦、正式記憶、Agent 授權、既有用量與 legacy 群。每步中斷再續跑。",
+    "assertions": "逐版核 0182–0187 的結構和業務資料。重跑零額外效果，不補掃經歷，不回填舊額度，不新增設備授權或更新選擇。",
+    "cards": [
+      "CORE-062",
+      "CORE-041",
+      "CORE-042",
+      "EXT-060",
+      "EXT-054",
+      "EXT-052",
+      "EXT-040"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E69-main.json",
+    "lead": "CORE-062"
+  },
+  {
+    "id": "E70",
+    "scenario": "託管更新",
+    "failure_timing": "兩人、兩台安裝端、本機、SSH 和 URL。核未開啟、過期清單、並發領取、替換 Bot 後失聯與重複回報。",
+    "assertions": "每端自行選擇。服務端限超管私聊且已託管。核 sync、claim、result 和原安裝端回條，未知不可當成功或自動重裝。",
+    "cards": [
+      "CORE-073",
+      "EXT-040",
+      "EXT-046",
+      "EXT-052",
+      "EXT-070",
+      "EXT-078",
+      "DESK-002",
+      "DESK-004",
+      "DESK-005",
+      "EXT-082"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E70-main.json",
+    "lead": "EXT-040"
+  },
+  {
+    "id": "E71",
+    "scenario": "收件與取回",
+    "failure_timing": "僅收件、完整訪問、Agent 分享逐項切換。收兩人同名檔，列出全目錄，取回、複製及送到聊天。",
+    "assertions": "只允許指定根內操作。撤銷、禁用、路徑跳脫和無能力設備拒絕。0.10.12 驗收件，.13 起驗取回，.14 驗回條。",
+    "cards": [
+      "CORE-073",
+      "EXT-011",
+      "EXT-014",
+      "EXT-050",
+      "EXT-075",
+      "EXT-078",
+      "DESK-002",
+      "DESK-003"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E71-main.json",
+    "lead": "EXT-014"
+  },
+  {
+    "id": "E72",
+    "scenario": "委派、批准、共享取消",
+    "failure_timing": "首次派活後殺掉主循環，機主離線後先取消再回報。模擬大量進度和空閒觀察。",
+    "assertions": "登記先於等待，重連續原單。批准列表只載摘要。未確認取消維持未確認，機主操作回條決定終態。T0787 即使委派資料列已是 cancelled，使用者仍要看見「已要求停止，那台电脑还没确认停下」的含義。",
+    "cards": [
+      "CORE-064",
+      "EXT-012",
+      "EXT-017",
+      "EXT-050",
+      "EXT-075"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E72-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E73",
+    "scenario": "編輯記錄與回讀",
+    "failure_timing": "多次編輯大檔案，斷線、重連並取歷史詳情。",
+    "assertions": "核事件、資料庫增量和回條。不能反覆保存新舊全文，保留可核對的修改摘要和原結果。只在 native.rawInput 有內容時移除 diff 區塊的 oldText 和 newText。否則保留唯一的編輯依據。對照其他內容區塊、重連後原時間和事件順序。",
+    "cards": [
+      "CORE-067",
+      "EXT-016",
+      "EXT-037",
+      "EXT-075"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E73-main.json",
+    "lead": "CORE-067"
+  },
+  {
+    "id": "E74",
+    "scenario": "提問和原入口",
+    "failure_timing": "不同平台提問、不同人引用、同人引用另一問題、原收件人正確引用。",
+    "assertions": "只喚醒對應工作。時間線標示等待與答案，私信優先派活平台。核飛書原生回條。",
+    "cards": [
+      "CORE-064",
+      "CORE-072",
+      "EXT-016",
+      "EXT-017",
+      "EXT-081"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E74-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E75",
+    "scenario": "明示續接與失敗通知",
+    "failure_timing": "在模型準備中插話、回覆遺失、ACP 中止、Watchdog 通知失敗。原會話說「繼續」，另一會話重試。",
+    "assertions": "分清被取代、意外終止、完成和未知。只續原工作，按原入口告知，失敗不連鎖取消或再次購買。 本機也支援 on_finish。離線延遲關閉、未綁工作及保留結果未確認分驗，勿套用舊端一律拒絕規則。T4528 保持 waiting 到重連，只關閉原 run 一次。T4529 在 exec 前拒絕無工作歸屬的 close。T4530 驗 unknown、uncertain=true、pending=true。",
+    "cards": [
+      "CORE-064",
+      "CORE-067",
+      "CORE-071",
+      "EXT-012",
+      "EXT-017",
+      "EXT-018",
+      "EXT-075",
+      "EXT-020"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E75-main.json",
+    "lead": "CORE-064"
+  },
+  {
+    "id": "E76",
+    "scenario": "命令私參",
+    "failure_timing": "合成值由本人私聊保存、列名、指定命令使用、刪除。換人、引用、編輯、外部 Agent 和下一條命令再用。",
+    "assertions": "只在本機指定操作交付，日誌及落庫輸出遮蔽原值。驗原文入口與私密命令的區別，說明平台和檔案留存風險。核工作身分、原工作與步驟名稱的注入及繼承清理，禁止跨工作殘留。",
+    "cards": [
+      "CORE-063",
+      "EXT-020",
+      "EXT-039",
+      "EXT-037"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E76-main.json",
+    "lead": "EXT-020"
+  },
+  {
+    "id": "E77",
+    "scenario": "模型私聊接入",
+    "failure_timing": "提供不完整目的地、明示預設、自訂端點、同名連線、引用他人的值及跨任務補充。",
+    "assertions": "缺參回原任務。按明示用途改一項，保存不試投，不按前綴猜測。付費探測須有獨立授權，切換失敗維持舊主備。cancel 與 use 分別驗無暫存和無有效目標的用法提示，均不寫入或試投。另核權限不足及敏感輸入遮蔽。",
+    "cards": [
+      "CORE-065",
+      "EXT-039",
+      "EXT-049"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E77-main.json",
+    "lead": "EXT-049"
+  },
+  {
+    "id": "E78",
+    "scenario": "生成、改圖與選圖",
+    "failure_timing": "有無參考圖、不同用途主備、比例及格式、訂閱無畫圖能力、慢請求、付款後失聯。",
+    "assertions": "一般聊天者可按配置請求。先看後送，慢請求不阻塞。費用按實報，未知不填零、不重畫。",
+    "cards": [
+      "CORE-063",
+      "CORE-065",
+      "CORE-072",
+      "EXT-031",
+      "EXT-032",
+      "EXT-049",
+      "EXT-056"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E78-main.json",
+    "lead": "EXT-032"
+  },
+  {
+    "id": "E79",
+    "scenario": "手冊及技能",
+    "failure_timing": "離線開啟安裝包 79 頁。普通成員教技能、超管批准，導入前改變來源，測 30 個預設席位和自訂值。",
+    "assertions": "辨識版本、退休與恢復。未批只供本人私聊。外部文字先預覽來源和全文再另訊確認，不能把內容當執行權限。",
+    "cards": [
+      "CORE-063",
+      "CORE-068",
+      "EXT-039",
+      "EXT-048",
+      "EXT-082"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E79-main.json",
+    "lead": "EXT-048"
+  },
+  {
+    "id": "E80",
+    "scenario": "停止舊群聊評分",
+    "failure_timing": "舊綁定、舊權限、9.x 插件、觀測失敗、關閉、同名 @、開放群、停群及已接納工作。",
+    "assertions": "沒有本地評分和退役事件。舊包導入前拒絕，更新後再審權。直接呼叫與正常開放群回應仍可用。T1318 對照未授權的 401 與已授權的控制器狀態。啟用、工作執行中和設定錯誤分欄核實。",
+    "cards": [
+      "CORE-074",
+      "EXT-047",
+      "EXT-054",
+      "EXT-080",
+      "EXT-068",
+      "EXT-069"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E80-main.json",
+    "lead": "EXT-080"
+  },
+  {
+    "id": "E81",
+    "scenario": "經歷至正式記憶",
+    "failure_timing": "新舊經歷混放，兩個繁忙會話、虛構別名和無效編號。分別測預設 48、顯式 24、無向量及付費後中斷。",
+    "assertions": "新經歷按原文核人，輪替處理。單組失敗可越過，提煉與合併共享呼叫額度。發布後水位才前進，已購不重買。 部分話題無效時保留已驗證項待處理。新增事實本身不直接改常駐名單。T4643 新增重要度 5 的事實後，私聊明示規則、群核心及常駐表均不變，未發選擇請求。",
+    "cards": [
+      "CORE-068",
+      "CORE-069",
+      "CORE-075",
+      "CORE-076",
+      "EXT-033",
+      "EXT-034",
+      "EXT-035",
+      "EXT-055",
+      "EXT-060",
+      "EXT-061",
+      "EXT-079"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E81-main.json",
+    "lead": "CORE-075"
+  },
+  {
+    "id": "E82",
+    "scenario": "模板、診斷與品質維護",
+    "failure_timing": "同維度換模板，用日期、金額、訂單號、4、5、20、21 位數字和長查詢驗召回。核 21 個記憶評測情境。",
+    "assertions": "v2 保留數字，明示 v1 核遮蔽邊界。無權候選不影響排名，FTS 及向量維護不可重新啟動舊歷史重建。",
+    "cards": [
+      "CORE-069",
+      "CORE-070",
+      "CORE-075",
+      "EXT-079"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E82-main.json",
+    "lead": "CORE-070"
+  },
+  {
+    "id": "E83",
+    "scenario": "模型設定與帳戶快照",
+    "failure_timing": "串流中觸發訂閱限額，修改用途、模型及帳戶，再讀舊用量。載入 Flash 舊檔、Responses 舊端點及明示搜尋路由。",
+    "assertions": "保留該次估額、實報費用和原首選。缺 tools 可啟動聊天，錯誤用途派發前攔下，主備能力都符合才選 text_json。T3818 以兩份範例另注入 utility_structured、conversation_compaction、memory_extraction 及其備援，各名稱只警告一次。合法的結構化 Profile 保留，空備援表省略，下一次授權儲存才變更原檔。",
+    "cards": [
+      "CORE-065",
+      "EXT-030",
+      "EXT-040",
+      "EXT-049"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E83-main.json",
+    "lead": "CORE-065"
+  },
+  {
+    "id": "E84",
+    "scenario": "管理命令與 148 個設定",
+    "failure_timing": "逐命令測本人、超管、撤權、群、私聊、跨任務缺參。逐設定測來源、適用域、修改、撤銷、清除和重啟。",
+    "assertions": "yuki、聊天、CLI 和 API 對同操作核同一結果。危險操作須本人另訊確認。已存、運行、缺能力分列，退役鍵不可重啟。201 個管理命令分驗 53 項本人當輪、9 項本人當輪且另訊確認及 139 項依一般規則授權的操作。",
+    "cards": [
+      "CORE-063",
+      "CORE-071",
+      "EXT-039",
+      "EXT-048",
+      "EXT-049"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E84-main.json",
+    "lead": "EXT-039"
+  },
+  {
+    "id": "E85",
+    "scenario": "多輪圖片窗口",
+    "failure_timing": "依設定低於 20、一般預設 32、anthropic_messages 最高 20 分驗剛達上限、超一幀、位元組先滿，以及一個工具含多張圖。",
+    "assertions": "扣除固定圖片，核幀數及位元組兩項餘額。未超限就保留。超限從最新組倒算，新觀察可用全額，已見組按累計量的兩倍判定。整組移出並留回讀提示。核下一請求沿用實際送出版本、快取前綴、引用順序和工具配對。",
+    "cards": [
+      "CORE-066",
+      "CORE-067",
+      "EXT-031",
+      "EXT-032"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E85-main.json",
+    "lead": "CORE-066"
+  },
+  {
+    "id": "E86",
+    "scenario": "部署與首次環境重建",
+    "failure_timing": "升級前保留持久檔、已安裝軟體、暫存檔及在跑命令。故意少快照、錯校驗碼或漏更新 Manager。",
+    "assertions": "核部署物與安裝端清單，校驗失敗先停。快照成功才重建，工作區和軟體保留，暫存清空且中斷命令不重播。升級後再查 /livez、執行身分與 Manager 的實際狀態。失效 socket 必須失敗，正常查詢只讀狀態，不建立新工作。",
+    "cards": [
+      "CORE-062",
+      "EXT-040",
+      "EXT-053",
+      "EXT-077",
+      "EXT-082",
+      "DESK-004"
+    ],
+    "status": "planned_not_run",
+    "artifact": "E86-main.json",
+    "lead": "EXT-077"
+  }
+]

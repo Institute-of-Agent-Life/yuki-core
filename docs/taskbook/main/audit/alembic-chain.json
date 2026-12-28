@@ -1,0 +1,1098 @@
+{
+  "0048": {
+    "revision": "0048",
+    "down_revision": null,
+    "path": "migrations/versions/0048_canonical_3_8_baseline.py",
+    "blob_sha": "7180e7e6c88751ae24eccbd2c67a8684b68cb37f",
+    "sha256": "013680dc53b7fab4b94690fd6c8e10bc7d5b11d774727ee5704634020dcc3fee",
+    "lines": 2256
+  },
+  "0049": {
+    "revision": "0049",
+    "down_revision": "0048",
+    "path": "migrations/versions/0049_canonical_only_bridge.py",
+    "blob_sha": "361a729b63e2431cfc86cbbfd9a7e4ca312cb8fc",
+    "sha256": "25b0535e3926259748b909ba6031cbf14b566bd97cb016c82203e838a78ebee3",
+    "lines": 3000
+  },
+  "0050": {
+    "revision": "0050",
+    "down_revision": "0049",
+    "path": "migrations/versions/0050_plugin_reply_causality.py",
+    "blob_sha": "19f499f82780ebaaee3a4b5dccda990cd13be7be",
+    "sha256": "4b19b2275ede95e6b85a43b18bff6c9e31d83ec77b1891b772a7aacc5df14915",
+    "lines": 69
+  },
+  "0051": {
+    "revision": "0051",
+    "down_revision": "0050",
+    "path": "migrations/versions/0051_memory_recall_evaluation.py",
+    "blob_sha": "407a2695b5d9662d19eb19b2aa7b2d06f4953ff1",
+    "sha256": "ba1b8ce9d164d88f3549d1b0257b96ac5f5c93ddb1bd78e7c04caf4221afec3b",
+    "lines": 57
+  },
+  "0052": {
+    "revision": "0052",
+    "down_revision": "0051",
+    "path": "migrations/versions/0052_social_operation_receipts.py",
+    "blob_sha": "b80fe6b0cdfb38f055c7bb96e1866a47c0c69205",
+    "sha256": "9d52496b498a0677d1bf3f7463a6fc60601162173ff00184288b62831f684475",
+    "lines": 50
+  },
+  "0053": {
+    "revision": "0053",
+    "down_revision": "0052",
+    "path": "migrations/versions/0053_sandbox_task_runs.py",
+    "blob_sha": "2ad9ca059c820b8788dbe0483bacb2a878485d8d",
+    "sha256": "1e157ab489d4efa7a81c5c8d207e40068aac03dfb772bd14c08ddca3c245c714",
+    "lines": 42
+  },
+  "0054": {
+    "revision": "0054",
+    "down_revision": "0053",
+    "path": "migrations/versions/0054_prompt_projections.py",
+    "blob_sha": "60d7120a22c6f892ffae82996bcee02912e2bc49",
+    "sha256": "f65d97bb26ff943f1c30eaff24b82a8e47ca81ac2ce2ce487c4d9ef4ae088376",
+    "lines": 101
+  },
+  "0055": {
+    "revision": "0055",
+    "down_revision": "0054",
+    "path": "migrations/versions/0055_audio_transcripts.py",
+    "blob_sha": "a423add1e47da2c08d9b6f64018d94ab233b6ca4",
+    "sha256": "28fe4cf8c579725078f9d2b9874185a166f851d410a2f0db033cdb31677e5e9d",
+    "lines": 45
+  },
+  "0056": {
+    "revision": "0056",
+    "down_revision": "0055",
+    "path": "migrations/versions/0056_runtime_work.py",
+    "blob_sha": "508bb230d5be0760e59a75b36c60f2941da4cf77",
+    "sha256": "bd77059214b8a33ded8a7d5cbfca8025d75e453a3f32c0b268b479ddf82d41ff",
+    "lines": 145
+  },
+  "0057": {
+    "revision": "0057",
+    "down_revision": "0056",
+    "path": "migrations/versions/0057_subagents.py",
+    "blob_sha": "0733a14b7f06c615f974714a814e7271bbb10fd8",
+    "sha256": "3eb3d9aec53e386a5471a70c90ac1aef6d8814d844c12c96f2081e8cef531398",
+    "lines": 73
+  },
+  "0058": {
+    "revision": "0058",
+    "down_revision": "0057",
+    "path": "migrations/versions/0058_internal_source_anchors.py",
+    "blob_sha": "0dc569ad09d63fa9eb5035c91bde6b3fe49ebddd",
+    "sha256": "faa6428988a549884bf1f1641021c4ee085dcb5cbe93decdc9871ce9c92980f2",
+    "lines": 170
+  },
+  "0059": {
+    "revision": "0059",
+    "down_revision": "0058",
+    "path": "migrations/versions/0059_runtime_recovery.py",
+    "blob_sha": "ee9869720e666b2bdbd0c07019cb6e537805f525",
+    "sha256": "91209f4bc898bb1a162df563670c32e5e32b02a289d39cd982550d6f54239461",
+    "lines": 89
+  },
+  "0060": {
+    "revision": "0060",
+    "down_revision": "0059",
+    "path": "migrations/versions/0060_main_agent_entrypoints.py",
+    "blob_sha": "67f35e1729141ee1908f2d39839ba517fba6f2b2",
+    "sha256": "9b820651723a471a8a331499e1aa5ea136db9b7ec6aba61827d5e0ad7005f19f",
+    "lines": 64
+  },
+  "0061": {
+    "revision": "0061",
+    "down_revision": "0060",
+    "path": "migrations/versions/0061_self_reflection_cycles.py",
+    "blob_sha": "311c15bf179d64cf89f9617b6f8a8c3c66283820",
+    "sha256": "be3a53ee5d6803c38f1b212c2dba58ce39a2d0d12b30d7420c902ed3d241e4ee",
+    "lines": 88
+  },
+  "0062": {
+    "revision": "0062",
+    "down_revision": "0061",
+    "path": "migrations/versions/0062_remove_social_rate_limits.py",
+    "blob_sha": "d332873b882d73c70d86481280ece565e53621de",
+    "sha256": "6983292a168dd56d81d16b3cb8282afe3a8e8f2b926b932548da325d15ef870e",
+    "lines": 21
+  },
+  "0063": {
+    "revision": "0063",
+    "down_revision": "0062",
+    "path": "migrations/versions/0063_remove_reply_effect_cadence.py",
+    "blob_sha": "072998a9801b844e16a652404e4cb0875bdc8e37",
+    "sha256": "4e1de70432b593ab7c4839f8231506dab15c7bdb00ce8bc9b3e65891c99a4edb",
+    "lines": 78
+  },
+  "0064": {
+    "revision": "0064",
+    "down_revision": "0063",
+    "path": "migrations/versions/0064_remove_agent_tool_allowlist.py",
+    "blob_sha": "f0a31a4ae36edea72cd37e8632bd97dfec1283ea",
+    "sha256": "cb0f4405dfa067871cd98a3f7e982a4320cf3e9536d9af3126def8cbaf524f50",
+    "lines": 60
+  },
+  "0066": {
+    "revision": "0066",
+    "down_revision": "0064",
+    "path": "migrations/versions/0066_autonomy_admission.py",
+    "blob_sha": "66f7734b8c9059487ac81f0f7b5c0c7f3a4421c0",
+    "sha256": "d41211d67e2ccac73b3a17986d021d7c43121c5a8a36455f3c559763d186d5ae",
+    "lines": 139
+  },
+  "0067": {
+    "revision": "0067",
+    "down_revision": "0066",
+    "path": "migrations/versions/0067_self_initiative_memory.py",
+    "blob_sha": "82656739403b318fd567876530a5dc35457d804d",
+    "sha256": "de830cfc0836fd1ca6dcbe71e4d4939f08fef3ea34c07a33c095fc4876d7b52a",
+    "lines": 136
+  },
+  "0068": {
+    "revision": "0068",
+    "down_revision": "0067",
+    "path": "migrations/versions/0068_canonical_reply_reference.py",
+    "blob_sha": "6f21e04684e09f19fce29189e35523c71836aad9",
+    "sha256": "c43bcdc47affe1ea340dc24880588022b26b45392119b774d8bc292d42ce9d7b",
+    "lines": 36
+  },
+  "0069": {
+    "revision": "0069",
+    "down_revision": "0068",
+    "path": "migrations/versions/0069_social_receipt_event_reference.py",
+    "blob_sha": "d1ee4ada7b72af1b81b58aeeb7fa6c81fe65f346",
+    "sha256": "41531132e0dce1d00a3dba7984ee65cefb637139e15bd191c4718fa5f2425af1",
+    "lines": 31
+  },
+  "0070": {
+    "revision": "0070",
+    "down_revision": "0069",
+    "path": "migrations/versions/0070_intrinsic_initiative_thread.py",
+    "blob_sha": "cdf53f096aaaf70c6d496c04b949f218b1ee90f4",
+    "sha256": "1c2c0379692f99a045d0e7e7f396d8806b157188970faf5d958a7491ec5f7bc8",
+    "lines": 27
+  },
+  "0071": {
+    "revision": "0071",
+    "down_revision": "0070",
+    "path": "migrations/versions/0071_self_automation_and_work_wait.py",
+    "blob_sha": "1892220ce06e5ac8f544c5a526c1ea5daccc810d",
+    "sha256": "afbb9b88cc2039509fdf5df8d13a789817ca80cb91bea9062ddcd021ef91cc05",
+    "lines": 130
+  },
+  "0072": {
+    "revision": "0072",
+    "down_revision": "0071",
+    "path": "migrations/versions/0072_conversation_media.py",
+    "blob_sha": "64da6527e257547a6317f8644b36f9d13cee7e69",
+    "sha256": "937195a45ced44ae99fea45256e4e08a761c9b2d6db326b8ddd78e03e87bd61f",
+    "lines": 88
+  },
+  "0073": {
+    "revision": "0073",
+    "down_revision": "0072",
+    "path": "migrations/versions/0073_control_execution_intents.py",
+    "blob_sha": "b7b3648ae04e30899357c22d4f44dc90a8c11d40",
+    "sha256": "eb7c969fd8cf10474f07bc57c1a2ffe70b207c411a43b150a0cbed89ea677691",
+    "lines": 56
+  },
+  "0074": {
+    "revision": "0074",
+    "down_revision": "0073",
+    "path": "migrations/versions/0074_execution_trace.py",
+    "blob_sha": "8792085860174fb908b86c8529a8e289b2f7be98",
+    "sha256": "62971a94f42dea70d14878272cd870e2f3d8e4e4cfa34d29f6017130285eda34",
+    "lines": 59
+  },
+  "0075": {
+    "revision": "0075",
+    "down_revision": "0074",
+    "path": "migrations/versions/0075_execution_trace_delivery.py",
+    "blob_sha": "bc52e55e133701f711d6727b9c94385afdb21134",
+    "sha256": "127e9d9ba8c7bd16a25af360cff8739aeeb78d1666c02501041e6e3f9ade4997",
+    "lines": 63
+  },
+  "0076": {
+    "revision": "0076",
+    "down_revision": "0075",
+    "path": "migrations/versions/0076_work_observation_indexes.py",
+    "blob_sha": "0946fe59fb8a4ebf43126dc7073b28b1d70dad41",
+    "sha256": "8fa9bcce97cf6b9353956f21b2995ab4b365e266d08f58275a92133b505b424f",
+    "lines": 36
+  },
+  "0077": {
+    "revision": "0077",
+    "down_revision": "0076",
+    "path": "migrations/versions/0077_execution_trace_read_indexes.py",
+    "blob_sha": "425ca89b9e095163cfc817b452056a7e6906414c",
+    "sha256": "0111ae17c6e94bde7645fd47bd9d9c9e6ae19a3f4d1dfae3f4bae78cc6871a2f",
+    "lines": 55
+  },
+  "0078": {
+    "revision": "0078",
+    "down_revision": "0077",
+    "path": "migrations/versions/0078_model_invocation_time_index.py",
+    "blob_sha": "0f6a1040e8253335daf08c9cec6425c69cc3d869",
+    "sha256": "34bd9db48d80be9768070730a5f9cb4beca1fa5a6f72eab2c17509a4aa6d4c8d",
+    "lines": 28
+  },
+  "0079": {
+    "revision": "0079",
+    "down_revision": "0078",
+    "path": "migrations/versions/0079_model_physical_requests.py",
+    "blob_sha": "4724912a0f2d3b5450e7087853b0e75be5e00f5e",
+    "sha256": "ede0b07a52692bcd18b345ddb840cd8dafde46e6b221bc9f51c0d527ffc051f6",
+    "lines": 24
+  },
+  "0080": {
+    "revision": "0080",
+    "down_revision": "0079",
+    "path": "migrations/versions/0080_social_sequence_plan.py",
+    "blob_sha": "8df88ed7d4702a3611dab7141b558dbbc6839573",
+    "sha256": "600fd106158f369a279ae522bca1aca653ab6ea88977424052d03599d1060bef",
+    "lines": 23
+  },
+  "0081": {
+    "revision": "0081",
+    "down_revision": "0080",
+    "path": "migrations/versions/0081_claude_cache_write_usage.py",
+    "blob_sha": "e184603a66b1787bcc76100f4b740d4b0b7b7d99",
+    "sha256": "42b6ffb1305f1774b534f43dea029748a40b0a4405a1cef97bebe092e2ef6873",
+    "lines": 29
+  },
+  "0082": {
+    "revision": "0082",
+    "down_revision": "0081",
+    "path": "migrations/versions/0082_prompt_source_revision_closure.py",
+    "blob_sha": "4f8a7ce1d8c4a4f90cbbb1c035f34c3d53af2f65",
+    "sha256": "2893459266ca0f0dd531a16187fa16eeb0a16c0976877d0bc68a63ad89f02d06",
+    "lines": 20
+  },
+  "0083": {
+    "revision": "0083",
+    "down_revision": "0082",
+    "path": "migrations/versions/0083_memory_receipt_reference_index.py",
+    "blob_sha": "b4ea3c81ef29b37c23884dfa0657547486b49a23",
+    "sha256": "37aa9a262c323d0f10c3475f149869830e31663e9e77861dd7b0c8619be7b334",
+    "lines": 40
+  },
+  "0084": {
+    "revision": "0084",
+    "down_revision": "0083",
+    "path": "migrations/versions/0084_cache_cleanup_indexes.py",
+    "blob_sha": "eeb9b9ea2fa6d918ae1041257fbc4eca741bc3ce",
+    "sha256": "cf915378a41f4cb47113dd426fc2e14e11d82d679089a800949c8fcdea052139",
+    "lines": 62
+  },
+  "0085": {
+    "revision": "0085",
+    "down_revision": "0084",
+    "path": "migrations/versions/0085_work_query_indexes.py",
+    "blob_sha": "a020f7f4a909dc9e30193154e6a16b8ac4fd7a1d",
+    "sha256": "e06a43743187a34baccc2623101419dddb934355189e6ef6b87bb8f177f71ab5",
+    "lines": 69
+  },
+  "0086": {
+    "revision": "0086",
+    "down_revision": "0085",
+    "path": "migrations/versions/0086_work_effect_results.py",
+    "blob_sha": "c92815e66893ea501133a7576f1de5e14f9e30de",
+    "sha256": "72f16d6eb8379e3bece12c215b03f6e50d50f27f3a51206d0c57ab9f8377fe8b",
+    "lines": 328
+  },
+  "0087": {
+    "revision": "0087",
+    "down_revision": "0086",
+    "path": "migrations/versions/0087_unlimited_work_budgets.py",
+    "blob_sha": "841abf4f0a7ddd776163a796cb1fd08c37eeae7e",
+    "sha256": "b8667ded4291e5116a7b381b4cb507c0a3a0330d6ceacc4ebc11fec9acbdfc64",
+    "lines": 72
+  },
+  "0088": {
+    "revision": "0088",
+    "down_revision": "0087",
+    "path": "migrations/versions/0088_work_protocol_objects.py",
+    "blob_sha": "1040b3572c930d1f171136044866e26ffbb3e68d",
+    "sha256": "b7238175647eb5e343281eea2ac252b0520d8cc8faa4011aac264b9c4c9718e6",
+    "lines": 64
+  },
+  "0089": {
+    "revision": "0089",
+    "down_revision": "0088",
+    "path": "migrations/versions/0089_context_observation_sources.py",
+    "blob_sha": "d3177424584d95a471f334cb4900683f873f09a1",
+    "sha256": "9addacab3b0c831d380daef6300963ffe6caaa8a76830f644a9af144411941cf",
+    "lines": 147
+  },
+  "0090": {
+    "revision": "0090",
+    "down_revision": "0089",
+    "path": "migrations/versions/0090_memory_maintenance_read_indexes.py",
+    "blob_sha": "eafd67afb02e938aa529972966b83516aa1aa4e4",
+    "sha256": "f6a267957654a20b93daa607c0771c1c42ed8a471313e3b19001f0f2e33db68e",
+    "lines": 61
+  },
+  "0091": {
+    "revision": "0091",
+    "down_revision": "0090",
+    "path": "migrations/versions/0091_ordinary_turn_admissions.py",
+    "blob_sha": "1fff8c7bdf0ae37be93fc888117f318ada109642",
+    "sha256": "941d6c5c0e53561acf4f09b8d80119787751c59d57041df220b5432213c6091f",
+    "lines": 52
+  },
+  "0092": {
+    "revision": "0092",
+    "down_revision": "0091",
+    "path": "migrations/versions/0092_reply_maintenance_read_indexes.py",
+    "blob_sha": "84e696dceebc24f50b8bbe9bf1bbb0a39c02851a",
+    "sha256": "0e9827d87038ad86ebfef0d332b5b52faa1003624f1dc39e694e6fb73ec0923b",
+    "lines": 68
+  },
+  "0093": {
+    "revision": "0093",
+    "down_revision": "0092",
+    "path": "migrations/versions/0093_evidence_compaction_candidate_index.py",
+    "blob_sha": "755b4dce26ed456645b3f0ff66f60be85083e7eb",
+    "sha256": "04e89c15e33528129ed25a46c2ec4cd20a7fa9414616839882c44466c68ad35b",
+    "lines": 70
+  },
+  "0094": {
+    "revision": "0094",
+    "down_revision": "0093",
+    "path": "migrations/versions/0094_work_abandoned_input_index.py",
+    "blob_sha": "c96b33b430296a6f2c3fe30a6123e6bdbcc3bbb0",
+    "sha256": "4279fa126daa52205e2f0a3bdd4fbbceaf5c7a91e99c9863fa53199fc356ef7c",
+    "lines": 87
+  },
+  "0095": {
+    "revision": "0095",
+    "down_revision": "0094",
+    "path": "migrations/versions/0095_social_source_lookup_index.py",
+    "blob_sha": "eae76a424a1f4cb27cb10b39835b1db911256ac2",
+    "sha256": "f899d31ca67dade44872a788404fa2a12e47e3d13a9179a345ecbd26ffaf5512",
+    "lines": 89
+  },
+  "0096": {
+    "revision": "0096",
+    "down_revision": "0095",
+    "path": "migrations/versions/0096_invocation_effect_indexes.py",
+    "blob_sha": "6d3dbd13e7f8b565f9d23e1f16295849b40b95ac",
+    "sha256": "2964458e5156005ffbde3a80c813c67f419b954887f504fb20acb88dd8484ae4",
+    "lines": 137
+  },
+  "0097": {
+    "revision": "0097",
+    "down_revision": "0096",
+    "path": "migrations/versions/0097_retire_speech_output.py",
+    "blob_sha": "42f3b247dae1457560804dd602e916fc45dfb907",
+    "sha256": "c3208459aa06925793cbcd08907274ed81e3d420509797c8ceab0d9e8fca8a85",
+    "lines": 217
+  },
+  "0098": {
+    "revision": "0098",
+    "down_revision": "0097",
+    "path": "migrations/versions/0098_reconcile_mcp_retirement.py",
+    "blob_sha": "3d2f39035fd6eb3c9c197800d7f438de9e8ce7cd",
+    "sha256": "756eaae346375464341664121d6779c7760c7995c6edad40edb555087f4bdd67",
+    "lines": 220
+  },
+  "0099": {
+    "revision": "0099",
+    "down_revision": "0098",
+    "path": "migrations/versions/0099_freeze_summary_representation.py",
+    "blob_sha": "b1f504992ee61b163f9a80bb47824dcf4040b103",
+    "sha256": "b326194e78030f37ef63f1314fd6b1d25a8574cabf1e785e51257dfe248cc103",
+    "lines": 28
+  },
+  "0100": {
+    "revision": "0100",
+    "down_revision": "0099",
+    "path": "migrations/versions/0100_plugin_turn_work_link.py",
+    "blob_sha": "05f897c75f828cd977094676d022588e16e5c8c8",
+    "sha256": "edc213a27bdd6185ffcbffc8b34cb92bc6df30e9a151102e816e3b675d2707db",
+    "lines": 139
+  },
+  "0101": {
+    "revision": "0101",
+    "down_revision": "0100",
+    "path": "migrations/versions/0101_canonical_effect_outcome.py",
+    "blob_sha": "bcce1530df07ffe86591bcd1f49fc1b62b90ee25",
+    "sha256": "77b82e4937f09abff03523658eef85c6315ccbebf705ccf9bb8b20b9017eee03",
+    "lines": 130
+  },
+  "0102": {
+    "revision": "0102",
+    "down_revision": "0101",
+    "path": "migrations/versions/0102_memory_independent_facts.py",
+    "blob_sha": "fd5c64faad8dbd8dfdcfe3b70eca6061ed661734",
+    "sha256": "39afcb141aba036323a6ccf1ed1b05daaf840265902043adaf8909bd6fe79a0f",
+    "lines": 26
+  },
+  "0103": {
+    "revision": "0103",
+    "down_revision": "0102",
+    "path": "migrations/versions/0103_remove_legacy_relationships.py",
+    "blob_sha": "d346e943cc42996a45e5989953418c3ea82c93af",
+    "sha256": "910418aaa6a6a0d5faa85d5c9f729e6f342585156519827eea82285f0a68569e",
+    "lines": 64
+  },
+  "0104": {
+    "revision": "0104",
+    "down_revision": "0103",
+    "path": "migrations/versions/0104_remove_checkpoint_byte_ceiling.py",
+    "blob_sha": "b404b39ec93ee5bb69b550c7f59720e4eb5f185f",
+    "sha256": "ac2f5ba69a316e17a098afb1bb73acfc34f45fb877a8c796d91a7e5b4219dcf2",
+    "lines": 40
+  },
+  "0105": {
+    "revision": "0105",
+    "down_revision": "0104",
+    "path": "migrations/versions/0105_work_tree_and_retired_completion_policy.py",
+    "blob_sha": "729b5507064cc0ab95cba9c70fc9458592795231",
+    "sha256": "358441aa9b179b04a211c20fef52b497f6a6dc65e7408e324d2048530d3a4cc4",
+    "lines": 48
+  },
+  "0106": {
+    "revision": "0106",
+    "down_revision": "0105",
+    "path": "migrations/versions/0106_automation_original_run_version.py",
+    "blob_sha": "53baf4708e3d59080e5b1e91c01d8eda4b398d2e",
+    "sha256": "8459e5c7a3f6a355359524198726bcccb5adad9dea5e6c6a792fa44baabd1e3a",
+    "lines": 37
+  },
+  "0107": {
+    "revision": "0107",
+    "down_revision": "0106",
+    "path": "migrations/versions/0107_query_workload_indexes.py",
+    "blob_sha": "2fbe437ca1ae1a796d38657fc46bcbe3f559ab63",
+    "sha256": "2b06210f4d98385e5cfa5bda34088c10713dd1d5282c7ef07e3820e0ddea14d0",
+    "lines": 37
+  },
+  "0108": {
+    "revision": "0108",
+    "down_revision": "0107",
+    "path": "migrations/versions/0108_material_delta_projection.py",
+    "blob_sha": "9497ac4e927f3dc996f04c6dd8c49a35461aff1e",
+    "sha256": "d04cbf6d95d2a75f01d652c4a0e166b05af3adaf9c68b54e44eedf5a30ebdc31",
+    "lines": 250
+  },
+  "0109": {
+    "revision": "0109",
+    "down_revision": "0108",
+    "path": "migrations/versions/0109_current_activation_material.py",
+    "blob_sha": "c1a52f0090f096bda9ecc59f7f3504c319b0f871",
+    "sha256": "60ce125ee3981a71dfa99216fd6d6d54c83ca9e0a9454028c1a2ba781ea0f5e7",
+    "lines": 125
+  },
+  "0110": {
+    "revision": "0110",
+    "down_revision": "0109",
+    "path": "migrations/versions/0110_scheduled_main_tasks.py",
+    "blob_sha": "1f4ebf9d89084f7cc375eff92d638a29234f15c7",
+    "sha256": "b90da03be980fd7a64c7f3abe86df714a8ec32a8152b8f4fe55a65253e0192a4",
+    "lines": 158
+  },
+  "0111": {
+    "revision": "0111",
+    "down_revision": "0110",
+    "path": "migrations/versions/0111_memory_execution_sources.py",
+    "blob_sha": "910a7041ca17c3a5ab5437d96116382bd71cc8f3",
+    "sha256": "044dfef90012a6c887d8a3c91fd5480bdb6cd2935eda65e45f56790cea2ff6ee",
+    "lines": 19
+  },
+  "0112": {
+    "revision": "0112",
+    "down_revision": "0111",
+    "path": "migrations/versions/0112_common_public_history.py",
+    "blob_sha": "554d22f22736e4942c2b2da12851a8998221fd23",
+    "sha256": "06ccc07de6b8afbb7b4a1f6348d2448fc5a13bbc2b001822493e6def16703374",
+    "lines": 256
+  },
+  "0113": {
+    "revision": "0113",
+    "down_revision": "0112",
+    "path": "migrations/versions/0113_keep_private_sources_on_context_reset.py",
+    "blob_sha": "3f01ca9bdddba48f0406bca9e66b7cd4b040bc1e",
+    "sha256": "9992c9a84b17ae539e40cc0da3bcf6c2f5d549ff025978068201db025169e82f",
+    "lines": 16
+  },
+  "0114": {
+    "revision": "0114",
+    "down_revision": "0113",
+    "path": "migrations/versions/0114_retire_admin_agent_tools.py",
+    "blob_sha": "56a020bfddec15918b41aa70cf045b20d5557ab7",
+    "sha256": "17469755d5e2d094c7f6a5d7bb64d6abe45a9417c08ee61e14883f2bc48e2e22",
+    "lines": 32
+  },
+  "0115": {
+    "revision": "0115",
+    "down_revision": "0114",
+    "path": "migrations/versions/0115_retire_reflection_auxiliary_columns.py",
+    "blob_sha": "b796ed2ede3729735daf30178c4e7c6f65cfe30d",
+    "sha256": "9ee4fb08aa2b40b4298e06458a376a239e6454a124205446960c11573a3ed7cc",
+    "lines": 24
+  },
+  "0116": {
+    "revision": "0116",
+    "down_revision": "0115",
+    "path": "migrations/versions/0116_retire_detached_continuation_claims.py",
+    "blob_sha": "1900a86ac0e2328877d700db22a226c981e6d277",
+    "sha256": "40c2636b4e287cb512610d74e0097a77e4cea567c7ca59da056992655659d6f3",
+    "lines": 21
+  },
+  "0117": {
+    "revision": "0117",
+    "down_revision": "0116",
+    "path": "migrations/versions/0117_retire_unused_agent_actions.py",
+    "blob_sha": "37969dc1ce90148e918702ab4c2c148e49afdab3",
+    "sha256": "72b544b3478dc25e6ddc71572301757c9c7dcdfe7b1e20ea7c7867bbe43ac804",
+    "lines": 16
+  },
+  "0118": {
+    "revision": "0118",
+    "down_revision": "0117",
+    "path": "migrations/versions/0118_index_pending_sandbox_runs.py",
+    "blob_sha": "1c6bcd87ce341de6ed68dda95b09fddefb25ad57",
+    "sha256": "68f8a52f1d749900987ba783690851669d942a814baf20d0b04e2ac51877ea82",
+    "lines": 19
+  },
+  "0119": {
+    "revision": "0119",
+    "down_revision": "0118",
+    "path": "migrations/versions/0119_retire_rollup_unify_compact.py",
+    "blob_sha": "d201ac68f708594c74e380abfcddcb7ba168291e",
+    "sha256": "a5449844a832236070a63642332470738f58adf74e854d2fb7d0e8d5f3d20837",
+    "lines": 137
+  },
+  "0120": {
+    "revision": "0120",
+    "down_revision": "0119",
+    "path": "migrations/versions/0120_private_conversations_per_binding.py",
+    "blob_sha": "0272de999899105aba54a05295514bb991bc65f7",
+    "sha256": "fae2ff0ac135c259d4bcf79bdd4487c7f47989a0f63a1f90ee12c52c5dee45da",
+    "lines": 131
+  },
+  "0121": {
+    "revision": "0121",
+    "down_revision": "0120",
+    "path": "migrations/versions/0121_personal_client_credentials.py",
+    "blob_sha": "cfeddcfd9b9c8fdd421a82fe867684bfdb6e2cc1",
+    "sha256": "0ae7391232998d9058ae61fae55c196004c1919454ace183b02942d4b4253305",
+    "lines": 91
+  },
+  "0122": {
+    "revision": "0122",
+    "down_revision": "0121",
+    "path": "migrations/versions/0122_conversation_entries.py",
+    "blob_sha": "39aac099573e6ddb3958d5fe075b62813092262a",
+    "sha256": "9100980c6762aebea66d6935ba12573b51aa6f8221f819f00a56032dc84b53e8",
+    "lines": 60
+  },
+  "0123": {
+    "revision": "0123",
+    "down_revision": "0122",
+    "path": "migrations/versions/0123_memory_operation_identity.py",
+    "blob_sha": "ee21e0856e0f8d2d7170bb09cf7827f3e841efa6",
+    "sha256": "53f4e9db240b07dd1f01d79de54c854428fd81028e9f182316910db4bb2c6307",
+    "lines": 17
+  },
+  "0124": {
+    "revision": "0124",
+    "down_revision": "0123",
+    "path": "migrations/versions/0124_plugin_notification_conversations.py",
+    "blob_sha": "e58ac13dfd179c649d8cd487172513ba576c823a",
+    "sha256": "a764287d5034ac33972a7924a836a37138f9f144c1753ce54163d7861f35483f",
+    "lines": 61
+  },
+  "0126": {
+    "revision": "0126",
+    "down_revision": "0124",
+    "path": "migrations/versions/0126_monitor_canonical_targets.py",
+    "blob_sha": "db1c8ee20db5ae70b88150c4acf9d6f26a422666",
+    "sha256": "7f323ab222ba685dc43716816fc0b3e2ed2db97405a2258cd17a27dda96677fe",
+    "lines": 213
+  },
+  "0127": {
+    "revision": "0127",
+    "down_revision": "0126",
+    "path": "migrations/versions/0127_rebuild_canonical_targets.py",
+    "blob_sha": "afd31d120f7bc95384f44c3d119d7b9af51ab5a4",
+    "sha256": "8441d9fafb5953d202952ad950d6b63de87e752af52643dc1d4fb693cba891de",
+    "lines": 80
+  },
+  "0128": {
+    "revision": "0128",
+    "down_revision": "0127",
+    "path": "migrations/versions/0128_notification_media_provenance.py",
+    "blob_sha": "a7dc781c93f30650b414f946da8e9dbaaa07f625",
+    "sha256": "fef5165622318c1bc7cf355d25d6471824d97522c85f2ee7a84f2e25b60a359c",
+    "lines": 23
+  },
+  "0129": {
+    "revision": "0129",
+    "down_revision": "0128",
+    "path": "migrations/versions/0129_person_identity.py",
+    "blob_sha": "95fc4a3d72d520377a36cb7f4d7771407c953d15",
+    "sha256": "4546e6bd804491850eafe91168198df4963a9b044ba8cbbc2bc0446c85a12039",
+    "lines": 134
+  },
+  "0130": {
+    "revision": "0130",
+    "down_revision": "0129",
+    "path": "migrations/versions/0130_compact_trigger_policy.py",
+    "blob_sha": "b09539727a308054ef3b3bf20a007ec1d0a54405",
+    "sha256": "f3a07679f4891a37474ee0e51bae28416029ba771f71bd322f6d6838ccf423fb",
+    "lines": 19
+  },
+  "0131": {
+    "revision": "0131",
+    "down_revision": "0130",
+    "path": "migrations/versions/0131_retire_search_extraction.py",
+    "blob_sha": "07718bec3fc78b0015fda3792f7e448c91e5659e",
+    "sha256": "a4bf9efe02561fce3940e804df0bec821ffb9c06a833bce25b8d7b3cab4057cd",
+    "lines": 19
+  },
+  "0132": {
+    "revision": "0132",
+    "down_revision": "0131",
+    "path": "migrations/versions/0132_acp_sessions.py",
+    "blob_sha": "82b5ff186552d66aa3d7e4a6c207a5ff481a1217",
+    "sha256": "5b7fcd0811a59ed6ab3359c4385df665640b41729eda37ef663de1fd547a347f",
+    "lines": 70
+  },
+  "0133": {
+    "revision": "0133",
+    "down_revision": "0132",
+    "path": "migrations/versions/0133_projection_chunks.py",
+    "blob_sha": "d609826471dcf156ca2f654b84ab9043ce0fb841",
+    "sha256": "fb23560f1f4ee506f0a8a27dbf113c176b3869da75f988a41f88353f004c432b",
+    "lines": 104
+  },
+  "0134": {
+    "revision": "0134",
+    "down_revision": "0133",
+    "path": "migrations/versions/0134_trace_write_indexes.py",
+    "blob_sha": "d8ea36fe8dc2774ccb31eb2feb6fe6b3c4552653",
+    "sha256": "828ceb3c10a4edc8e8e5f838c7554bed03ca4fdf921b134c10a838dcf68ff648",
+    "lines": 19
+  },
+  "0135": {
+    "revision": "0135",
+    "down_revision": "0134",
+    "path": "migrations/versions/0135_mention_name_lookup.py",
+    "blob_sha": "cb0be825a03aa1745ed017a93de2af8c82c51de0",
+    "sha256": "0e6f99ac3fab066516039ea60425e5557405795d926bc08656302a0d42be4ede",
+    "lines": 22
+  },
+  "0136": {
+    "revision": "0136",
+    "down_revision": "0135",
+    "path": "migrations/versions/0136_person_superuser_and_command_source.py",
+    "blob_sha": "ea571ee4ba81e074829868ce1dda2696be6b2d05",
+    "sha256": "20c950dfcc4f4721ac3333c20b1228aacf9a4a487ad1200248fd54565695c7c6",
+    "lines": 34
+  },
+  "0137": {
+    "revision": "0137",
+    "down_revision": "0136",
+    "path": "migrations/versions/0137_remove_device_read_heartbeat.py",
+    "blob_sha": "3cdb8be1014aac9325b40544f3620f5ecf5e8a1b",
+    "sha256": "01ee7499b6105a7ad153707cf3dc9ee48c8417bd3692a490b8c428ae1b6458a2",
+    "lines": 17
+  },
+  "0138": {
+    "revision": "0138",
+    "down_revision": "0137",
+    "path": "migrations/versions/0138_sticker_directory_index.py",
+    "blob_sha": "defe05dc2d3f61061d758290082db14dfcda4ce8",
+    "sha256": "39501ff6c1a764ab6c8f9389be8e077d84cbd53e60f01f3ddba1b570baefb4ee",
+    "lines": 28
+  },
+  "0139": {
+    "revision": "0139",
+    "down_revision": "0138",
+    "path": "migrations/versions/0139_social_emoji_intents.py",
+    "blob_sha": "88a954573ac7f6f2063741c1ad1b93e97f73fea7",
+    "sha256": "2ffb56813bec9f60ef2d2ef9a5f2749e8621a814ffa310ccd3b5dfd783fccfaa",
+    "lines": 42
+  },
+  "0140": {
+    "revision": "0140",
+    "down_revision": "0139",
+    "path": "migrations/versions/0140_observed_reply_media.py",
+    "blob_sha": "9c6c9a255838cc1b06593fdc0ba64213e12651fc",
+    "sha256": "937518315d758e49eba160c05862c6ceb99aa8355f7f2b4a2e8ddc14674b2ad7",
+    "lines": 17
+  },
+  "0141": {
+    "revision": "0141",
+    "down_revision": "0140",
+    "path": "migrations/versions/0141_account_assignment.py",
+    "blob_sha": "e015bd1b46e7d1f8b262bd542e045a043e2766e2",
+    "sha256": "aae2f7f560d97eb173e07b5700b4dd8c91747877db9594e5eb8a55afd8732c49",
+    "lines": 2546
+  },
+  "0142": {
+    "revision": "0142",
+    "down_revision": "0141",
+    "path": "migrations/versions/0142_indexed_mentions.py",
+    "blob_sha": "6456101bb23f6fb61742dfe4476c9d401b84cc5d",
+    "sha256": "97eb2e79f89ad7059392f69d63a9062c5b5e959e705c38cc5189674009a8ce35",
+    "lines": 92
+  },
+  "0143": {
+    "revision": "0143",
+    "down_revision": "0142",
+    "path": "migrations/versions/0143_backend_audit_queries.py",
+    "blob_sha": "30c88351e8ceab08f0bc380069ec7afa30c56f7e",
+    "sha256": "ae3043c92b625e3ee5164ecff0ff9a419742eb51cd59e77f818c56b75cc2faec",
+    "lines": 122
+  },
+  "0144": {
+    "revision": "0144",
+    "down_revision": "0143",
+    "path": "migrations/versions/0144_history_search_structure.py",
+    "blob_sha": "1aaef1982dc44aa785a1f1d9344ddc4552d7656d",
+    "sha256": "2e9bceec0d50010f33151ceee832e727ade4cb4132dc3f67ac82395265644a9c",
+    "lines": 86
+  },
+  "0145": {
+    "revision": "0145",
+    "down_revision": "0144",
+    "path": "migrations/versions/0145_history_search_complete.py",
+    "blob_sha": "8af90fdc640fe8bc29179bcf4fda536b533f5a0f",
+    "sha256": "d4c4253307960d5ebe0ca4c2b46fc99c36c98361e684f2a726a751a954e3f095",
+    "lines": 21
+  },
+  "0147": {
+    "revision": "0147",
+    "down_revision": "0145",
+    "path": "migrations/versions/0147_character_soul.py",
+    "blob_sha": "b0d813086658e5d000cd83d166ac084998a9828f",
+    "sha256": "3049268af881085a26bd3eda7aeb729b1283b19eacda226316c3621ec2fb5046",
+    "lines": 51
+  },
+  "0148": {
+    "revision": "0148",
+    "down_revision": "0147",
+    "path": "migrations/versions/0148_history_source_indexes.py",
+    "blob_sha": "743adb793764ebfffcd8f04b13a2d3860402f579",
+    "sha256": "fe02f2e1115e2ad851ab53af65171b2c471ff125bfcef4bbc4dfcf384dfb31f1",
+    "lines": 30
+  },
+  "0149": {
+    "revision": "0149",
+    "down_revision": "0148",
+    "path": "migrations/versions/0149_external_agents.py",
+    "blob_sha": "0eb1e79d38377e30889367881a6c7a4a84ce7763",
+    "sha256": "3c64be5e8c0e547e01897c47c4cad39764c367e118c813517b5f2fd081a4595a",
+    "lines": 119
+  },
+  "0150": {
+    "revision": "0150",
+    "down_revision": "0149",
+    "path": "migrations/versions/0150_native_observation_scope.py",
+    "blob_sha": "df666b46b4128b5928ec7b369ecb77310043523f",
+    "sha256": "cdea492cd7159514f9b97ae281384ed89ed698d8c9a77044d01aeaac11e56c58",
+    "lines": 23
+  },
+  "0151": {
+    "revision": "0151",
+    "down_revision": "0150",
+    "path": "migrations/versions/0151_automation_definitions.py",
+    "blob_sha": "24e6a8351f2143c0c5bbb7f3a83a7c92ccb78180",
+    "sha256": "2cb92c3538168af3ae6ee0d08808ec870748840fc3bb9d882cf77863730d0f76",
+    "lines": 258
+  },
+  "0152": {
+    "revision": "0152",
+    "down_revision": "0151",
+    "path": "migrations/versions/0152_desktop_local_devices.py",
+    "blob_sha": "a1e81b29c06042167b1a57428e479ced4f8ede08",
+    "sha256": "b0a9fc75d374e2ef4aa85956ecf7ee21e8fa983d9c9a62bab385495a86cf5610",
+    "lines": 52
+  },
+  "0153": {
+    "revision": "0153",
+    "down_revision": "0152",
+    "path": "migrations/versions/0153_memory_vec1.py",
+    "blob_sha": "982d8c8cbf271a41d4236105cf346daf1e882110",
+    "sha256": "5439804f9cc28bc6e29f3ff17a1218432d5e34f054897bfb4f901942c962a361",
+    "lines": 51
+  },
+  "0154": {
+    "revision": "0154",
+    "down_revision": "0153",
+    "path": "migrations/versions/0154_notification_outbox_event.py",
+    "blob_sha": "0725a7006167b4dcfa4e13287579b48111769f8a",
+    "sha256": "759efed77309e2ed642796e4017597105c1550af9474e17563f08f8f87e7e13c",
+    "lines": 26
+  },
+  "0155": {
+    "revision": "0155",
+    "down_revision": "0154",
+    "path": "migrations/versions/0155_message_origin_native.py",
+    "blob_sha": "93f2590ebc0e0eed4035dc78e42d225082f64270",
+    "sha256": "a3e9b4ad289fb6b58fc899d02f98c9929d1ef746a1182f27b335b17b8fbc24ed",
+    "lines": 150
+  },
+  "0156": {
+    "revision": "0156",
+    "down_revision": "0155",
+    "path": "migrations/versions/0156_active_initiative_reconcile.py",
+    "blob_sha": "ab523cb2ba4f853bd073c7e5a192904c1281dcc0",
+    "sha256": "be3db880b728b64131fac35654690b5ab36596eab6e89e89d72920dfef4c39d7",
+    "lines": 22
+  },
+  "0157": {
+    "revision": "0157",
+    "down_revision": "0156",
+    "path": "migrations/versions/0157_qq_official_messages.py",
+    "blob_sha": "19df98c4f71c95afa3bb699f106fb32eae740b11",
+    "sha256": "55605af9812cf6307a5f6745ec0f0fab1e8ea71ad4b4f5268bc86178c24a9d95",
+    "lines": 40
+  },
+  "0158": {
+    "revision": "0158",
+    "down_revision": "0157",
+    "path": "migrations/versions/0158_closed_work_protocol_refs.py",
+    "blob_sha": "88bfd28304484a19ff195377cdbe411b2ed5054a",
+    "sha256": "a24dbe02002240d07764d00bd15c4c3668a2e03a8e286d2663585dd6616059e3",
+    "lines": 29
+  },
+  "0159": {
+    "revision": "0159",
+    "down_revision": "0158",
+    "path": "migrations/versions/0159_external_agent_delegation.py",
+    "blob_sha": "88538aed0d07e782898e04c1873c1c23bd9752f7",
+    "sha256": "01e9c19ed904075e7c9a8df088adc1d0694853736460f0895204a49e3b451ad4",
+    "lines": 40
+  },
+  "0160": {
+    "revision": "0160",
+    "down_revision": "0159",
+    "path": "migrations/versions/0160_watchdog_proactive_turns.py",
+    "blob_sha": "27740283fddfb6668be926f9325f67bd12e744cd",
+    "sha256": "03675fed693c0bcdc953dfae034c542b3d5f16749a0a3d165c24299f71c1007f",
+    "lines": 59
+  },
+  "0161": {
+    "revision": "0161",
+    "down_revision": "0160",
+    "path": "migrations/versions/0161_model_invocation_request_kind.py",
+    "blob_sha": "6e5f8ea996303157d38e9374c1afe1ac635c5b79",
+    "sha256": "a292c428f7ed29621e308c01e9022ddf3f568540cb532eb959bdaddcb3a9c458",
+    "lines": 28
+  },
+  "0162": {
+    "revision": "0162",
+    "down_revision": "0161",
+    "path": "migrations/versions/0162_memory_resident_sets.py",
+    "blob_sha": "62f43e7e775e93e69f3f7fa2eba00bb996e5d80b",
+    "sha256": "0e7063fe502beecce6a978290ab05da0ad86b727aed3c9d6b0848a8cb294d829",
+    "lines": 65
+  },
+  "0163": {
+    "revision": "0163",
+    "down_revision": "0162",
+    "path": "migrations/versions/0163_memory_episode_title.py",
+    "blob_sha": "394d925b6ad7e7e52680ed35447882633584bd9b",
+    "sha256": "3fafb694d99f19d9d75f3351e30841511ac5fd84a06d9d15f16c3990b5af9cba",
+    "lines": 26
+  },
+  "0164": {
+    "revision": "0164",
+    "down_revision": "0163",
+    "path": "migrations/versions/0164_memory_profiles.py",
+    "blob_sha": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
+    "sha256": "9fc13ca90d87b3cf38cc1aa164e3f89d78da766074f25905ae119a42ee877f8a",
+    "lines": 158
+  },
+  "0165": {
+    "revision": "0165",
+    "down_revision": "0164",
+    "path": "migrations/versions/0165_memory_episode_memorable.py",
+    "blob_sha": "9e6392498f19c0a6ba4ffde1002d2f6e8b6b4cb3",
+    "sha256": "e30218453a8fd51c35fdd9505ab1e6f3f63662f5f1c61e189c99eb564bfb8cd2",
+    "lines": 88
+  },
+  "0166": {
+    "revision": "0166",
+    "down_revision": "0165",
+    "path": "migrations/versions/0166_memory_profile_topics.py",
+    "blob_sha": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
+    "sha256": "bf31598a9a2020c3de2d5a6efe2a6532579bd259b823e39093b6eeebb295c639",
+    "lines": 23
+  },
+  "0167": {
+    "revision": "0167",
+    "down_revision": "0166",
+    "path": "migrations/versions/0167_retire_code_composition_indexes.py",
+    "blob_sha": "48df87c405c4c0f6315da190fe994b4a98e1a2ee",
+    "sha256": "43768dde1704f5e426b724eec58a1057980a84cf06d1deb52aaa57fe533f52c5",
+    "lines": 31
+  },
+  "0168": {
+    "revision": "0168",
+    "down_revision": "0167",
+    "path": "migrations/versions/0168_self_initiative_without_group.py",
+    "blob_sha": "a030bfb2dc10e365c05689e92880a7401e726fa2",
+    "sha256": "9a6271cfea42a85a4f836cf6b35c0afeecbfdd24e846c09c038182536b4cab1a",
+    "lines": 209
+  },
+  "0169": {
+    "revision": "0169",
+    "down_revision": "0168",
+    "path": "migrations/versions/0169_uniform_outbound_projection.py",
+    "blob_sha": "386021a796bc12b4a20ff14d34fb67329f76ae3c",
+    "sha256": "3b7b18ed08d795f70d5120dd1c7ed052579fa9b8837cc7b9c4055bee378e023c",
+    "lines": 100
+  },
+  "0170": {
+    "revision": "0170",
+    "down_revision": "0169",
+    "path": "migrations/versions/0170_own_lines_assistant_again.py",
+    "blob_sha": "94a35f38cc2ce8721e666ac28caeb3f3e150ba87",
+    "sha256": "24d8fe81c4af9a93ec7d1f9e08199c3f8c9acfb27401c28f971e4fc0407a88ff",
+    "lines": 133
+  },
+  "0171": {
+    "revision": "0171",
+    "down_revision": "0170",
+    "path": "migrations/versions/0171_event_render_purity.py",
+    "blob_sha": "8faf8d0cd5f50b1421879a4283ad39264397ea14",
+    "sha256": "9064f2f92680c3c6fc458989a51f3a9dce1e950f4287e5a67b7154c8d75f020d",
+    "lines": 81
+  },
+  "0172": {
+    "revision": "0172",
+    "down_revision": "0171",
+    "path": "migrations/versions/0172_checkpoint_covered_source.py",
+    "blob_sha": "6e0218036552e18ceb55c32079bdaafb3bcf5131",
+    "sha256": "543eaa95da14d1a057ac471f6f7fadd9bc37ddba3e3d44c3447822ece02bf4d2",
+    "lines": 81
+  },
+  "0173": {
+    "revision": "0173",
+    "down_revision": "0172",
+    "path": "migrations/versions/0173_dead_schema_and_lookup_indexes.py",
+    "blob_sha": "cb58175a361f776f62f1aac3db1accb49cd83ecd",
+    "sha256": "42a0be21c5964085d0e7fe0873650e7262f8cfe4f224d2763f3880d6de669b87",
+    "lines": 322
+  },
+  "0174": {
+    "revision": "0174",
+    "down_revision": "0173",
+    "path": "migrations/versions/0174_unresolved_effect_index.py",
+    "blob_sha": "e501179835372946312417f999f0dfd427dd6e7d",
+    "sha256": "dcc1f9a72049978d47620035250020d4498f89192caeb8d5fcd1ccc6c1bf5c2d",
+    "lines": 155
+  },
+  "0175": {
+    "revision": "0175",
+    "down_revision": "0174",
+    "path": "migrations/versions/0175_delegation_ownership.py",
+    "blob_sha": "753c94124c67137cfec9194bddd81709ee7fca86",
+    "sha256": "ba6f8522bf17e60ae5d4d1739c2e982ebcb0ed12bcab345f3e22925f245f0e4e",
+    "lines": 63
+  },
+  "0176": {
+    "revision": "0176",
+    "down_revision": "0175",
+    "path": "migrations/versions/0176_foreground_inputs.py",
+    "blob_sha": "8f768cb41df498470f57ba15e455d6c986e4ac6d",
+    "sha256": "d5cbc8b61d6315deddb1ce0e3a8e0895f50842b820281cb016871704a0e372f8",
+    "lines": 39
+  },
+  "0177": {
+    "revision": "0177",
+    "down_revision": "0176",
+    "path": "migrations/versions/0177_prompt_cancellation.py",
+    "blob_sha": "61c0fab0b1e75705afbb06e5852b7f6df5d9dd9c",
+    "sha256": "aa9a9760dfd7d5ef183a5e957896306f94376b68142f9e9a499a03db4f892b2f",
+    "lines": 27
+  },
+  "0178": {
+    "revision": "0178",
+    "down_revision": "0177",
+    "path": "migrations/versions/0178_work_move.py",
+    "blob_sha": "be0331dfa1b549022047944fa6c5b89f399c362f",
+    "sha256": "fa38dd5cc4310295d8490421915ed49399a01bf60bb3fb13e7c553b5e53d9484",
+    "lines": 43
+  },
+  "0179": {
+    "revision": "0179",
+    "down_revision": "0178",
+    "path": "migrations/versions/0179_external_agent_grants.py",
+    "blob_sha": "bb92d1584f22c066b629d37ec8c5c3728ca779bf",
+    "sha256": "ec36678685bda3d3335a300b56fb2fda328b47a46fb0e1a4f72c6383586ff059",
+    "lines": 68
+  },
+  "0180": {
+    "revision": "0180",
+    "down_revision": "0179",
+    "path": "migrations/versions/0180_grants_by_person.py",
+    "blob_sha": "d002f5372752d85bfc2006c6b715ae24911c3a1b",
+    "sha256": "b19f056f2e50f30eec9780de8f7e9232bad7228cd1755cf24b5fe7399a3c6935",
+    "lines": 54
+  },
+  "0181": {
+    "revision": "0181",
+    "down_revision": "0180",
+    "path": "migrations/versions/0181_dream_publication.py",
+    "blob_sha": "e76106b8bdd92935599fc8b912320f4cda5066ed",
+    "sha256": "09ed8baa351cada5f59707e0ae376f5bb262998e96b6a321b7e8dbe7ad47b779",
+    "lines": 69
+  },
+  "0182": {
+    "revision": "0182",
+    "down_revision": "0181",
+    "path": "migrations/versions/0182_memory_distill.py",
+    "blob_sha": "90ebe7e96dbb4e0e581b03c3af127e1b9d7c7bd6",
+    "sha256": "df08822c33e25cbc41dbd6e5caf9be9da4f16aedd59dc02972a091a311ab585b",
+    "lines": 209
+  },
+  "0183": {
+    "revision": "0183",
+    "down_revision": "0182",
+    "path": "migrations/versions/0183_client_device_grants.py",
+    "blob_sha": "e77ec357a9f6532b440ba60f679df818eef47258",
+    "sha256": "8165082f0ba94753eafb9bd83475fc827e582c83cdd2f5538170c3da5177b3e1",
+    "lines": 52
+  },
+  "0184": {
+    "revision": "0184",
+    "down_revision": "0183",
+    "path": "migrations/versions/0184_skills.py",
+    "blob_sha": "b1e482aa1207304325b9de7088f0082d23ababf1",
+    "sha256": "91d4eddc9fc4fcf8b530666eef16ecc0f92af4b37a8ee871f23c1c55ba28d132",
+    "lines": 97
+  },
+  "0185": {
+    "revision": "0185",
+    "down_revision": "0184",
+    "path": "migrations/versions/0185_plan_usage.py",
+    "blob_sha": "6c3eebd7319a857a83b3defd0dcab0509ce86a06",
+    "sha256": "df87f27bbdceaa63665f02ac142444c2debcbf3aaf84fba344c1898f5658aa5b",
+    "lines": 27
+  },
+  "0186": {
+    "revision": "0186",
+    "down_revision": "0185",
+    "path": "migrations/versions/0186_retire_group_scoring.py",
+    "blob_sha": "9ea6a9a0722b6eaa07169fa22d0ad27f951825e4",
+    "sha256": "14a3564e7004ad0bbb795df593e213671bd90f7e1e7c30dfbef774ec766da50c",
+    "lines": 79
+  },
+  "0187": {
+    "revision": "0187",
+    "down_revision": "0186",
+    "path": "migrations/versions/0187_managed_updates.py",
+    "blob_sha": "0d1cb573e7a90bcdd8139ae8f1c3875d78b03ba7",
+    "sha256": "51b86d7ddd5336440d35715e292a7a941221e5db3cefed8f15f4f2991f9599b4",
+    "lines": 79
+  }
+}

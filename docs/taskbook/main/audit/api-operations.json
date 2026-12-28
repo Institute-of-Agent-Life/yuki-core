@@ -1,0 +1,2330 @@
+{
+  "commit": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "reference": "4157b0bb6064b39faffda2aa4323ae7b02a28c27",
+  "artifacts": {
+    "client": {
+      "desktop_sha256": "cfcfefa451b4802388c3d5a6600bd941cd2c3fd09eba4ea5b71bb12be8008141",
+      "export_sha256": "cfcfefa451b4802388c3d5a6600bd941cd2c3fd09eba4ea5b71bb12be8008141",
+      "enum_normalized_sha256": "0d6fd838ec6d834dbad7d2d1541d419579d9b6eeb7794e5fddaeff4cfe787313",
+      "byte_identical": true
+    },
+    "admin": {
+      "desktop_sha256": "549c96987a3259434fb15533a1f8cd32c0a90ee4ddaede0fe36a6dfe625acf2d",
+      "export_sha256": "5995b464b8e50e767e5f500036433c80a3bb9de847266f0fbe9b352ec3e53eac",
+      "enum_normalized_sha256": "e6fc1aec4117bcc3db055e21b1e1fc6db95ec62fc033173791976e2b643afced",
+      "byte_identical": false
+    }
+  },
+  "operations": [
+    {
+      "api": "client",
+      "path": "/agents/v1/devices",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L75",
+      "operation_id": "devices_agents_v1_devices_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "2f377d68aa929eb76a82fdc2be8a1cbfc785b0759c95325ff5f0d6fcb7cf7490"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/devices/{device_id}",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L182",
+      "operation_id": "device_status_agents_v1_devices__device_id__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "e5e87cc19e025d6f44325c6aea0147b1a3e081c109516f321bad147a7e4ba080"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/instances/{instance_id}/sessions",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L109",
+      "operation_id": "sessions_agents_v1_instances__instance_id__sessions_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "ebe97bf8e5da5916a185bc41963ed7aa6e708499bdd00a4991e6c72f286afb32"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/operations",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L131",
+      "operation_id": "operations_agents_v1_operations_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "f922627a7a8ace385d112f9068482c14c548c24da4fb7867234c2eef61c3fb2a"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/operations/{operation_id}",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L86",
+      "operation_id": "operation_agents_v1_operations__operation_id__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "ac5f9cd1d22a70cf8fb475711c3717f45e7a5ed5d42a975de2a1dfb4a58f101c"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/pair",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L71",
+      "operation_id": "pair_agents_v1_pair_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "367a4eeaa1a4006547770841c6b4e2a3f9db27e19e927d54a121fd6f0aabbde0"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/terminals",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L190",
+      "operation_id": "terminals_agents_v1_terminals_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "9f7cecca05c1a0ac177f67b873ef77f96141b44b626c15615027307e5c76d3f5"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/terminals/{run_id}",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L205",
+      "operation_id": "terminal_agents_v1_terminals__run_id__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "bc18b6aac5d8f53c2f2248b91d35916db6eff3defa480f09f92ea1611c762c92"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/terminals/{run_id}/control",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L216",
+      "operation_id": "terminal_control_agents_v1_terminals__run_id__control_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "53d4c2d012d2e8e69fc896d7b49bace0dcb2080f89d987e5284246485b98436e"
+    },
+    {
+      "api": "client",
+      "path": "/agents/v1/terminals/{run_id}/controls/{request_id}",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/external_agents/http.py#L236",
+      "operation_id": "terminal_control_receipt_agents_v1_terminals__run_id__controls__request_id__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "58ff7661c6823f7fdd980de1d78cb64674f181a80722c808415b715c75d9d2a6"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/acp/sessions",
+      "method": "POST",
+      "owner": "EXT-018",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L495",
+      "operation_id": "new_session_client_v1_acp_sessions_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "968214cd3dd4d2bf4bff57408ad610f4a5732a4847c85e53e11cf2417bf8ef4b"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/acp/sessions/{session_id}",
+      "method": "GET",
+      "owner": "EXT-018",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L501",
+      "operation_id": "load_session_client_v1_acp_sessions__session_id__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "11d97052da7c3feae246cc2840ad5d242d5c40e0c62e95f1d38afc7bfbad3582"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/acp/sessions/{session_id}/requests/{request_id}/cancel",
+      "method": "POST",
+      "owner": "EXT-018",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L505",
+      "operation_id": "cancel_prompt_client_v1_acp_sessions__session_id__requests__request_id__cancel_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "812695756fb951de2eee4f17709e11782dd4d8c59e354aa12410b52040e7f285"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/activity",
+      "method": "GET",
+      "owner": "EXT-016",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L617",
+      "operation_id": "activity_client_v1_activity_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "61e2a9b1d4f44ac0e71486350340f79dccf11fc9412b62e81945e3cfb0eba123"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/agent-shares",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L666",
+      "operation_id": "shares_overview_client_v1_agent_shares_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "4c249ebb78b405c8640b191763117526681cef51bca1c961a0298d649dcc91c9"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/agent-shares",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L670",
+      "operation_id": "share_publish_client_v1_agent_shares_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "bf9cf27a45768070924fddc84c384553f3dea10c762a44ed47f9b0b0cfeaabf0"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/agent-shares/requests",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L688",
+      "operation_id": "share_requests_client_v1_agent_shares_requests_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "6b491dd3606717118d16fe26a8f43adce2e73a14850bd0130efc8fd921cf340b"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/agent-shares/requests/{permission_id}/answer",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L692",
+      "operation_id": "share_answer_client_v1_agent_shares_requests__permission_id__answer_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "e8fe550c5d6511df6f3e2ffa30938e1e9fcca5443bbe278e82166a8643f48231"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/agent-shares/{identity}/revoke",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L674",
+      "operation_id": "share_revoke_client_v1_agent_shares__identity__revoke_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "592c439a4a1cae542d0e1fa2dd18ddb940abd0a625e15aca72bbdf6434066922"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/agent-shares/{identity}/stop",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L680",
+      "operation_id": "share_stop_client_v1_agent_shares__identity__stop_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "782778d77c1d57d82f78bd57c9355854225fe5923aace6db1a80d8bcb64bd296"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/artifacts",
+      "method": "GET",
+      "owner": "EXT-016",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L552",
+      "operation_id": "artifact_page_client_v1_artifacts_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "96f1dbd60e25debe1fc659e0d2fdebdcaf55021e727bba665f0686cbe006317e"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/artifacts/{identity}",
+      "method": "GET",
+      "owner": "EXT-016",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L561",
+      "operation_id": "artifact_client_v1_artifacts__identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "ffa44df9cd1811ad0c7222528dc1d1dae95578da06d2c4f75622c74dbac25f78"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/automations",
+      "method": "GET",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L342",
+      "operation_id": "automations_client_v1_automations_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "1391da8b3a7ec5019a29aa5a8488fab57f1f1d29d7a815d51298467cb6aef176"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/automations/{automation_id}/actions/{action}",
+      "method": "POST",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L349",
+      "operation_id": "automation_action_client_v1_automations__automation_id__actions__action__post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "b4702a1ad8952e939822c346730092154e48f947eded8623a87cd7222a304080"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character",
+      "method": "GET",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L294",
+      "operation_id": "character_profile_client_v1_character_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "76851d6643237d2ddc14628001491f065f611143ea404ed04d8eacf43e0099c0"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character",
+      "method": "PATCH",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L389",
+      "operation_id": "update_character_client_v1_character_patch",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "d79de677ddd5b98424f922a409d517df0e858d91df3deb9511c9331d61d60fc8"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character/avatar",
+      "method": "DELETE",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L439",
+      "operation_id": "reset_avatar_client_v1_character_avatar_delete",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "e2a5437f8c4773691b8f4a1c8f69ac3c2a27dd0e4620e12fc8a1793691411271"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character/avatar",
+      "method": "PUT",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L408",
+      "operation_id": "set_avatar_client_v1_character_avatar_put",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "ebaab12009a0aa7f91ab74e086f65d4abbe685fb609a3d54f12ea880e1cdc093"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character/avatar/{sha256}/{size}.png",
+      "method": "GET",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L451",
+      "operation_id": "avatar_file_client_v1_character_avatar__sha256___size__png_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "9b738ec674145ed942f76d37e8197c15bfd04a1c4bec19eda2050824192d042b"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character/capabilities",
+      "method": "GET",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L304",
+      "operation_id": "capabilities_client_v1_character_capabilities_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "2f6061fc574178f5b8b576256987243cf0262db24c87a5261e441acd0be057ce"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character/soul",
+      "method": "GET",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L473",
+      "operation_id": "read_soul_client_v1_character_soul_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "47db7c03097ac8aff8a2ea2f2c8dcd93c0aa1094c1354f870c69d094767a36e9"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character/soul",
+      "method": "PUT",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L477",
+      "operation_id": "save_soul_client_v1_character_soul_put",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "9dc1af45a785cb7ef1e83088f3420cc2d384e9607da4b7614717fe9ad2f2fd33"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character/soul/reload",
+      "method": "POST",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L487",
+      "operation_id": "reload_soul_client_v1_character_soul_reload_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "02e1114828c3a980a33abfca87efe9c189c2847be0ba50dd115480ebf7dc8d68"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/character/status",
+      "method": "GET",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L300",
+      "operation_id": "character_status_client_v1_character_status_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "8212e5501d9841900f8f3d0ac2841d60ff7d60b487251317ed382a18327a63fb"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L837",
+      "operation_id": "get_computer_client_v1_computer_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "c42ec82f6defcdcc95945cbd8f73c4f38968c3e82d446c29234a552cf5d47762"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer-access",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E71",
+      "added": true,
+      "source": "src/yuki/client_api/http.py#L706",
+      "operation_id": "computer_access_overview_client_v1_computer_access_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "759e7b7a33cafc30b8298adca439ad6079b0baaea125126d85670fc43a8b5cdd"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer-access",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E71",
+      "added": true,
+      "source": "src/yuki/client_api/http.py#L710",
+      "operation_id": "computer_access_publish_client_v1_computer_access_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "6e17c339415b7fc33852785a7c3ec03dfe970755ffd6c12e9847dc9e4671a438"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer-access/{identity}/revoke",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E71",
+      "added": true,
+      "source": "src/yuki/client_api/http.py#L714",
+      "operation_id": "computer_access_revoke_client_v1_computer_access__identity__revoke_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "0b789b32fa327dc9bc1d12e7747739669d1a5f33840506fe37194d695924c3e7"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/control",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L843",
+      "operation_id": "control_computer_client_v1_computer_control_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "aef7b6c451b22c93c10f8b4c2566264b562975e58527fb05ae193afca5bdab11"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/display-tickets",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L903",
+      "operation_id": "display_ticket_client_v1_computer_display_tickets_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "67f02ce536c055374975c22444dd2e0322bef229e20fd91792917fa1ccd2c7f4"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/files",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L922",
+      "operation_id": "computer_files_client_v1_computer_files_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "49c176782b065f914970c2332b6376b262a6e242fb37ef81247029c67b077af1"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/files/content",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L947",
+      "operation_id": "computer_file_content_client_v1_computer_files_content_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "e72b4b69806dd1f95b62963c07c6ecbbf0e94d846aa016dc6caaccc8bea6973c"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/restore",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L885",
+      "operation_id": "restore_computer_client_v1_computer_restore_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "a00a595a66c2649128cd15713f32461c644a6245f063d56d915f3b5275c0423a"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/sleep",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L858",
+      "operation_id": "sleep_computer_client_v1_computer_sleep_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "cbeb58b4b96cf894980f133ab29b646ad1562f2b308087141e04d488f8049eda"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/snapshots",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L873",
+      "operation_id": "snapshot_computer_client_v1_computer_snapshots_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "dd5b5e923b28cd4df6d58c7aaebb487c32d4fe1dab06df27911a43a5c33d6cfb"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/snowluma/display-tickets",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L907",
+      "operation_id": "qq_display_ticket_client_v1_computer_snowluma_display_tickets_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "d1c911622b42c519c3303530dd8bcd23735218e6e832a19ac500bfd669339b9c"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/computer/wake",
+      "method": "POST",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L852",
+      "operation_id": "wake_computer_client_v1_computer_wake_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "2116f20b72e370e588dae57362ca22eaf1b34cc6fc38b9558164ffcea4ea49da"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/conversations/{identity}/events",
+      "method": "GET",
+      "owner": "EXT-016",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L599",
+      "operation_id": "events_client_v1_conversations__identity__events_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "9b7d800a3ca12a9d39f4ee5f506ce188469b4da4e94b91ed6721a2cd1684f2dd"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/conversations/{identity}/events/{event_id}/attachments/{attachment_index}",
+      "method": "GET",
+      "owner": "EXT-016",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L578",
+      "operation_id": "attachment_client_v1_conversations__identity__events__event_id__attachments__attachment_index__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "19d476f2772fa96fecb2de0fd7493a824905c356deef03410703356c03126b37"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/delegations",
+      "method": "GET",
+      "owner": "EXT-050",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L720",
+      "operation_id": "delegations_page_client_v1_delegations_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "a52612d7c16675cfc5e362150c9fa9c9011d0e3fa607423869d2e6bcd59e5dd7"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/devices/{identity}",
+      "method": "DELETE",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L819",
+      "operation_id": "revoke_client_v1_devices__identity__delete",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "217ad5655dedfb7296c0a326cacfe3d6a98809facdc3a90a3429f4bf40a3caca"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/devices/{identity}/delete",
+      "method": "POST",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L827",
+      "operation_id": "delete_device_client_v1_devices__identity__delete_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "0313300c3d39d067d6eb18290b071310e2f7ecb0aa922dce90081d1b2e423f33"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/home",
+      "method": "GET",
+      "owner": "EXT-016",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L574",
+      "operation_id": "home_client_v1_home_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "f422392272731165104c39acc0868a058e5fad5f15082e9904363f9d34c99ec4"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/link-codes",
+      "method": "POST",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L807",
+      "operation_id": "link_code_client_v1_link_codes_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "7eae87b036e59307ab58c4718b6ec97189b98974fbbdacd32c1cab7f03bc95f3"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/me",
+      "method": "GET",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L803",
+      "operation_id": "me_client_v1_me_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "060701656e0c124a30a72b805c0f8f5fd578b54ad3eb08a1d58dd3e308f07486"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/me/proactive-route",
+      "method": "GET",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L369",
+      "operation_id": "proactive_route_client_v1_me_proactive_route_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "b7fb35e6862f5e7dae25d45960bead70f130831ff17a99370b40887bf7c500ae"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/me/proactive-route",
+      "method": "PUT",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L377",
+      "operation_id": "set_proactive_route_client_v1_me_proactive_route_put",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "e3147cac7395ff4f89ca2d62108673a23b90f47289f76b2556f6dd664d8eb227"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/memory/facts",
+      "method": "GET",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L317",
+      "operation_id": "memory_facts_client_v1_memory_facts_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "e66ff38b50e2b02278256c0f469e691f936c8e1ac9dec910c5e3075bae515b3e"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/memory/facts/{fact_id}",
+      "method": "GET",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L326",
+      "operation_id": "memory_fact_client_v1_memory_facts__fact_id__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "aed6b03d5284a1f934f7a8f8c7ea6a872fa866363d499d39179d4a02ee4eea1d"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/memory/facts/{fact_id}/corrections",
+      "method": "POST",
+      "owner": "EXT-048",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L330",
+      "operation_id": "memory_correction_client_v1_memory_facts__fact_id__corrections_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "1a02c6b06286796a2c911d50e66c32ac57d8edc14291c3e3a49659f0f994ffe7"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/messages",
+      "method": "POST",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L770",
+      "operation_id": "messages_client_v1_messages_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "653571dd283f1a25c16bb847fe3350accc208aa41ec1e15ce8c70ced093c03e8"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/meta",
+      "method": "GET",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L269",
+      "operation_id": "meta_client_v1_meta_get",
+      "responses": [
+        "200"
+      ],
+      "sha256": "5830357952b488c8bd8dfaa232638053ba62e6e6d3d9ed22e6ba6961a5db0c17"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/pair",
+      "method": "POST",
+      "owner": "EXT-015",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L795",
+      "operation_id": "pair_client_v1_pair_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "337a92760451b4bd8fa97064f9bcf2469f30e0410fe893d75eff66167260f4bc"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/requests/{request_id}",
+      "method": "GET",
+      "owner": "EXT-017",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L783",
+      "operation_id": "original_request_client_v1_requests__request_id__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "7eded94357cf20820dec8ae2c97339caecc5a0cfdb1a3ba0f2eb13d971684d54"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/stream",
+      "method": "GET",
+      "owner": "EXT-016",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L621",
+      "operation_id": "stream_client_v1_stream_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "2126bb094c4f5f93837787470a3a8db1fef5e907a22bd6949127cb918c6bdf23"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/updates/claim",
+      "method": "POST",
+      "owner": "EXT-040",
+      "case": "E70",
+      "added": true,
+      "source": "src/yuki/client_api/http.py#L286",
+      "operation_id": "claim_update_client_v1_updates_claim_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "89480b53cbbe1641038b813c64e911fb070e93424fe7b24e596bb3cc9626744f"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/updates/result",
+      "method": "POST",
+      "owner": "EXT-040",
+      "case": "E70",
+      "added": true,
+      "source": "src/yuki/client_api/http.py#L290",
+      "operation_id": "update_result_client_v1_updates_result_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "298f144205a70e4ca7f58b3f4f59e37a1e85a6d6bc44df951826ec1c80433c85"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/updates/sync",
+      "method": "POST",
+      "owner": "EXT-040",
+      "case": "E70",
+      "added": true,
+      "source": "src/yuki/client_api/http.py#L282",
+      "operation_id": "sync_updates_client_v1_updates_sync_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "24828697058211f8d7393926572d06b77fc48a2dffc9c3bc66718388cb6f52e0"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/uploads",
+      "method": "POST",
+      "owner": "EXT-016",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L534",
+      "operation_id": "upload_client_v1_uploads_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "2804d6ca165b971d9df10462b8d39bf35ec89ce575368b0ce5b8446038850634"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/works",
+      "method": "GET",
+      "owner": "EXT-017",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L629",
+      "operation_id": "works_page_client_v1_works_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "746865ca0730279eae256f805141632f013e377986d28e98994791a6520be08b"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/works/{identity}",
+      "method": "GET",
+      "owner": "EXT-017",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L645",
+      "operation_id": "work_client_v1_works__identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "436beff892271fd607e1c1665478527c91eebf7f12e07c6fc35d9ae2ccb55d15"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/works/{identity}/cancel",
+      "method": "POST",
+      "owner": "EXT-017",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L758",
+      "operation_id": "work_cancel_client_v1_works__identity__cancel_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "4c17fe1f50ee80f3408bc82888eadd1f0b5c8d93d3ced421e11e98f7ff026e80"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/works/{identity}/inputs",
+      "method": "POST",
+      "owner": "EXT-017",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L651",
+      "operation_id": "work_input_client_v1_works__identity__inputs_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "9cf07e97c881251a9e4592c6780bcb7f9324ea200364ec9686e202ee1aab6822"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/works/{identity}/move",
+      "method": "POST",
+      "owner": "EXT-017",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L743",
+      "operation_id": "work_move_client_v1_works__identity__move_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "a0380763c958fa654c1d1cbcb7a772591c17376f16ef58acc51e8a8af28413a9"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/works/{identity}/native-requests/{permission_id}/answer",
+      "method": "POST",
+      "owner": "EXT-017",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L724",
+      "operation_id": "native_answer_client_v1_works__identity__native_requests__permission_id__answer_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "06de1fc17958440f32b2e2abb9647e9fb1c63da843f5565bb0740023b9192d71"
+    },
+    {
+      "api": "client",
+      "path": "/client/v1/works/{identity}/steps",
+      "method": "GET",
+      "owner": "EXT-017",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/client_api/http.py#L639",
+      "operation_id": "work_steps_client_v1_works__identity__steps_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "a00d9a10251ffbf13f5b2cc73c38bb4604eb2e5b7a42d23a648478ee042a49ea"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/bindings",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L281",
+      "operation_id": "bindings_admin_v1_bindings_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "a9d8721aab0dcbe68b7d13615c1c547cc277e7adf94e823f59a760f376ec7d57"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/bindings/{identity}",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L461",
+      "operation_id": "binding_admin_v1_bindings__identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "7af82c720180ba4ad9fee44e8451d5a536f206a5e076031796b1e43fd0954338"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/bindings/{identity}/disable",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L508",
+      "operation_id": "disable_binding_admin_v1_bindings__identity__disable_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "c186d1df81d1ae1e6c478d8b004071f37f7cd2dd6c609c2c84e9dc3f180728d0"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/bindings/{identity}/enable",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L395",
+      "operation_id": "enable_binding_admin_v1_bindings__identity__enable_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "55b8b799d2c8797896fa9f0935b555d358b6885db2ab975f2d97df1c9f1e5b0d"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/bindings/{identity}/transfer",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L500",
+      "operation_id": "transfer_admin_v1_bindings__identity__transfer_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "1507e38c8c66f14c487309da29b57049b31f65cf9f192a7d2d6885c76c835f9b"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/bindings/{identity}/unbind",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L518",
+      "operation_id": "unbind_binding_admin_v1_bindings__identity__unbind_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "3ef002dec256552b5cff879fb0a0b1dcac7dcd46a0b1b226ebe5ded606bbc786"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/character",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L202",
+      "operation_id": "character_profile_admin_v1_character_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "9e449cd041ffb1f4b61ceb648a1bb279e1c00f2cbab31cee0abde4b1a6964690"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/character",
+      "method": "PATCH",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L209",
+      "operation_id": "update_character_admin_v1_character_patch",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "218a3537e586d67cf701ae23ceaf297794bdeb39c7ece5600e3875f52129d8e8"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/character/soul",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L223",
+      "operation_id": "read_soul_admin_v1_character_soul_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "7de74d463e2f092e98e4ceb91209e25f5b39b8f5d7983603cb63c21ea1a48511"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/character/soul",
+      "method": "PUT",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L228",
+      "operation_id": "save_soul_admin_v1_character_soul_put",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "685c1ab85035877a10d904a6e3faa313cdb97bb35a57ac99ef18e97e6923e6da"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/character/soul/reload",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L242",
+      "operation_id": "reload_soul_admin_v1_character_soul_reload_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "16d987080e5298b2cab0317460148549f74ba518ea9400ef2112917bbfa11307"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/devices/{identity}/delete",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L491",
+      "operation_id": "client_delete_admin_v1_devices__identity__delete_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "99fbd462c4c04bab7459f6aca90e57bf8d2a1055251f7caaac9d7278b593a29b"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/devices/{identity}/revoke",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L482",
+      "operation_id": "client_revoke_admin_v1_devices__identity__revoke_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "3a97c3463209b4fcc4e2f309c8ebafb162f51db397c0d9edd31f2d5f304d3b47"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/health",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L253",
+      "operation_id": "health_admin_v1_health_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "d86584546e469e814270f7ccf51f0ec8ddbfa54fd1cdf690784fd4e74a7767cb"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models",
+      "method": "GET",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L602",
+      "operation_id": "models_admin_v1_models_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "754f8cc7ddf4adb63298c3c1ece95fae7651fcfa450ff4f4442c9ee2c7a0e817"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/apply",
+      "method": "POST",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L641",
+      "operation_id": "apply_models_admin_v1_models_apply_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "f16725cb79de2cce494190e9651c1b196eb19ec472963cfedb6b4957683c62f5"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/discover",
+      "method": "POST",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L611",
+      "operation_id": "discover_models_admin_v1_models_discover_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "57535419e27ea4b279271ff1b49774ca8cf43c0870f3e292a4b744b8bb89b913"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/oauth",
+      "method": "GET",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L621",
+      "operation_id": "oauth_accounts_admin_v1_models_oauth_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "805bbaf0fc0a65865ee38e1a755d8ae6906c261c80f88f82abd5de11eb6eab5a"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/oauth/{label}/complete",
+      "method": "POST",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L629",
+      "operation_id": "oauth_complete_admin_v1_models_oauth__label__complete_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "61d8243be7133f14d747d531adbf019311d88f0b5b2ac8fdfa2895673ce32e05"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/oauth/{label}/login",
+      "method": "POST",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L625",
+      "operation_id": "oauth_login_admin_v1_models_oauth__label__login_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "0e4365f84b0fb35b10141e61fcd75b551b7d5b4750c6820d58d57cbc68fd635b"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/oauth/{label}/logout",
+      "method": "POST",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L637",
+      "operation_id": "oauth_logout_admin_v1_models_oauth__label__logout_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "9f5eaaa9a8a478ebbe44b6a18afb9bfb02148c8cc73294344dafb509377d2c38"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/secrets",
+      "method": "POST",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L657",
+      "operation_id": "secret_admin_v1_models_secrets_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "0ab3cc6330264037fdbd5f5687619510295d3d6a897df7f7ebb755eeb12352d8"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/stats",
+      "method": "GET",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L615",
+      "operation_id": "model_stats_admin_v1_models_stats_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "8b2be686e585b5413f6fd2c53432c9edb5fdb82a606c09e2669d1df58f34518e"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/models/test",
+      "method": "POST",
+      "owner": "EXT-049",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L607",
+      "operation_id": "test_model_admin_v1_models_test_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "bc5fe269a7f1f0d41492c025e71d950d7edd038a43188c9b7e039674fef6a1c4"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/operations/{identity}",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L258",
+      "operation_id": "operation_admin_v1_operations__identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "3f0d325c61bc9e819597229a4f5639f3af3fc7af4a38a74fc73050ea713a23a6"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L275",
+      "operation_id": "persons_admin_v1_persons_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "53b59c40762485447d99e1c994710d162bc94b1f34e827be77f6c123890497c9"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L405",
+      "operation_id": "create_person_admin_v1_persons_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "f7dd3e8b5b00c6e13d24fc193815f3da09088915fcbae1aa38e5bdeeee8863d7"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L414",
+      "operation_id": "person_admin_v1_persons__identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "91f0e9753efeb01375df879d16c1ea13b55f8404579cfd9ae830fc83d74d76a9"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}/bindings",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L450",
+      "operation_id": "attach_binding_admin_v1_persons__identity__bindings_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "79ee8786a9ce4bee5e9bcbccd8cfea3ad7c43a4361417e2e356747e5260e0d23"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}/client-pair",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L465",
+      "operation_id": "client_pair_admin_v1_persons__identity__client_pair_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "84ff75301b1cda90283e2f00042d68439d0c491715dcca9eda33ff4fb8ac3917"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}/disable",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L440",
+      "operation_id": "disable_person_admin_v1_persons__identity__disable_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "47d4a8512086f52deb20a12eb3e10224ebb8ec52fa9d1b05cef4a3b882c6c880"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}/enable",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L369",
+      "operation_id": "enable_person_admin_v1_persons__identity__enable_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "009898acb95150c286e623cc44c471b6a98164712d220478fed2273482516b3b"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}/forget",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L474",
+      "operation_id": "forget_person_admin_v1_persons__identity__forget_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "7511cc91c41d25b60a4382ac1cf62e4692a3e0d4ba4779ccd2d6fd3f255c043f"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}/merge",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L418",
+      "operation_id": "merge_person_admin_v1_persons__identity__merge_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "8f32cc96a4cbde8a59f70f56ee4edd54fc4c54fe0b031187d5c20b1db6a652d0"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}/rename",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L429",
+      "operation_id": "rename_person_admin_v1_persons__identity__rename_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "c4a14a0e00385bf9aa7bc83e4fa76ebbd4c4797715ee39e5c9dbc581b1b8f2f1"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/persons/{identity}/superuser/{action}",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L379",
+      "operation_id": "superuser_admin_v1_persons__identity__superuser__action__post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "0d763cf535bc96674d3c2eedbe7f32129cc1ec2950501f77606ac94afed94bf3"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/platforms",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L668",
+      "operation_id": "platforms_admin_v1_platforms_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "4fb34baa61a69b962bba23cb5e7fb035c98c375c2256b97cfac934593909f628"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/platforms/apply",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L672",
+      "operation_id": "apply_platform_admin_v1_platforms_apply_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "d651c5f43e4ac4c0c4d02adfcd20d3e62d2e34d1bb8cb8e443bac0e372409e81"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/plugin-outbox/{identity}/retry",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L592",
+      "operation_id": "retry_outbox_admin_v1_plugin_outbox__identity__retry_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "803c003f171cf3f784fda7a5587410b3cd00483d37e43429758c86979801c8a6"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/plugins",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L528",
+      "operation_id": "plugins_admin_v1_plugins_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "3611756868058b8634ec2248fbacb3a2a2bab3eaeadc005cc030b213f0d7d980"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/plugins/{identity}",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L532",
+      "operation_id": "plugin_admin_v1_plugins__identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "b5c63a0ee7661a674cd4a8c9ee227e8192fee3f9f5eddb28773e5332f6110947"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/plugins/{identity}/actions/{action}",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L536",
+      "operation_id": "plugin_action_admin_v1_plugins__identity__actions__action__post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "82f6ec1da170ede2a5bf6df2cb224dbfefc938a4d989240b62b4219e823e3624"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/plugins/{identity}/configuration",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L555",
+      "operation_id": "plugin_configuration_admin_v1_plugins__identity__configuration_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "936e4d8bf411a43c0ed95eca2c72f0b89e278a36b7a65032951c6d0713022e5b"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/plugins/{identity}/configuration",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L568",
+      "operation_id": "configure_plugin_admin_v1_plugins__identity__configuration_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "95e33b841b15101bdbf75b6be75cef68d179590f0a19a02d3d1149b08c01c9da"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/plugins/{identity}/observe",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L578",
+      "operation_id": "observe_admin_v1_plugins__identity__observe_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "2fdaaab3775c52700bcc55e8f0a612502c5a7bee122b26b6e850eb53d9e4a4f2"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/presences",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L301",
+      "operation_id": "presences_admin_v1_presences_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "f68e93a6514f502c699bac7ad7eec096d2604e35943072d8b4be4208b1bb460a"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/presences",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L311",
+      "operation_id": "register_presence_admin_v1_presences_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "911e0660157774d4ada53db9e6bbc4f1c8c383f3783c54cd6f17397e0c4915d8"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/presences/{identity}",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L307",
+      "operation_id": "presence_admin_v1_presences__identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "8baa8002bec880301484b7bb734a354bdee0b1243e6145942982b5306cd82722"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/presences/{identity}",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L343",
+      "operation_id": "presence_state_admin_v1_presences__identity__post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "8aaaa3c3e9a087e2f666fc1be76fec5c9a355b2aca22926641fe7ec8ff646926"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/presences/{identity}/transfer",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L330",
+      "operation_id": "transfer_presence_admin_v1_presences__identity__transfer_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "f0ab49387514fa3c7636b4c109049237952f1fe701e7067ec1b064a4c110c4b5"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/presences/{identity}/unregister",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L320",
+      "operation_id": "unregister_presence_admin_v1_presences__identity__unregister_post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "c7fec4d41831b51dc2489f3d3b7bd1a8e56a96b90ac351f7f31a07c153b2c3b4"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/traces/{kind}/{identity}",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L262",
+      "operation_id": "traces_admin_v1_traces__kind___identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "7171cc288923aeae61489ae9ead34d5f9784124795b8c82c725e7dcdc50e9eab"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/works",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L356",
+      "operation_id": "works_admin_v1_works_get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "3a8f5471fd823626242fb1c23c8eb30c852b037aa7b30aec3813289028dc490e"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/works/{identity}",
+      "method": "GET",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L365",
+      "operation_id": "work_admin_v1_works__identity__get",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "5b334ef71305a6ac1fe97ea7ee1c3898592a17434ff9a6d87385bfe7274d1152"
+    },
+    {
+      "api": "admin",
+      "path": "/admin/v1/works/{identity}/{action}",
+      "method": "POST",
+      "owner": "EXT-039",
+      "case": "E22",
+      "added": false,
+      "source": "src/yuki/admin_api/http.py#L687",
+      "operation_id": "work_action_admin_v1_works__identity___action__post",
+      "responses": [
+        "200",
+        "422"
+      ],
+      "sha256": "0457af4a06e7ee75658a38698ee885374473cb6dc7f74cca3f2939c64192097c"
+    }
+  ],
+  "schemas": {
+    "client": {
+      "Accent": "90f022bc58899b21d7f390ebf0e7d04476cee2e453a26e23ffa1aa59e1d474c2",
+      "Activity": "9d26a8d8eb1e704b52946cb6f28325bcbde44326fa9155519cafea392f2cafb4",
+      "ActivitySource": "5a32fd126fd7d4f50a2856ddaf7ad0a8fdded214d32811b541581c58267e85af",
+      "AgentShareAnswerReceipt": "3ff990020c863bbbb28ecf3196f68ec6ef6d7a40531428cb1a78ac54b8e8fffb",
+      "AgentShareOperation": "81261087b7284b4b6666d7689aec2c9f30922e57e317a7d01554cf1b0ed47d01",
+      "AgentShareOverview": "7273066e1c8385125162515802e9d104ebae39c61ee317fdda46078f0e9f4a8d",
+      "AgentSharePerson": "5b63010e96950b65d66a54e1d1f740490c5e780858c2c72680221409d0d3b161",
+      "AgentShareRequest": "76f3a6e792615169ba1e550c61a37a8e07d503c123375c5744542accccbaf7d4",
+      "AgentShareRequests": "7363c3e92e0650017955d025bc2dfefe300afe949950be05ec76c9e89a814137",
+      "AgentShareRevocation": "8c160d730f76c3beef0bc22ac77a7ef785aff04b32ffa5e5e254345f8a3f9c5e",
+      "AgentShareStop": "f0b42e2d9003e2b22f522df541ea730572b2d3a9993e6f3b7e2293a924d6a5cb",
+      "AgentShareStopReceipt": "d53458b8b72e8811b58d01dfd073190e55692741aa6b83246fe74bb16bbf9da9",
+      "AgentTarget": "18b551e9ebfa3e5d132edac578f6aaf96f70ea6540d960779c38426074d3f8c2",
+      "Artifact": "6d06fe6888cb488a5a51899c330148a8f9b964e1f1b176dd73fe025c1ab1c5c7",
+      "ArtifactItem": "53a324e0527382335d73770524b95277650150579b06084b07a2eacb3f9efda1",
+      "ArtifactPage": "de306fd79f18f877e646bf5b8e62d1c9393e56afc69c0cb419b279fc8dba60a3",
+      "ArtifactReference": "0714d6e44c2889da3af6ce242ef374dd1c648cc1602ec8f2152c0cebebb6129d",
+      "Attachment": "80bd5232c61e374d39f68d160572c071b957c1a419f5fbed3576368f6512eae0",
+      "AutomationActionBody": "fa0440850c4ec7093d9e5393411c7c7e62d38808e57ffec148aa2b5370263040",
+      "AutomationPage": "cd8b795c2d320e72ff006e6082c53e83ccd9cd250a38998b9bc379d4d66d5d1f",
+      "AutomationView": "3a36d7144a554fcb7636e1c76c0f37950150342cdddd17f2052b43c82c848e17",
+      "Avatar": "6c8b4cd76f6ff9c43caa12b8b4408c0c90479a4204940bcee1d24ab8f2ff5003",
+      "AvatarResetBody": "6939c0394c76d82f8b22d7d86a11f90744f187a68b626d160682c837a9fa5ab8",
+      "Binding": "08ba3465ee18f28aa11c8db921b0eda3bf70d49cbe66f0343f000fb350ec7849",
+      "CharacterCapabilities": "cba35145d3aab90835123eb2202a3933ce5ea7c07221e38bf67033bccf555081",
+      "CharacterEnvironment": "6a5df784a0909ab4916e4d329aca3fb4c4606b25d2f28e8e1389678bcad9c733",
+      "CharacterMine": "ffd4c17ae4ba159597457ca12b50d1d0627f7bbeea677fac34d4b7ba59235454",
+      "CharacterProfile": "1b299f5a7384642e4217dbb9d686d112c41d116007b1c30729a43748e000eff4",
+      "CharacterStatus": "b2d6dda47f6c5d2d6f44cf8efa8e6ded4d58a1763cf93451404bb16b73b1e3b9",
+      "CharacterUpdateBody": "2bc11a37b14d652df8df6a7c9152b5a184c65f99a05ee7775447465382d2413b",
+      "ChildWork": "fab531593199d325bb0afbbaf41e1c05676573103f53f37e814fedee92ca48e0",
+      "ClaimReceipt": "40f5a2d8c94b5fea4176b4ce8cb5a492ed2340cb5aad88e0f5addb809b239db1",
+      "ComputerAccessBody": "f03c2685f3abac82fd67be5742f04c0947608262e840b9cd06e30875f3de032d",
+      "ComputerAccessOverview": "19fd593977d2f859bdc1e862762a7410b52f9e3d396a9e8730df6fadf3dfc962",
+      "ComputerControlBody": "5dcb2828e119e20a7483f0db1f7fe92a58b10bbea4a0e28f6b9d6e6d65582dd0",
+      "ComputerControlView": "a5b0326494c5173282b97b3bbe93304ac9463794c5ef9e02bbd996a873df6e36",
+      "ComputerFile": "dd28acb9a412f1f362b949d2dda414392e1b19471ca6a7d186b1ef76ddfe2b6b",
+      "ComputerFiles": "fff61de49edc60b06213085850c43e462cb66a0cb9dc6712e25a49fbcac790a0",
+      "ComputerHelp": "56b0bf8887776ac4080d00966442c63ca78bb99d8f636812ad7dd7bc0ddebc0a",
+      "ComputerRequest": "f1faebf0c0a64e123516e3d88b980abc35c4b230d28b1093b4053ff611922201",
+      "ComputerResources": "b693267e2e8823e91da841b79098cc4b40d98970bae84fd1218ff3b5e44ee9f8",
+      "ComputerRestore": "97f99c1fb27acd88d4066b7b1a523ace6a8b4127298776971e89ce51544aa733",
+      "ComputerRestoreBody": "a4ce079184b67c23ec5fae313fe8af99ad4fe7a5f61d42961860c8c475835878",
+      "ComputerResult": "7f11e07cd49a180a6aeef01801bb5a8d3a3ecc1bb12462ed54816cbae36f264f",
+      "ComputerSleepBody": "74265df5542194a05b66b1aed446606424d915988130d616c17b8996de7c0380",
+      "ComputerSnapshot": "e9d1c52fa8cc171715a21982d621c3c1f537178b5779db1ead814f34b62b6a04",
+      "ComputerSnapshotBody": "86620c4e7271b965ed4dee3dd0ac22773588efc7d290ad5be1b47c1cd9c29992",
+      "ComputerTab": "f5df3b6d7d52261fd6ae3d9ab63953ff3652751c8a27e0960f9317b6799b8c65",
+      "ComputerView": "bc6ac7f7dd33623ce409e53ae6e590a873fd80f62a60358de41aa053af91450a",
+      "ConnectorPairBody": "c7bcc75eec145fd8cf3119ccdc87dea67cd44b2042c3750ae1e6f0b35c6b2829",
+      "Conversation": "00870dd8b2fca7112b67e0f9fced01fcdc3694d341a5affa14c35f30d9bdaa41",
+      "ConversationCondition": "65c58b366433a50ba47511351e67ed6b4d46fae2aa9a108da0e08cf49d2ac339",
+      "CurrentAvatar": "592b00f0ee678f637200bd923f8f843f9960d59b61b16de6f932a4f74ed8d859",
+      "Delegation": "0e445682089e29e9e5f97018bb72a4c2884b65fdeb711ae7d135a23313de13bc",
+      "DelegationExecutor": "76e13fa0b4f41b5fc4d2def2ff8abc0ddf96850423ca13beabbd0fd5e13f6601",
+      "DelegationPage": "e78c199cb87266c4196cbff543a8f8e9e763c26cba9856ede3156ad3412251cf",
+      "Device": "5c0c1e3f4e75ac2e0b45a07d1a455fbe11d9762ceec0fad1efa36b6af82ca071",
+      "DisplayTicket": "03d8d730e717a901b8c22ebbb04400c589bb879db02328659e1e4c4f6d349b6c",
+      "Envelope_Activity_": "768dea824df7066e88de9334c181fdddf9060655a48bdcba14c37f4ffad4c986",
+      "Envelope_AgentShareAnswerReceipt_": "757eaad3bda140318a10b69b603abd504a980c52a4de582d6fe0969fa9690be0",
+      "Envelope_AgentShareOverview_": "fbf07fbc9ca76fb9e7a6eab3c9d521d55c199e6272d502933d7c520a6fc4c468",
+      "Envelope_AgentShareRequests_": "fbd257a41183bd1c47e813f07dc6f409f49b1e530aa781a7a022c195f079dfb9",
+      "Envelope_AgentShareRevocation_": "53af5fbf4575e0ff6453001bf239c83b4e9c3d281d698f5dfc6d250d6227bdf9",
+      "Envelope_AgentShareStop_": "22ed2b5af810acd79e885cc43344dac4e438369d32c8bd760550232ce48ef0a3",
+      "Envelope_ArtifactPage_": "385a284590672281d141cad6eacc050f5f1301bc0a2111e11723bc4e6093cb19",
+      "Envelope_AutomationPage_": "3f56e270e95cf6c4579d64a56d5c4b894b8c9742ab358d4f4f910e1e548b4be1",
+      "Envelope_AutomationView_": "21a5e4be27790829ec4b438ed73d5af4f66e2444a6790d43b60807463cb17799",
+      "Envelope_CharacterCapabilities_": "8fa447a6db69d10674547e863fab0b6dc62472f0cba7d007b03db832e4ac9aca",
+      "Envelope_CharacterProfile_": "4dee2186054c903e767ac0e4ac74aa4a1b9f75dbdc15051c36bcdd6fb3380cf1",
+      "Envelope_CharacterStatus_": "428361077256d772ffd3fe3281ae0cce58aab7a3fa246a771394fde17328d44c",
+      "Envelope_ClaimReceipt_": "302a02a62f15bc97893c4ca048e7cd6d79d4f4d0c26f662adc5f0660d3969264",
+      "Envelope_ComputerAccessOverview_": "96356ed3bffe46311534dc1a3614dc47a6ccddfd2c2fa0257f19684eff59480d",
+      "Envelope_ComputerFiles_": "1474940434d75c749d8c7b6f66441abbd758079d81dd09c28e8f3e459f2e5f99",
+      "Envelope_ComputerResult_": "eb997c9b8be240c3219cf6741fe52952b64e84e8ea043896ebf08b5b6c45ac90",
+      "Envelope_ComputerView_": "1ba7fea627b7432e9f95a7a1c3992527abcc970b9263c0bf9494ac8fe92108b3",
+      "Envelope_DelegationPage_": "736282f2baca5ef27c52f9d8ce9b5ffe93daae6d6dfc22ac22b1daefaa2e57eb",
+      "Envelope_DisplayTicket_": "9943b2f626be4c581e80e0af642bf7e15e833cd50f2c5be161e4af6de3c82fd8",
+      "Envelope_Events_": "caf821f18886cd52d666d8c4ed46e8fc6bce8d1a467d0d3e8054eb6938f75cd7",
+      "Envelope_Home_": "26c950032dec74713b788189462aee6bd0720eb4ea85dfef2a5fe52d56900a14",
+      "Envelope_InputReceipt_": "dede55ec6aec78bec5ba8e5d1c6148d647cba84bb62f6e3ed2e30b636c6781c9",
+      "Envelope_LinkCodeReceipt_": "16296b94bb741044531ef48491cb97f551995968761921c3e52eaf4c2d1fe3d9",
+      "Envelope_Me_": "96f6474c8ee2b226727645afbac91b6df260182a10831f50f4c296ff2cde8343",
+      "Envelope_MemoryCorrectionResult_": "aa7a66893da839c216bfc364d43a9c7697fdd8ef70f7d316c97a5d648d70c864",
+      "Envelope_MemoryDetail_": "9093a66cb37d56f7f7dc1349fae8f9d6c0a51028fe68c96db9deceb8f4628e6b",
+      "Envelope_MemoryPage_": "105b55a41266539723cafcd1c4ae4d0cc8d0107a41119e05a2451cf41ccbbc2f",
+      "Envelope_MessageReceipt_": "502b613654ad79f748af26066d8c0d7026dd05f44ab0b558344232fd55071994",
+      "Envelope_Meta_": "26f5c353d6c451a05f7b13d0306667996ce95d9d51d34bfe1286a3b1b9352377",
+      "Envelope_NativeAnswerReceipt_": "c47a78d98573e10fd634b8d3275e771cb7cb9d32b94a7a175caf27e60f36e6b4",
+      "Envelope_PairReceipt_": "6e51aad1a39da84199e2908c7ec94a4586e936cc107f13628f967fd56ced733d",
+      "Envelope_ProactiveRoute_": "f065e7158ccd51b2aa5959b2263e53a29d074a7c0737d8ec1dd1003a97a04e09",
+      "Envelope_PublishedAgentShare_": "9d7ef418a9cfe564fb6cb22825872d2f8d87ff18e6fb3205e7eb13f0bbe44455",
+      "Envelope_PublishedComputerAccess_": "d1616f978360c6bd050ee02c8db8a4bb859256b598f3691cbb775039dde8ab6f",
+      "Envelope_RequestReceipt_": "051bbbea6a910a45c2e701cd0fff7210557099fe99f11747394ba1e991b3e429",
+      "Envelope_ResultReceipt_": "5a7506f517b98ecf808d16dc7c3180caf69709b88a7c7ffafc9b594b557dcc2e",
+      "Envelope_SoulDocument_": "e1dd6da1def191e34c2f8237c3e11238e951de9ce8085bc0b6a11ef2bcd6cf61",
+      "Envelope_SoulResult_": "e6b4ed36f7f4c52949d9e6ea3b4ca5106ec52db16c238308d0ab83235b09e0c2",
+      "Envelope_UpdateQueue_": "a10e4e75d4b8c24b3f635064c2251dc6e8d831023d53894783e556521c374271",
+      "Envelope_UploadReceipt_": "56654c82e211d6bfb6b4edd4519bd393561a7bb52da51befba18c34749ca33e8",
+      "Envelope_WorkCancelReceipt_": "08b3fb8f308bd09fb2261008b196753f5b5fda49e3cd5b3c0c5e0addf87e3f0d",
+      "Envelope_WorkMove_": "9a9cc243e436dddde86c150f834c972cedad0b41f2d7ac1767e0c129bee81356",
+      "Envelope_WorkPage_": "3ab17157273504fb4613711830d9562dc3f5891b82dd9967ce2e7e2d17d784c7",
+      "Envelope_WorkSteps_": "187a5cdeb83780f9652a4a72a8c7f629e82c718904c4646330db472f66d11a56",
+      "Envelope_Work_": "6ab522e124f7e7de3554366aa9af9bcb67e8f373efb0d670cf0af3689d6551d2",
+      "EnvironmentCapabilities": "9a690aea01d28b809ce28846ea52961b283f25a975c0efe27067844dcf4c0c14",
+      "EnvironmentTool": "a02080ee505e02cbb62a4a1e1438fe8c074fd151fd40253490f2f0c1d229c4e5",
+      "Event": "8baf10e2dcc51b8628937de536c2f5e9f3a8f010e5a4daec521b190c6d7139bf",
+      "Events": "f9f53355d9dab47e72adc8081143e31bdba6b8f9f5ebadcead048df766a8cac6",
+      "HTTPValidationError": "7373c21f1389312367e27e440140ba11d587693c56d8aa27249b36d3f58c10c6",
+      "Home": "c261fc28c409b29db5ee2573d29adba85343c5619fc3b333cb8c9a5b54799757",
+      "InputReceipt": "f67de2b93c95571b79aaf1a8a3cfba80ad42f594596349f3610f9678a3030c5e",
+      "JsonValue": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "LinkCodeBody": "ed7216ed02872cb8451ec22a8397cddef32ece8f03f8fc9308d96a5bb1ee0624",
+      "LinkCodeReceipt": "eca6059aa538f90af0e6a86231ddaee70361fb77995ca91d1872b7c491cad5e3",
+      "LinkedWork": "d82baee6588776d9fb4e91be5b3eae76afb242334bb87be5b3ca1d093151f970",
+      "Me": "875dcc593f9c07d5611731176f14bf54db10e771c9dbbec33e07e7ccda15624e",
+      "MemoryCorrectionBody": "799d4d2117c8d4582446f518f85d985815e6c69c2f46a67de3b7e9bfa1042a0b",
+      "MemoryCorrectionResult": "dabed41a4bdda9096e49b21009b8c02f2228d276fc5ba989cce623172e21d489",
+      "MemoryDetail": "f7ad083543c2e75f342efaa3df80bbb3f99e358e3850ae25f2fb66658e55f00b",
+      "MemoryEvidenceView": "f5749bd38bba2d17b436401bcf9e3920d58f912046d21320a0b2a6abf5489ab1",
+      "MemoryFactView": "546f69bf55d4eaa3e8082991fdcc530dfb9807349e6f6d3c8429e811584dcf96",
+      "MemoryPage": "b1351881f56b69b9730d030b0d87aea2457370b51edd67da87749da89804bb78",
+      "MessageBody": "8b7981c7828054b2a09e5a531f5583b10cff767e243dd7e37dcfa7a9f53f5551",
+      "MessageReceipt": "65d0673cc04112da89a0676ceda4a74336ddcc0b6afab4e7d52946708299f54f",
+      "Meta": "f590aeda35f883bb0223996c16bc9c0f21ae343a2625a25f6a8e4f9faa08b180",
+      "MinimumClient": "0cc8b7dcb66a0bbed90044005abf9fcc30d3094f20c66cb0ec8b12156ff4624a",
+      "NativeAnswerBody": "0aa99e84d5de077435144c37b480679f4814f2042ec33fdf424a673337bc18ad",
+      "NativeAnswerReceipt": "e13322251a1b586b78a99664925cb8c5f390b02f1ca191539e21b6149c9fcbea",
+      "NativeDevice": "23cee01677e2dc33a1ef08c1cb7844ea23f62d925a5e5f014e10a2fe0492456d",
+      "NativeDirectory": "3cb274008d96a0c51dbc1f184f342277b120283c753bde065a5d15f70524cf4a",
+      "NativeEvent": "77600aa1972c2717034329d7a15e706f05985db18266a4d32d0803ace6351334",
+      "NativeInstance": "78e9a9392160c33c9c29607b5bd8e3f849e9d5db0145a8c2ac7fa61bb35c31bd",
+      "NativeOperation": "101738671b4437dd5986f93bad812803d6146a32487d2e913012fbc38685481d",
+      "NativeOperations": "01596d129172c38d6956881336362a00be5a671456b189e80536b82f01bc9677",
+      "NativeRequest": "34bef3b47eb4a56b66fc987ce928ce7ee0f29fae0e211855a8de17330909909a",
+      "NativeSession": "c0c85f16ee12681ddd8c98f03fc7b202d38874224b8b0b43fe3226b322844a42",
+      "NativeSessions": "340dc63cb81f4f167295368bc258f143f6718783431cf2ca3772308e45c3bf30",
+      "OwnedRunCondition": "0fd68bf0f8bfb378de2e07cbf6e0fa124b77d02b5969f2cb1233b0f21da4cd29",
+      "PairBody": "1bfe390961b1a4190b8a01b081e6063ff9066f2f72ad7f5502d0e3cd06bcb687",
+      "PairReceipt": "54ee6bfc4aa114254d397487af9e553542cac57ffd1b4a2617f4912da4de8922",
+      "PendingUpdate": "cc6e633feb6b207afb083531ff71ae3307f4339a6bd8ae25db7cf76bbba29778",
+      "PersonalRequest": "92257785de9b1287a22eaacdffecf5216d63f878540a471fcbf2e898f39176b8",
+      "PluginCapability": "c9617d6cbc5617b91fe0dc9a7d74a366713b94e6aca0a3b6ff67fa18ad58e780",
+      "PluginEventCondition": "3cc2892573b0823fc37f247e317d496090f34289948e5f028385063a4c3d668f",
+      "ProactiveRoute": "f52f0fa159a6d0ee0dbcc7907e2493ad1bb31b552a18f7edd9bd8e8c7efcfa29",
+      "ProactiveRouteBody": "f98ae9259ef0b3da6b562ee3aaebae55cc7ef7a1dc28cc255750fe264e78ec2e",
+      "PublicCharacter": "e112f7eb01d78d57e3cedcac5504db6bd12e4e5787edb213d46fe886ac4fdc15",
+      "PublicStep": "269715bac4dda57aab2d1c70e344d29bc537496398c9b5c622d56dbac4c87517",
+      "PublishedAgentShare": "05d9e080b36ab34a6bec96ca23d67d93edf5d02186c64b478bb9a1a1609dc7dc",
+      "PublishedComputerAccess": "4baf17449bd20deaba60a366e94fdfe794e1231d935b50e6196f7b8346e24de5",
+      "QuestionCondition": "ca566031cadec70f752341026b1b68fd3e3952bf44324c6e2989e55c55c88b43",
+      "ReceivedAgentShare": "e31096ac4be55517b1d75a815d72a6b8a4badc40e1126a2abff004d1a83c822f",
+      "ReceivedComputerAccess": "a9a05d7aab19c2967e198fd7678da423f6d46bf247558ed7bd7bb621bdb1294e",
+      "RequestReceipt": "ba58e96ecb4175cf5c2ac827afa5e1302d9c3f3ce2fed74ef703da0ab81be006",
+      "ResultReceipt": "b853c6257e8ada5804fa5dc1a2fd0c507ceb568073cb6a72ce55330caae13dfe",
+      "SharePublishBody": "6a795d8ca7172a7eeac70efe713c3cbc35a85c21115e10f2445b1d0b6ec95d58",
+      "ShareRevokeBody": "b797bc24a4ee801913895adab4109993cfbc6c21c7b3e1b581135105c0822af6",
+      "ShareStopBody": "9833d0e1507cb777a179623ac8eaa92deef0533b570e8b8e6a1d3e6c90e1fd31",
+      "ShareableDevice": "28dbe7f8338c031538e81c6ce445f1c6ffece21f208c158e0c1ba5c1bdd39629",
+      "ShareableInstance": "4654e5259fb9649260cebe7eced8d4f9f1eeb4f63c17972c1bd3cab9c58401e8",
+      "SoulDocument": "574fbda6174d344023736edbfad3a3030f5597f494c91b8595c6d421f2290d9f",
+      "SoulReloadBody": "fe6d9beea7b0f59c2ea4cb35361b072d84c34b453cf7fce9df3534700e587764",
+      "SoulResult": "fd53ee697d02a36056417f2b3d47c7bec49b7b9e0e2da51bd615ec09c9154554",
+      "SoulSaveBody": "9e12fdd58a5b6132b5f625c91af8de678829eeb7f9ffa5f970eadf70f6beabf0",
+      "StepArtifact": "e55c5d5b1a9a80c4dba4a2d18e64aca61f3440e8079215b1a84462f8b7b4be8f",
+      "StepDetail": "0b6d66134a6edc68417b7cc2a752c395a4bd60b545d3e5e3b4fc3cd97f0f8c04",
+      "TerminalControl": "50e9214eba16a6d41c5f4ba4d0a76398063e0af7370eceaffb9f9ced30701551",
+      "TerminalControlBody": "8b0a048c89b3ed5b7e071292158aaeb5012edd06fc966eb0eaca3f405a3bd305",
+      "TerminalRun": "24c722b5fe22bc2c2c890edf86fa497d7a6d043c45858c426064fb37538e749e",
+      "TerminalRuns": "c4ded21a24249340bfd70695b7e792678a8d685ca0a7ffc20c8377f909a65931",
+      "TimeDueCondition": "6f6d7e0c0c8ebbfde959e87d85bad0757661fd16f86d09b2eb4c86d9124f7d98",
+      "Transcript": "401c1079a46197ed6af8d4a897c7b4b4a365aba729bdf51b58042469255d7140",
+      "TurnState": "61e6b72a902c161c943fd83616d74ca49140704502c59b07a26802b74fc5841b",
+      "UpdateCatalog": "0dce49532543959e475fd5c6ef32f3304150c368ae3c903b2e5fb960bec6ff7d",
+      "UpdateClaim": "d4a396ebce112d5ee68ca317adbbc9d04fa2f32b3f58372053895e8807ead31c",
+      "UpdateQueue": "3a17b1296107dfca83fae04a8654ebb246634548ba71efe7085425c3d1a84f36",
+      "UpdateResult": "15e0a00ba5bc011ae6dc74e35def321ae3dda2a1620298c3061dccc96af0386e",
+      "UpdateTarget": "d2ed1f8e71b2e2edcdfc1c3c2c2c65fd4e9b594a4581006e80b9d2992ea282c3",
+      "UploadReceipt": "686a7479262ac42b41e65db6b13f5bc032947dcf1b39f880e7a6af1242277004",
+      "ValidationError": "ca285d0c0e64c42844efd2e860edb239e77cc49d87f065c5ccb7d2f55331b862",
+      "Work": "ee27596b079ca02f322b5d492cdd23a9c0c9be71947ca67ef65a1540ab142d52",
+      "WorkBudget": "0bcd6b30153e07638459f5a923baf96fcfde61df88a87818645100b8973e602e",
+      "WorkCancelBody": "91942604297b0669836d110dd7cac4433b3c1399bb4da44569cc667d7e418b55",
+      "WorkCancelReceipt": "87f1360f9bfd34ecd7c0774e1335650a055d285398c423b1e55441aacb7d2034",
+      "WorkInputBody": "7c4c686e04f5facc4a8b689e50906c78b6cd1114b3476fd6e25e8a75574d3f77",
+      "WorkMove": "a9b0ef06c3dc34817e0446789015f381bfa3349b6a768a72921dd0693729924d",
+      "WorkMoveBody": "fd59b96c3c7b88aa90a99f290204f72d4241a7c346e89c1c37b8e17def140e45",
+      "WorkPage": "a4e4c9f378a059061e85addc0b0d52dfcc84f76b7881647910cb1434f9a60940",
+      "WorkResult": "a7bf4d1ebb9d0c8a88796fb6cfd341d01ec897c9f48f3ee283cb684f00025e15",
+      "WorkSource": "284e9b17e89bd0dd109d216e57f59390e3004d31d7a7e6b1bf61fcc8fd979b83",
+      "WorkSteps": "2485ceb13b280b0c000143a45b3623efb56d704a1a130c4971ea783afee5db3f",
+      "WorkWait": "6c14c92088925a12b238a4944b2f7f55916a68be86d6425be2aca00a1029a4dd"
+    },
+    "admin": {
+      "ASRConnection": "b26430ba25fb598e34ff0af7036b0042c7025f847c6af8760b825a275eb90db2",
+      "Accent": "90f022bc58899b21d7f390ebf0e7d04476cee2e453a26e23ffa1aa59e1d474c2",
+      "AccountModelDiscovery": "945d179cf520dd6c1d898f483da56c4b4b5fc71101256eae166e1b2904e7a003",
+      "Avatar": "6c8b4cd76f6ff9c43caa12b8b4408c0c90479a4204940bcee1d24ab8f2ff5003",
+      "BindingBody": "9b8be834f05f6d844127ba63f56399f622825324b6cb9769dd1d5c12e03621df",
+      "CharacterProfile": "1b299f5a7384642e4217dbb9d686d112c41d116007b1c30729a43748e000eff4",
+      "CharacterUpdateBody": "2bc11a37b14d652df8df6a7c9152b5a184c65f99a05ee7775447465382d2413b",
+      "ChatWireOptions": "ec7fa752772cd08d83b90d38680d354b409c2f4227567eb4771549435e253b56",
+      "CommandBody": "44b82ba1526cadfa5959d601f8a33b75f378bac8ddcac0bb7bddc5b2ebae20fa",
+      "ConfigBody": "7eb0b9d90e2128a17ea250d17deab13e7bf4d09d47b135785660579c4f86ea0c",
+      "CreditRates": "e91bee7f2de65141e497905be3dd29eb3a38248f9b92a48a41f9676784799fb8",
+      "CurrentAvatar": "592b00f0ee678f637200bd923f8f843f9960d59b61b16de6f932a4f74ed8d859",
+      "DraftConnection": "fd3cc6963913fd10d0d7af1742a8849d82fdaa20753a96c0c3ffbb711c1dc556",
+      "DraftModelDiscovery": "4a1a11f030b78039ef42f0ad221897eac6976690a09aa9c0e3b0be6281664290",
+      "DraftModelProfile": "8d4bd5920a0917c936238a4653c2b985e434567a1df1d4bdb437661999a981c7",
+      "DraftModelTest": "c88a9d4c10f8e9e0f0b1bcf7ac0244574ced1dc3c1166eae3ae8105649239b6c",
+      "EmbeddingConnection": "d0d6c33472683740ecc7e4fe273a5e7520df18d5d4991abae85b6032234a126f",
+      "EmbeddingDefaults": "ef2cf6e6d71d39785539636b562a2fd18d095217734ebb3faedd602857d35887",
+      "Envelope_CharacterProfile_": "4dee2186054c903e767ac0e4ac74aa4a1b9f75dbdc15051c36bcdd6fb3380cf1",
+      "Envelope_ModelBundle_": "d3b1509984dc6ec59246b8b82c244c28e508ef1ab77683f8ab7e96ca12bc08ca",
+      "Envelope_ModelControlResult_": "47b12f30240fb76af2a6d33db0e129ac999f98f670cc2acd3f9ce9f31df615a3",
+      "Envelope_ModelDiscoverResult_": "994c51736ea1b0821ea489645263576a87a521061fec4aaa557596b8b3800fa5",
+      "Envelope_ModelStatsView_": "edf8e37928c8d1a7a8de9c304e05152c5e9238a2381587f715203ba04907aa0a",
+      "Envelope_ModelTestResult_": "66f2c3563e7d73b3f50e6f29016f11d623ccee92beda5e7f9a728610177dc811",
+      "Envelope_OAuthLogin_": "9c36dcb45ba50eb68440982d875ce51b068bd1bdb877bbc036ecb6aa476eebb1",
+      "Envelope_OAuthResult_": "91b0e9cbde46aab88c67ea18c6e990233e360cf0e9fac7fca5fb963c18a5e3b7",
+      "Envelope_PlatformsView_": "a14c49bf138f9229fa7ec85a3d4f7dcea14a1abba498b87fada31cc4fda9846d",
+      "Envelope_SoulDocument_": "e1dd6da1def191e34c2f8237c3e11238e951de9ce8085bc0b6a11ef2bcd6cf61",
+      "Envelope_SoulResult_": "e6b4ed36f7f4c52949d9e6ea3b4ca5106ec52db16c238308d0ab83235b09e0c2",
+      "Envelope_list_OAuthAccountStatus__": "e5265aedeaadfcdda81746169ebb3d8e7333c2b5ea90872339d7ca3650b90544",
+      "HTTPValidationError": "7373c21f1389312367e27e440140ba11d587693c56d8aa27249b36d3f58c10c6",
+      "IdentityRequest": "d495695d9d1fd23a0375b2b03ca53cf7214799db48260467b030730af1ec77e5",
+      "InvalidModelBundle": "3554912041f2747731731e00c75a4f9c2533949d395c29b165908b331b312808",
+      "JsonValue": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "ModelBundle": "b8f3a6816283ff7f25dea75dc84d347ce971bcb5693a1cdf9c5663fff16ff2b1",
+      "ModelCacheRead": "30f1b4ce220b593022c3535278e8d7b94d45b1864e3ea796570e517276b3c47e",
+      "ModelCapability": "d51a02a37e1a63a72eb286e9a4fb6e85b486d0859cc593c760a0ab31a47e79dc",
+      "ModelConnectionError": "4163dbe1f725b5f11e4325139805a5373cefbb235e94fed827ca089462dd91b1",
+      "ModelControlResult": "824299514efdea2d9dcfe6e8e4b33c77ba67b951f44a74d9e7120d644b7bc15b",
+      "ModelDiscoverResult": "1337c0ceabd51b70542021534bfeb277ef34f65440e72b8bb20ddd33805f3402",
+      "ModelDocument": "44ce8ec1dffc7efb2da189801f7be2df24a158f5dcb34fec82dab28f4ad1edcd",
+      "ModelProfileDocument": "163123061fcf1cb3a71d2a3215782124fad34d894f33d15a70b468a4490a93ce",
+      "ModelProtocol": "d8b524412c6430d15eb836e19dbed0c6c1a71dbf1cedabd47289ad6761f45e95",
+      "ModelSearchMode": "0aa3edaef98163a37c67a1b928138ac9f70fe97614d734a1bb29ec9682b3cae1",
+      "ModelStatsView": "1144745f0cfeef795bad8e69f83d297b197426d55ba91c341e464bfafe96ab1e",
+      "ModelTask": "9e25b50c149097f19b611df88e72ee6222ea9e3f11175e1a6d25c6cf2dc5c94e",
+      "ModelTestResult": "84d3251bbcc1061e6436650afe6e1e2c213e28e84eb0a872dd96553732d30060",
+      "ModelUsageCoverage": "4001eaa3785fe80b6f57fa6ae48cfcec809b78b2ad6ce456abd954b6175029de",
+      "ModelUsageFilters": "20784715fe1acbd56f48d985107a400497683fc014f867c42ecb776ca7c8558c",
+      "ModelUsageGroup": "13c319e37631678ec6813fd6e8c1621f63b9680710ef6f153845c01f0a3e1e93",
+      "ModelUsageModel": "c540880d9bd0932bb9a2e60c8549bcc46867cbd982a81ffd64137629e7236b80",
+      "ModelUsageOptions": "f291cdf6cd22a1feac5e9bcebe10fe3775ab451ff5a9fca727823c3e8a17afb0",
+      "ModelUsageSource": "c7cdee26f2dde3f83b1ab0b9f57626044e5ee4c6c97a2e2ff937d9df8ef7d774",
+      "ModelUsageStats": "a3f98b33ede3c8438751586025f1622ef0479c9674e8627fa6298cbc7c4fc391",
+      "ModelUsageWindow": "c64ee4b36206183a389a5b42092a517a87991d816d2e6935ad72e6f432ca33df",
+      "ModelsBody": "68f852f378fe3955edb3a3969969d97f021982df205a6cb372493052916f5f99",
+      "OAuthAccount": "61d97eac6d5a59dae6969dca3def7e2512d3670d95b91ac81deb978591a769d7",
+      "OAuthAccountStatus": "4a82600176fbffa99c9c28fc9e27ad1c160a5e9e4d9ee79c86f1d92f914dd638",
+      "OAuthAccountView": "c48d14143f80f7b11e21ad77c2f34e5dbbe5d5c967227ffa0b4146b4a4a1c3cb",
+      "OAuthCallbackBody": "8adf29dcfa9ada1ae88d69f7d08bae3c8194f674ac62910a92e1be559632f636",
+      "OAuthLogin": "9e12049615e1c21b882db9fda6b8bec21a9be46b8afe4e8127d8de6f1b08da41",
+      "OAuthResult": "cd24f53ef031e4751082afffda99d67bd2915711f7014a35a4d26319b9588e23",
+      "OneBotPlatformView": "a9ccbb60c0daf80a5b622427662f5ec400e6f7e1f916499918d8de1cc8d4ad8a",
+      "OperationRef": "50b001ce3eec26bc625ad383f1503e7fc37958f64c4822a0f36a70636b83a754",
+      "OperationStatus": "768dd59a45b37ef267d157c1b837c50bd8378265581a4403b2708e6d5b9fa23b",
+      "PairCodeBody": "79cfd3e42e2a6f95418712fd5651f500c214d82ffc8071a156d0d38808f4042e",
+      "PersonBody": "28595dca76d8e18e6e54cc424197fecd88bb3a01b7b937a1587d0a5b95a95103",
+      "PlanUsage": "01836e6e872df124acb5db9b44d72c9ef1b8b86a8466d5ecd796cf37e3aedb1e",
+      "PlatformAccount": "4ad30a09ba3544fd13ec1ea320c5defefe9c698632d3dd5b38123fa3cafb5362",
+      "PlatformApplyBody": "b005f9b9d855af2813ae300e2b4e900ae5950feac730474edf88878887786c6b",
+      "PlatformEntries": "df4a2a26112720eaf1b62a8eb8cb1778b94b9433e34f62376c5e489a4ec3ca2a",
+      "PlatformHealthView": "80fe9219b36e3d9ceb7ee16010ac436ebc1a48ff8fbe6e8dfa61096e7efeb08a",
+      "PlatformView": "e65554d19da1bfcdc80fc9f0a9a6946368169a0f4bcac8b4ca759830c2a137c9",
+      "PlatformsView": "28ac4716d400a05cdc97b766161944ab2d14dbb59c2e55398817268a86f318a8",
+      "PluginBody": "684e36550b6cac0778f9ce65a5e297e86e6eb2e55ab240a5bb1c401ef0b52847",
+      "PresenceBody": "a404e61b27b10df729824dedca53f9b9535ada97b5cf33465045451ae9d49cc6",
+      "PresenceRegistrationBody": "3f382d9462c1600c0f062fb777ad332bd708cefdef99ee6afef92318cfb863bb",
+      "PresenceTransferBody": "c93abf05a3a64ed66623810632a8c836073c8fc451a80798bcdfc63e160278e7",
+      "ProviderModel": "bf9c7be458f9c38d696435c5a181a96aef61a91503fcae60e169a804b0f412e0",
+      "ProviderPresetView": "da8431151dc978b2394a19486f71381a6ea1ed0ee23002130786f86ef1047118",
+      "ReasoningEffort": "fc6173bcea14a11f25f8e063bca1cc8e41811fa558283cd422885a622350b94a",
+      "RenameBody": "a56ab467455bb275c59c5d16cdba1a6f54d6da46179f2be78212d21a2510e64a",
+      "SavedModelConnection": "c5196eab5d3ba786d68d06fb4369f49030055d9065ce63352b9f1a22d598b109",
+      "SearchConnection": "b9d37f391e04de40c629369513917d71dfb6439d8f4f30d414864d6cb2773dda",
+      "SecretBody": "493aef5a7d186055a7fba8205373501e5024b6c97550c081e4cd9d8609cd9eba",
+      "SemanticConnection": "ce9c77af567d7b3072db956ee794667ec14e9236b795e1bddcebec964ed1e3a3",
+      "SemanticObservation": "30404db25028d6a4a4ab5ff2644578a6f06ca38375603e62358f2f7cf17f0dff",
+      "SemanticProviderPreset": "21e76aeeade5319d19aff9e1452601fc13b55ba50cda3d5aacd85ba91b348bf7",
+      "SoulDocument": "574fbda6174d344023736edbfad3a3030f5597f494c91b8595c6d421f2290d9f",
+      "SoulReloadBody": "fe6d9beea7b0f59c2ea4cb35361b072d84c34b453cf7fce9df3534700e587764",
+      "SoulResult": "fd53ee697d02a36056417f2b3d47c7bec49b7b9e0e2da51bd615ec09c9154554",
+      "SoulSaveBody": "9e12fdd58a5b6132b5f625c91af8de678829eeb7f9ffa5f970eadf70f6beabf0",
+      "SpeechDefaults": "89275214ea78ba663c74a5f8f1b7ea018b1065616e9ce9f900fbef34107b2f09",
+      "StateEpoch": "201c37b2449f1f0b2e22e26aa6859c6a9373cf4e33c943f4f105d31eea2670c1",
+      "StructuredOutputMode": "32bcb4933018776138a0152747ec3d117461c8517d756da6e393ccd64eda08e6",
+      "TransferBody": "8957f9cfff9d09c2cb5102c1ff4bf206c3e2e4da06382db4209b34e92dec1fae",
+      "ValidModelBundle": "ccf01f4d7e8504fbc1d137a879f36e75c04c4d79eec8ce330acc473c74bd1429",
+      "ValidationError": "ca285d0c0e64c42844efd2e860edb239e77cc49d87f065c5ccb7d2f55331b862",
+      "VisionConnection": "e75f2cb6996b00ec04eb0569ee0695ad0b35b1502271b4b50e7e87226884086c",
+      "WebMode": "8f80c98c883c87db0b2880113b8f6260f8b3f1cda2c1cf945e592f8c6860c9a7"
+    }
+  },
+  "additional_surfaces": [
+    {
+      "method": "GET",
+      "path": "/livez",
+      "source": "src/yuki/main.py#L47",
+      "owner": "CORE-047",
+      "scenario": "E39"
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "source": "src/yuki/main.py#L48",
+      "owner": "CORE-047",
+      "scenario": "E39"
+    },
+    {
+      "method": "GET",
+      "path": "/onebot/v11/snowluma/lifecycle-state",
+      "source": "src/yuki/adapters/onebot/lifecycle.py#L464",
+      "owner": "CORE-072",
+      "scenario": "E34"
+    },
+    {
+      "method": "WEBSOCKET",
+      "path": "/onebot/v11/snowluma/ws",
+      "aliases": [
+        "/onebot/v11/snowluma/ws/"
+      ],
+      "source": "src/yuki/adapters/onebot/provider_adapter.py#L20",
+      "owner": "CORE-072",
+      "scenario": "E34",
+      "registration": "src/yuki/main.py#L66",
+      "requires": "ONEBOT_ACCESS_TOKEN"
+    },
+    {
+      "method": "WEBSOCKET",
+      "path": "/agents/v1/connect",
+      "source": "src/yuki/external_agents/http.py#L253",
+      "owner": "EXT-011",
+      "scenario": "E40"
+    },
+    {
+      "method": "WEBSOCKET",
+      "path": "/client/v1/computer/display",
+      "source": "src/yuki/client_api/http.py#L915",
+      "owner": "EXT-050",
+      "scenario": "E40"
+    }
+  ]
+}

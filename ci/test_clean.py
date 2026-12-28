@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 CI = Path(__file__).resolve().parent
 sys.path.insert(0, str(CI / 'v4'))
+import attribute_fixture  # noqa: E402
 import clean  # noqa: E402
 
 
@@ -27,10 +28,8 @@ class ClaimedAttributes(unittest.TestCase):
                 return SimpleNamespace(st_mode=now.st_mode, st_dev=now.st_dev, st_ino=now.st_ino,
                                        st_size=now.st_size, st_mtime_ns=now.st_mtime_ns, st_ctime_ns=seen)
             return call
-        # The win runner mounts ext4 at /tmp for this xattr probe. Its inner tmpfs lacks user xattrs.
-        directory = "/tmp" if os.environ.get("YUKI_WIN_IMAGE") else None
         for tagged in (False, True):
-            with self.subTest(tagged=tagged), TemporaryDirectory(dir=directory) as tmp:
+            with self.subTest(tagged=tagged), TemporaryDirectory() as tmp:
                 place = Path(tmp) / 'tagged.bin'
                 place.write_bytes(b'')
                 handle = os.open(place, os.O_RDONLY | os.O_NOFOLLOW)
@@ -40,7 +39,7 @@ class ClaimedAttributes(unittest.TestCase):
                                          digest=clean.claimed_digest(place, handle),
                                          attributes=clean.attributes(place, handle))
                     if tagged:
-                        os.setxattr(place, 'user.kept', b'v')
+                        attribute_fixture.tag(place)
                     with patch.object(clean.os, 'lstat', frozen(real_lstat, item.changed)), \
                             patch.object(clean.os, 'fstat', frozen(real_fstat, item.changed)):
                         kept = clean.unchanged(item)

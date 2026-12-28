@@ -1,0 +1,985 @@
+{
+  "branch/group/current/disable": {
+    "owner": "CORE-072",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/group.py",
+      "src/yuki/services/commands/admin.py"
+    ],
+    "check": "按當前群與指定 Space 分驗權限、原事件和版本。"
+  },
+  "branch/group/current/enable": {
+    "owner": "CORE-072",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/group.py",
+      "src/yuki/services/commands/admin.py"
+    ],
+    "check": "按當前群與指定 Space 分驗權限、原事件和版本。"
+  },
+  "branch/group/space/disable": {
+    "owner": "CORE-072",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/group.py",
+      "src/yuki/services/commands/admin.py"
+    ],
+    "check": "按當前群與指定 Space 分驗權限、原事件和版本。"
+  },
+  "branch/group/space/enable": {
+    "owner": "CORE-072",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/group.py",
+      "src/yuki/services/commands/admin.py"
+    ],
+    "check": "按當前群與指定 Space 分驗權限、原事件和版本。"
+  },
+  "branch/link/claim": {
+    "owner": "CORE-073",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/client_link.py"
+    ],
+    "check": "帶一個碼認領，拒絕多個參數及錯誤身份。"
+  },
+  "branch/link/issue": {
+    "owner": "CORE-073",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/client_link.py"
+    ],
+    "check": "不帶碼發起私聊關聯，核對入口及授權。"
+  },
+  "branch/memory/dream/rollback-operation": {
+    "owner": "EXT-033",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/memory.py"
+    ],
+    "check": "只還原指定操作，保留其他操作。"
+  },
+  "branch/memory/dream/rollback-run": {
+    "owner": "EXT-033",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/memory.py"
+    ],
+    "check": "整批還原，查受影響的實際操作。"
+  },
+  "branch/memory/search/group": {
+    "owner": "EXT-079",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/memory.py"
+    ],
+    "check": "明示群與內部 ID，按權限查找。"
+  },
+  "branch/memory/search/person": {
+    "owner": "EXT-079",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/memory.py"
+    ],
+    "check": "明示人物及內部 ID，按權限查找。"
+  },
+  "branch/memory/self-reflection/retry-id": {
+    "owner": "EXT-035",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/memory.py"
+    ],
+    "check": "只接受數字批次編號，沿原預算和回條。"
+  },
+  "branch/memory/self-reflection/status-page": {
+    "owner": "EXT-035",
+    "case": "E63",
+    "refs": [
+      "src/yuki/services/commands/memory.py"
+    ],
+    "check": "可指定任務及頁碼，頁碼從 1 開始。"
+  },
+  "branch/plugin/direct": {
+    "owner": "EXT-047",
+    "case": "E63",
+    "refs": [
+      "src/yuki/plugin_host/command_adapter.py",
+      "src/yuki/plugin_host/direct_command_router.py"
+    ],
+    "check": "直達入口只取正式註冊名，停用或未註冊有明確原因。"
+  },
+  "branch/plugin/prefix": {
+    "owner": "EXT-047",
+    "case": "E63",
+    "refs": [
+      "src/yuki/settings_domains.py",
+      "src/yuki/plugin_host/direct_command_router.py"
+    ],
+    "check": "拒絕重疊前綴、空白、控制字元及不合規目標。"
+  },
+  "branch/plugin/run-alias": {
+    "owner": "EXT-047",
+    "case": "E63",
+    "refs": [
+      "src/yuki/plugin_host/command_adapter.py",
+      "src/yuki/plugin_host/direct_command_router.py"
+    ],
+    "check": "顯式插件命令可解析別名，結果必須屬於指定插件且通過權限與參數驗證。"
+  },
+  "compose/COMPOSE_PROJECT_NAME": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L95"
+    ],
+    "check": "分驗缺值、顯式覆蓋與 Compose 渲染結果，按適用的部署檔核對。"
+  },
+  "compose/HTTP_PROXY": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L22",
+      "src/yuki/http_environment.py#L13"
+    ],
+    "check": "分開驗大小寫、空值、已有程序環境、容器與 .env 的優先順序。"
+  },
+  "compose/YUKI_CADDY_IMAGE": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.https.yml#L5"
+    ],
+    "check": "分驗缺值、顯式覆蓋與 Compose 渲染結果，按適用的部署檔核對。"
+  },
+  "compose/YUKI_ENVIRONMENT_IMAGE": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L96",
+      "src/yuki/sandbox/manager.py#L87"
+    ],
+    "check": "驗檔位與明確映像／瀏覽器模式的覆蓋，重建後讀回。"
+  },
+  "compose/YUKI_LOCAL_GID": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.local.yml#L7"
+    ],
+    "check": "分驗缺值、顯式覆蓋與 Compose 渲染結果，按適用的部署檔核對。"
+  },
+  "compose/YUKI_LOCAL_IMAGE": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.local.yml#L4"
+    ],
+    "check": "分驗缺值、顯式覆蓋與 Compose 渲染結果，按適用的部署檔核對。"
+  },
+  "compose/YUKI_LOCAL_PORT": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.local.yml#L9"
+    ],
+    "check": "分驗缺值、顯式覆蓋與 Compose 渲染結果，按適用的部署檔核對。"
+  },
+  "compose/YUKI_LOCAL_UID": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.local.yml#L6"
+    ],
+    "check": "分驗缺值、顯式覆蓋與 Compose 渲染結果，按適用的部署檔核對。"
+  },
+  "compose/YUKI_PUBLIC_HOST": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.https.yml#L8"
+    ],
+    "check": "分驗缺值、顯式覆蓋與 Compose 渲染結果，按適用的部署檔核對。"
+  },
+  "compose/YUKI_RUNTIME_GID": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L89",
+      "scripts/start.sh#L5"
+    ],
+    "check": "分驗缺值、顯式覆蓋與 Compose 渲染結果，按適用的部署檔核對。"
+  },
+  "compose/YUKI_SANDBOX_BROWSER_MODE": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L100"
+    ],
+    "check": "驗檔位與明確映像／瀏覽器模式的覆蓋，重建後讀回。"
+  },
+  "compose/YUKI_SANDBOX_IMAGE": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L99"
+    ],
+    "check": "驗檔位與明確映像／瀏覽器模式的覆蓋，重建後讀回。"
+  },
+  "compose/all_proxy": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L26"
+    ],
+    "check": "分開驗大小寫、空值、已有程序環境、容器與 .env 的優先順序。"
+  },
+  "compose/http_proxy": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L22",
+      "src/yuki/http_environment.py#L10"
+    ],
+    "check": "分開驗大小寫、空值、已有程序環境、容器與 .env 的優先順序。"
+  },
+  "compose/https_proxy": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L24"
+    ],
+    "check": "分開驗大小寫、空值、已有程序環境、容器與 .env 的優先順序。"
+  },
+  "compose/no_proxy": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L28"
+    ],
+    "check": "分開驗大小寫、空值、已有程序環境、容器與 .env 的優先順序。"
+  },
+  "input/SNOWLUMA_CONFIG_OUTPUT": {
+    "owner": "CORE-072",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L42"
+    ],
+    "check": "核啟動傳入的設定檔位置與反向連線目的地。"
+  },
+  "input/SNOWLUMA_REVERSE_WS_URL": {
+    "owner": "CORE-072",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L43",
+      "src/yuki/cli.py#L157"
+    ],
+    "check": "核啟動傳入的設定檔位置與反向連線目的地。"
+  },
+  "input/SNOWLUMA_VNC_PORT": {
+    "owner": "CORE-072",
+    "case": "E62",
+    "refs": [
+      "src/yuki/client_api/snowluma_display.py#L33"
+    ],
+    "check": "既有外部閘道可改用實際對應埠，缺省 5900。"
+  },
+  "input/SSL_CERT_DIR": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "src/yuki/http_environment.py#L14"
+    ],
+    "check": "程序環境指定任一 CA 來源時，.env 不可覆蓋。"
+  },
+  "input/SSL_CERT_FILE": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "src/yuki/http_environment.py#L14"
+    ],
+    "check": "程序環境指定任一 CA 來源時，.env 不可覆蓋。"
+  },
+  "input/YUKI_ACP_STATE": {
+    "owner": "EXT-018",
+    "case": "E61",
+    "refs": [
+      "src/yuki/acp_adapter/cli.py#L27"
+    ],
+    "check": "ACP 狀態目錄可覆蓋，關閉後按原入口恢復。"
+  },
+  "input/YUKI_CLIENT_CODE": {
+    "owner": "EXT-015",
+    "case": "E61",
+    "refs": [
+      "src/yuki/client_sdk/cli.py#L36"
+    ],
+    "check": "核命令指定來源、個人佇列與配對入口。"
+  },
+  "input/YUKI_CLIENT_ENTRY_BINDING": {
+    "owner": "EXT-015",
+    "case": "E61",
+    "refs": [
+      "src/yuki/client_sdk/cli.py#L24",
+      "src/yuki/acp_adapter/cli.py#L23"
+    ],
+    "check": "個人 CLI 與 ACP 分驗來源、覆蓋、缺值與本人入口。"
+  },
+  "input/YUKI_CLIENT_STATE": {
+    "owner": "EXT-015",
+    "case": "E61",
+    "refs": [
+      "src/yuki/client_sdk/cli.py#L29"
+    ],
+    "check": "核命令指定來源、個人佇列與配對入口。"
+  },
+  "input/YUKI_CLIENT_TOKEN": {
+    "owner": "EXT-015",
+    "case": "E61",
+    "refs": [
+      "src/yuki/client_sdk/cli.py#L23",
+      "src/yuki/acp_adapter/cli.py#L22"
+    ],
+    "check": "個人 CLI 與 ACP 分驗來源、覆蓋、缺值與本人入口。"
+  },
+  "input/YUKI_CLIENT_URL": {
+    "owner": "EXT-015",
+    "case": "E61",
+    "refs": [
+      "src/yuki/client_sdk/cli.py#L22",
+      "src/yuki/acp_adapter/cli.py#L21"
+    ],
+    "check": "個人 CLI 與 ACP 分驗來源、覆蓋、缺值與本人入口。"
+  },
+  "input/YUKI_CONNECTOR_CODE": {
+    "owner": "EXT-075",
+    "case": "E61",
+    "refs": [
+      "packages/yuki-agent-connector/src/yuki_agent_connector/cli.py#L234"
+    ],
+    "check": "分驗 stdin、程序環境及互動輸入順序，禁止覆寫已配對設定。"
+  },
+  "input/YUKI_CONTROL_CREDENTIAL": {
+    "owner": "EXT-039",
+    "case": "E61",
+    "refs": [
+      "src/yuki/admin_api/client.py#L18",
+      "src/yuki/deployment_setup/desktop.py#L124"
+    ],
+    "check": "操作員入口單獨核權，無值拒絕。"
+  },
+  "input/YUKI_CONTROL_OPERATOR_TOKEN": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "src/yuki/deployment_setup/service.py#L154",
+      "src/yuki/deployment_setup/desktop.py#L124"
+    ],
+    "check": "初始設定與桌面配對限正確操作員，無明文回條。"
+  },
+  "input/YUKI_OWNER_NAME": {
+    "owner": "EXT-040",
+    "case": "E66",
+    "refs": [
+      "install.sh#L173",
+      "install.ps1#L158"
+    ],
+    "check": "分驗初裝、配對中斷重跑與已有 owner 的升級。"
+  },
+  "input/YUKI_OWNER_PERSON_ID": {
+    "owner": "EXT-040",
+    "case": "E66",
+    "refs": [
+      "install.sh#L247",
+      "install.ps1#L223"
+    ],
+    "check": "分驗初裝、配對中斷重跑與已有 owner 的升級。"
+  },
+  "input/YUKI_OWNER_REQUEST_ID": {
+    "owner": "EXT-040",
+    "case": "E66",
+    "refs": [
+      "install.sh#L248",
+      "install.ps1#L224"
+    ],
+    "check": "分驗初裝、配對中斷重跑與已有 owner 的升級。"
+  },
+  "input/YUKI_RUNTIME_UID": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "scripts/start.sh#L4",
+      "src/yuki/deployment_setup/command.py#L203"
+    ],
+    "check": "檢查初始化及環境檢查使用相同目標 UID。"
+  },
+  "variant/read_result/path/integer": {
+    "owner": "CORE-063",
+    "case": "E67",
+    "refs": [
+      "src/yuki/services/chat.py"
+    ],
+    "check": "JSON 陣列整數下標。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/read_result/path/string": {
+    "owner": "CORE-063",
+    "case": "E67",
+    "refs": [
+      "src/yuki/services/chat.py"
+    ],
+    "check": "JSON 物件字串鍵。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/save_memory/target/person_id": {
+    "owner": "CORE-069",
+    "case": "E67",
+    "refs": [
+      "src/yuki/services/agent_tools.py"
+    ],
+    "check": "人物目標。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/save_memory/target/space_id": {
+    "owner": "CORE-069",
+    "case": "E67",
+    "refs": [
+      "src/yuki/services/agent_tools.py"
+    ],
+    "check": "群目標。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/search_memory/target/person_id": {
+    "owner": "CORE-070",
+    "case": "E67",
+    "refs": [
+      "src/yuki/services/agent_tools.py"
+    ],
+    "check": "人物目標。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/search_memory/target/space_id": {
+    "owner": "CORE-070",
+    "case": "E67",
+    "refs": [
+      "src/yuki/services/agent_tools.py"
+    ],
+    "check": "群目標。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/wait/for/at": {
+    "owner": "CORE-064",
+    "case": "E67",
+    "refs": [
+      "src/yuki/runtime/work_control.py"
+    ],
+    "check": "絕對時間。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/wait/for/plugin_event": {
+    "owner": "CORE-064",
+    "case": "E67",
+    "refs": [
+      "src/yuki/runtime/work_control.py"
+    ],
+    "check": "插件事件。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/wait/for/question_event_id": {
+    "owner": "CORE-064",
+    "case": "E67",
+    "refs": [
+      "src/yuki/runtime/work_control.py"
+    ],
+    "check": "本人引用指定問題作答。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/wait/for/run": {
+    "owner": "CORE-064",
+    "case": "E67",
+    "refs": [
+      "src/yuki/runtime/work_control.py"
+    ],
+    "check": "等命令或子任務。分驗對應的型別、授權及無效組合。"
+  },
+  "variant/wait/for/seconds": {
+    "owner": "CORE-064",
+    "case": "E67",
+    "refs": [
+      "src/yuki/runtime/work_control.py"
+    ],
+    "check": "相對等待。分驗對應的型別、授權及無效組合。"
+  },
+  "compose/YUKI_VERSION": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L12"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/HTTPS_PROXY": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L24"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/ALL_PROXY": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L26"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/NO_PROXY": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L28"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/COMPOSE_PROFILES": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L30"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_ONEBOT_RECONNECT_INTERVAL_MS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L44"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_UID": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L45"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_GID": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L46"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/ONEBOT_ACCESS_TOKEN": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L47"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L48"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_PORT": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L53"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_PROFILE": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L97"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_RUNTIME": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L98"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_PACKAGES": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L101"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_MEMORY_MIB": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L102"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_SWAP_MIB": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L103"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_CPUS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L104"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_PIDS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L105"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_TMP_MIB": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L106"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_SHM_MIB": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L107"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_PROXY": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L108"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_RESOLV_CONF": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L109"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_DISPLAY_IDLE_MINUTES": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L110"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_SNAPSHOT_KEEP": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L111"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/YUKI_SANDBOX_SNAPSHOT_INTERVAL_HOURS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L112"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_IMAGE": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L130"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_MEMORY_LIMIT": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L149"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_SHM_SIZE": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L150"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_VNC_PASSWORD": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L156"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_LOG_LEVEL": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L161"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_SCREEN": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L162"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_HOOK_AUTOLOAD": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L163"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_EXTRA_QQ_HOMES": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L164"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_QQ_FLAGS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L165"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_MEMORY_SOFT_LIMIT_MIB": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L166"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_RESTART_INTERVAL_HOURS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L167"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_RESTART_QUIET_SECONDS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L168"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_RESTART_COOLDOWN_SECONDS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L169"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_WEBUI_BIND_ADDRESS": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L171"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "compose/SNOWLUMA_WEBUI_HOST_PORT": {
+    "owner": "EXT-040",
+    "case": "E62",
+    "refs": [
+      "docker-compose.yml#L171"
+    ],
+    "check": "核對 Compose 變數、顯式值、缺值預設與覆蓋來源。"
+  },
+  "branch/secret/cancel": {
+    "owner": "EXT-049",
+    "case": "E77",
+    "refs": [
+      "src/yuki/services/commands/secrets.py#L78-L115",
+      "src/yuki/services/commands/secrets.py#L30-L55"
+    ],
+    "check": "本人私聊經身分檢查後回覆沒有暫存，不進保存或派發。"
+  },
+  "branch/secret/use": {
+    "owner": "EXT-049",
+    "case": "E77",
+    "refs": [
+      "src/yuki/services/commands/secrets.py#L93-L115",
+      "src/yuki/services/commands/model_secrets.py#L77-L88",
+      "src/yuki/services/commands/secrets.py#L30-L55",
+      "src/yuki/services/commands/secrets.py#L78-L115",
+      "src/yuki/services/commands/model_secrets.py#L128-L134"
+    ],
+    "check": "識別敏感輸入後先核權，超管也只能收到用法，不得儲存或切換用途。"
+  },
+  "internal_env/SNOWLUMA_DATA": {
+    "owner": "CORE-072",
+    "case": "E62",
+    "refs": [
+      "src/yuki/deployment_setup/snowluma_runtime.py#L831"
+    ],
+    "check": "資料根目錄預設 /app/data。"
+  },
+  "internal_env/SNOWLUMA_REAL_QQ_BIN": {
+    "owner": "CORE-072",
+    "case": "E62",
+    "refs": [
+      "src/yuki/deployment_setup/snowluma_runtime.py#L81",
+      "src/yuki/deployment_setup/snowluma_runtime.py#L511",
+      "src/yuki/deployment_setup/snowluma_runtime.py#L571",
+      "src/yuki/deployment_setup/snowluma_runtime.py#L800"
+    ],
+    "check": "核有效覆蓋、預設選檔與找不到執行檔的行為。"
+  },
+  "internal_env/SNOWLUMA_HOOK_RUNTIME_DIR": {
+    "owner": "CORE-072",
+    "case": "E62",
+    "refs": [
+      "src/yuki/deployment_setup/snowluma_runtime.py#L220",
+      "src/yuki/deployment_setup/snowluma_runtime.py#L892"
+    ],
+    "check": "核執行目錄覆蓋與未指定時的回退。"
+  },
+  "internal_env/SNOWLUMA_WEBUI_PORT": {
+    "owner": "CORE-072",
+    "case": "E62",
+    "refs": [
+      "src/yuki/deployment_setup/snowluma_runtime.py#L612"
+    ],
+    "check": "容器 WebUI 預設 5099，與宿主映射埠分開。"
+  },
+  "internal_env/YUKI_SANDBOX_PROJECT": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/manager.py#L104"
+    ],
+    "check": "Compose 以專案名供 Manager 識別本專案。"
+  },
+  "internal_env/YUKI_ENVIRONMENT_SOURCE": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/persistent.py#L513"
+    ],
+    "check": "核來源根目錄與預設程式位置。"
+  },
+  "internal_env/YUKI_COMPUTER_RUNTIME": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/desktop_service.py#L22",
+      "src/yuki/sandbox/desktop_service.py#L153"
+    ],
+    "check": "核畫面服務執行目錄及各次工作隔離。"
+  },
+  "internal_env/YUKI_DESKTOP_WORKSPACE": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/desktop_service.py#L157"
+    ],
+    "check": "桌面工作區缺值用 /workspace。"
+  },
+  "internal_env/YUKI_JOB_ID": {
+    "owner": "EXT-020",
+    "case": "E76",
+    "refs": [
+      "src/yuki/sandbox/environment_supervisor.py#L149"
+    ],
+    "check": "工作由監督程序賦予身分，密鑰名不得冒用。"
+  },
+  "internal_env/YUKI_WORK_ID": {
+    "owner": "EXT-020",
+    "case": "E76",
+    "refs": [
+      "src/yuki/sandbox/environment_supervisor.py#L150"
+    ],
+    "check": "清除繼承值後按本次環境傳入。"
+  },
+  "internal_env/YUKI_STEP_LABEL": {
+    "owner": "EXT-020",
+    "case": "E76",
+    "refs": [
+      "src/yuki/sandbox/environment_supervisor.py#L150"
+    ],
+    "check": "不得繼承上一工作的步驟名稱。"
+  },
+  "manager_arg/--root": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/manager.py#L72-L72"
+    ],
+    "check": "核預設 /var/lib/yuki-sandbox 及明示路徑，與 Bot 的掛載及存取權相符。"
+  },
+  "manager_arg/--workspace": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/manager.py#L73-L73"
+    ],
+    "check": "核預設 /app/workspace 及明示路徑，與 Bot 的掛載及存取權相符。"
+  },
+  "manager_arg/--socket": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/manager.py#L74-L74"
+    ],
+    "check": "核預設 /run/yuki-sandbox/manager.sock 及明示路徑，與 Bot 的掛載及存取權相符。"
+  },
+  "manager_arg/--code": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/manager.py#L75-L75"
+    ],
+    "check": "核預設 /var/lib/yuki-sandbox-code 及明示路徑，與 Bot 的掛載及存取權相符。"
+  },
+  "manager_arg/--snapshots": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/manager.py#L76-L76"
+    ],
+    "check": "核預設 /var/lib/yuki-sandbox-snapshots 及明示路徑，與 Bot 的掛載及存取權相符。"
+  },
+  "manager_arg/--media-cache": {
+    "owner": "EXT-077",
+    "case": "E62",
+    "refs": [
+      "src/yuki/sandbox/manager.py#L77-L79"
+    ],
+    "check": "核預設 /app/data/conversation-media-cache 及明示路徑，與 Bot 的掛載及存取權相符。"
+  }
+}

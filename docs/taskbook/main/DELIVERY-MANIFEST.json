@@ -1,0 +1,278 @@
+{
+  "upstream_commit": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "ref": "refs/heads/main",
+  "source_version": "4.2.1",
+  "comparison": "9abc77ad5269ed2bb5a2bb41790bd749acef9252",
+  "scope": "taskbook_only",
+  "status": "authorized_pending_acceptance",
+  "observed_utc": "2026-12-28",
+  "cards": 90,
+  "cases": 86,
+  "flows": 51,
+  "definitions": 4787,
+  "requirements": 7912,
+  "files": [
+    {
+      "path": "Yuki-多語言重構總任務書-main.md",
+      "bytes": 13663,
+      "sha256": "84f69b928b6f6640708956566dc372e456de5618d2567e31054f825fba8ea34d"
+    },
+    {
+      "path": "audit/README.md",
+      "bytes": 6624,
+      "sha256": "e70c1c13ebb4936f817c7ddf08f0b5059c033d40655de1322f9efd1268940443"
+    },
+    {
+      "path": "audit/alembic-chain.json",
+      "bytes": 40447,
+      "sha256": "568b747bd6a09c090f0af3320c67bf23a9584b7ef9af2e8870c92208cf9054bf"
+    },
+    {
+      "path": "audit/api-operations.json",
+      "bytes": 87438,
+      "sha256": "5fc8a1c39f41a9377e9f574d77d50a0e86fc4168aee03f24e0637f07ba4bb166"
+    },
+    {
+      "path": "audit/check_results.py",
+      "bytes": 4500,
+      "sha256": "0fb0f8a4b84fd3180f92089fccd855cb28c6850edbb4c62d8fda620077816420"
+    },
+    {
+      "path": "audit/collected-nodes.json",
+      "bytes": 624994,
+      "sha256": "796de5368100d9a6a71789bb3bf34219fdff90b6e05f6fd961578a0e73fa95a9"
+    },
+    {
+      "path": "audit/dependency-waves.json",
+      "bytes": 7536,
+      "sha256": "2b944ce7fcd85350f720b2c38fa8c570627b5110138c437c31db8c13d38c5f42"
+    },
+    {
+      "path": "audit/desktop-integration-lock.json",
+      "bytes": 1012,
+      "sha256": "eb1c11361d0990b41ab0594aa3162fc443448310ad82f6fee913fcf6e3cf3aec"
+    },
+    {
+      "path": "audit/e2e-matrix.json",
+      "bytes": 66571,
+      "sha256": "d9604447499b5f9e0eb26348b9f6334a3cf2999e8974913a4b6cc23e9ed67f14"
+    },
+    {
+      "path": "audit/execution-cards.json",
+      "bytes": 304231,
+      "sha256": "bda08d2f741eb29347c54d0e71ebfa1f09ed9fbea92f3fc514d023ec539c8091"
+    },
+    {
+      "path": "audit/implementation-baseline.json",
+      "bytes": 4814,
+      "sha256": "9a84feee05a15b33d35b02112b5f01579bc52e6bbc224be3b3775f06373339d3"
+    },
+    {
+      "path": "audit/inventory.py",
+      "bytes": 6886,
+      "sha256": "f870ac633d063bc90c239c8684f0e83d47a39034ae2bde1bb7a1359f622857fe"
+    },
+    {
+      "path": "audit/legacy-review.json",
+      "bytes": 14882,
+      "sha256": "adf897cd22333e3624ce6cf0c127ac608a1d0d7b1cb8175220f4a08442860651"
+    },
+    {
+      "path": "audit/migration-map.json",
+      "bytes": 24490,
+      "sha256": "83200415a00fc499735a7341db157f8b2fa15f58aa5350968c5113c44f38a428"
+    },
+    {
+      "path": "audit/public-coverage.json",
+      "bytes": 413179,
+      "sha256": "23f60f2469192b6a6d20dfff6aedb31731ed543e3bcdcc10efeffe4348c192e8"
+    },
+    {
+      "path": "audit/release-interfaces.json",
+      "bytes": 174415,
+      "sha256": "ce581e61b15f91a7e49b6d1c628535fcaeb5c1060688c9042aa8eb0c05ce509d"
+    },
+    {
+      "path": "audit/runtime-36.json",
+      "bytes": 158946,
+      "sha256": "e3b2cff369abe9d3bdb8369a810e483564079c8ec40d4573980d974529845614"
+    },
+    {
+      "path": "audit/runtime-36.md",
+      "bytes": 36653,
+      "sha256": "625b8268a407bc1e87aef4b4862933cf6ceec730fbf1b774c1b444eee045de3a"
+    },
+    {
+      "path": "audit/runtime-397.json",
+      "bytes": 886155,
+      "sha256": "b5aa9293c3a0200a5df21d62b24d12a09158d51148cea582c783abb3e738769f"
+    },
+    {
+      "path": "audit/runtime-397.md",
+      "bytes": 208818,
+      "sha256": "5877db44e5fd90c66738c8702813264b17e8dffe65bdfbeb0ae51901701a86cb"
+    },
+    {
+      "path": "audit/runtime-follow-paths.json",
+      "bytes": 3014975,
+      "sha256": "c917edbd1ec1a4cb036e09cce1a743890230351cc67f8c3d32969a15c7b840e0"
+    },
+    {
+      "path": "audit/runtime-paths.json",
+      "bytes": 15002574,
+      "sha256": "4529a6cf88af18c78c05463d9e69f041abc9e00a289a32d083a42dfb76ef7000"
+    },
+    {
+      "path": "audit/runtime_follow.py",
+      "bytes": 14532,
+      "sha256": "487097df49b860370768d4e603daf57771ee24a82ca03e1c21c89a2e9f82f792"
+    },
+    {
+      "path": "audit/runtime_paths.py",
+      "bytes": 15859,
+      "sha256": "0c4fcf4922cacde504a70da31822d8e37896c781d43efc33be94877a076deebb"
+    },
+    {
+      "path": "audit/source-map.json",
+      "bytes": 1927826,
+      "sha256": "4b7eb2887de5b4c129590cc0936ce7068e91b1e85ad58b8b3ef180fbc1ab113c"
+    },
+    {
+      "path": "audit/source-review.json",
+      "bytes": 1394803,
+      "sha256": "f5202a4fea991863c0668f6b6b0b6b8cfb7281b90550026d98f28bcc2fec2fd2"
+    },
+    {
+      "path": "audit/source-review.md",
+      "bytes": 7608,
+      "sha256": "55083b712aae14c8ecfae881e087b6aa22f4025a14d85087d7bf110d9da023d0"
+    },
+    {
+      "path": "audit/source_review.py",
+      "bytes": 6210,
+      "sha256": "ad8a24ad139d20b566d8b8c71e6c1256a55006edc645868f84d610ee457d2dd7"
+    },
+    {
+      "path": "audit/supplemental-inputs.json",
+      "bytes": 28232,
+      "sha256": "693ed4b3a440fdd22089377b3bd8fc99ae908efa6b3da6d2b52ddfefd4e225e7"
+    },
+    {
+      "path": "audit/trace-transition.json",
+      "bytes": 143161,
+      "sha256": "aada60f2b04f8933d81932a1b645dd23492fdcd5d17c9bbcf3ce0a71133506bc"
+    },
+    {
+      "path": "audit/upstream-diff.json",
+      "bytes": 376006,
+      "sha256": "872d4fbee29424c8b46a292c069266b5b0ccd3b30d33838f0331086532ab00f1"
+    },
+    {
+      "path": "audit/upstream-sources.json",
+      "bytes": 331780,
+      "sha256": "4076e274b863b289f8166d15221d16ae25d3c80855552fdb165a11c32af8bd3c"
+    },
+    {
+      "path": "audit/upstream-tests.json",
+      "bytes": 3855085,
+      "sha256": "0ff547e31ac53d3fb16ece0e7ed97872c70bb595b3055be166eb9bf5cb0558ea"
+    },
+    {
+      "path": "audit/validate.py",
+      "bytes": 14410,
+      "sha256": "bdca3ea3bb15c611d8bed1dd22803f27ff10143017e1e6f20b09524940301ed7"
+    },
+    {
+      "path": "上游差異與契約-main.md",
+      "bytes": 36922,
+      "sha256": "27f7d00d9eeaaa979c8b2ae420a5f771023e97862d7b22ddf44e75807519c3dd"
+    },
+    {
+      "path": "任務順序與續作判定-main.md",
+      "bytes": 44205,
+      "sha256": "60e234ce090884ba8d1c5f98c8a3595370296278cc52be87db223d610e9e8ea1"
+    },
+    {
+      "path": "擴展倉庫-提交級任務書-main.md",
+      "bytes": 139625,
+      "sha256": "0beb9b8510ccec7048b5228621fa746b06d858b888f7a34721607f6829a98b78"
+    },
+    {
+      "path": "核心倉庫-提交級任務書-main.md",
+      "bytes": 72135,
+      "sha256": "91e36777af995d018376eb6a909ac75984f215e180daa78be22013cfb651f042"
+    },
+    {
+      "path": "桌面端倉庫-提交級任務書-main.md",
+      "bytes": 10959,
+      "sha256": "1fae7a8ef5c11460d6a2b754fad028ec750ed2ec2a93ff5c58f5c2dabda166eb"
+    },
+    {
+      "path": "測試逐條對照-main.html",
+      "bytes": 2361689,
+      "sha256": "14121d18b8707ed8bb8841d586ef10b6aef9b7ced03f461ab13e7291b77ba06a"
+    },
+    {
+      "path": "跨倉驗收與功能反查-main.md",
+      "bytes": 127795,
+      "sha256": "8a048b9169841fc6cd8a14ca309c1d1366d00870d1f48c2524c4a86de512935b"
+    }
+  ],
+  "reference": {
+    "previous_items": 397,
+    "definitions": 400,
+    "collected": 573,
+    "passed": 571,
+    "pending_native": [
+      "T0144",
+      "T0344"
+    ],
+    "events": 6780062,
+    "child_segments_without_exit": 3,
+    "candidate": "pending",
+    "follow_up": {
+      "definitions": 13,
+      "rechecked": 36,
+      "additional_definitions": 27,
+      "additional_passed": 38,
+      "consumer_checks": 24,
+      "wake_judgments": 141,
+      "events": 3251328,
+      "card_ids": [
+        "CORE-047",
+        "CORE-065",
+        "CORE-066",
+        "CORE-072",
+        "CORE-074",
+        "EXT-040",
+        "EXT-046",
+        "EXT-047",
+        "EXT-049",
+        "EXT-080",
+        "EXT-082"
+      ],
+      "cases": [
+        "E33",
+        "E39",
+        "E44",
+        "E46",
+        "E62",
+        "E66",
+        "E80",
+        "E83",
+        "E86"
+      ]
+    },
+    "full_review": {
+      "original": 7808,
+      "added": 104,
+      "upstream_files": 1729,
+      "assignment_changes": 206,
+      "definitions": 4787,
+      "collected": 8173,
+      "native_required": 21,
+      "method": "source_comparison_and_collection_only",
+      "candidate": "pending"
+    }
+  }
+}
