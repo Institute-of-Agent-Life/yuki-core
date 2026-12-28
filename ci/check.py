@@ -1282,6 +1282,10 @@ def work(args, spec, out, manifest, command, prepared, guard=None):
         environment["YUKI_RUST_BUILD"] = str(out / "rust-build.json")
     deadline = time.monotonic() + spec["timeout_seconds"]  # one timeout for a released fetch and the case together
     with contextlib.ExitStack() as fetched:
+        if spec.get("plugin_api10_consumers"):
+            import plugin_api10
+            manifest["network"] = "fixed-public-inputs-then-python-loopback-only"
+            plugin_api10.run(ROOT, out, environment, deadline)
         if spec.get("released_host"):
             # The released 1.4 Host and the released plugin zips no record ran here, fetched from their fixed
             # release URLs into a new folder of the controlled TMPDIR and verified against the signed SHA256SUMS

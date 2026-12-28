@@ -1,0 +1,172 @@
+{
+  "files": {
+    "sdk/plugin-api-10/yuki/plugin_host/approval.py": {
+      "blob": "f95dea1052e6b983aba6e82d7d5398ddc0cec135",
+      "path": "src/yuki/plugin_host/approval.py",
+      "sha256": "c3ef331f3fd3ef56ea6fefa74f602d7a46dfa9547d9b1e19c9ba0109ab5ad524"
+    },
+    "sdk/plugin-api-10/yuki/plugin_host/discovery.py": {
+      "blob": "a36f062b2d514b62b8d87d38753f043fc7898a69",
+      "path": "src/yuki/plugin_host/discovery.py",
+      "sha256": "e128451e346b1dff21647918d6995f820600d9fe64f194a390af872ddb503065"
+    },
+    "sdk/plugin-api-10/yuki/plugin_host/extension_registry.py": {
+      "blob": "a5690a51a10b3ab42b715cadb7e54f11549d8850",
+      "path": "src/yuki/plugin_host/extension_registry.py",
+      "sha256": "0611335d2b6923a9f50296f269ee6623450f6a831b2a26bba2b57ff04fab13eb"
+    },
+    "sdk/plugin-api-10/yuki/plugin_host/loader.py": {
+      "blob": "351f5ef9ca59016e2ee744b278414dba851e1b0f",
+      "path": "src/yuki/plugin_host/loader.py",
+      "sha256": "1ea50bdde7139fc757957e10b3281f08064c8d22a66204cb5fbfb3b4a0c00306",
+      "upstream_sha256": "054c7fa35d4a4791286c24623d457b606462a8716d929676fb36dbbab0d9e2b4"
+    },
+    "sdk/plugin-api-10/yuki/plugin_host/manifest.py": {
+      "blob": "771fc21d2844cae4ddc2790fe8520372d347dfc1",
+      "path": "src/yuki/plugin_host/manifest.py",
+      "sha256": "c36c47d2664d99a5c5cd0d64abddc0087d3b102d27e98a2cd5044d36b6185c2c"
+    },
+    "sdk/plugin-api-10/yuki/plugin_host/models.py": {
+      "blob": "f6b20474d9a5e30daa54348435ebf781ca5770c1",
+      "path": "src/yuki/plugin_host/models.py",
+      "sha256": "505fb535443d9a2ef5be02016f6ac59fca8f0f90e74ae776c82e99425fe2686b"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/__init__.py": {
+      "blob": "1152f62b0a6a3252cc91c0350e6405cc3426a250",
+      "path": "src/yuki_plugin_sdk/__init__.py",
+      "sha256": "bbfa7155afe967099e551a969e63fd8309d96c5af371339a2c6e6da07b76b6d1"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/api.py": {
+      "blob": "737bbf18e64deec7bfa8e09328263db8fbd16f82",
+      "path": "src/yuki_plugin_sdk/api.py",
+      "sha256": "28e6b6aae9f94bb5fb70015e4d2b9691dda815288d9f2c5f92ae6e86ad29b99d"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/context.py": {
+      "blob": "fbc7f18a6d71d85238a3298d86afe426523a8815",
+      "path": "src/yuki_plugin_sdk/context.py",
+      "sha256": "d148d9347882c7b7e14435ca272ff897f149712f1b3d3b9379d5cf32b8d25f57"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/errors.py": {
+      "blob": "24d4cebca4af538a12df7524c7d715edace3a37d",
+      "path": "src/yuki_plugin_sdk/errors.py",
+      "sha256": "2ed0519ed27608f7ed43702fdea7d51f7d5acf3455ac5fb38fd143797c45eedb"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/events.py": {
+      "blob": "259a064d9cd26884275626d64de43ed9be4e1f13",
+      "path": "src/yuki_plugin_sdk/events.py",
+      "sha256": "fd4aa61b4cbac8d3909b5c68b87d2af56e054d2cbc241548eba3432f6f1049a7"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/features.py": {
+      "blob": "578d696e02ccebd9f73f447f6ecd87686ffba598",
+      "path": "src/yuki_plugin_sdk/features.py",
+      "sha256": "b0c4b98501962db2e5453d3dc1de39fa6a220e801b2d983310aaf758d6b64fdb"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/models.py": {
+      "blob": "8b5feb0f049d87e7d59736084e66d67143d741c7",
+      "path": "src/yuki_plugin_sdk/models.py",
+      "sha256": "864d7ec0cc2cee34843b82cc6ae7e98e6c75692164c4eb9499c41a4b8b838509"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/namespace.py": {
+      "blob": "707887bf4db21038c50db6f39c716e9497b4be02",
+      "path": "src/yuki_plugin_sdk/namespace.py",
+      "sha256": "ac880b28d905531a040e74fb5cfca29b2396a57400fcd57c29f9c8874378ea7e"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/observation.py": {
+      "blob": "73da7be17fb91a2426c0bafa8dace4e2677ae9c5",
+      "path": "src/yuki_plugin_sdk/observation.py",
+      "sha256": "895f9711e36f437a53aafa7e9012373159fc98a34152f3d7d57064d60c4fff93"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/permissions.py": {
+      "blob": "bf11c733dc47184efbd7900061e4b944022054d6",
+      "path": "src/yuki_plugin_sdk/permissions.py",
+      "sha256": "d188f0b0d2e10b440b3da2f38c17ab1adbf93d6cc7bffb2226610b62978ea345"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/plugin.py": {
+      "blob": "a26c4621703fbde13a6da4005a4229669776fe5c",
+      "path": "src/yuki_plugin_sdk/plugin.py",
+      "sha256": "4d944de8ed70a37772035dd40a16e2c26bd510ef1d6369f1e2bf670c9d7b8ee8"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/registrar.py": {
+      "blob": "da7379f9d6eadcb7fbf626a668fedb1fd7c75811",
+      "path": "src/yuki_plugin_sdk/registrar.py",
+      "sha256": "815cdbf86b2594e734746cb4285dfc8c5b49fd341ef8035f8324d6e7e9fa6627"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/results.py": {
+      "blob": "0de3eee5b86361cf8cb4eed60c3b7195a587255a",
+      "path": "src/yuki_plugin_sdk/results.py",
+      "sha256": "404bc0ac928488d9f1dc9f8d9fee1018bf868bc57cd439c23ba160fc8507512d"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/sessions.py": {
+      "blob": "e43aa91d809a7000df5e2ef8adcf58fae96024d3",
+      "path": "src/yuki_plugin_sdk/sessions.py",
+      "sha256": "e67dcdd9cb3cc76b49bd4f6c9a6a771a3d35a4efa4795acc1095a7c48f112899"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/testing/__init__.py": {
+      "blob": "e335367b5da16009347aaa7a5a989f0f98235d23",
+      "path": "src/yuki_plugin_sdk/testing/__init__.py",
+      "sha256": "e24e8b7c8d8797a3a452b16a60ec6ce920ffc752672de5b3b77d3563a9907150"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/testing/contract.py": {
+      "blob": "61640e23b4d8925d9574fba19d24ddd85988c8e9",
+      "path": "src/yuki_plugin_sdk/testing/contract.py",
+      "sha256": "1a8cdbd5845f0f88cebe0a006ee1e9a222f4f3d595ae2f29d289dae01913472f"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/testing/fake_context.py": {
+      "blob": "61d1c9a2cfde7090f3ff3ee6f5f138777092a99f",
+      "path": "src/yuki_plugin_sdk/testing/fake_context.py",
+      "sha256": "2656906de23ef7aaa84b42dc3af0bc0e97bb5b649f0c5363f055ac1b23dc79a6"
+    },
+    "sdk/plugin-api-10/yuki_plugin_sdk/testing/fake_services.py": {
+      "blob": "8b68ba1340ae517b92b4fb3e449ad1c8c3630ef6",
+      "path": "src/yuki_plugin_sdk/testing/fake_services.py",
+      "sha256": "2128581996faf27d1b6c7ad28f6e34e81906ed3af0a1068f815d09666a489b77"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/com.example.echo/echo_plugin.py": {
+      "blob": "87971f7223ab217c534d65c037d5170b98f25117",
+      "path": "examples/plugins/com.example.echo/echo_plugin.py",
+      "sha256": "5eb6fb49ab38b2fc939344258c94fec5fdd90ba2548fcf42ce938151a310dc9c"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/com.example.echo/plugin.toml": {
+      "blob": "07b27965c4a5c80db27c35756b53ce69f52ef876",
+      "path": "examples/plugins/com.example.echo/plugin.toml",
+      "sha256": "6a43f889bf2bbb2be5aaa06e89ce147053fcff129f51500f91c93f61dfbe97eb"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/com.example.echo/tests/test_echo_plugin.py": {
+      "blob": "8f1e6dc0d2e8611cef59457a5b137011344d2eee",
+      "path": "examples/plugins/com.example.echo/tests/test_echo_plugin.py",
+      "sha256": "139c56fffe9e8ffe6aacfc20e70860a8fd9710f80d3a313c1ff7494c702cdba1"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/subscription-monitor/plugin.toml": {
+      "blob": "f79615de36ec484fdddf151abbd6299d1cc2faf1",
+      "path": "plugins/subscription-monitor/plugin.toml",
+      "sha256": "0f48fb96ec6aee7f5bda45f951e1794fdc17f4e0a602d67b4df3609fb454f113"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/subscription-monitor/subscription_monitor/__init__.py": {
+      "blob": "7ae25a6151a6cfca3e89b8b9afcb07cf4f3b6012",
+      "path": "plugins/subscription-monitor/subscription_monitor/__init__.py",
+      "sha256": "3920724db4a9aaa26b09ff33b796325f9477d56236fca1ce439cdf650eaa2dae"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/subscription-monitor/subscription_monitor/config.py": {
+      "blob": "d81663c2dd9a861fdda720a32abf4af53ce418a4",
+      "path": "plugins/subscription-monitor/subscription_monitor/config.py",
+      "sha256": "17681fad40c7ce3847c16d72f36365fcccf00f0ee0f031b4d883b3c611e946e9"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/subscription-monitor/subscription_monitor/feeds.py": {
+      "blob": "172f0950a19ca3a2aa20c656debb0a95969c105f",
+      "path": "plugins/subscription-monitor/subscription_monitor/feeds.py",
+      "sha256": "dc69c793c25134e5fffa0f43fe85e329ca68dff20a4fdd86fcc4ca89987020c0"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/subscription-monitor/subscription_monitor/plugin.py": {
+      "blob": "0acdc074a47c7226a173d7e1949a5b917871d07a",
+      "path": "plugins/subscription-monitor/subscription_monitor/plugin.py",
+      "sha256": "6573f5ea3407433d6e7d2bc2a8b9d785a86eb516ad6d2c07eadc2a6a078bb45a"
+    },
+    "tests/fixtures/CORE-074/plugin-api-10/subscription-monitor/subscription_monitor/polling.py": {
+      "blob": "75fbadeca033670d4df93235a4a7477b32499924",
+      "path": "plugins/subscription-monitor/subscription_monitor/polling.py",
+      "sha256": "c0b62971c1eccd22be62239495afa8336c4c2f8045097559eef22db3de126dfb"
+    }
+  },
+  "upstream": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "uv_lock": "a630ef48497c5f468a8312082169337c5a0515e0"
+}

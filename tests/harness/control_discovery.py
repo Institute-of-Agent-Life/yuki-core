@@ -87,8 +87,13 @@ writeOnly=true
         act('enable',409)
         doctor,_=act('doctor')
         ctx.equal('doctor identifies missing approval',doctor['effective_state']['diagnostics']['problems'],['approval_required'])
-        act('approve')
+        selected = ['plugin.config.read', 'plugin.secrets.read']
+        approval, decision = act('approve', body={
+            'request_id': str(uuid.uuid4()), 'expected_revision': view()['revision'],
+            'permissions': selected,
+        })
         old=view()
+        ctx.equal('only the selected permissions are granted', sorted(old['approved_permissions']), selected)
         settings=wire(owner.svc.address,path+'/configuration',token)[1]['data']
         body={'request_id':str(uuid.uuid4()),'expected_revision':settings['revision'],'values':{'endpoint':'discovered','api_key':{'action':'clear'}}}
         ctx.equal('approved offline settings save',wire(owner.svc.address,path+'/configuration',token,body,'POST')[0],200)
@@ -126,7 +131,14 @@ writeOnly=true
     with owner.svc.running(environment=env):
         ctx.equal('cold owner cannot approve a changed declaration implicitly',view()['status'],'discovered')
         ctx.equal('cold unapproved declaration never launches',starts(),[pid])
-        act('approve')
+        ctx.equal('historical approval receipt stays readable', act('approve', body=decision)[0], approval)
+        ctx.equal('replay cannot grant access to the new deployment', view()['approved_permissions'], [])
+        act('enable', 409)
+        for grants in (selected[:1], selected):
+            act('approve', body={'request_id': str(uuid.uuid4()), 'expected_revision': view()['revision'],
+                                  'permissions': grants})
+            ctx.equal('actual grants match the operator selection', sorted(view()['approved_permissions']), grants)
+            ctx.equal('approval alone does not launch code', starts(), [pid])
         act('enable')
         wait(lambda:len(starts())==2)
         second=starts()[-1]
