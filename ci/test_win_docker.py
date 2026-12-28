@@ -28,6 +28,16 @@ def archive(files):
 
 
 class WinDocker(unittest.TestCase):
+    def test_targeted_run_cannot_request_release_or_footprint(self):
+        from win_focus import selected
+
+        registry = {"core": {"rust": True}, "measure": {"rust": True, "footprint": True},
+                    "bundle": {"rust": True, "release": True}, "sdk": {"released_host": True}}
+        self.assertEqual(selected(["core"], registry), ["core"])
+        for cards in ([], ["other"], ["core", "core"], ["bundle"], ["measure"], ["sdk"]):
+            with self.assertRaises(ValueError):
+                selected(cards, registry)
+
     def test_busy_project_image_and_unknown_cache_prevent_a_run(self):
         with patch.object(win, "remote") as call:
             call.return_value.stdout = b"container-id\n"

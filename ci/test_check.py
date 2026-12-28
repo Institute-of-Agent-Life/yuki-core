@@ -60,6 +60,22 @@ def checkout(root, cards=CARDS):
     (root / '.yuki-source.json').write_text(json.dumps(record), encoding='utf-8')
 
 
+class WinParallelism(unittest.TestCase):
+    def test_only_the_guarded_docker_target_gets_parallel_cargo(self):
+        with patch.dict(os.environ, {"YUKI_V4_HOST": "win", "YUKI_V4_LEASE": "fixture",
+                                     "YUKI_WIN_IMAGE": "sha256:" + "c"*64,
+                                     "CARGO_TARGET_DIR": "/tmp/yuki/cargo-target",
+                                     "CARGO_BUILD_JOBS": "999"}, clear=True), \
+                patch.object(sys, "platform", "linux"), patch.object(Path, "is_file", return_value=True), \
+                patch.object(os, "sched_getaffinity", create=True, return_value=set(range(64))) as affinity:
+            self.assertEqual(check.clean_environment()["CARGO_BUILD_JOBS"], "32")
+            affinity.return_value = set(range(4))
+            self.assertEqual(check.clean_environment()["CARGO_BUILD_JOBS"], "4")
+            for name in ("YUKI_V4_HOST", "YUKI_V4_LEASE", "YUKI_WIN_IMAGE", "CARGO_TARGET_DIR"):
+                with patch.dict(os.environ, {name: ""}):
+                    self.assertEqual(check.clean_environment()["CARGO_BUILD_JOBS"], "1")
+
+
 class CratesAfterASwitch(unittest.TestCase):
     def test_a_card_that_builds_finds_its_crates_after_the_other_platform_emptied_them(self):
         for card in CARDS:
