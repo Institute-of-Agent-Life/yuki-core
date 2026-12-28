@@ -2401,7 +2401,9 @@ def answer_observations(directory, measure, stop, kind=HOST, delivered=None):
     while not stop.wait(0.1):
         for asked in sorted(directory.glob("*" + kind[0])):
             answer = asked.with_suffix(kind[1])
-            if answer.exists():
+            # A client removes its question before its reply. A stale glob entry
+            # must not consume the next observation after both files disappear.
+            if answer.exists() or not asked.exists():
                 continue
             got = None
             try:
