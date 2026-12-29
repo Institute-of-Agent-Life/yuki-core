@@ -4863,6 +4863,8 @@
    "hard-cut fixture admits the full original declaration": 1,
    "invalidated private protocol objects were scrubbed": 2,
    "known candidate never purchased again and original pair preserved": 2,
+   "native handoff starts on ordinary private input": 1,
+   "public handoff starts on ordinary private input": 2,
    "native E includes exact original signed Part and paired result": 1,
    "native first dispatch": 1,
    "native receipt explicitly carries database operation, exact arguments and output": 1,
