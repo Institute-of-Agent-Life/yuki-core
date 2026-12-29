@@ -12,6 +12,7 @@ pub(crate) mod questions;
 pub mod schedule;
 pub mod signal;
 mod tree;
+pub(crate) use tree::Scope;
 pub(crate) mod wait;
 use crate::{
     Result,

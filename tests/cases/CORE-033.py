@@ -39,6 +39,75 @@ def wire(address, path, token=None, body=None, method=None, *, selected=None):
             return e.code, json.load(e)
 
 
+def profile_checks(ctx, owner, token, me):
+    import struct
+    import zlib
+
+    address = owner.svc.address
+    base = "/client/v1/"
+    avatar = base + "character/avatar"
+    route = base + "me/proactive-route"
+
+    def api(path, body=None, method=None, expected=200):
+        code, value = wire(address, path, token, body, method)
+        ctx.equal("Client 21 " + path, code, expected)
+        return value.get("data", value)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    def png(path, body=None, private=False, want=200):
+        headers = {"Content-Type": "image/png"}
+        if private:
+            headers["Authorization"] = "Bearer " + token
+        req = Request("http://" + address + path, data=body, headers=headers,
+                      method="PUT" if body is not None else "GET")
+        try:
+            response = urlopen(req, timeout=30)
+        except HTTPError as e:
+            response = e
+        with response:
+            ctx.equal("avatar HTTP " + path, response.code, want)
+            return response.read()
+
+    activity = base + "activity?conversation_id="
+    api(activity + key(), expected=404)
+    ctx.equal("idle entry", api(activity + me["conversation_id"])["evidence"], "insufficient")
+    ctx.check("personal work counts", "failed_recent" in api(base + "character/status")["mine"]["works"])
+    ctx.check("capability projection", isinstance(api(base + "character/capabilities")["plugins"], list))
+    revision = api(route)["revision"]
+    change = dict(request_id=key(), binding_id=me["binding_id"], expected_revision=revision)
+    chosen = api(route, change, "PUT")
+    ctx.equal("fresh consent", chosen["revision"], revision + 1)
+    ctx.equal("retry keeps consent", api(route, change, "PUT")["replay"], True)
+    api(route, dict(change, request_id=key()), "PUT", 409)
+    api(route, dict(change, request_id=key(), binding_id=key()), "PUT", 404)
+    ctx.equal("read back destination", api(route)["binding_id"], me["binding_id"])
+    reset = dict(request_id=key(), expected_revision=1)
+    api(avatar, reset, "DELETE", 403)
+    owner.op("person", "set-admin", owner.actor, "true")
+    try:
+        pixels = (b"\0" + b"\x12\x34\x56" * 1024) * 1024
+        image = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1024, 1024, 8, 2, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+        digest = hashlib.sha256(image).hexdigest()
+        upload = f"{avatar}?sha256={digest}&size={len(image)}&request_id={key()}&expected_revision=0"
+        png(upload, image[:-1], True, 422)
+        result = json.loads(png(upload, image, True))["data"]
+        ctx.equal("avatar hash", result["avatar"]["sha256"], digest)
+        ctx.check("idempotent image", json.loads(png(upload, image, True))["data"]["replay"])
+        thumb = result["avatar"]["sizes"]["128"]
+        ctx.equal("public avatar link", api(base + "meta")["character"]["avatar_url"], thumb)
+        ctx.equal("public thumbnail dimensions", struct.unpack(">II", png(thumb)[16:24]), (128, 128))
+        full = f"{avatar}/{digest}/1024.png"
+        png(full, want=401)
+        ctx.equal("private dimensions", struct.unpack(">II", png(full, private=True)[16:24]), (1024, 1024))
+        ctx.equal("reset increments avatar only", api(avatar, reset, "DELETE")["avatar_revision"], 2)
+        png(thumb, want=401)
+    finally:
+        owner.op("person", "set-admin", owner.actor, "false")
+
+
 class Plugin:
     def __init__(self, owner, folder):
         self.owner = owner
@@ -226,6 +295,7 @@ def run(ctx):
             a = pair(c)
             b = pair(issue("chat"))
             me = http("/client/v1/me", a["token"])
+            profile_checks(ctx, o, a["token"], me)
             ctx.equal(
                 "two devices share the original entry",
                 http("/client/v1/me", b["token"])["conversation_id"],

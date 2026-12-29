@@ -1,5 +1,11 @@
 """Client rev21 over the real owner HTTP service. No installer or live native agent is launched."""
+from contextlib import contextmanager
+import hashlib
 import json
+import os
+import socketserver
+import tempfile
+import threading
 import time
 import uuid
 from urllib.error import HTTPError
@@ -40,7 +46,8 @@ def run(ctx):
 
     with Recorder() as model:
         o.config(model, binding=False)
-        with o.svc.running():
+        with manager_peer() as (address, manager), o.svc.running(
+                environment=dict(os.environ, YUKI_ENV_MANAGER_SOCKET=address)):
             meta = http("/client/v1/meta")
             ctx.equal("client and connector versions", (meta["api_revision"], meta["connector_protocol"]), (21, 5))
             ctx.check("public identity", bool(meta["character"]["id"]))
@@ -64,6 +71,7 @@ def run(ctx):
                       "client.acp_session_new")
             ctx.write("client-rev21-domain-contract.json", meta)
 
+            agent_routes(ctx, o, http, token, connector, visitor["token"], other)
             grants = "/client/v1/computer-access"
             body = {"request_id": key(), "device_id": connector["device_id"],
                     "grantee_person_id": other, "label": "inbox", "access": "receive_files"}
@@ -117,9 +125,13 @@ def run(ctx):
             ctx.equal("terminal receipt cannot change", http(base + "result", token, dict(completed, status="failed")),
                       {"recorded": False})
             o.op("person", "set-admin", o.actor, "true")
+            computer_routes(ctx, o, http, token, visitor["token"], manager)
             http(base + "sync", token, catalog)
             server = select("server")
             o.op("person", "set-admin", o.actor, "false")
+            http("/client/v1/computer", token, want=403)
+            http("/client/v1/computer/files", token, want=403)
+            http("/client/v1/computer/display-tickets", token, {}, 403)
             ctx.equal("former administrator cannot claim", http(base + "claim", token, server), {"claimed": False})
             expired = select("desktop", 1)
             time.sleep(1.1)
@@ -185,3 +197,202 @@ def run(ctx):
             ctx.equal("revocations survive restart",
                       sorted(item["state"] for item in http(grants, visitor["token"])["received"]), states)
     return {"client_revision": meta["api_revision"], "connector_revision": meta["connector_protocol"]}
+
+
+def agent_routes(ctx, o, http, token, connector, visitor, other):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from tests.peers.personal.wire4 import Daemon
+
+    base = "/agents/v1/"
+    route = base + "devices"
+    host, port = o.svc.address.rsplit(":", 1)
+    address = (host, int(port))
+    device = connector["device_id"]
+    http(route, connector["token"], want=401)
+    http(route + "/" + device, visitor, want=404)
+    http(base+"terminals?device_id="+device, visitor, want=404)
+    http("/client/v1/computer", connector["token"], want=401)
+    ctx.equal("unconnected device remains discoverable", http(route, token)["devices"],
+              [{"id": device, "label": "Client21 fixture", "online": False}])
+    ctx.equal("unrelated devices are not disclosed", http(route, visitor)["devices"], [])
+    for collection in ("operations", "terminals"):
+        ctx.equal("empty authenticated " + collection, http(base + collection, token),
+                  {"items": [], "next_cursor": None})
+        http(base + collection + "?limit=0", token, want=422)
+        http(base + collection + "/" + key(), token, want=404)
+    run = base + "terminals/" + key()
+    http(run + "/control", token, dict(action="start", request_id=key()), 422)
+    http(run + "/control", token, dict(action="cancel", request_id=key()), 404)
+    http(run + "/controls/" + key(), token, want=404)
+    with closing(Daemon(address, token)) as denied:
+        ctx.equal("chat credential cannot open connector", denied.status, 401)
+    entry = dict(id="fixture-1", label="Fixture", driver="test", capabilities=["list"])
+    hello = dict(type="hello", protocol_version=5, device_id=device, instances=[entry])
+    with closing(Daemon(address, connector["token"])) as peer:
+        ctx.equal("paired connector opens authenticated wire", peer.status, 101)
+        peer.send(hello)
+        peer.send({"type": "ping"})
+        ctx.equal("connector heartbeat after committed hello", peer.receive(), {"type": "pong"})
+        directory = http(route, token)
+        instance, = directory["instances"]
+        public_id = instance["id"]
+        ctx.equal("wire 5 directory owns the local instance",
+                  [directory["connector_protocol"], instance["local_id"], instance["device_id"], instance["online"]],
+                  [5, "fixture-1", device, True])
+        sessions = base + "instances/" + public_id + "/sessions"
+        http(sessions, visitor, want=404)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for url, action, payload in [
+                (route + "/" + device, "status", {"platform": "fixture", "full_access": False}),
+                (sessions, "list", {"sessions": [{"id": "private-native-id", "title": "sample"}]}),
+            ]:
+                future = pool.submit(http, url, token)
+                command = peer.receive()
+                ctx.equal("connector received " + action, command["action"], action)
+                peer.send(dict(type="response", id=command["id"], result=payload))
+                result = future.result(timeout=8)
+                if action == "list":
+                    ctx.check("session identity is mapped at Host", result["sessions"][0]["title"] == "sample"
+                              and "private-native-id" not in json.dumps(result))
+                else:
+                    ctx.equal("status is scoped to the connected device", result, dict(payload, device_id=device))
+        sharing = "/client/v1/agent-shares"
+        ctx.equal("sharing uses authenticated directory", http(sharing, token)["instances"][0]["instance_id"], public_id)
+        body = dict(instance_id=public_id, grantee_person_id=other, label="controlled", request_id=key())
+        grant = http(sharing, token, body)
+        ctx.equal("shared grant replay", http(sharing, token, body), grant)
+        ctx.equal("recipient sees the original grant", http(sharing, visitor)["received"][0]["id"], grant["id"])
+        resource = sharing + "/" + grant["id"]
+        stop = {"request_id": key()}
+        ctx.equal("stop empty share", http(resource + "/stop", token, stop),
+                  {"grant_id": grant["id"], "stopped": []})
+        ctx.equal("revoke empty share", http(resource + "/revoke", token, {"request_id": key()})["state"], "revoked")
+        with closing(Daemon(address, connector["token"])) as replacement:
+            replacement.send(hello)
+            replacement.send({"type": "catalog", "instances": []})
+            ctx.equal("replacement catalog committed", replacement.receive(), {"type": "catalog_ack"})
+            ctx.equal("empty catalog removes instance", http(route, token)["instances"], [])
+            http(sessions, token, want=404)
+            replacement.send({"type": "catalog", "instances": [entry]})
+            ctx.equal("re-add catalog committed", replacement.receive(), {"type": "catalog_ack"})
+            ctx.equal("same connector instance preserves ID", http(route, token)["instances"][0]["id"], public_id)
+
+
+def computer_routes(ctx, o, http, token, visitor, manager):
+    root = "/client/v1/computer"
+    http(root, visitor, want=403)
+    before=list(manager)
+    for name in ("wake","sleep","snapshots","restore","control","display-tickets","snowluma/display-tickets"):
+        http(root + "/" + name, visitor, {"request_id":key()}, 403)
+    for name in ("files","files/content?path=fixture"):
+        http(root + "/" + name, visitor, want=403)
+    ctx.equal("no Manager calls from a nonadministrator",manager,before)
+    ctx.equal("Manager readiness", http(root, token)["environment"], "running")
+    http(root + "/control", token, dict(request_id=key(), action="return"), 422)
+    http(root + "/restore", token, dict(request_id=key(), snapshot_id="invalid"), 422)
+    http(root + "/files?cursor=malformed", token, want=422)
+    ctx.equal("file list from Manager", http(root + "/files", token)["items"], [])
+    with urlopen(Request("http://" + o.svc.address + root + "/files/content?path=fixture",
+                         headers={"Authorization": "Bearer " + token}), timeout=8) as response:
+        ctx.equal("Manager content bytes", response.read(), b"fixture")
+    ticket = http(root + "/display-tickets", token, {})
+    ctx.equal("ticket names display endpoint", ticket["ws_path"], root + "/display")
+    display_stream(ctx, o.svc.address, ticket)
+    http(root + "/snowluma/display-tickets", token, {}, 404)
+    for suffix, method, args in [
+        ("wake", "display_wake", {}),
+        ("control", "control_set", {"action": "take"}),
+        ("snapshots", "environment_snapshot", {"note": "fixture"}),
+        ("sleep", "display_sleep", {"confirm_active_work_tabs": True}),
+        ("restore", "environment_restore", {"snapshot_id": key(), "confirm_active_work": True}),
+    ]:
+        body = dict(request_id=key(), **args)
+        result = http(root + "/" + suffix, token, body)
+        ctx.equal("same Manager request replay " + suffix, http(root + "/" + suffix, token, body), result)
+        ctx.equal("one original effect " + suffix, manager.count(method), 1)
+        receipt = http("/client/v1/requests/" + body["request_id"], token)
+        ctx.equal("original Manager receipt " + suffix, receipt["result"], result)
+        http(root + "/wake" if suffix != "wake" else root + "/sleep", token, {"request_id": body["request_id"]}, 409)
+
+
+@contextmanager
+def manager_peer():
+    """Bounded wire fixture. Requests cannot reach a configured system Manager."""
+    calls = []
+
+    class Peer(socketserver.StreamRequestHandler):
+        def handle(self):
+            frame = json.loads(self.rfile.readline(262145))
+            method = frame["method"]
+            calls.append(method)
+            if method == "display_stream":
+                self.connection.settimeout(6)
+                version = b"RFB 003.008\n"
+                self.wfile.write(b"{}\n" + version)
+                # Passive viewers may refresh but cannot send a key without the lease.
+                if self.rfile.read(24) == version + b"\x01\x01\x03" + bytes(9):
+                    self.wfile.write(b"refreshed")
+                return
+            data = b"fixture" if method == "files_read" else b""
+            response = {
+                "environment_status": {"ready": True, "active_runs": [], "snapshots": []},
+                "control_get": {"control": {"holder": "none"}, "help_requests": []},
+                "tabs_list": {"tabs": []},
+                "display_status": {"display": "available"},
+                "control_request_get": {"error": "unknown_request"},
+                "files_list": {"items": [], "next_after": None},
+                "files_read": {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "name": "fixture"},
+                "control_set": {"control": {"holder": "human"}},
+                "display_wake": {"ready": True}, "display_sleep": {"ready": False},
+                "environment_snapshot": {"snapshot": {"id": key(), "state": "ready"}},
+                "environment_restore": {"restore": {"snapshot_id": frame["args"].get("snapshot_id"), "state": "done"}},
+            }[method]
+            self.wfile.write(json.dumps(response).encode() + b"\n" + data)
+
+    with tempfile.TemporaryDirectory(prefix="manager-") as folder:
+        path = os.path.join(folder, "peer.sock")
+        with socketserver.ThreadingUnixStreamServer(path, Peer) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield path, calls
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+def display_stream(ctx, address, ticket):
+    from base64 import b64encode
+    import socket
+    from tests.peers.onebot.peer import Peer
+
+    host, port = address.rsplit(":", 1)
+    for expected in (101, 403):
+        with socket.create_connection((host, int(port)), timeout=8) as conn, conn.makefile("rb") as stream:
+            nonce = b64encode(os.urandom(16)).decode()
+            conn.sendall((f'GET {ticket["ws_path"]}?ticket={ticket["ticket"]} HTTP/1.1\r\nHost: {address}\r\n'
+                          'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+                          f'Sec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Protocol: binary\r\n\r\n').encode())
+            ctx.equal("display ticket is single-use", int(stream.readline().split()[1]), expected)
+            if expected != 101:
+                continue
+            while stream.readline() not in (b"", b"\r\n"):
+                pass
+            peer = Peer.__new__(Peer)
+            peer.socket = conn
+
+            def binary(size):
+                data = b""
+                while len(data) < size:
+                    header = stream.read(2)
+                    if len(header) != 2 or header[0] != 130 or not 0 < header[1] < 126:
+                        raise AssertionError("missing display binary response")
+                    data += stream.read(header[1])
+                return data
+
+            version = b"RFB 003.008\n"
+            ctx.equal("display version from isolated Manager", binary(12), version)
+            peer.frame(2, version[:5])
+            peer.frame(2, version[5:] + b"\x01\x01\x04\x01" + bytes(6) + b"\x03" + bytes(9))
+            ctx.equal("refresh survived while unauthorized key was filtered", binary(9), b"refreshed")

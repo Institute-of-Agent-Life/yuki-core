@@ -116,6 +116,99 @@ def character(ctx, results):
             results[phase] = applied
 
 
+def admin_routes(ctx):
+    owner = Owner(ctx, 'control-platforms', 20)
+    path = owner.svc.data
+    config = path / 'yuki.toml'
+    config.write_text('operator_registry_file="operators.toml"\n' + config.read_text())
+    reader = identity()
+    writer = identity()
+    user = ['control.config.file.content.read']
+    manager = user + ['control.config.file.mutate', 'identity.client.pair', 'identity.client.revoke',
+                      'control.operation.read']
+    (path / 'operators.toml').write_text(''.join(
+        '[[operators]]\nprincipal_id="' + identity() + '"\ntoken_env="' + name + '"\ncapabilities=' +
+        json.dumps(caps) + '\n' for name, caps in [('ADMIN_READ', user), ('ADMIN_WRITE', manager)]))
+    env = dict(os.environ, ADMIN_READ=reader, ADMIN_WRITE=writer)
+
+    def api(route, body=None, *, token=writer, status=200, problem=None, method=None):
+        code, data = wire(owner.svc.address, '/admin/v1/' + route, token, body, method)
+        ctx.equal('Admin ' + route + ' status', code, status)
+        if problem:
+            ctx.equal('Admin ' + route + ' denial', data['problem']['code'], problem)
+        return data.get('data')
+
+    def request(**values):
+        return dict(request_id=identity(), **values)
+
+    with owner.svc.running(environment=env):
+        api('models/oauth', token=identity(), status=401, problem='unauthenticated')
+        api('models/oauth', token=reader, status=503, problem='unavailable')
+        for action in ('login', 'complete', 'logout'):
+            target = 'models/oauth/isolated/' + action
+            body = {'callback_url': 'http://127.0.0.1/isolated'} if action == 'complete' else None
+            api(target, body, token=reader, method='POST', status=403, problem='forbidden')
+            api(target, body, method='POST', status=503, problem='unavailable')
+        api('models/oauth/INVALID/login', method='POST', status=422)
+        api('models/oauth/isolated/complete', {}, status=422)
+
+        code = api('persons/' + owner.actor + '/client-pair', request())['code']
+        status, device = wire(owner.svc.address, '/client/v1/pair', '', {'code': code, 'device_label': 'temporary'})
+        ctx.equal('device paired', status, 200)
+        device_id = device['data']['device_id']
+        base = 'devices/' + device_id
+        api(base + '/delete', request(), token=reader, status=403)
+        api(base + '/delete', request(), status=409, problem='precondition_failed')
+        api(base + '/revoke', request())
+        deletion = request()
+        result = api(base + '/delete', deletion)
+        ctx.equal('deleted only after revocation', result, dict(device_id=device_id, deleted=True, replay=False))
+        ctx.equal('deleted result replays', api(base + '/delete', deletion), dict(result, replay=True))
+        api(base + '/delete', request(), status=404)
+
+        view = api('platforms', token=reader)
+        ctx.equal('empty bundle', view['revision'], 0)
+        ctx.equal('known platforms', sorted(view['platforms']), ['feishu', 'lark', 'qq', 'qq_official', 'telegram'])
+        ctx.check('QQ remains deployment-only', not view['platforms']['qq']['savable'])
+        change = request(platform='feishu', expected_revision=0, enabled=False, settings={'app_id': ' app '})
+        api('platforms/apply', change, token=reader, status=403)
+        api('platforms/apply', change, status=422)
+        api('platforms/apply', dict(change, platform='qq', request_id=identity()), status=422)
+        marker = identity()
+        save = dict(change, request_id=identity(), secrets={'app_secret': marker})
+        receipt = api('platforms/apply', save)
+        ctx.equal('configuration saved for restart', receipt['effective_state']['status'], 'saved_pending_restart')
+        ctx.equal('request replay', api('platforms/apply', save), receipt)
+        api('platforms/apply', dict(save, enabled=True), status=409, problem='request_conflict')
+        api('platforms/apply', dict(save, request_id=identity()), status=409, problem='version_conflict')
+        projection = api('platforms', token=reader)
+        item = projection['platforms']['feishu']
+        ctx.equal('saved setting', item['settings'], {'app_id': 'app'})
+        ctx.check('configured but inactive', item['configured'] and not item['enabled'])
+        ctx.equal('only secret names are public', item['saved_secrets'], ['app_secret'])
+        operation = api('operations/' + save['request_id'])
+        ctx.equal('receipt revision', operation['result_revision'], projection['revision'])
+        ctx.check('private values absent from responses and receipts',
+                  marker not in json.dumps([projection, receipt, operation, owner.rows(
+                      "SELECT value FROM core_meta WHERE key LIKE 'control-receipt:%'")]))
+        private = path / 'platforms.secrets.json'
+        ctx.check('private sidecar', private.stat().st_mode & 0o077 == 0 and
+                  marker not in (path / 'platforms.toml').read_text())
+        digest = hashlib.sha256(hashlib.sha256((path / 'platforms.toml').read_bytes()).digest() +
+                                hashlib.sha256(private.read_bytes()).digest()).hexdigest()
+        ctx.equal('compatible bundle revision', projection['revision'], int(digest[:13], 16) + 1)
+    with owner.svc.running(environment=env):
+        ctx.equal('restart preserves device receipt', api(base + '/delete', deletion), dict(result, replay=True))
+        ctx.equal('restart preserves platform receipt', api('platforms/apply', save), receipt)
+        ctx.equal('restart preserves settings', api('platforms')['platforms']['feishu'], item)
+        cleared = request(platform='feishu', expected_revision=receipt['revision'], enabled=False,
+                          settings={'app_id': ''}, secrets={'app_secret': ''})
+        api('platforms/apply', cleared)
+        ctx.check('secret deletion survives reread', not api('platforms')['platforms']['feishu']['configured']
+                  and marker not in private.read_text())
+    return dict(device_deleted=True, platform_roundtrip=True, oauth='provider_unavailable', external_calls=0)
+
+
 def run(ctx):
     from tests.harness.control_sdk import prepare
     phases=[]
@@ -134,6 +227,7 @@ def run(ctx):
         return result
     results = {"sdk": measured('installed-sdk-consumers',prepare,ctx)}
     measured('character-and-recovery',character,ctx,results)
+    results['admin_routes'] = measured('admin-routes', admin_routes, ctx)
     from tests.harness.control_config import run as configuration
     results['plugin_configuration'] = measured('plugin_configuration',configuration,ctx,wire)
     from tests.harness.control_discovery import run as discovery

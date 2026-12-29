@@ -165,7 +165,10 @@ enum Read {
     Events(String, i64, Option<i64>, i64),
     Receipt(String),
 }
-async fn current(db: &mut sqlx::SqliteConnection, h: &HeaderMap) -> Result<credentials::Principal> {
+pub(super) async fn current(
+    db: &mut sqlx::SqliteConnection,
+    h: &HeaderMap,
+) -> Result<credentials::Principal> {
     super::selection::authenticate(
         db,
         &bearer(h)?,
@@ -473,7 +476,7 @@ async fn meta(State(store): State<Store>) -> Response {
             "api_revision":21, "server_version":env!("CARGO_PKG_VERSION"),
             "server_revision":revision, "connector_protocol":5,
             "character":{"id":profile["id"],"display_name":profile["display_name"],
-                         "accent":profile["accent"],"avatar_url":null},
+                         "accent":profile["accent"],"avatar_url":profile["avatar"]["sizes"]["128"]},
             "min_client":{"desktop":null,"android":null},
             "capabilities":["works","memory","automations"]
         }))
@@ -598,5 +601,8 @@ pub fn router(store: Store) -> Router {
         .route("/client/v1/works/{id}/inputs", post(input))
         .route("/client/v1/works/{id}/cancel", post(cancel))
         .route("/client/v1/requests/{id}", get(receipt))
+        .merge(super::devices_api::router())
+        .merge(super::sharing_api::router())
+        .merge(super::profile_api::router())
         .with_state(store)
 }

@@ -327,6 +327,62 @@ async fn binding_action(
     };
     target_write(store, headers, method, id, body).await
 }
+async fn delete_device(
+    State(store): State<Store>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    target_write(store, headers, "device.delete", id, body).await
+}
+
+async fn platforms(State(store): State<Store>, headers: HeaderMap) -> Response {
+    read(store, headers, "platform.list", json!({})).await
+}
+
+async fn apply_platform(
+    State(store): State<Store>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    write(store, headers, "platform.apply", body).await
+}
+
+async fn accounts(State(store): State<Store>, headers: HeaderMap) -> Response {
+    read(store, headers, "model.oauth.list", json!({})).await
+}
+
+async fn account_action(
+    State(store): State<Store>,
+    headers: HeaderMap,
+    Path((label, action)): Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    let method = match action.as_str() {
+        "login" => "model.oauth.login",
+        "logout" => "model.oauth.logout",
+        "complete" => "model.oauth.complete",
+        _ => return reply(Err("not_found".into())),
+    };
+    if !(1..=32).contains(&label.len())
+        || !label
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+    {
+        return reply(Err("validation_error".into()));
+    }
+    if action == "complete"
+        && !serde_json::from_slice::<Value>(&body).is_ok_and(|value| {
+            value.as_object().is_some_and(|v| v.len() == 1) && value["callback_url"].is_string()
+        })
+    {
+        return reply(Err("validation_error".into()));
+    }
+    // Only check provider availability under the corresponding capability.
+    // A one-time callback is never copied into a writer command or receipt.
+    read(store, headers, method, json!({})).await
+}
+
 async fn revoke_device(
     State(store): State<Store>,
     headers: HeaderMap,
@@ -400,6 +456,14 @@ pub(crate) fn router(store: Store) -> Router {
         )
         .route("/admin/v1/presences/{id}/{action}", post(presence_action))
         .route("/admin/v1/models/stats", get(model_stats))
+        .route("/admin/v1/models/oauth", get(accounts))
+        .route(
+            "/admin/v1/models/oauth/{label}/{action}",
+            post(account_action),
+        )
+        .route("/admin/v1/platforms", get(platforms))
+        .route("/admin/v1/platforms/apply", post(apply_platform))
+        .route("/admin/v1/devices/{id}/delete", post(delete_device))
         .route("/admin/v1/persons", get(persons).post(create_person))
         .route("/admin/v1/persons/{id}", get(person))
         .route("/admin/v1/persons/{id}/{action}", post(person_action))

@@ -117,6 +117,9 @@ pub async fn receipt(conn: &mut SqliteConnection, who: &Principal, op: &str) -> 
     let Some(r) = row else {
         return Ok(code.unwrap_or(json!({"found":false})));
     };
+    if r.get::<&str, _>("class").starts_with("client.computer.") {
+        return super::devices_api::receipt(who, &r);
+    }
     if r.get::<&str, _>("class") == "client.upload" {
         return super::uploads::project_receipt(conn, who, &r).await;
     }
@@ -131,6 +134,17 @@ pub async fn receipt(conn: &mut SqliteConnection, who: &Principal, op: &str) -> 
                     data["session_id"].as_str().ok_or("not_found")?,
                 )
                 .await?;
+            }
+            "client.agent_share_publish"
+            | "client.agent_share_revoke"
+            | "client.agent_share_stop"
+            | "client.agent_share_answer"
+            | "client.native_answer" => {
+                super::sharing_api::authorize_receipt(conn, who, &r).await?
+            }
+            "client.avatar" if who.admin => {}
+            "client.proactive_route" => {
+                sqlx::query_scalar::<_,String>("SELECT a.id FROM assignments a JOIN persons p ON p.id=a.original_person AND p.enabled WHERE a.id=? AND coalesce(p.current_root,p.id)=?").bind(id).bind(&who.root).fetch_optional(&mut *conn).await?.ok_or("not_found")?;
             }
             "client.delete" => {
                 sqlx::query_scalar::<_, String>(
