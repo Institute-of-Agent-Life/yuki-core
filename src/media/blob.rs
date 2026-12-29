@@ -158,6 +158,17 @@ impl Root {
     pub fn file_identity(&self, relative: &str) -> Result<(u64, u64)> {
         platform::identity(&self.file(relative)?)
     }
+    #[cfg(unix)]
+    pub(crate) fn deployment_owner(&self, name: &str) -> Result<(u32, u32)> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = self.file(name)?.metadata()?;
+        Ok((metadata.uid(), metadata.gid()))
+    }
+    #[cfg(unix)]
+    pub(crate) fn deployment_config_owner(&self, uid: u32, gid: u32) -> Result<()> {
+        std::os::unix::fs::fchown(&self.0, Some(uid), Some(gid))?;
+        Ok(())
+    }
     fn file(&self, relative: &str) -> Result<File> {
         let names = components(relative)?;
         let mut directory = self.0.try_clone()?;

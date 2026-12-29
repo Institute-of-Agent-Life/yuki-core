@@ -423,6 +423,11 @@ def watermark(ctx, s, states):
     ctx.equal("a window of 15 has no leaver to compare", audience(first, me)["offerable"], [])
     known = sorted([me, label("space", s.space)] + [label("private", m) for m in s.members])
     done = finish(s, first["run"])
+    published = s.o.rows("SELECT published_state_event_id,published_at"
+                         " FROM memory_dream_runs WHERE id=?", first["run"])
+    if published != s.o.rows("SELECT (SELECT max(id) FROM memory_fact_state_events),completed_at"
+                             " FROM memory_dream_runs WHERE id=?", first["run"]):
+        raise AssertionError("completed Dream must capture its state-event watermark at finish")
     ctx.equal("the first finished run builds exactly the audiences the fixture knows",
               [done["written"], s.owners()], [len(known), known])
     ctx.equal("the private row lists the 15 recent episodes in date order and is brought to the snapshot",
@@ -466,6 +471,12 @@ def watermark(ctx, s, states):
               [between["through"], between["recent"], between["window"], s.row("private", s.alice),
                s.core_set(s.space2)], [first["snapshot"], [sixteenth], s.episodes, row, cleanup])
     failed = finish(s, running["run"], "failed")
+    if s.o.rows("SELECT published_state_event_id,published_at FROM memory_dream_runs WHERE id=?",
+                running["run"]) != [(None, None)]:
+        raise AssertionError("failed Dream published a boundary")
+    if s.o.rows("SELECT published_state_event_id,published_at FROM memory_dream_runs WHERE id=?",
+                first["run"]) != published:
+        raise AssertionError("a later write or failed Dream moved the last published boundary")
     ctx.equal("a failed Dream run publishes nothing it staged and keeps the watermark",
               [failed["written"], s.row("private", s.alice), s.core_set(s.space2), render(s)["through"]],
               [0, row, cleanup, first["snapshot"]])
@@ -1139,16 +1150,27 @@ def migration(ctx, s):
 
     before = counted()
     s.stop()
+    # The last migration this checkout ships: the upgrade ends there, and the newer reader is one past it.
+    shipped = max(int(p.name.split("_")[0]) for p in (ctx.root / "migrations").glob("[0-9]*_*.sql"))
     # The upstream downgrade by meaning: the derived tables, their triggers and the title column go;
     # the facts stay. Then this reader's upgrade runs again over that store.
     with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db:
-        db.executescript("DROP TRIGGER erase_memory_title; DROP TRIGGER forget_episode_index;"
+        db.executescript("DROP TABLE maintenance_dream_facts; DROP TABLE maintenance_dream_operations;"
+                         " DROP TABLE maintenance_dream_runs;"
+                         " DROP TRIGGER dream_fact_created; DROP TRIGGER dream_fact_changed;"
+                         " DROP TRIGGER dream_operator_published; DROP TABLE memory_fact_state_events;"
+                         " DELETE FROM _sqlx_migrations WHERE version=80;"
+                         " DROP TRIGGER erase_profile_citations; DROP TRIGGER forget_profiles;"
+                         " DROP TABLE memory_profile_versions; DROP TABLE memory_profiles;"
+                         " DROP TABLE memory_prompt_members; DROP TABLE memory_space_members;"
+                         " DELETE FROM _sqlx_migrations WHERE version=74;"
+                         " DROP TRIGGER erase_memory_title; DROP TRIGGER forget_episode_index;"
                          " DROP TABLE memory_resident_sets; DROP TABLE memory_episode_indexes;"
                          " DROP TABLE memory_dream_audiences; DROP TABLE memory_dream_sets;"
                          " DROP TABLE memory_dream_runs; DROP TABLE memory_read_redactions;"
                          " DROP TABLE memory_reads; ALTER TABLE memory_facts DROP COLUMN title;"
                          " DELETE FROM _sqlx_migrations WHERE version=67;")
-    ctx.equal("the upgrade runs again over the downgraded store", o.svc.command("migrate")["schema_version"], 72)
+    ctx.equal("the upgrade runs again over the downgraded store", o.svc.command("migrate")["schema_version"], shipped)
     s.start()
     ctx.equal("the upgrade starts the read record empty", [o.rows("SELECT count(*) FROM " + table)[0][0]
                                                          for table in READS], [0, 0])
@@ -1189,7 +1211,7 @@ def migration(ctx, s):
                      " WHERE f.number=? AND v.body IS NOT NULL", forgotten), [(0,)])
     after = counted()
     s.stop()
-    newer = 73  # one past the last migration this checkout ships
+    newer = shipped + 1
     s.sql(("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)"
            f" VALUES({newer},'a newer reader',1,x'00',0)", ()))
     refused = o.svc.command("migrate", accepted=False, name="a reader that does not know an applied migration refuses the store")

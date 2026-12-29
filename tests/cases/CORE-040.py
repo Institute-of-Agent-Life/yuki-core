@@ -6,6 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from bench.compare import equivalent, trial_schedule
+from bench.main_slice import MAIN, SCENARIOS, OBSERVATIONS, qualify, tool_delta
 from bench.native_arrivals import freeze, load, sha
 from bench.native_contract import differences, request_fields, send_fields
 from bench.rust_slice import run as replay
@@ -65,6 +66,27 @@ def run(ctx):
         current["material"],
         original["original"]["material"],
     )
+    contract = json.loads((ctx.root / "src/tools/contract-42.json").read_bytes())
+    delta = tool_delta(contract, current["tools"])
+    ctx.equal("main declaration comparison accounts for every tool", len(delta["expected"]), 29)
+    # Synthetic negative controls are isolated from measured arms.
+    sample = {key: ["first", "last"] for key in OBSERVATIONS}
+    sample.update(usage=8, cost=0.01, latency_seconds=1, settled=True, authorized=True)
+    template = dict(baseline=MAIN, mode="measured", inputs=digest, clock=1, budget=50,
+                    capabilities=["tools"], faults=["partial"], tools=delta["expected"],
+                    samples={phase + "/" + name: deepcopy(sample)
+                             for phase in ("cold", "warm") for name in SCENARIOS})
+    controls = {key: deepcopy(template) for key in ("A1", "B1", "C1")}
+    controls["B1"].update(diff_count=1, diff_sha256="0" * 64)
+    ctx.check("matched synthetic receipts satisfy the comparison predicate",
+              qualify(controls, contract)["timing_comparison_allowed"])
+    for field, value in (("delivery", ["first"]), ("settled", False), ("usage", None), ("authorized", False)):
+        broken = deepcopy(controls)
+        broken["C1"]["samples"]["cold/wake_first_request"].update({field: value, "latency_seconds": 0.001})
+        ctx.check("a faster incomplete sample is disqualified for " + field,
+                  not qualify(broken, contract)["timing_comparison_allowed"])
+    current_evidence = qualify({"C1": {"mode": "historical_input_replay", "tools": current["tools"]}}, contract)
+    ctx.check("v4 controls cannot authorize a main timing claim", not current_evidence["timing_comparison_allowed"])
     # Contract 41 rewrote the tool guidance in Main's program, so the v4 system/runtime prefix
     # is retired as an oracle; the artifact keeps the current prefix digest.
     diff = differences(original["original"], current)
@@ -110,9 +132,11 @@ def run(ctx):
         "model_visible_send_shape_equal": send_fields(result)
         == original["original_send_shape"],
         "status": "partial_evidence",
+        "main_eligibility": current_evidence,
+        "main_tool_delta": delta,
         "timing_comparison_allowed": False,
         "remaining": [
             "remaining tool declaration differences and untested receipt variants",
-            "full long Work wire and automatic P/E Compact equivalence; controlled cross-platform timings",
+            "measured A1, B1 and C1 receipts for cold and warm main scenarios on ssh win Docker",
         ],
     }

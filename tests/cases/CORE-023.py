@@ -75,10 +75,19 @@ def round_case(ctx, state):
                 ]
                 == [r[0] for r in paired],
             )
+            # CORE-064 (#577): a private request that reads before it sends runs in the Work the
+            # Host admitted for it, and its E request names that Work's goal.
+            admitted = o.rows(
+                "SELECT w.goal FROM work_nodes w JOIN work_accept_sources a ON a.work=w.id WHERE w.id=? AND a.admission='host'",
+                source[1],
+            )
             ctx.check(
-                "ordinary original E has no business Work",
-                source[1] is None
-                and compact["messages"][-1]["content"].endswith("null"),
+                "ordinary original E carries the Work the Host admitted for it",
+                source[1] is not None
+                and len(admitted) == 1
+                and compact["messages"][-1]["content"].endswith(
+                    json.dumps(admitted[0][0], ensure_ascii=False)
+                ),
             )
             reply(q, "stored private checkpoint " + state)
             death.result()

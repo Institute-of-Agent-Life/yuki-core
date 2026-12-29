@@ -844,20 +844,14 @@ def parent_call(ctx, sdk, segment=False):
                 owner.rows("SELECT id FROM executions WHERE source=?", source),
             )
             (a / ("finish-" + handle + ".json")).write_text("{}")
-            if segment:
-                owner.until(
-                    lambda: owner.rows(
-                        "SELECT request_count FROM main_segments WHERE state='yielded'"
-                    )
-                )
-                ctx.equal(
-                    "auxiliary request counts in original Work segment",
-                    owner.rows(
-                        "SELECT request_count FROM main_segments WHERE state='yielded'"
-                    ),
-                    [(3,)],
-                )
             _, q = owner.wire(model)
+            if segment:
+                # The retired segment limit is read and ignored: the Work runs on its root budget.
+                ctx.equal(
+                    "auxiliary request counts in the original Work with no segment cut",
+                    owner.rows("SELECT count(*) FROM main_segments"),
+                    [(0,)],
+                )
             reply(q, "done")
             owner.finished(source)
             pa.call("llm.complete", {**params, "call_id": "late-new-call"}, False)

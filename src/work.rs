@@ -1,4 +1,8 @@
+mod abandon;
 mod control;
+pub mod delegation;
+mod evidence;
+pub mod legacy;
 mod mailbox;
 pub(crate) mod management;
 mod note;
@@ -23,6 +27,7 @@ pub enum Request {
     Get {
         id: String,
         messages: bool,
+        timeline: bool,
         limit: Option<i64>,
         cursor: Option<String>,
     },
@@ -34,6 +39,7 @@ pub enum Request {
     },
     Start {
         goal: String,
+        event_id: Option<i64>,
     },
     Update {
         id: Option<String>,
@@ -59,13 +65,22 @@ pub enum Request {
         context: Option<Value>,
         acceptance: Option<Value>,
         files: Option<Value>,
+        /// Present when a native agent runs it: the record is a delegation, never a Main.
+        delegation: Option<delegation::Spec>,
     },
-    /// To the named child, or to the parent when `child` is absent.
+    /// To the named child, or to the parent when `child` is absent. A delegation record also
+    /// takes an answer to one of its requests, or text steered into its session.
     Message {
         child: Option<String>,
         text: String,
         ask: bool,
         reply_to: Option<String>,
+        answer: Option<Value>,
+        mode: Option<String>,
+    },
+    /// Hand a delegation record's native session back.
+    Release {
+        id: Option<String>,
     },
 }
 
@@ -84,6 +99,8 @@ pub async fn perform(store: &Store, cfg: &Config, exec: &str, actor: &str, op: &
             op: op.into(),
         })))
         .await?;
+    // A control the call issued goes out after its commit, never inside the writer (#637).
+    delegation::kick(store);
     Ok(())
 }
 pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
@@ -107,7 +124,7 @@ pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
         crate::tools::lower::Request::Schedule(r) => {
             schedule::action(conn, cfg, &scope, exec, r).await
         }
-        crate::tools::lower::Request::Work(r) => control::run(conn, cfg, &scope, exec, op, r).await,
+        crate::tools::lower::Request::Work(r) => abandon::run(conn, call, &scope, r).await,
         _ => Err("operation is not a Work call".into()),
     };
     let (status, body) = match result {
@@ -116,7 +133,11 @@ pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
             sqlx::query("ROLLBACK TO work_action")
                 .execute(&mut *conn)
                 .await?;
-            ("failed", json!({"error":e.to_string()}))
+            let body = match e.downcast_ref::<delegation::Refused>() {
+                Some(refused) => refused.result(),
+                None => json!({"error":e.to_string()}),
+            };
+            ("failed", body)
         }
     };
     sqlx::query("RELEASE work_action")
@@ -126,6 +147,7 @@ pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
     effects::receipt(conn, exec, op).await
 }
 
+pub(crate) use control::admit;
 pub async fn bound(conn: &mut SqliteConnection, exec: &str) -> Result<Option<String>> {
     Ok(
         sqlx::query_scalar("SELECT work FROM work_runs WHERE execution=?")
@@ -142,6 +164,7 @@ pub async fn context(conn: &mut SqliteConnection, exec: &str) -> Result<Value> {
         .bind(exec).fetch_one(&mut *conn).await?;
     let mut context = json!({"state_scope":"current_activation","work_id":id,"root_work_id":row.try_get::<String,_>("root")?,"parent_work_id":row.try_get::<Option<String>,_>("parent")?,"goal":row.try_get::<String,_>("goal")?,
         "kind":row.try_get::<String,_>("kind")?,"state":row.try_get::<String,_>("status")?,"context_note":row.try_get::<Option<String>,_>("note")?.as_deref().map(serde_json::from_str::<Value>).transpose()?});
+    evidence::snapshot(conn, exec, &id, &mut context).await?;
     crate::context::compact_exec::restore_work(conn, exec, &id, &mut context).await?;
     Ok(context)
 }
@@ -190,7 +213,9 @@ pub async fn settle(
     } else {
         return Ok(false);
     };
-    tree::terminal(conn, &id, exec, &op, &kind, &summary).await?;
+    if !(kind == "completed" && delegation::defer(conn, &id, exec, &op, &summary).await?) {
+        tree::terminal(conn, &id, exec, &op, &kind, &summary).await?;
+    }
     if kind == "need_input"
         && !sqlx::query_scalar::<_, bool>("SELECT parent IS NOT NULL FROM work_nodes WHERE id=?")
             .bind(&id)

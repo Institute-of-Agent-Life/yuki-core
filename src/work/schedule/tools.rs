@@ -151,7 +151,11 @@ async fn create(
         return Err("an original person or registered SELF is required".into());
     }
     let trigger = task.trigger.as_ref().ok_or("trigger required")?;
-    let goal = task.goal.as_deref().ok_or("nonblank goal required")?;
+    let goal = task
+        .goal
+        .as_deref()
+        .filter(|g| !g.trim().is_empty())
+        .ok_or("nonblank goal required")?;
     let name = task.name.clone().or(None);
     let zone = cfg.timezone.as_deref().unwrap_or("Asia/Shanghai");
     let due = trigger.initial(now, zone)?;
@@ -198,11 +202,11 @@ async fn update(
         .as_str()
         .ok_or("missing schedule timezone")?;
     let prior: Trigger = serde_json::from_value(current["trigger"].clone())?;
-    let trigger = task.trigger.clone().unwrap_or_else(|| prior.clone());
+    let trigger = task.trigger.clone().ok_or("trigger required")?;
     let goal = task
         .goal
         .clone()
-        .or_else(|| current["goal"].as_str().map(str::to_owned))
+        .filter(|g| !g.trim().is_empty())
         .ok_or("nonblank goal required")?;
     let name = task
         .name
@@ -237,7 +241,9 @@ async fn update(
         .await?;
     sqlx::query("UPDATE schedules SET status='completed',next_due=NULL WHERE id=? AND max_runs<=run_count AND NOT EXISTS(SELECT 1 FROM schedule_occurrences WHERE schedule=? AND status='running')")
         .bind(id).bind(id).execute(&mut *conn).await?;
-    definition(conn, id).await
+    let mut result = definition(conn, id).await?;
+    result["confirmation"] = json!("persisted");
+    Ok(result)
 }
 fn page(limit: Option<i64>, cursor: Option<&str>) -> Result<(i64, u32)> {
     // A1 lists up to 50 by default; the contract bounds limit, the store bounds nothing more.
@@ -279,6 +285,12 @@ pub(crate) async fn action(
     exec: &str,
     request: &Request,
 ) -> Result<Value> {
+    if let Request::Create(task) | Request::Update { task, .. } = request
+        && (matches!(task.trigger.as_ref(), Some(Trigger::Cron { .. }))
+            || matches!(&task.name,Field::Set(n) if n.trim().is_empty()))
+    {
+        return Err("invalid schedule trigger or label".into());
+    }
     let now = tick()?;
     match request.clone() {
         Request::List { limit, cursor } => list(conn, limit, cursor.as_deref()).await,
@@ -483,6 +495,47 @@ mod receiver_tests {
         };
         let created = create(&mut conn, &cfg, &scope, "creator", task, 1_700_000_000_000).await;
         (data, conn, created)
+    }
+
+    #[tokio::test]
+    async fn a_completed_one_shot_cannot_be_resumed_and_preflight_does_not_spend_its_cap()
+    -> Result<()> {
+        for denied in [false, true] {
+            let (_data, mut conn, created) = self_schedule("700").await;
+            let id = created?["id"].as_i64().unwrap();
+            let state = if denied { "held" } else { "completed" };
+            let diagnostic = if denied {
+                "original_schedule_authority_denied"
+            } else {
+                ""
+            };
+            sqlx::raw_sql(&format!("BEGIN;
+                UPDATE schedules SET max_runs=2,status='paused';
+                INSERT INTO main_origins(ref,kind,conversation) VALUES('run-origin','schedule','group');
+                INSERT INTO schedule_occurrences(schedule,version,planned_utc,execution,owner,entry,status,profile)
+                  SELECT id,version,next_due,'due','self-origin','group','running','fixture' FROM schedules;
+                INSERT INTO executions(id,origin,state,source_occurrence)
+                  SELECT 'due','run-origin','{state}',id FROM schedule_occurrences;
+                INSERT INTO main_windows VALUES('group',1);
+                INSERT INTO main_turns(execution,conversation,window,ready_after,diagnostic)
+                  VALUES('due','group',1,0,'{diagnostic}');
+                COMMIT;")).execute(&mut conn).await?;
+            let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9",
+                "model":"fixture","name":"Yuki","merge_ms":1,"root_slots":1,"max_input_units":1000,"max_output":128}))?;
+            let now = 1_700_000_070_000;
+            super::super::due::reconcile(&mut conn, &cfg, id, now).await?;
+            let saved = definition(&mut conn, id).await?;
+            if denied {
+                assert_eq!(saved["run_count"], 0);
+                assert_eq!(saved["status"], "blocked");
+            } else {
+                assert_eq!(saved["run_count"], 1);
+                assert_eq!(saved["status"], "completed");
+                assert!(!state_change(&mut conn, id, Action::Resume, now).await?);
+                assert!(!state_change(&mut conn, id, Action::RunNow, now).await?);
+            }
+        }
+        Ok(())
     }
 
     /// r3 B4: a group an older version stored under its bare value names the same group: its SELF

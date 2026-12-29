@@ -18,5 +18,6 @@ FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde
 COPY --from=build /src/target/release/yuki-core /usr/local/bin/yuki-core
 COPY LICENSE NOTICE /usr/share/licenses/yuki-core/
 COPY native/opencc/LICENSES.txt /usr/share/licenses/yuki-core/OpenCC-LICENSES.txt
+RUN ln -s /usr/local/bin/yuki-core /usr/local/bin/yuki
 USER 65532:65532
 ENTRYPOINT ["yuki-core"]

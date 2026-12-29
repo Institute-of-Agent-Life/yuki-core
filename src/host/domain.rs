@@ -284,8 +284,14 @@ async fn inbound(
         reply_bot: None,
         text: None,
     };
-    let (result, created) =
-        admit::from_gateway(conn, frame, p["accept"].as_bool().unwrap_or(false)).await?;
+    let (result, created) = crate::ingress::group_recovery::admit_native(
+        conn,
+        id,
+        &platform,
+        frame,
+        p["accept"].as_bool().unwrap_or(false),
+    )
+    .await?;
     sqlx::query("INSERT INTO host_ingress VALUES(?,?,?,?) ON CONFLICT(plugin,source) DO UPDATE SET accepted=excluded.accepted WHERE host_ingress.event=excluded.event")
        .bind(id).bind(key).bind(result["event"].as_i64()).bind(result["accepted"]==true).execute(&mut *conn).await?;
     super::native_route::record(

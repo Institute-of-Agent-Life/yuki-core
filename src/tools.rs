@@ -132,7 +132,9 @@ pub async fn perform(
         .get(&target)
         .ok_or("tool absent from original execution")?;
     let budget = usize::try_from(cfg.try_get::<i64, _>("page_budget")?)?;
-    let cached = if tool.cacheable {
+    // A cached page lacks the version required by the writer. Each read_result must
+    // reauthorize the handle and bind its own image observations to that version.
+    let cached = if tool.cacheable && !matches!(request, lower::Request::ReadResult(_)) {
         sqlx::query_scalar::<_,String>("SELECT first.result FROM operations first JOIN operations current ON current.namespace=first.namespace AND current.operation_id=? WHERE first.namespace=? AND first.target=current.target AND first.payload=current.payload AND first.state='confirmed' AND first.rowid<current.rowid ORDER BY first.rowid LIMIT 1")
             .bind(op).bind(exec).fetch_optional(&mut *tx).await?
     } else {

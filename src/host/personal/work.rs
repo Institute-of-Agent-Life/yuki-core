@@ -122,7 +122,24 @@ pub async fn receipt(conn: &mut SqliteConnection, who: &Principal, op: &str) -> 
     }
     if let Some(id) = r.try_get::<Option<&str>, _>("target")? {
         match r.get::<&str, _>("class") {
-            "client.work_cancel" | "client.work_input" => {
+            "message" if who.entry.as_deref() == Some(id) => {}
+            "client.acp_session_new" => {
+                let data: Value = serde_json::from_str(r.try_get("result")?)?;
+                super::client21::load_session(
+                    conn,
+                    who,
+                    data["session_id"].as_str().ok_or("not_found")?,
+                )
+                .await?;
+            }
+            "client.delete" => {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT d.device FROM deleted_chat_devices d JOIN device_origins x ON x.device_id=d.device
+                     JOIN persons p ON p.id=x.original_person AND p.enabled
+                     WHERE d.device=? AND coalesce(p.current_root,p.id)=?")
+                    .bind(id).bind(&who.root).fetch_optional(&mut *conn).await?.ok_or("not_found")?;
+            }
+            "client.work_move" | "client.work_cancel" | "client.work_input" => {
                 domain::owner(conn, &who.root, id).await?;
             }
             "client.automation" => {
@@ -164,6 +181,18 @@ pub async fn project(conn: &mut SqliteConnection, who: &Principal, id: &str) -> 
             .fetch_one(&mut *conn)
             .await?;
     let source = json!({"conversation_id":r.get::<&str,_>("entry"),"kind":if r.get::<&str,_>("scope")=="group"{"space"}else{"private"},"platform":r.get::<Option<String>,_>("platform"),"binding_id":r.get::<Option<String>,_>("actor_stage"),"space_id":r.get::<Option<String>,_>("space"),"display_name":r.get::<String,_>("display_name")});
+    let location = super::client21::current_move(conn, id).await?;
+    let delivery = if let Some(target) = &location {
+        let entry = target["conversation_id"].as_str().ok_or("not_found")?;
+        let dest = super::views::entry(conn, who, entry).await?;
+        if dest["generation"] != target["generation"] || dest["status"] != "active" {
+            return Err("precondition_failed".into());
+        }
+        json!({"conversation_id":entry,"kind":"private","platform":dest["platform"],
+               "binding_id":dest["binding_id"],"display_name":dest["display_name"],"space_id":null})
+    } else {
+        source.clone()
+    };
     let deliveries=sqlx::query("SELECT o.entry,o.event,o.body FROM personal_live_deliveries o JOIN work_runs run ON run.execution=o.namespace WHERE run.work=? ORDER BY o.id").bind(id).fetch_all(&mut *conn).await?;
     let mut results = Vec::new();
     let question:Option<i64>=sqlx::query_scalar("SELECT o.event FROM work_user_questions q JOIN personal_live_deliveries o ON o.id=q.outbound WHERE q.work=?").bind(id).fetch_optional(&mut *conn).await?;
@@ -175,8 +204,16 @@ pub async fn project(conn: &mut SqliteConnection, who: &Principal, id: &str) -> 
     let waiting = question
         .and_then(|event| results.iter().find(|item| item["event_id"] == event))
         .cloned();
+    // #616: a Work the Host admitted for a private request; a client leaves it out of the chat.
+    let admission =
+        sqlx::query_scalar::<_, String>("SELECT admission FROM work_accept_sources WHERE work=?")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .filter(|a| a == "host")
+            .map(|_| "host_execution");
     Ok(
-        json!({"work_id":id,"conversation_id":r.get::<&str,_>("entry"),"generation":r.get::<i64,_>("generation"),"state":status,"revision":r.get::<i64,_>("revision"),"goal":r.get::<Option<String>,_>("goal"),"source":source,"result_delivery":source,"waiting_kind":if status=="waiting_user"{Some("user")}else{None},"waiting_question":waiting,"child_count":r.get::<i64,_>("children"),"budget":{"root_id":r.get::<&str,_>("budget"),"models":r.get::<i64,_>("reserved_requests"),"model_limit":r.get::<i64,_>("max_requests"),"tools":tools,"tool_limit":tool_limit},"results":results,"updated_at":updates as f64/1000.}),
+        json!({"work_id":id,"admission":admission,"conversation_id":r.get::<&str,_>("entry"),"generation":r.get::<i64,_>("generation"),"state":status,"revision":r.get::<i64,_>("revision"),"goal":r.get::<Option<String>,_>("goal"),"source":source,"result_delivery":delivery,"move":location,"waiting_kind":if status=="waiting_user"{Some("user")}else{None},"waiting_question":waiting,"child_count":r.get::<i64,_>("children"),"budget":{"root_id":r.get::<&str,_>("budget"),"models":r.get::<i64,_>("reserved_requests"),"model_limit":r.get::<i64,_>("max_requests"),"tools":tools,"tool_limit":tool_limit},"results":results,"updated_at":updates as f64/1000.}),
     )
 }
 pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value) -> Result<Value> {
@@ -202,15 +239,14 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         }
         return Err("selected_input_unavailable".into());
     }
-    let fp = credentials::fingerprint(
-        "client.message",
-        entry,
-        &json!({"text":text,"attachments":ids}),
-    );
+    let payload = json!({"text":text,"attachments":ids});
+    let fp = credentials::fingerprint("message", entry, &payload);
     if let Some(row) = super::receipts::before_mutation(conn, who, key).await? {
         let s: &str = row.get("digest");
         let result: &str = row.get("result");
-        if s != fp {
+        let legacy = row.get::<&str, _>("class") == "client.message"
+            && s == credentials::fingerprint("client.message", entry, &payload);
+        if s != fp && !legacy {
             return Err("request_conflict".into());
         }
         let mut result: Value = serde_json::from_str(result)?;
@@ -228,6 +264,7 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         segments.push(admit::Segment::Media {
             kind: part.kind.clone(),
             reference: part.id.clone(),
+            onebot: None,
         });
         rendered.push_str(&format!(" [{}附件{}：{}]", part.kind, i, part.name));
     }
@@ -260,10 +297,11 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         return Err("precondition_failed".into());
     }
     let result = json!({"event_id":event,"conversation_id":entry,"replay":false});
-    sqlx::query("INSERT INTO personal_receipts VALUES(?,?,?,'client.message',NULL,?,?,?)")
+    sqlx::query("INSERT INTO personal_receipts VALUES(?,?,?,'message',?,?,?,?)")
         .bind(&who.request_person)
         .bind(who.request_scope())
         .bind(key)
+        .bind(entry)
         .bind(fp)
         .bind(result.to_string())
         .bind(event)

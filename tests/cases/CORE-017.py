@@ -950,6 +950,52 @@ def run(ctx):
                     pending,
                 )
             )
+            # Revision 42 binds a wait to a confirmed outbound event, not a raw
+            # platform locator. Use a fresh Work after the legacy checks, so all
+            # earlier event and control identities remain stable.
+            source, asked, _, q = new_work("wait for an answer to one delivered question")
+            answer(q, call("precise-send", "send", {"text": "which ledger?"}))
+            while True:
+                notice = peer.receive()
+                if notice["action"] == "send_private_msg":
+                    break
+                peer.send({"echo": notice.get("echo"), "status": "ok", "retcode": 0, "data": {}})
+            peer.send({"echo": notice["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 784}})
+            sent, q = wire()
+            receipt = pair(sent, "precise-send")["result"]
+            delivered = receipt["data"]
+            asked_event = delivered["event_id"]
+            ctx.equal(
+                "send reports the canonical confirmed question event",
+                (receipt["ok"], receipt["mutation_committed"], delivered["status"],
+                 delivered["delivered_text"], delivered["original_event_id"],
+                 rows("SELECT event FROM personal_live_deliveries WHERE locator='784'")),
+                (True, True, "succeeded", "which ledger?", asked_event, [(asked_event,)]),
+            )
+            answer(q, call("not-delivered", "wait", {"for": [{"question_event_id": source}]}))
+            rejected, q = wire()
+            ctx.equal("an inbound event is not a confirmed question", pair(rejected, "not-delivered")["state"], "failed")
+            answer(q, call("precise-wait", "wait", {"for": [{"question_event_id": asked_event}]}))
+            until(lambda: rows("SELECT id FROM work_waits WHERE work=? AND state='armed'", asked))
+            for negative, quote, sender in (("plain", None, a), ("wrong", "721", a), ("foreign", "784", b)):
+                ignored = human(negative, reply=quote, person=sender)
+                _, q = wire()
+                answer(q)
+                ctx.equal("question wait excludes " + negative,
+                          rows("SELECT count(*) FROM work_wait_routed WHERE work=? AND event=?", asked, ignored),
+                          [(0,)])
+                ctx.equal("question wait still armed after " + negative,
+                          rows("SELECT state FROM work_waits WHERE work=?", asked), [("armed",)])
+            chosen = human("ledger four", reply="784")
+            resumed, q = wire()
+            ctx.check("the reply resumes only the Work that sent the question",
+                      "ledger four" in str(resumed["messages"]) and asked in str(resumed["messages"]))
+            answer(q)
+            until(lambda: rows("SELECT id FROM work_nodes WHERE id=? AND status='completed'", asked))
+            ctx.equal("the question wait records the actual answering event once",
+                      rows("SELECT work FROM work_wait_routed WHERE event=?", chosen), [(asked,)])
+            ctx.write("wait-explicit-question.json", {"work": asked, "question_event_id": asked_event,
+                                                       "answer_event_id": chosen, "locator": "784"})
             ctx.write(
                 "wait-plugin-events.json",
                 {

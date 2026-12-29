@@ -41,7 +41,13 @@ def rust(out):
 
     # Refused before any work without a verified build record built from this checkout; the
     # source the run reports is the record's.
-    source = verified_build(ROOT)["source"]
+    build = verified_build(ROOT)
+    source = build["source"]
+    entry = build["binaries"]["test"]
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or "target")
+    child = (target if target.is_absolute() else ROOT / target) / entry["path"]
+    if sha(child.read_bytes()) != entry["sha256"]:
+        raise RuntimeError("the crash child differs from this run's verified test binary")
     cargo_binary(ROOT)
     lock = read(ROOT / "ci/checks.json")
     install()
@@ -50,6 +56,7 @@ def rust(out):
         folder = out / f"work-{i:02}"
         folder.mkdir()
         ctx = Context(ROOT, folder, lock)
+        (folder / "rust-test-executable.txt").write_text(str(child), encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="yw-") as tmp:
             ctx.working = Path(tmp)
             try:

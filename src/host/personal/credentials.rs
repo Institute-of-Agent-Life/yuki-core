@@ -85,7 +85,7 @@ pub(super) async fn subject(
     purpose: Purpose,
     require_default_route: bool,
 ) -> Result<Principal> {
-    let row=sqlx::query("SELECT d.id,a.original_person,r.id AS root,r.admin,d.entry FROM personal_devices d JOIN device_origins a ON a.device_id=d.id JOIN persons p ON p.id=a.original_person AND p.enabled JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled LEFT JOIN entries e ON e.id=d.entry LEFT JOIN assignments h ON h.id=e.actor_stage LEFT JOIN assignments b ON b.id=e.bot_stage WHERE d.id=? AND d.revoked IS NULL AND d.purpose=? AND (d.entry IS NULL OR (h.original_person=a.original_person AND (? OR (e.closed_at IS NULL AND h.status='active' AND b.status='active'))))").bind(id).bind(purpose.name()).bind(!require_default_route).fetch_optional(conn).await?.ok_or("unauthenticated")?;
+    let row=sqlx::query("SELECT d.id,a.original_person,r.id AS root,(p.id=r.id AND p.admin) AS admin,d.entry FROM personal_devices d JOIN device_origins a ON a.device_id=d.id JOIN persons p ON p.id=a.original_person AND p.enabled JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled LEFT JOIN entries e ON e.id=d.entry LEFT JOIN assignments h ON h.id=e.actor_stage LEFT JOIN assignments b ON b.id=e.bot_stage WHERE d.id=? AND d.revoked IS NULL AND d.purpose=? AND (d.entry IS NULL OR (h.original_person=a.original_person AND (? OR (e.closed_at IS NULL AND h.status='active' AND b.status='active'))))").bind(id).bind(purpose.name()).bind(!require_default_route).fetch_optional(conn).await?.ok_or("unauthenticated")?;
     Ok(Principal {
         device: row.get("id"),
         owner: row.get("original_person"),
@@ -229,7 +229,12 @@ pub(super) async fn issue_with_scope(
     }
     let id = new_id(conn).await?;
     let raw = random::<24>()?;
-    let expires = now()? + 600;
+    let expires = now()?
+        + if issuer == "operator" && purpose == Purpose::Chat {
+            86_400
+        } else {
+            600
+        };
     sqlx::query("INSERT INTO personal_codes VALUES(?,?,?,?,?,?,?,?,NULL)")
         .bind(&id)
         .bind(issuer)

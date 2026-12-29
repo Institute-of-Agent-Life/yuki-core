@@ -1,0 +1,56 @@
+{
+  "source_commit": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "blobs": {
+    "src/yuki/memory/dream/service.py": "a656432c62bee37b3f39c96a3b4d2e6bfd3389ef",
+    "src/yuki/memory/embedding/text.py": "c988a955e7d3d1b4292e826cf17f1050e22add5d",
+    "src/yuki/memory/fts.py": "72766d905377c16ea7d316c5790c6621181b8a02",
+    "src/yuki/memory/lexical.py": "4c0d4820ea84e010238a2788a787926bc3f3c2e0",
+    "src/yuki/memory/query.py": "437e9d7ebd6f9e4e384ef0152cefc69bfdcdd4d5",
+    "src/yuki/memory/ranking.py": "8dfeebeb6073b36e1bd7378ed57bf4cf1bd2d121"
+  },
+  "corpus": "v4-gold.json",
+  "expected": [
+    {
+      "fact_id": 2,
+      "reason": "memory_key_exact",
+      "lexical_rank": 1,
+      "semantic_rank": 4,
+      "fusion": 0.032018442622950824
+    },
+    {
+      "fact_id": 1,
+      "reason": "memory_key_exact",
+      "lexical_rank": 2,
+      "semantic_rank": 3,
+      "fusion": 0.03200204813108039
+    },
+    {
+      "fact_id": 3,
+      "reason": "content_exact",
+      "lexical_rank": 3,
+      "semantic_rank": 2,
+      "fusion": 0.03200204813108039
+    },
+    {
+      "fact_id": 5,
+      "reason": "hybrid_match",
+      "lexical_rank": 5,
+      "semantic_rank": 1,
+      "fusion": 0.03177805800756621
+    },
+    {
+      "fact_id": 4,
+      "reason": "category_exact",
+      "lexical_rank": 4,
+      "semantic_rank": 5,
+      "fusion": 0.031009615384615385
+    },
+    {
+      "fact_id": 6,
+      "reason": "semantic_match",
+      "lexical_rank": null,
+      "semantic_rank": 6,
+      "fusion": 0.015151515151515152
+    }
+  ]
+}

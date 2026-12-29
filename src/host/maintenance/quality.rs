@@ -99,6 +99,7 @@ pub(super) async fn inspect(
                     key.ok_or("retrieval key missing")?,
                     body,
                     configured.max_characters,
+                    configured.template_version,
                 )
                 .as_bytes(),
             );

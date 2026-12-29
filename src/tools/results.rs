@@ -119,8 +119,11 @@ pub async fn authorize(
     effects::authorize(conn, &owner, actor, false).await?;
     crate::operator::domain::trace::authorize_artifact(conn, handle, actor).await?;
     if owner != exec {
+        // A Work the Host admitted for a private request (#577) only keeps that request's
+        // continuity: across such turns stored results stay as readable as before it.
         let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM executions x JOIN executions y ON y.id=? LEFT JOIN events e ON e.id=x.source LEFT JOIN events f ON f.id=y.source
-            WHERE x.id=? AND x.work_id IS y.work_id AND ((x.origin IS NOT NULL AND x.origin=y.origin) OR (e.entry_id=f.entry_id AND x.original_actor=y.original_actor)))")
+            WHERE x.id=? AND (x.work_id IS y.work_id OR ((x.work_id IS NULL OR EXISTS(SELECT 1 FROM work_accept_sources a WHERE a.work=x.work_id AND a.admission='host'))
+              AND (y.work_id IS NULL OR EXISTS(SELECT 1 FROM work_accept_sources a WHERE a.work=y.work_id AND a.admission='host')))) AND ((x.origin IS NOT NULL AND x.origin=y.origin) OR (e.entry_id=f.entry_id AND x.original_actor=y.original_actor)))")
             .bind(exec).bind(&owner).fetch_one(conn).await?;
         if !allowed {
             return Err("artifact unavailable in current execution scope".into());

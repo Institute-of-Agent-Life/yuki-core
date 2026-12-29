@@ -210,7 +210,7 @@ def run(ctx):
                 return v
 
             ctx.equal(
-                "published Client9 revision", http("/client/v1/meta")["api_revision"], 9
+                "published Client21 revision", http("/client/v1/meta")["api_revision"], 21
             )
             c = issue("connector")
             pair(c, "chat", 401)
@@ -679,6 +679,6 @@ def run(ctx):
         },
         "wire4_ack_replay": connector_wires,
         "negotiated_methods": sorted(set(caps["methods"])|set(connector['methods'])),
-        "client_revision": 9,
-        "connector_revision": 4,
+        "client_revision": 21,
+        "connector_revision": 5,
     }

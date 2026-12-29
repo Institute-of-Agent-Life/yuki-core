@@ -134,6 +134,14 @@ async fn current(
             {
                 continue;
             }
+            if tool.name == super::contract::PAGE_READER {
+                if id != "web-fetch" {
+                    continue;
+                }
+                if !cfg.bridge_search {
+                    tools.push(Builtin::ReadWebpage.declaration());
+                }
+            }
             tool.provider = Some(Provider {
                 id: id.clone(),
                 revision: revision.clone(),

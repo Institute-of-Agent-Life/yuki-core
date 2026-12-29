@@ -63,6 +63,9 @@ while raw := read_frame(sys.stdin.buffer):
     f = json.loads(raw)
     if f.get("method") == "tool.call":
         record("call-" + f["params"]["handle"], f)
+        # Every frame, in arrival order: a call sent twice under one handle shows twice here.
+        with (folder / "frames.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(f) + "\n")
     elif f.get("method") == "forget.request":
         send(
             {

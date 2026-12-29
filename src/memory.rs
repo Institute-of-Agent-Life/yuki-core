@@ -1,5 +1,6 @@
 mod attribution;
 mod commands;
+mod distill;
 pub mod embedding;
 pub(crate) mod evidence;
 pub mod extract;
@@ -7,6 +8,7 @@ pub mod facts;
 pub(crate) mod index;
 pub(crate) mod layers;
 mod metadata;
+pub(crate) mod profiles;
 mod rank;
 pub(crate) mod retrieve;
 pub(crate) mod scope;
@@ -25,6 +27,7 @@ use sqlx::SqliteConnection;
 #[derive(clap::Subcommand, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Distill(distill::Review),
     Retrieve(retrieve::Query),
     VectorStatus,
     PrepareReference {
@@ -79,6 +82,7 @@ pub enum Action {
     },
 }
 pub enum Change {
+    Distill(Box<distill::Review>),
     Tool {
         exec: String,
         actor: String,
@@ -96,6 +100,11 @@ pub enum Change {
 }
 pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
     match action {
+        Action::Distill(q) => {
+            store
+                .write(Mutation::Memory(Box::new(Change::Distill(Box::new(q)))))
+                .await
+        }
         Action::Retrieve(q) => retrieve::retrieve(store, &q).await,
         Action::PrepareReference { execution, actor } => {
             let mut tx = store.readers().begin().await?;
@@ -158,6 +167,7 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
 }
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
+        Change::Distill(q) => distill::apply(conn, q).await,
         Change::Tool { exec, actor, op } => tools::apply(conn, exec, actor, op).await,
         Change::Edit {
             exec,

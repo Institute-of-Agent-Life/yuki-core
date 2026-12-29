@@ -211,17 +211,30 @@ def run(ctx):
                 task("read", "get", work_id=root),
                 task("update", "update", goal="not authorized"),
                 call("start", "start_subtask", goal="needs parent"),
-                call("put", "set_short_note", slot=1, text="ordinary"),
             )
             got, q = wire()
             ctx.equal(
                 "neutral Work rights depend on action",
-                [paired(got, k)["state"] for k in ["read", "update", "start", "put"]],
-                ["confirmed", "failed", "failed", "confirmed"],
+                [paired(got, k)["state"] for k in ["read", "update", "start"]],
+                ["confirmed", "failed", "failed"],
             )
             ctx.equal(
-                "ordinary local write creates no Work",
+                "Work controls alone admit no Work",
                 rows("SELECT count(*) FROM work_nodes"),
+                [(1,)],
+            )
+            # CORE-064 (#577): a private batch that does more than send and control Work runs
+            # inside one Work the Host admits before it.
+            answer(q, call("put", "set_short_note", slot=1, text="ordinary"))
+            got, q = wire()
+            ctx.equal(
+                "ordinary local write runs inside the Host-admitted Work",
+                paired(got, "put")["state"],
+                "confirmed",
+            )
+            ctx.equal(
+                "the Host admits one Work for the private request",
+                rows("SELECT count(*) FROM work_accept_sources WHERE admission='host'"),
                 [(1,)],
             )
             answer(q)

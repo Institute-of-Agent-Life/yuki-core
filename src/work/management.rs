@@ -60,6 +60,12 @@ async fn blocker(
     ) {
         return Ok(Some("precondition_failed"));
     }
+    // A native record has no run here for the Operator to resume: its delegation decides, and only a
+    // Work may resume it once its device let its session go.
+    let id: &str = row.try_get("id")?;
+    if let Some(blocked) = super::delegation::resume_blocker(db, id).await? {
+        return Ok(Some(blocked));
+    }
     let generation: Option<i64> =
         sqlx::query_scalar("SELECT generation FROM main_windows WHERE conversation=?")
             .bind(row.try_get::<&str, _>("entry")?)
@@ -71,7 +77,6 @@ async fn blocker(
     if row.try_get::<Option<&str>, _>("run_state")? == Some("running") {
         return Ok(Some("precondition_failed"));
     }
-    let id: &str = row.try_get("id")?;
     let run = original_run(db, id).await?;
     if crate::runtime::effects::authorize_resume(db, &run)
         .await
@@ -195,21 +200,19 @@ pub(crate) async fn mutate(
             if matches!(status, "completed" | "cancelled" | "failed") {
                 return Err("precondition_failed".into());
             }
-            let nodes:Vec<String>=sqlx::query_scalar("WITH RECURSIVE subtree(id,depth) AS(SELECT ?,0 UNION ALL SELECT n.id,s.depth+1 FROM work_nodes n JOIN subtree s ON n.parent=s.id) SELECT id FROM subtree ORDER BY depth DESC,id")
-                .bind(id).fetch_all(&mut *db).await?;
-            for node in nodes {
-                sqlx::query("UPDATE executions SET cancelled=1,state=CASE WHEN state IN('pending','running') THEN 'held' ELSE state END WHERE id IN(SELECT execution FROM work_runs WHERE work=?)").bind(&node).execute(&mut *db).await?;
-                super::tree::terminal(
-                    db,
-                    &node,
-                    manager,
-                    &format!("{key}:{node}"),
-                    "cancelled",
-                    "operator_cancelled",
-                )
-                .await?;
-            }
-            "cancelled"
+            // The state the Work took: an observation stops watching and completes.
+            super::control::halt(
+                db,
+                None,
+                manager,
+                key,
+                id,
+                "cancelled",
+                "operator_cancelled",
+                true,
+            )
+            .await?["status"]
+                .clone()
         }
         "work.resume" => {
             if let Some(reason) = blocker(db, &row).await? {
@@ -245,7 +248,7 @@ pub(crate) async fn mutate(
                 .bind(id)
                 .execute(&mut *db)
                 .await?;
-            "queued"
+            json!("queued")
         }
         _ => return Err("validation_error".into()),
     };

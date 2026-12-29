@@ -68,6 +68,11 @@ pub(super) async fn entry(db: &mut SqliteConnection, policy: &Policy, id: &str) 
     } else {
         let space = space.as_deref().ok_or("original group required")?;
         let (platform, namespace): (String, String) = (row.get("platform"), row.get("namespace"));
+        if platform != "qq"
+            && crate::ingress::group_recovery::closed(db, Some(space), receiver).await?
+        {
+            return Err(crate::ingress::group_recovery::Closed.into());
+        }
         // A QQ group however its entry spelled it, an older bare value included.
         let qq = if platform == "qq" {
             crate::ingress::group_recovery::Group::parse(space, &platform, &namespace)?

@@ -125,6 +125,7 @@ pub async fn consider(
     body: &Value,
     structured: bool,
     continuation: Option<i64>,
+    measure: crate::context::trigger::Measure,
 ) -> Result<Option<Value>> {
     let limit = input_budget(
         target.max_input_tokens,
@@ -133,7 +134,7 @@ pub async fn consider(
     );
     let tokens = wire::estimate(target, body);
     let hard = limit.is_some_and(|n| tokens > n);
-    if !hard && tokens < cfg.compact_soft_tokens.unwrap_or(96_000) {
+    if !hard && !measure.due(cfg, tokens) {
         return Ok(None);
     }
     let fallback = || -> Result<Option<Value>> {
@@ -218,6 +219,19 @@ pub async fn consider(
         return fallback();
     };
     let previous = previous.as_ref().map(|r| r.get::<String, _>("id"));
+    if !hard && let Some(trigger) = crate::context::trigger::watermark(cfg) {
+        let mut kept = plan.base.clone();
+        kept.push(objects::text(
+            target.protocol,
+            "user",
+            &marker("", i64::try_from(plan.covered)?, ""),
+        ));
+        kept.extend_from_slice(&plan.retained);
+        let following = objects::body_with(target.protocol, body, &kept)?;
+        if wire::estimate(target, &following) >= trigger {
+            return Ok(None);
+        }
+    }
     let stamp = hash(&json!([
         exec,
         last.logical,

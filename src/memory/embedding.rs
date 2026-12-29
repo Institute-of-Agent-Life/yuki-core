@@ -81,7 +81,7 @@ pub async fn query(store: &Store, exec: &str, actor: &str, op: &str, text: &str)
     let p = &engine.profile;
     // Bound synchronization memory. Recheck current authority after joining an identical query.
     use sha2::{Digest, Sha256};
-    let normalized = profile::bounded(text, p.max_characters);
+    let normalized = profile::bounded(text, p.max_characters, p.template_version);
     let stripe = usize::from(Sha256::digest(normalized.as_bytes())[0]) % engine.query_locks.len();
     let _flight = engine.query_locks[stripe].lock().await;
     let prepared = write(

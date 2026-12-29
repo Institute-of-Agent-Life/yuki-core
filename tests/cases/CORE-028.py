@@ -11,7 +11,7 @@ from tests.peers.chat.recorder import Recorder
 def configure(o, peer, model):
     cfg = o.svc.data / "yuki.toml"
     cfg.write_text(
-        f'format_version=1\nlisten="127.0.0.1:0"\n[memory]\nmode="hybrid"\n[memory.embedding]\nprovider="openai_compatible"\nmodel="{model}"\nbase_url="{peer.url.removesuffix("/embeddings")}"\ndimensions=2\n'
+        f'format_version=1\nlisten="127.0.0.1:0"\n[memory]\nmode="hybrid"\n[memory.embedding]\ntemplate_version=1\nprovider="openai_compatible"\nmodel="{model}"\nbase_url="{peer.url.removesuffix("/embeddings")}"\ndimensions=2\n'
     )
 
 

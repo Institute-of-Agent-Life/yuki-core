@@ -54,20 +54,52 @@ pub(super) async fn stop(
     reason: &str,
 ) -> Result<Value> {
     tree::authorize(conn, s, id).await?;
+    halt(conn, s.work.as_deref(), exec, op, id, status, reason, false).await
+}
+/// The one cancel of a Work and everything under it, for the model, the Client and the Operator.
+/// Deepest first: a delegation record, the target included, gets its device's cancel (an
+/// observation, its detach) under the authority its run was started with; any other Work's live
+/// runs stop. `every_run` also marks the runs that already ended, as the Operator's cancel does.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn halt(
+    conn: &mut SqliteConnection,
+    issuer: Option<&str>,
+    exec: &str,
+    op: &str,
+    id: &str,
+    status: &str,
+    reason: &str,
+    every_run: bool,
+) -> Result<Value> {
     let nodes:Vec<String>=sqlx::query_scalar("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT id FROM branch ORDER BY depth DESC,id").bind(id).fetch_all(&mut *conn).await?;
+    let mut out = json!({"work_id":id,"status":status});
     for node in &nodes {
-        sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE id IN(SELECT execution FROM work_runs WHERE work=?) AND state IN('pending','running')").bind(node).execute(&mut *conn).await?;
-        tree::terminal(
-            conn,
-            node,
-            exec,
-            &format!("{op}:{node}"),
-            if node == id { status } else { "cancelled" },
-            reason,
-        )
+        let closing = if node == id { status } else { "cancelled" };
+        if super::delegation::is_record(conn, node).await? {
+            let key = if node == id {
+                format!("{exec}:{op}")
+            } else {
+                format!("{exec}:{op}:{node}")
+            };
+            let closed =
+                super::delegation::close(conn, issuer, exec, &key, node, closing, reason).await?;
+            if node == id {
+                out = closed;
+            }
+            continue;
+        }
+        sqlx::query(if every_run {
+            "UPDATE executions SET cancelled=1,state=CASE WHEN state IN('pending','running') THEN 'held' ELSE state END WHERE id IN(SELECT execution FROM work_runs WHERE work=?)"
+        } else {
+            "UPDATE executions SET cancelled=1,state='held' WHERE id IN(SELECT execution FROM work_runs WHERE work=?) AND state IN('pending','running')"
+        })
+        .bind(node)
+        .execute(&mut *conn)
         .await?;
+        tree::terminal(conn, node, exec, &format!("{op}:{node}"), closing, reason).await?;
     }
-    Ok(json!({"work_id":id,"status":status,"affected":nodes}))
+    out["affected"] = json!(nodes);
+    Ok(out)
 }
 async fn propose(
     conn: &mut SqliteConnection,
@@ -223,6 +255,8 @@ async fn to_child(
     }
     Ok(json!({"work_id":id,"message_id":key.to_string()}))
 }
+/// Claim only inputs already delivered to this model turn. A transferred
+/// answer is context for another Work and cannot commission a new goal.
 async fn start(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -230,27 +264,73 @@ async fn start(
     exec: &str,
     op: &str,
     goal: &str,
+    requested: Option<i64>,
 ) -> Result<Value> {
     if s.child {
         return Err("delegated worker already owns its Work".into());
     }
-    let queued = s.work.is_some();
-    let id = tree::create(conn, cfg, exec, s, nonblank(goal, "goal")?, None, queued).await?;
-    let event: Option<i64> =
-        sqlx::query_scalar("SELECT max(event) FROM main_inputs WHERE execution=? AND consumed")
-            .bind(exec)
-            .fetch_one(&mut *conn)
-            .await?;
-    if queued && event.is_none() {
-        return Err("independent Work requires new original human input".into());
+    let response: Option<String> = sqlx::query_scalar(
+        "SELECT logical FROM model_tool_intents WHERE execution=? AND operation_id=?",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let inputs: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT i.event, NOT EXISTS (
+             SELECT 1 FROM work_accept_sources a WHERE a.event=i.event
+                 AND (a.response IS NULL OR a.response IS NOT ?1))
+         FROM main_inputs i JOIN events e ON e.id=i.event
+         JOIN accepted_sources ok ON ok.event_id=i.event
+         JOIN assignments actor ON actor.id=e.actor_stage AND actor.status='active'
+         JOIN persons sender ON sender.id=e.raw_actor AND sender.enabled
+         JOIN persons owner ON owner.id=?2 AND owner.enabled
+         WHERE i.execution=?3 AND i.consumed AND e.entry_id=?4
+             AND coalesce(sender.current_root,sender.id)=coalesce(owner.current_root,owner.id)
+             AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=i.event)
+             AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=i.event)
+         ORDER BY i.event",
+    )
+    .bind(&response)
+    .bind(&s.principal)
+    .bind(exec)
+    .bind(&s.entry)
+    .fetch_all(&mut *conn)
+    .await?;
+    if requested.is_some_and(|id| !inputs.iter().any(|(event, _)| id == *event)) {
+        return Err(super::delegation::Refused::new(
+            "independent_work_source_invalid",
+            "请选择本轮已收到的本人请求",
+        )
+        .into());
     }
+    let mut choices = inputs.iter().filter_map(|&(id, available)| {
+        (available && requested.is_none_or(|want| want == id)).then_some(id)
+    });
+    let event = choices.next();
+    if choices.next().is_some() {
+        return Err(super::delegation::Refused::new(
+            "work_input_event_required",
+            "本轮有多条请求，请用 event_id 指明委托",
+        )
+        .into());
+    }
+    let queued = s.work.is_some();
+    if event.is_none() && (queued || requested.is_some() || !inputs.is_empty()) {
+        return Err(super::delegation::Refused::new(
+            "work_already_active_use_update",
+            "本轮请求已有任务；用 manage_task(update) 改写目标",
+        )
+        .into());
+    }
+    let id = tree::create(conn, cfg, exec, s, nonblank(goal, "goal")?, None, queued).await?;
     if let Some(event) = event {
-        sqlx::query("INSERT INTO work_accept_sources VALUES(?,?)")
+        sqlx::query("INSERT INTO work_accept_sources(event,work,response) VALUES(?,?,?)")
             .bind(event)
             .bind(&id)
+            .bind(response)
             .execute(&mut *conn)
-            .await
-            .map_err(|_| "original input already accepted; update or resume its Work")?;
+            .await?;
     }
     if queued {
         tree::wake(conn, &id, exec, op).await?;
@@ -258,6 +338,27 @@ async fn start(
         tree::attach(conn, &id, exec, op, "accept").await?;
     }
     Ok(json!({"work_id":id,"attached":!queued,"queued":queued}))
+}
+/// #577: the Host admits a private request into a Work before its first batch that does more than
+/// send, in the writer that pairs the batch. The Work, its root and its occurrence stay the
+/// original input's through any crash and redelivery.
+pub(crate) async fn admit(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    exec: &str,
+    actor: &str,
+    event: i64,
+) -> Result<String> {
+    let s = tree::scope(conn, exec, actor, true).await?;
+    let goal = format!("完成本人私聊请求 event:{event}");
+    let id = tree::create(conn, cfg, exec, &s, &goal, None, false).await?;
+    sqlx::query("INSERT INTO work_accept_sources(event,work,admission) VALUES(?,?,'host')")
+        .bind(event)
+        .bind(&id)
+        .execute(&mut *conn)
+        .await?;
+    tree::attach(conn, &id, exec, &format!("admit:{event}"), "accept").await?;
+    Ok(id)
 }
 async fn update(
     conn: &mut SqliteConnection,
@@ -327,19 +428,73 @@ pub async fn run(
     request: &Request,
 ) -> Result<Value> {
     let current = s.work.as_deref();
+    let record = match request {
+        Request::Get { id, .. }
+        | Request::Message {
+            child: Some(id), ..
+        }
+        | Request::Resume { id: Some(id), .. } => super::delegation::is_record(conn, id).await?,
+        Request::Stop { id, .. } | Request::Release { id } => match id.as_deref().or(current) {
+            Some(id) => super::delegation::is_record(conn, id).await?,
+            None => false,
+        },
+        _ => false,
+    };
     match request {
         Request::Get {
             id,
             messages,
+            timeline,
             limit,
             cursor,
         } => {
+            if *timeline {
+                let mut detail = tree::detail(conn, s, id).await?;
+                if !record {
+                    return Err("timeline_requires_delegation".into());
+                }
+                let mut card =
+                    super::delegation::card(conn, exec, id, *limit, cursor.as_deref()).await?;
+                let page = card["timeline"].take();
+                let marked = page.as_array().is_some_and(|events| {
+                    events
+                        .iter()
+                        .any(|event| event["result"] == true && !event["payload"].is_null())
+                });
+                let next = card["next_cursor"].take();
+                detail["timeline"] = json!({"events":page,"next_cursor":next});
+                if marked {
+                    detail["result"] = Value::Null;
+                } else if !card["after_result"].is_null() {
+                    detail["result"] = json!({"text":detail["result"],"state":detail["status"]});
+                }
+                detail["card"] = card;
+                detail["view"] = json!("timeline");
+                return Ok(detail);
+            }
             let view = if *messages {
                 View::Messages(*limit, cursor.as_deref())
             } else {
                 View::Summary(*limit)
             };
-            progress::read(conn, s, exec, id, view).await
+            let mut detail = progress::read(conn, s, exec, id, view).await?;
+            if record && !*messages {
+                detail["delegation"] = super::delegation::card(conn, exec, id, None, None).await?;
+            }
+            Ok(detail)
+        }
+        Request::Release { id } => {
+            let id = id
+                .as_deref()
+                .or(current)
+                .filter(|_| record)
+                .ok_or_else(|| {
+                    super::delegation::Refused::new("not_a_delegation", "只有委派记录可以交还")
+                })?;
+            super::delegation::stop(conn, s, exec, op, id, "released", "released").await
+        }
+        Request::Resume { id: Some(id), text } if record => {
+            super::delegation::resume(conn, s, exec, op, id, text.as_deref()).await
         }
         Request::List {
             parent,
@@ -355,7 +510,7 @@ pub async fn run(
             };
             list(conn, s, exec, page, false).await
         }
-        Request::Start { goal } => start(conn, cfg, s, exec, op, goal).await,
+        Request::Start { goal, event_id } => start(conn, cfg, s, exec, op, goal, *event_id).await,
         Request::Update { id, goal, note } => {
             update(conn, s, exec, id.as_deref(), goal.as_deref(), note.as_ref()).await
         }
@@ -388,6 +543,17 @@ pub async fn run(
             context,
             acceptance,
             files,
+            delegation: Some(spec),
+        } => {
+            let brief = json!({"context":context,"acceptance":acceptance,"files":files});
+            super::delegation::start(conn, cfg, s, exec, op, goal, &brief, spec).await
+        }
+        Request::Subtask {
+            goal,
+            context,
+            acceptance,
+            files,
+            delegation: None,
         } => {
             let assignment = Assignment {
                 goal,
@@ -412,6 +578,35 @@ pub async fn run(
             sent["at"] = json!(stamp.to_rfc3339());
             Ok(sent)
         }
+        Request::Message {
+            child: Some(id),
+            text,
+            reply_to,
+            answer,
+            mode,
+            ..
+        } if record => {
+            super::delegation::message(
+                conn,
+                s,
+                exec,
+                op,
+                id,
+                text,
+                reply_to.as_deref(),
+                answer.as_ref(),
+                mode.as_deref(),
+            )
+            .await
+        }
+        Request::Message {
+            answer: Some(_), ..
+        }
+        | Request::Message { mode: Some(_), .. } => Err(super::delegation::Refused::new(
+            "not_a_delegation",
+            "answer 与 mode 只用于委派记录",
+        )
+        .into()),
         Request::Message {
             child: Some(id),
             text,

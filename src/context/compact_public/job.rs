@@ -192,6 +192,7 @@ pub async fn recover(
 }
 /// `shape` is the hop whose protocol the Main body is in, and whose limits it must fit; P's
 /// own request is built for the head from its logical request, and walks the head's chain.
+#[allow(clippy::too_many_arguments)]
 pub async fn consider(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -200,6 +201,7 @@ pub async fn consider(
     actor: &str,
     body: &mut Value,
     structured: bool,
+    measure: crate::context::trigger::Measure,
 ) -> Result<Option<Value>> {
     let manual: Option<(i64, Option<String>)> =
         sqlx::query_as("SELECT event,focus FROM compact_manual WHERE execution=?")
@@ -251,7 +253,7 @@ pub async fn consider(
     let prior = view.try_get::<Option<String>, _>("checkpoint")?;
     if manual.is_none() && previous.as_ref().map(|h| h.0.as_str()) == prior.as_deref() {
         let tokens = wire::estimate(shape, body);
-        if tokens < cfg.compact_soft_tokens.unwrap_or(96_000) && limit.is_none_or(|l| tokens <= l) {
+        if !measure.due(cfg, tokens) && limit.is_none_or(|l| tokens <= l) {
             return Ok(None);
         }
     }
@@ -288,7 +290,7 @@ pub async fn consider(
     }
     let tokens = wire::estimate(shape, body);
     let hard = limit.is_some_and(|l| tokens > l);
-    if manual.is_none() && !hard && tokens < cfg.compact_soft_tokens.unwrap_or(96_000) {
+    if manual.is_none() && !hard && !measure.due(cfg, tokens) {
         return Ok(None);
     }
     let focus = manual.as_deref().unwrap_or("");
@@ -325,6 +327,23 @@ pub async fn consider(
         }
         return Ok(None);
     };
+    if manual.is_none()
+        && !hard
+        && let Some(trigger) = crate::context::trigger::watermark(cfg)
+    {
+        // Price the next normal request, including its actual private tail.
+        // A cut that cannot fit even with an empty summary goes to E.
+        let mut following = body.clone();
+        let mut before = leading[1..].to_vec();
+        before.extend_from_slice(&items);
+        let mut after = vec![checkpoint("", rows[cut - 1].try_get("item")?)];
+        after.extend_from_slice(&items[cut..]);
+        if wire::replace(&mut following, shape.protocol, &before, &after).is_err()
+            || wire::estimate(shape, &following) >= trigger
+        {
+            return Ok(None);
+        }
+    }
     let selected = &rows[..cut];
     let stamp = json!([
         entry,

@@ -1,0 +1,125 @@
+{
+  "format_version": 1,
+  "card": "CORE-069",
+  "repository": "YuanYeYouTao/Yuki",
+  "pin": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+  "read_through": "gh api repos/YuanYeYouTao/Yuki/contents/<path>?ref=<pin> and .../pulls/<n>/files, read only",
+  "scope": "the layered memory P4 data contract: public and private person profiles, their versions and topics, the group member lists Dream picks, and the fact_id evidence lookup; the profile and topic model calls (generate, the Dream maintain call), the lexical topic ranking and DreamHealth are other cards'",
+  "migrations": [
+    {
+      "version": "0164",
+      "file": "0164_memory_profiles.py",
+      "blob_sha": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
+      "status": "verified",
+      "upstream": "memory_profiles (person root, audience public|private unique per person, current_version>=0, considered_signature, attempted_at, locked); memory_profile_versions (append-only full snapshots: entries_json, source dream|owner|program, reason, dream_run_public_id); memory_space_members (space, position 1-5, person unique per space, source dream|owner); the person rows of memory_resident_sets are deleted and its CHECK narrowed to space and SELF owners",
+      "rust": "0073 memory_profiles keyed by (person, audience) with version, signature, attempted_at and locked; memory_profile_versions keyed by (person, audience, version) with entries, topics, source, reason and run; memory_space_members keyed by (space, position) with person unique per space, source and run. Triggers refuse any change to a profile's or a version's person, audience, version, source, run or creation time, so no write turns a private profile into a public one. 0067 never had person core sets (its CHECK already allowed space and SELF only), so there is nothing to delete; memory_dream_runs gains the event mark the member window is counted from",
+      "mapped_by": "meaning; the upstream numbering (Alembic) and the Rust reader numbering (73) never join"
+    },
+    {
+      "version": "0166",
+      "file": "0166_memory_profile_topics.py",
+      "blob_sha": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
+      "status": "verified",
+      "upstream": "memory_profile_versions.topics_json, nullable; NULL marks a version written before topics, which Dream treats as due once",
+      "rust": "0073 memory_profile_versions.topics, NOT NULL: every version this reader writes carries its topics in the same row as its entries, so no version predates topics",
+      "mapped_by": "meaning"
+    }
+  ],
+  "conversion": {
+    "status": "pending",
+    "reason": "upstream 0164/0166 rows reach the Rust store only through the CORE-041 importer (wave 9); this card adds no import path",
+    "rule": "an imported profile keeps its stored audience and its person_id as the explicit owner; a version's topics_json NULL becomes []; the person rows 0164 deleted from memory_resident_sets are not converted into profiles and no owner is taken from a name; the 0073 triggers refuse a later change of person or audience"
+  },
+  "pulls": [
+    {
+      "number": 692,
+      "merge_commit": "969b09adcd737d4e07340f560576103200e4a527",
+      "status": "verified",
+      "read": [
+        "src/yuki/services/agent_tools.py@a449125ac448bc38613fc799d11ab480bb57aa6e (_search_memory exclusivity, _memory_fact)",
+        "src/yuki/memory/resident.py@e7b02bab61451c8ad5483bb3d033450eab5349c4 (EvidenceOrigin, evidence_shown_in, conversation_evidence)",
+        "docs/architecture/memory-v2-retrieval.md@365279c61d68c03ef96b8d4c3a14ab0298876d8d (按编号读取的证据)"
+      ],
+      "producer": "search_memory(fact_id) reads the fact under the unchanged SQL authorization, then adds evidence [{event_id, excerpt}] for rows visible in the current conversation, ascending by event_id, and evidence_hidden: N only when N>0; a fact_id call with any other argument is invalid_arguments",
+      "consumer": "the model's tool result; shown = a direct chat event in any group, or a direct event of the private chat with the counterpart's root; tool receipts are never shown, only counted",
+      "test": "tests/integration/test_memory_evidence_lookup_e2e.py@08a12feb31dee46f5a7b3625c82a310e1ba1c053 (named only; H25 is replayed by tests/cases/CORE-069.py)",
+      "rust": "src/memory/tools.rs answers a fact_id read with evidence and evidence_hidden and drops readable_evidence and proof from the model's reply, since both are derived from hidden rows (the proof stays in memory_paid_reads for edits), and a read paired before that projection is projected again where every paired receipt is replayed; src/tools/lower.rs refuses fact_id beside query, target, limit, since or until"
+    },
+    {
+      "number": 694,
+      "merge_commit": "2084a2822ed8109043c0b6795be1a0ba8e10263b",
+      "status": "verified",
+      "read": [
+        "src/yuki/memory/profiles.py@b272f46920f595b4c458df9822eb617cf4fd0ac5",
+        "src/yuki/memory/profile_selection.py@64f031b27b431cc809f16c962d65dad41bb057ae",
+        "src/yuki/memory/profile_admin.py@3d4f6b31997d929c71b4374d771dfbab136a869d",
+        "src/yuki/memory/resident.py@e7b02bab61451c8ad5483bb3d033450eab5349c4 (public_profile_evidence, private_profile_evidence, render order)",
+        "src/yuki/persistence/people_repository.py@337e09ff1c43a2c7ac0ef55c6d83099fc90396b8 (_forget_person_memory)",
+        "docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md@147a8ec4c02e05b05aa8a5ec1ff1775650678054 (whole)"
+      ],
+      "producer": "ProfileStore.commit (expected version, optional unlocked requirement, identical content writes no version, signature and attempt stored either way); ProfileSelection.update_members (window from the previous finished run's start, inbound person messages per space and root, top 5 by count then root ID, owner-pinned and quiet groups kept), cleanup (program version dropping failing entries and mapping successors, locked profiles included); the owner CLI show/history/diff/rollback/lock/unlock/apply/members",
+      "consumer": "render_private_profiles ([对方·公共画像] then [对方·私聊画像], every passing entry) and render_space_profiles ([群成员画像], each listed member's first 5 passing public entries, name line with every merged ID), placed before [我自己的原则]; every cited ID is checked at render and a failing ID drops the whole entry",
+      "test": "tests/integration/test_memory_profiles_e2e.py@6ab56eaa7b9033dfa8db3a7f82657fe290b48b95 and test_memory_profiles_cli_e2e.py@fd4e39d80350499cddaf97a77449b78ba5480a26 (named only; H1-H4, H7, H8, H10, H13, H16, H19-H21, H23 and H24 are replayed by meaning in tests/cases/CORE-069.py)",
+      "rust": "src/memory/profiles.rs; the owner CLI is the control methods memory.profile.* (operator control read|write locally, control.read|write for an invoking superuser through a plugin), authorized per call by control.memory.* capabilities; the Dream step's proposals ride operator memory dream stage|finish"
+    },
+    {
+      "number": 703,
+      "merge_commit": "f6bc5d5e4deb76d1e44170d57b431200d0b75044",
+      "status": "verified",
+      "read": [
+        "src/yuki/memory/profiles.py@b272f46920f595b4c458df9822eb617cf4fd0ac5 (validate_topics, topics_line, MAX_PROFILE_TOPICS, MAX_PROFILE_TOPIC_CHARS)",
+        "src/yuki/memory/profile_selection.py@64f031b27b431cc809f16c962d65dad41bb057ae (topics in the same output and commit as entries)"
+      ],
+      "producer": "at most 4 topics of at most 8 characters, each with its fact IDs, in the same version row and commit as the entries; checked by the same per-ID rule",
+      "consumer": "- 可查话题：A、B after a profile's entries, without IDs",
+      "test": "tests/integration/test_memory_recall_topics_e2e.py@277d79d89e56b9277d2d27b55e17a2637ae29068 (named only)",
+      "rust": "topics are part of the one content a commit writes; a proposal or owner write without topics is refused; the topic search ranking is CORE-070's"
+    }
+  ],
+  "contracts": [
+    {
+      "source": "docs/architecture/tool-kernel.md@c28871bc76f1340b67d1b0404a673651792c06a3 line 23",
+      "status": "verified",
+      "rule": "search_memory by fact_id reads one fact; its result carries the evidence visible in this conversation as {event_id, excerpt} and the evidence_hidden count",
+      "rust": "the tool reply's evidence and evidence_hidden; no other count, ID, author or text of a hidden row"
+    },
+    {
+      "source": "docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md@147a8ec4c02e05b05aa8a5ec1ff1775650678054 §6",
+      "status": "verified",
+      "rule": "public: a person-scope fact with at least one direct group event and no row from someone else's private chat; private: every evidence row is the person's own private chat (no evidence allowed), explicit facts excluded; both under the common resident conditions",
+      "rust": "the same predicates over memory_evidence joined to its entry; a private row is the person's own when its chat's counterpart and its author, both as recorded when it was written, are the fact's subject as written, so a later merge makes no one's earlier private chat the root's own; an evidence row whose conversation cannot be traced does not exist in Rust (memory_evidence.entry is NOT NULL and references entries)"
+    },
+    {
+      "source": "docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md@147a8ec4c02e05b05aa8a5ec1ff1775650678054 §4.5 and P4-Q8",
+      "status": "verified",
+      "rule": "forgetting a person deletes the affected persons' whole profiles; a single invalidated fact keeps its text in older snapshots, which only the owner CLI shows",
+      "rust": "stricter, for K10: forgetting a person deletes that person's profiles, versions and member rows, and a fact that becomes erased by any path is removed from every version's entries and topics (the whole entry or topic that cites it), and that version's reason is replaced; profiles that cited only other facts stay"
+    },
+    {
+      "source": "src/yuki/memory/profile_selection.py@64f031b27b431cc809f16c962d65dad41bb057ae dream_window",
+      "status": "verified",
+      "rule": "the member window runs from the previous finished run's started_at (24 hours before this run when there is none) to this run's started_at",
+      "rust": "by admission order: each run records the newest event ID at begin; the window is the events after the previous finished run's mark through this run's mark, so a clock step neither drops nor repeats messages; the previous finished run is the one before in run order, whatever its clock reads; a previous run without a mark (finished before reader 73) starts the window at the events observed since its start, by observation time, and no previous run at the events observed in the 24 hours before begin"
+    },
+    {
+      "source": "src/yuki/memory/context.py MEMORY_GROUNDING_RULE (#692)",
+      "status": "pending",
+      "reason": "the grounding rule is a prompt sentence of the upstream Main context; the Rust prompt carries no such rule text yet, and its wording belongs to the prompt contract, not to this data contract"
+    },
+    {
+      "source": "src/yuki/memory/profile_selection.py propose/maintain and profile_admin.generate",
+      "status": "pending",
+      "reason": "the profile and topic model call, its f_N/ref_N aliases and its repair request are EXT-079's Dream workflow; the core takes the call's result as a proposal in operator memory dream stage|finish and checks it as upstream's commit does"
+    },
+    {
+      "source": "src/yuki/memory/lexical.py and fts.py (#703)",
+      "status": "pending",
+      "reason": "the CJK lexical ranking of topics in search_memory is CORE-070's"
+    },
+    {
+      "source": "DreamHealth profile counters and the per-run call budget (H27)",
+      "status": "pending",
+      "reason": "call budgets and health counters belong to the Dream workflow that makes the calls (EXT-079)"
+    }
+  ]
+}

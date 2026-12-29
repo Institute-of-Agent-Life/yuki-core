@@ -31,12 +31,14 @@ pub(super) fn reply(res: Result<Value>, envelope: bool) -> Response {
                 "not_found" | "device_not_found" | "original_work_unavailable" => {
                     (StatusCode::NOT_FOUND, "not_found")
                 }
+                "version_conflict" => (StatusCode::CONFLICT, "version_conflict"),
                 "request_conflict" | "native_event_conflict" => {
                     (StatusCode::CONFLICT, "request_conflict")
                 }
                 "precondition_failed" | "source_erased" => {
                     (StatusCode::CONFLICT, "precondition_failed")
                 }
+                "observe_only" => (StatusCode::CONFLICT, "observe_only"),
                 "plugin_grant_unavailable" | "selected_input_unavailable" => {
                     (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
                 }
@@ -155,9 +157,11 @@ enum Read {
     Fact(i64),
     Automations,
     Me,
-    Home,
+    Computers,
+    Session(String),
+    Home(Option<String>),
     Work(String),
-    Works(Option<String>, i64),
+    Works(Page),
     Events(String, i64, Option<i64>, i64),
     Receipt(String),
 }
@@ -180,10 +184,22 @@ async fn read(s: &Store, h: &HeaderMap, method: Read) -> Result<Value> {
         }
         Read::Fact(n) => super::domains::fact(&mut tx, &who, n).await,
         Read::Automations => super::domains::schedules(&mut tx, &who).await,
+        Read::Computers => super::grants::overview(&mut tx, &who).await,
+        Read::Session(id) => super::client21::load_session(&mut tx, &who, &id).await,
         Read::Me => views::me(&mut tx, &who).await,
-        Read::Home => views::home(&mut tx, &who).await,
+        Read::Home(filter) => views::home(&mut tx, &who, filter.as_deref()).await,
         Read::Work(id) => work::project(&mut tx, &who, &id).await,
-        Read::Works(before, limit) => views::works(&mut tx, &who, before.as_deref(), limit).await,
+        Read::Works(p) => {
+            views::works(
+                &mut tx,
+                &who,
+                p.before.as_deref(),
+                p.limit.unwrap_or(50),
+                Some(p.group.as_deref().unwrap_or("active")),
+                p.origin.as_deref().unwrap_or("all"),
+            )
+            .await
+        }
         Read::Events(id, after, before, limit) => {
             views::events(&mut tx, &who, &id, after, before, limit).await
         }
@@ -193,8 +209,8 @@ async fn read(s: &Store, h: &HeaderMap, method: Read) -> Result<Value> {
 async fn me(State(s): State<Store>, h: HeaderMap) -> Response {
     reply(read(&s, &h, Read::Me).await, true)
 }
-async fn home(State(s): State<Store>, h: HeaderMap) -> Response {
-    reply(read(&s, &h, Read::Home).await, true)
+async fn home(State(s): State<Store>, h: HeaderMap, Query(p): Query<Page>) -> Response {
+    reply(read(&s, &h, Read::Home(p.works)).await, true)
 }
 async fn one_work(State(s): State<Store>, h: HeaderMap, Path(id): Path<String>) -> Response {
     reply(read(&s, &h, Read::Work(id)).await, true)
@@ -204,15 +220,15 @@ async fn receipt(State(s): State<Store>, h: HeaderMap, Path(id): Path<String>) -
 }
 #[derive(Deserialize, Default)]
 struct Page {
+    works: Option<String>,
+    group: Option<String>,
+    origin: Option<String>,
     limit: Option<i64>,
     before: Option<String>,
     after: Option<i64>,
 }
 async fn works(State(s): State<Store>, h: HeaderMap, Query(p): Query<Page>) -> Response {
-    reply(
-        read(&s, &h, Read::Works(p.before, p.limit.unwrap_or(30))).await,
-        true,
-    )
+    reply(read(&s, &h, Read::Works(p)).await, true)
 }
 async fn events(
     State(s): State<Store>,
@@ -334,14 +350,136 @@ async fn schedule(
         true,
     )
 }
-async fn meta(State(store): State<Store>) -> Response {
-    let name = store.main.as_ref().map_or("Yuki", |p| p.name.as_str());
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonalRequest {
+    request_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveRequest {
+    request_id: String,
+    conversation_id: String,
+    previous_id: Option<String>,
+}
+
+async fn delete_device(
+    State(s): State<Store>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(v): Json<PersonalRequest>,
+) -> Response {
     reply(
-        Ok(
-            json!({"api_revision":9,"server_version":env!("CARGO_PKG_VERSION"),"character":{"id":"yuki","display_name":name,"accent":{"light":"#3A6BD6","dark":"#7FA4FF"},"avatar_url":null},"min_client":{"desktop":null,"android":null},"capabilities":["works","memory","automations"]}),
-        ),
+        action(&s, &h, Purpose::Chat, Command::Delete(id, v.request_id)).await,
         true,
     )
+}
+
+async fn relocate(
+    State(s): State<Store>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(v): Json<MoveRequest>,
+) -> Response {
+    let command = Command::Move(id, v.request_id, v.conversation_id, v.previous_id);
+    reply(action(&s, &h, Purpose::Chat, command).await, true)
+}
+
+async fn new_session(
+    State(s): State<Store>,
+    h: HeaderMap,
+    Json(v): Json<PersonalRequest>,
+) -> Response {
+    reply(
+        action(&s, &h, Purpose::Chat, Command::Session(v.request_id)).await,
+        true,
+    )
+}
+
+async fn load_session(State(s): State<Store>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    reply(read(&s, &h, Read::Session(id)).await, true)
+}
+
+async fn computers(State(s): State<Store>, h: HeaderMap) -> Response {
+    reply(read(&s, &h, Read::Computers).await, true)
+}
+async fn publish(
+    State(s): State<Store>,
+    h: HeaderMap,
+    Json(v): Json<super::grants::Publish>,
+) -> Response {
+    reply(
+        action(&s, &h, Purpose::Chat, Command::Publish(v)).await,
+        true,
+    )
+}
+async fn revoke_access(
+    State(s): State<Store>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(v): Json<PersonalRequest>,
+) -> Response {
+    reply(
+        action(
+            &s,
+            &h,
+            Purpose::Chat,
+            Command::RevokeAccess(id, v.request_id),
+        )
+        .await,
+        true,
+    )
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    operation_id: String,
+}
+async fn synchronize(
+    State(s): State<Store>,
+    h: HeaderMap,
+    Json(v): Json<super::updates::Catalog>,
+) -> Response {
+    reply(action(&s, &h, Purpose::Chat, Command::Sync(v)).await, true)
+}
+async fn claim(State(s): State<Store>, h: HeaderMap, Json(v): Json<Claim>) -> Response {
+    reply(
+        action(&s, &h, Purpose::Chat, Command::Claim(v.operation_id)).await,
+        true,
+    )
+}
+async fn record_result(
+    State(s): State<Store>,
+    h: HeaderMap,
+    Json(v): Json<super::updates::Receipt>,
+) -> Response {
+    reply(
+        action(&s, &h, Purpose::Chat, Command::Record(v)).await,
+        true,
+    )
+}
+async fn meta(State(store): State<Store>) -> Response {
+    let value = async {
+        let mut db = store.readers().begin().await?;
+        let profile = crate::operator::domain::get(&mut db, "character-profile")
+            .await?
+            .ok_or("character_unavailable")?;
+        let revision = option_env!("YUKI_SERVER_REVISION").filter(|s| {
+            s.len() == 40
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        });
+        Ok(json!({
+            "api_revision":21, "server_version":env!("CARGO_PKG_VERSION"),
+            "server_revision":revision, "connector_protocol":5,
+            "character":{"id":profile["id"],"display_name":profile["display_name"],
+                         "accent":profile["accent"],"avatar_url":null},
+            "min_client":{"desktop":null,"android":null},
+            "capabilities":["works","memory","automations"]
+        }))
+    }
+    .await;
+    reply(value, true)
 }
 #[derive(Deserialize)]
 struct ArtifactList {
@@ -418,6 +556,18 @@ async fn download(
 pub fn router(store: Store) -> Router {
     Router::new()
         .route("/client/v1/meta", get(meta))
+        .route("/client/v1/computer-access", get(computers).post(publish))
+        .route(
+            "/client/v1/computer-access/{id}/revoke",
+            post(revoke_access),
+        )
+        .route("/client/v1/updates/sync", post(synchronize))
+        .route("/client/v1/updates/claim", post(claim))
+        .route("/client/v1/updates/result", post(record_result))
+        .route("/client/v1/devices/{id}/delete", post(delete_device))
+        .route("/client/v1/works/{id}/move", post(relocate))
+        .route("/client/v1/acp/sessions", post(new_session))
+        .route("/client/v1/acp/sessions/{id}", get(load_session))
         .route("/client/v1/pair", post(pair_chat))
         .route("/agents/v1/pair", post(pair_connector))
         .route("/client/v1/link-codes", post(issue))

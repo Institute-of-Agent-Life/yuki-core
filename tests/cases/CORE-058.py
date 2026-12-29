@@ -462,7 +462,9 @@ def original_wait(ctx, sdk, aux, plugin_root=False):
             _, q = owner.wire(http)
             reply(q, calls=[call("accept","manage_task",{"action":"start","goal":"original subscription Work"})])
             _, q = owner.wire(http)
-            work = owner.rows("SELECT id FROM work_nodes")[0][0]
+            # The authorization turn ran in a Work the Host admitted for it (CORE-064, #577).
+            own = "SELECT id,principal FROM work_nodes WHERE id NOT IN(SELECT work FROM work_accept_sources WHERE admission='host')"
+            work = owner.rows(own)[0][0]
             reply(q, calls=[call("wait","wait",{"for":[{"plugin_event":{
                 "plugin_id":plugin,"event_type":"subscription_update","source":"feed-fixture"}}]})])
             owner.until(lambda: owner.rows("SELECT id FROM work_waits WHERE work=? AND state='armed'", work))
@@ -481,7 +483,7 @@ def original_wait(ctx, sdk, aux, plugin_root=False):
             raw, q = http.receive()
             ctx.check("original Work continuation sees the actual plugin source",
                       "Original publisher update arrived" in raw and plugin in raw)
-            ctx.equal("publication resumes one original Work", owner.rows("SELECT id,principal FROM work_nodes"), [(work,principal)])
+            ctx.equal("publication resumes one original Work", owner.rows(own), [(work,principal)])
             ctx.equal("notification continuation keeps one original paid root", owner.rows("SELECT count(*) FROM root_budgets"), [(preparation_roots+1,)])
             ctx.equal("matched Work consumes the request for Main evaluation", right["agent_execution"], None)
             reply(q, calls=[call("done","manage_task",{"action":"finish","result":"Original update processed"})])

@@ -558,6 +558,41 @@ impl Hub {
             .await?,
         ))
     }
+    /// The generation of `plugin`'s running session, if one runs.
+    pub(crate) async fn generation(&self, plugin: &str) -> Option<String> {
+        let slot = self.slot(plugin).ok()?;
+        let session = slot.session.lock().await;
+        session
+            .as_ref()
+            .filter(|s| !s.stopped())
+            .map(|s| s.generation.clone())
+    }
+    async fn running(&self, plugin: &str, generation: &str) -> Result<process::Session> {
+        Ok(self
+            .slot(plugin)?
+            .session
+            .lock()
+            .await
+            .clone()
+            .filter(|s| s.generation == generation)
+            .ok_or("original plugin generation unavailable")?)
+    }
+    /// Write the delegation control `key` out through `generation` of the connector plugin, or with
+    /// `read` its journal read. The pipe's writer claims it at dequeue: the Host's dispatch check
+    /// runs there, in the transaction that hands it over, and the frame is the one that claim built.
+    pub(crate) async fn agent_control(
+        &self,
+        store: &Store,
+        plugin: &str,
+        generation: &str,
+        key: &str,
+        read: bool,
+    ) -> Result<Value> {
+        self.running(plugin, generation)
+            .await?
+            .control(store, key, read)
+            .await
+    }
 }
 async fn start_session(
     store: &Store,

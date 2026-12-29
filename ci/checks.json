@@ -340,10 +340,52 @@
       "timeout_seconds": 300, "builds": true, "rust": true, "release": true,
       "capabilities": ["witnessed-base-six-methods", "isolated-plugin-negotiation", "two-installed-stable-sdks"]
     },
+    "CORE-047": {
+      "case": "tests/cases/CORE-047.py", "artifact": "release-decision.json",
+      "timeout_seconds": 60, "builds": false,
+      "capabilities": ["same-candidate-reviews", "release-evidence-rejection"]
+    },
+    "CORE-046": {
+      "case": "tests/cases/CORE-046.py", "artifact": "tco-report.json",
+      "timeout_seconds": 180, "builds": true, "rust": true,
+      "capabilities": ["cold-warm-qq-replay", "candidate-cost-reconciliation", "attempt-coverage"]
+    },
     "CORE-040": {
       "case": "tests/cases/CORE-040.py", "artifact": "slice-decision.json",
       "timeout_seconds": 180, "builds": true, "rust": true,
       "capabilities": ["four-native-qq-control-inputs", "model-visible-agent-mention", "two-public-checkpoints", "rejected-public-summary-retains-history"]
+    },
+    "CORE-041": {
+      "case": "tests/cases/CORE-041.py",
+      "artifact": "import-identity-diff.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["identity-history","privacy-watermark"]
+    },
+    "CORE-042": {
+      "case": "tests/cases/CORE-042.py",
+      "artifact": "import-execution-diff.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["journal-replay","effect-custody"]
+    },
+    "CORE-043": {
+      "case": "tests/cases/CORE-043.py",
+      "artifact": "cutover-recovery.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["single-writer-cutover","wal-recovery","forward-reconciliation"]
+    },
+    "CORE-054": {
+      "case": "tests/cases/CORE-054.py",
+      "artifact": "isolated-session-import.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["plugin-isolation","history-only"]
     },
     "CORE-050": {
       "case": "tests/cases/CORE-050.py",
@@ -393,6 +435,14 @@
       "rust": true,
       "capabilities": ["pinned-contract-42-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
     },
+    "CORE-064": {
+      "case": "tests/cases/CORE-064.py",
+      "artifact": "work-continuity.json",
+      "timeout_seconds": 1500,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["host-admitted-private-work", "segment-free-continuity", "delegation-host-contract", "control-receipt-commit-barrier", "run-waiting-for-you", "observe-never-steers", "closed-work-protocol-refs", "v4-work-reader"]
+    },
     "CORE-065": {
       "case": "tests/cases/CORE-065.py",
       "artifact": "fallback-physical-attempts.json",
@@ -400,6 +450,22 @@
       "builds": true,
       "rust": true,
       "capabilities": ["purpose-fallback-chain", "not-accepted-refusal-classes", "request-kind-chain", "legal-empty-completion"]
+    },
+    "CORE-066": {
+      "case": "tests/cases/CORE-066.py",
+      "artifact": "compact-p-first.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["measured-soft-trigger", "public-before-private", "grouped-media-window"]
+    },
+    "CORE-067": {
+      "case": "tests/cases/CORE-067.py",
+      "artifact": "pure-event-bytes.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["quote-revision","source-revocation","reply-snapshot"]
     },
     "CORE-068": {
       "case": "tests/cases/CORE-068.py",
@@ -409,6 +475,30 @@
       "rust": true,
       "capabilities": ["resident-prefix-by-audience", "episode-index-state-machine", "dream-watermark", "memory-migration-counts", "domain-source-review"]
     },
+    "CORE-069": {
+      "case": "tests/cases/CORE-069.py",
+      "artifact": "profile-visibility.json",
+      "timeout_seconds": 1800,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["profile-visibility", "profile-history-topics", "fact-evidence-redaction", "domain-source-review"]
+    },
+    "CORE-070": {
+      "case": "tests/cases/CORE-070.py",
+      "artifact": "cjk-ranking-oracle.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["lexical-idf", "cjk-query", "dream-neighbors"]
+    },
+    "CORE-071": {
+      "case": "tests/cases/CORE-071.py",
+      "artifact": "scheduled-runs.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["scheduled-run-limits", "schedule-trigger-validation", "private-abandon-failed"]
+    },
     "CORE-072": {
       "case": "tests/cases/CORE-072.py",
       "artifact": "qq-routing.json",
@@ -416,6 +506,14 @@
       "builds": true,
       "rust": true,
       "capabilities": ["credential-hot-switch", "qq-native-namespace", "image-per-message", "disabled-group-denial"]
+    },
+    "CORE-073": {
+      "case": "tests/cases/CORE-073.py",
+      "artifact": "client-rev21-summary.json",
+      "timeout_seconds": 600,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["client-rev21", "device-revocation", "acp-sessions", "move-grant-authority"]
     },
     "CORE-074": {
       "case": "tests/cases/CORE-074.py",
@@ -426,6 +524,22 @@
       "released_host": true,
       "plugin_api10_consumers": true,
       "capabilities": ["released-stable-1.4-lock", "preview-index-refusal", "one-idl-two-sdks", "released-plugin-replay", "incremental-host-sdk-handoff", "undeclared-capability-refusal"]
+    },
+    "CORE-075": {
+      "case": "tests/cases/CORE-075.py",
+      "artifact": "episode-distill-parity.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["episode-source","quality-review","version-lock"]
+    },
+    "CORE-076": {
+      "case": "tests/cases/CORE-076.py",
+      "artifact": "v4-erasure-closure.json",
+      "timeout_seconds": 420,
+      "builds": true,
+      "rust": true,
+      "capabilities": ["self-erasure","preview","offline-owner"]
     }
   }
 }

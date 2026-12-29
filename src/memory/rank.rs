@@ -9,40 +9,7 @@ pub fn normalize(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-pub fn terms(text: &str, limit: usize) -> (Vec<String>, Vec<String>) {
-    let (mut long, mut short) = (Vec::new(), Vec::new());
-    for word in text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-    {
-        let n = word.chars().count();
-        if n < 3 {
-            if !short.iter().any(|w| w == word) {
-                short.push(word.to_string());
-            }
-        } else if n > 3 && word.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
-            let chars: Vec<_> = word.chars().collect();
-            for gram in chars.windows(3) {
-                let g = gram.iter().collect::<String>();
-                if !long.contains(&g) {
-                    long.push(g)
-                }
-                if long.len() + short.len() >= limit {
-                    break;
-                }
-            }
-        } else if !long.iter().any(|w| w == word) {
-            long.push(word.to_owned())
-        }
-        if long.len() + short.len() >= limit {
-            break;
-        }
-    }
-    if short.is_empty() && !text.is_empty() && text.chars().count() < 3 {
-        short.push(text.to_owned());
-    }
-    (long, short)
-}
+pub(super) mod lexical;
 pub fn cosine(bytes: &[u8], query: &[f32]) -> Result<f64> {
     if query.is_empty() || bytes.len() != 4 * query.len() {
         return Err("vector dimension mismatch".into());
@@ -68,26 +35,41 @@ pub struct Hit {
     pub text: String,
     pub conflict: String,
     pub importance: i64,
+    pub updated: String,
+    pub confidence: f64,
     pub key: String,
     pub category: String,
     pub lexical: Option<f64>,
     pub semantic: Option<f64>,
 }
 pub fn global(hits: BTreeMap<i64, Hit>, query: &str, limit: usize) -> Vec<Value> {
-    let order = |which: fn(&Hit) -> Option<f64>| -> BTreeMap<i64, usize> {
-        let mut ranks: Vec<_> = hits
-            .values()
-            .filter_map(|h| which(h).map(|s| (h.number, s)))
-            .collect();
-        ranks.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        ranks
-            .into_iter()
-            .enumerate()
-            .map(|(r, (id, _))| (id, r + 1))
-            .collect()
-    };
-    let lex = order(|h| h.lexical);
-    let sem = order(|h| h.semantic);
+    let exact = |h: &Hit| normalize(&h.key) == query || normalize(&h.text) == query;
+    let mut lexical: Vec<_> = hits.values().filter(|h| h.lexical.is_some()).collect();
+    lexical.sort_by(|a, b| {
+        exact(b)
+            .cmp(&exact(a))
+            .then_with(|| b.lexical.unwrap().total_cmp(&a.lexical.unwrap()))
+            .then_with(|| (a.conflict == "contested").cmp(&(b.conflict == "contested")))
+            .then(b.importance.cmp(&a.importance))
+            .then_with(|| b.confidence.total_cmp(&a.confidence))
+            .then(b.updated.cmp(&a.updated))
+            .then(a.number.cmp(&b.number))
+    });
+    let lex: BTreeMap<_, _> = lexical
+        .into_iter()
+        .enumerate()
+        .map(|(rank, h)| (h.number, rank + 1))
+        .collect();
+    let mut semantic: Vec<_> = hits
+        .values()
+        .filter_map(|h| h.semantic.map(|v| (h.number, v)))
+        .collect();
+    semantic.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let sem: BTreeMap<_, _> = semantic
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (id, _))| (id, rank + 1))
+        .collect();
     let mut rows = Vec::new();
     for (id, h) in hits {
         let reason = if h.lexical.is_some() && normalize(&h.key) == query {
@@ -103,17 +85,13 @@ pub fn global(hits: BTreeMap<i64, Hit>, query: &str, limit: usize) -> Vec<Value>
         } else {
             "lexical_match"
         };
-        let band = if matches!(reason, "memory_key_exact" | "content_exact") {
-            21
-        } else {
-            (h.semantic.unwrap_or(0.).max(0.) * 20.) as i32
-        };
+        let first = matches!(reason, "memory_key_exact" | "content_exact");
         let fusion = [lex.get(&id), sem.get(&id)]
             .into_iter()
             .flatten()
             .map(|rank| 1. / (60 + rank) as f64)
             .sum::<f64>();
-        rows.push((band,fusion,h.importance,id,json!({"fact_id":id,"revision":h.revision,"fact":h.id,"text":h.text,"conflict_state":h.conflict,"key":h.key,"lexical_score":h.lexical,"semantic_score":h.semantic,"lexical_rank":lex.get(&id),"semantic_rank":sem.get(&id),"relevance_band":band,"fusion_score":fusion,"selection_reason":reason})));
+        rows.push((first,fusion,h.importance,id,json!({"fact_id":id,"revision":h.revision,"fact":h.id,"text":h.text,"conflict_state":h.conflict,"key":h.key,"lexical_score":h.lexical,"semantic_score":h.semantic,"lexical_rank":lex.get(&id),"semantic_rank":sem.get(&id),"fusion_score":fusion,"selection_reason":reason})));
     }
     rows.sort_by(|a, b| {
         b.0.cmp(&a.0)

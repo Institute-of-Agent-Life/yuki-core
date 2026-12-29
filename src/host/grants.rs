@@ -271,6 +271,7 @@ impl Install {
         for t in &self.tools {
             // A saved external-search policy stays readable for receipt lookup only.
             if crate::tools::contract::Builtin::from_name(&t.name).is_some()
+                || (t.name == crate::tools::contract::PAGE_READER && self.id != "web-fetch")
                 || (crate::tools::contract::retired(&t.name)
                     && !(t.name == "tavily_search" && self.external_search.is_some()))
             {

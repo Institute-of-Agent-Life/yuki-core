@@ -122,8 +122,12 @@ impl Method {
 
 /// A plugin method that a built-in runs as is a binding, never a declaration of its own.
 pub fn is_method(name: &str) -> bool {
-    Method::from_rpc(name).is_some()
+    Method::from_rpc(name).is_some() || matches!(name, AGENT_CONTROL | PAGE_READER)
 }
+/// The connector tool a delegation record's controls are written out through.
+pub const AGENT_CONTROL: &str = "agent_control";
+/// Private RPC behind the public read_webpage declaration.
+pub const PAGE_READER: &str = "webpage_read";
 
 /// Names an earlier surface declared. They stay reserved: no plugin may register one and the
 /// model is never offered one, though durable records keep them. The Manager methods above are
@@ -316,9 +320,13 @@ const COMMAND_INTERNAL: [&str; 11] = [
 fn present(tool: &str, data: &mut Value) {
     let builtin = Builtin::from_name(tool);
     // A Manager answers in the plugin envelope; a built-in it backs reads as the data inside.
-    if builtin
-        .is_some_and(|b| b.method().is_some() || matches!(b, Builtin::CopyFile | Builtin::ViewFile))
-        && success(data)
+    if builtin.is_some_and(|b| {
+        b.method().is_some()
+            || matches!(
+                b,
+                Builtin::CopyFile | Builtin::ViewFile | Builtin::ReadWebpage
+            )
+    }) && success(data)
     {
         *data = data["data"].take();
     }
@@ -432,6 +440,41 @@ fn failure(result: &Value, unknown: bool) -> Value {
         }
     }
     out
+}
+
+/// Exercise the exact compiled declarations and pre-dispatch parsers. No service is started.
+#[cfg(test)]
+#[test]
+#[ignore = "CORE-063 supplies all field witnesses from the pinned source"]
+fn contract_field_witnesses() {
+    use std::{env, fs, path::PathBuf};
+
+    let dir = PathBuf::from(env::var_os("YUKI_FIELD_CASES").unwrap());
+    let samples: Value =
+        serde_json::from_slice(&fs::read(dir.join("cases.json")).unwrap()).unwrap();
+    let mut readings = Map::new();
+    for tool in Builtin::ALL {
+        let name = tool.name();
+        let validator = jsonschema::validator_for(&tool.declaration().schema).unwrap();
+        for (key, case) in samples[name].as_object().unwrap() {
+            let input = &case["input"];
+            assert!(validator.is_valid(input), "{key}: {input}");
+            for (reason, bad) in case["invalid"].as_object().unwrap() {
+                assert!(!validator.is_valid(bad), "{key} accepted {reason}: {bad}");
+            }
+            let result = crate::tools::lower::lower(tool, input);
+            let parsed = match result {
+                Ok(_) => json!({"accepted":true}),
+                Err(e) => json!({"accepted":false,"reason":e.error}),
+            };
+            assert!(readings.insert(key.clone(), parsed).is_none());
+        }
+    }
+    fs::write(
+        dir.join("parsing.json"),
+        serde_json::to_vec(&readings).unwrap(),
+    )
+    .unwrap();
 }
 
 #[cfg(test)]

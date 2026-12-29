@@ -20,6 +20,9 @@ struct Message {
     handle: Option<String>,
     flushed: Option<oneshot::Sender<()>>,
     fetch: Option<(Id, super::gateway_media::Gate)>,
+    /// A delegation control, by its key, or its journal read: claimed at dequeue, which fills the
+    /// frame's params.
+    control: Option<(Id, String, bool)>,
 }
 struct Pending {
     handle: Option<String>,
@@ -56,6 +59,7 @@ impl Session {
                 handle: None,
                 fetch: None,
                 flushed: None,
+                control: None,
             })
             .is_ok()
     }
@@ -68,6 +72,7 @@ impl Session {
             handle: None,
             fetch: None,
             flushed: None,
+            control: None,
         });
     }
     async fn reply(&self, frame: Value) -> Result<()> {
@@ -79,6 +84,7 @@ impl Session {
                 handle: None,
                 fetch: None,
                 flushed: Some(tx),
+                control: None,
             })
             .await?;
         tokio::time::timeout(Duration::from_secs(5), rx).await??;
@@ -91,7 +97,22 @@ impl Session {
         params: Value,
         handle: Option<String>,
     ) -> Result<Value> {
-        self.call_scoped(store, method, params, handle, None).await
+        self.call_scoped(store, method, params, handle, None, None)
+            .await
+    }
+    /// Write the delegation control `key` out as a tool.call, or with `read` its journal read. The
+    /// writer claims it at dequeue; one it does not let out answers {"claimed": what the claim
+    /// said} without reaching the plugin.
+    pub async fn control(&self, store: &Store, key: &str, read: bool) -> Result<Value> {
+        self.call_scoped(
+            store,
+            "tool.call",
+            Value::Null,
+            None,
+            None,
+            Some((key, read)),
+        )
+        .await
     }
     pub(super) async fn fetch_page(
         &self,
@@ -99,7 +120,7 @@ impl Session {
         params: Value,
         gate: super::gateway_media::Gate,
     ) -> Result<Value> {
-        self.call_scoped(store, "gateway.media", params, None, Some(gate))
+        self.call_scoped(store, "gateway.media", params, None, Some(gate), None)
             .await
     }
     async fn call_scoped(
@@ -109,6 +130,7 @@ impl Session {
         params: Value,
         handle: Option<String>,
         fetch: Option<super::gateway_media::Gate>,
+        control: Option<(&str, bool)>,
     ) -> Result<Value> {
         if grants::stable_base() && grants::methods()["methods"].get(method).is_none() {
             if let Some(handle) = handle {
@@ -162,6 +184,7 @@ impl Session {
             handle: handle.clone(),
             fetch: fetch.map(|gate| (id.clone(), gate)),
             flushed: None,
+            control: control.map(|(key, read)| (id.clone(), key.to_owned(), read)),
         };
         if self.send.try_send(msg).is_err() {
             self.pending.lock().await.remove(&id);
@@ -277,7 +300,29 @@ pub async fn launch(
     let waiters = session.pending.clone();
     let writer = tokio::spawn(async move {
         loop {
-            let msg = tokio::select! {biased;_=w_stop.changed()=>break,m=queue.recv()=>match m{Some(v)=>v,None=>break}};
+            let mut msg = tokio::select! {biased;_=w_stop.changed()=>break,m=queue.recv()=>match m{Some(v)=>v,None=>break}};
+            // A delegation control goes out only if the Host's dispatch check, run now in the
+            // transaction that claims it, lets it; its frame is what that claim built.
+            if let Some((request, key, read)) = &msg.control {
+                let claimed = store_writer
+                    .write(crate::store::Mutation::Delegation(
+                        crate::work::delegation::Change::Claim {
+                            key: key.clone(),
+                            generation: Some(instance.clone()),
+                            read: *read,
+                        },
+                    ))
+                    .await
+                    .unwrap_or(Value::Null);
+                if let Some(params) = claimed.get("params") {
+                    msg.frame["params"] = params.clone();
+                } else {
+                    if let Some(p) = waiters.lock().await.remove(request) {
+                        let _ = p.reply.send(Ok(json!({ "claimed": claimed })));
+                    }
+                    continue;
+                }
+            }
             let Ok(mut bytes) = serde_json::to_vec(&msg.frame) else {
                 break;
             };

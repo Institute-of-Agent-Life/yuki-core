@@ -14,6 +14,8 @@ pub enum Term {
     Run(String),
     /// A new message arrives in this conversation.
     Message,
+    /// A direct reply to a confirmed delivery of this Work.
+    Question(String),
     /// So many seconds pass.
     After(f64),
     /// A zoned instant arrives.
@@ -101,13 +103,48 @@ pub async fn propose(
             }
             Term::At(at) => ("time_due", None, None, Some(instant(at)?), None),
             Term::Message => ("conversation", None, None, None, None),
+            Term::Question(event) => {
+                if !super::questions::owns(conn, &id, event).await? {
+                    return Err("wait_question_unavailable".into());
+                }
+                ("question", Some(event.as_str()), None, None, None)
+            }
             Term::Run(key) => {
                 if key.is_empty() {
                     return Err("owned run required".into());
                 }
                 let known:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w WHERE w.parent=?1 AND (w.id=?2 OR EXISTS(SELECT 1 FROM work_runs r WHERE r.work=w.id AND r.execution=?2)))").bind(work).bind(key).fetch_one(&mut *conn).await?;
-                if !known {
+                if super::delegation::is_record(conn, key).await? {
+                    tree::authorize(conn, s, key).await?;
+                    // A peer may observe completion, never the owner's requests.
+                    // A read result can be followed into a new round. Keep an
+                    // unread terminal visible even if another Work resumes it.
+                    let watched = sqlx::query(
+                        "INSERT OR IGNORE INTO work_delegation_watches(wait,work,after_mail)
+                         SELECT ?1,d.work,coalesce((
+                             SELECT max(b.mail) FROM work_result_boundaries b
+                             WHERE b.work=d.work AND (w.terminal_operation IS NOT b.terminal_operation
+                               OR (d.session IS NOT NULL AND w.status='completed' AND w.parent=?3
+                                   AND b.mail<=coalesce((SELECT watermark FROM work_consumption WHERE work=?3),0)))
+                         ),0)
+                         FROM work_delegations d JOIN work_nodes w ON w.id=d.work
+                         JOIN main_turns t ON t.execution=w.owner_execution
+                         WHERE d.work=?2 AND t.window=?4 AND (w.parent=?3 OR d.relationship!='observe')",
+                    )
+                    .bind(&id)
+                    .bind(key)
+                    .bind(work)
+                    .bind(generation)
+                    .execute(&mut *conn)
+                    .await?;
+                    if watched.rows_affected() == 0 {
+                        return Err("delegation wait unavailable or repeated".into());
+                    }
+                } else if !known {
                     return Err("run is not owned by this Work".into());
+                }
+                if known {
+                    super::delegation::refuse_wait(conn, key).await?;
                 }
                 ("owned_run", Some(key.as_str()), None, None, None)
             }
@@ -210,7 +247,40 @@ async fn candidate(
         }
         Some("owned_run") => {
             let key = term["target"].as_str().ok_or("lost child target")?;
-            sqlx::query_scalar("SELECT CASE WHEN w.id=?2 THEN 'child:'||w.id||':'||w.status ELSE 'run:'||r.execution||':'||x.state END FROM work_nodes w LEFT JOIN work_runs r ON r.work=w.id LEFT JOIN executions x ON x.id=r.execution WHERE w.parent=?1 AND ((w.id=?2 AND w.status IN('completed','cancelled','failed')) OR (r.execution=?2 AND x.state IN('completed','held'))) LIMIT 1").bind(work).bind(key).fetch_optional(&mut *conn).await?
+            let ended = sqlx::query_scalar(
+                "SELECT 'child:'||b.work||':'||b.status FROM work_delegation_watches t
+                 JOIN work_result_boundaries b ON b.work=t.work AND b.mail>t.after_mail
+                 WHERE t.wait=?3 AND t.work=?2 AND b.mail=(
+                   SELECT min(m.mail) FROM work_result_boundaries m
+                   WHERE m.work=t.work AND m.mail>t.after_mail)
+                 UNION ALL
+                 SELECT CASE WHEN w.id=?2 THEN 'child:'||w.id||':'||w.status
+                             ELSE 'run:'||r.execution||':'||x.state END
+                 FROM work_nodes w LEFT JOIN work_runs r ON r.work=w.id
+                 LEFT JOIN executions x ON x.id=r.execution
+                 WHERE w.parent=?1 AND NOT EXISTS(
+                   SELECT 1 FROM work_delegation_watches WHERE wait=?3 AND work=?2)
+                   AND ((w.id=?2 AND w.status IN('completed','cancelled','failed'))
+                     OR (r.execution=?2 AND x.state IN('completed','held'))) LIMIT 1",
+            )
+            .bind(work)
+            .bind(key)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            match ended {
+                Some(hit) => Some(hit),
+                // A delegation's request or control result that reached this Work before its
+                // wait armed, still unread, wakes it as one arriving after would.
+                None => sqlx::query_scalar("SELECT 'mail:'||m.source_key FROM work_mail m WHERE m.work=?1 AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=?1),0)
+                    AND CASE WHEN m.kind IN('delegation_request','control') AND json_valid(m.body) THEN json_extract(m.body,'$.work_id') END=?2 ORDER BY m.id LIMIT 1")
+                    .bind(work).bind(key).fetch_optional(&mut *conn).await?,
+            }
+        }
+        Some("question") => {
+            let question = term["target"].as_str().ok_or("lost question event")?;
+            event = super::questions::answer(conn, id, question).await?;
+            event.map(|e| format!("answer:{e}"))
         }
         Some("conversation") | Some("plugin_event") => {
             let plugin = term["target"].as_str().zip(term["detail"].as_str());
@@ -228,6 +298,21 @@ async fn candidate(
     Ok((hit, event))
 }
 
+/// A hit that is a delegation's question for this Work: it ends the wait whatever its mode, since
+/// the run that asked cannot go on until this Work answers.
+fn asks(hit: &Value) -> bool {
+    hit.as_str()
+        .is_some_and(|h| h.starts_with("request:") || h.starts_with("mail:request:"))
+}
+/// Whether a delegation the wait watches has a question for this Work still open, whatever hit its
+/// term first: a control's result may have hit it before the question came.
+async fn asked(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_wait_terms t JOIN work_delegations d ON d.work=t.target
+        JOIN work_nodes n ON n.id=d.work AND n.status IN('active','need_input','queued')
+        JOIN work_delegation_requests r ON r.work=d.work AND r.turn=d.turn
+        WHERE t.wait=? AND t.kind='owned_run' AND r.answer_state='open' AND r.answer_at!='native_terminal')")
+        .bind(id).fetch_one(conn).await?)
+}
 pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bool> {
     let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input') AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work)").bind(id).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(false) };
@@ -244,6 +329,9 @@ pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bo
     {
         return Ok(true);
     }
+    if asked(conn, id).await? {
+        return Ok(true);
+    }
     let work: String = row.try_get("work")?;
     let conditions = terms(conn, id).await?;
     let mut hits = 0;
@@ -252,6 +340,8 @@ pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bo
             if candidate(conn, id, &work, term, now).await?.0.is_some() {
                 return Ok(true);
             }
+        } else if asks(&term["hit"]) {
+            return Ok(true);
         } else {
             hits += 1
         }
@@ -324,8 +414,8 @@ pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Resul
     let complete = if row.try_get::<String, _>("mode")? == "any" {
         hit > 0
     } else {
-        hit == conditions.len()
-    };
+        hit == conditions.len() || conditions.iter().any(|c| asks(&c["hit"]))
+    } || asked(conn, id).await?;
     let expired = row
         .try_get::<Option<i64>, _>("deadline")?
         .is_some_and(|n| n <= now);

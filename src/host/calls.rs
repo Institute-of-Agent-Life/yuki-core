@@ -92,6 +92,11 @@ async fn gate(conn: &mut SqliteConnection, r: &Request, id: &str, generation: &s
             own = r.args["route"]["entry"]==entry && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM host_installations i JOIN assignments s ON s.id=i.bot_stage JOIN accounts a ON a.id=s.account_id WHERE i.plugin=? AND i.bot_stage=? AND a.native=?)")
                 .bind(id).bind(receiver).bind(r.args["route"]["bot"].as_str()).fetch_one(&mut *conn).await?;
         }
+        if super::personal::delivery::gateway(conn, &r.execution, r.parent.as_deref(), id, &r.args)
+            .await?
+        {
+            own = true;
+        }
         if !own {
             return Err("gateway delivery requires original gateway source and route".into());
         }
@@ -158,6 +163,11 @@ async fn identity(conn: &mut SqliteConnection, r: &Request) -> Result<(String, S
     {
         let runs = match crate::tools::lower::stored(&target, &payload) {
             Ok(crate::tools::lower::Request::Sandbox(method, _)) => method.rpc() == r.name,
+            Ok(crate::tools::lower::Request::Search(q)) if q.url.is_some() => {
+                r.name == crate::tools::contract::PAGE_READER
+                    && r.plugin == "web-fetch"
+                    && serde_json::from_str::<Value>(&payload)? == r.args
+            }
             _ => false,
         };
         if !runs {
@@ -340,6 +350,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .bind(row.get::<&str, _>("operation"))
                 .fetch_one(&mut *conn)
                 .await?;
+                super::personal::delivery::gateway(conn, &exec, parent.as_deref(), plugin, &args)
+                    .await?;
                 super::preparation::check(
                     conn,
                     plugin,
@@ -498,11 +510,19 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 if let Some(version) = args["media"]["artifact_id"].as_str() {
                     sqlx::query("INSERT OR IGNORE INTO social_part_versions SELECT ?1,?2,v.id FROM media_versions v JOIN host_media_selected sel ON sel.version=v.id AND sel.digest=v.digest WHERE sel.handle=?3 AND v.id=?4").bind(&exec).bind(row.get::<String,_>("operation")).bind(handle).bind(version).execute(&mut *conn).await?;
                 }
+                // Late ACKs belong to the route accepted before dispatch even
+                // if the Work has moved again or its destination is now closed.
+                let frozen: Option<(String,String,String)> = sqlx::query_as(
+                    "SELECT n.principal,d.id,d.bot_stage FROM operations o
+                     JOIN personal_send_moves p ON p.execution=o.namespace AND p.operation=o.parent
+                     JOIN personal_work_moves m ON m.id=p.location JOIN entries d ON d.id=m.destination
+                     JOIN work_nodes n ON n.id=m.work WHERE o.namespace=? AND o.operation_id=?",
+                ).bind(&exec).bind(row.get::<&str, _>("operation")).fetch_optional(&mut *conn).await?;
                 if let Some((origin, scene, stage)) =
-                    super::participation::self_binding(conn, &exec).await?
+                    frozen.or(super::participation::self_binding(conn, &exec).await?)
                 {
                     if scene != entry {
-                        return Err("SELF delivery scene changed".into());
+                        return Err("original delivery scene changed".into());
                     }
                     sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) VALUES(?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
                         .bind(stage).bind(entry).bind(body["locator"].as_str()).bind(&exec).bind(row.try_get::<String,_>("operation")?).bind(origin).bind(args["part"].to_string()).execute(&mut *conn).await?;

@@ -184,6 +184,107 @@ pub async fn spellings(conn: &mut SqliteConnection, group: &Group) -> Result<Vec
         .collect())
 }
 
+fn native_key(space: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("gateway-group:{:x}", Sha256::digest(space.as_bytes()))
+}
+
+fn native_control(frame: &super::admit::Frame) -> Option<bool> {
+    use super::admit::{Kind, Segment};
+    let [Segment::Text { text }] = frame.segments.as_slice() else {
+        return None;
+    };
+    if frame.kind != Kind::Message {
+        return None;
+    }
+    let normalized = text.to_ascii_lowercase();
+    match normalized.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["/ai", "on"] | ["/ai", "admin", "group", "current", "enable"] => Some(true),
+        ["/ai", "off"] | ["/ai", "admin", "group", "current", "disable"] => Some(false),
+        _ => None,
+    }
+}
+
+/// One switch per canonical platform/namespace/space, shared across topics. The
+/// receipt, authority check and switch mutation share the Host writer transaction.
+pub(crate) async fn admit_native(
+    conn: &mut SqliteConnection,
+    plugin: &str,
+    platform: &str,
+    mut frame: super::admit::Frame,
+    accept: bool,
+) -> Result<(Value, bool)> {
+    use super::admit::{self, Kind, Segment};
+    use crate::operator::domain;
+    use sha2::{Digest, Sha256};
+
+    let Some(space) = frame
+        .space
+        .clone()
+        .filter(|_| matches!(platform, "telegram" | "feishu" | "lark"))
+    else {
+        return admit::from_gateway(conn, frame, accept).await;
+    };
+    let key = native_key(&space);
+    let previous = domain::get(conn, &key).await?.unwrap_or_default();
+    let disabled = previous["enabled"] == false;
+    let control = native_control(&frame);
+    let original: Option<bool> = sqlx::query_scalar(
+        "SELECT coalesce(json_extract(e.envelope,'$.segments[0].kind') LIKE 'group-suppressed:%',0)
+         FROM host_ingress h JOIN events e ON e.id=h.event WHERE h.plugin=? AND h.source=?",
+    )
+    .bind(plugin)
+    .bind(&frame.source)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let occurred = frame.occurred;
+    let account = frame.account.clone();
+    let observed = frame.observed;
+    // Retain a replay fingerprint, never a recoverable message or media segment.
+    if original.unwrap_or(disabled || control.is_some()) {
+        let fingerprint = Sha256::digest(serde_json::to_vec(&(
+            &frame.kind,
+            &frame.segments,
+            &frame.sender,
+        ))?);
+        frame.kind = Kind::Data;
+        frame.sender = None;
+        frame.segments = vec![Segment::Opaque {
+            kind: format!("group-suppressed:{fingerprint:x}"),
+        }];
+    }
+    let receipt =
+        admit::from_gateway(conn, frame, accept && !disabled && control.is_none()).await?;
+    if let (Some(enabled), Some(at)) = (control, occurred)
+        && accept
+        && receipt.1
+        && previous["occurred"].as_i64().is_none_or(|last| at >= last)
+    {
+        let actor =
+            crate::identity::assignment::resolve(conn, &account, observed, occurred).await?;
+        if actor["status"] == "active" && actor["status_at_source"] == "active"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM persons WHERE id=? AND current_root IS NULL AND admin AND enabled)",
+            )
+            .bind(actor["original"].as_str())
+            .fetch_one(&mut *conn)
+            .await?
+        {
+            domain::put(conn, &key, &json!({"enabled":enabled,"event":receipt.0["event"],"occurred":at})).await?;
+            if !enabled {
+                sqlx::query(
+                    "UPDATE host_command_events SET state='refused' WHERE state='queued' AND event IN
+                    (SELECT e.id FROM events e JOIN entries d ON d.id=e.entry_id WHERE d.scope='group' AND d.space=?)",
+                )
+                .bind(space)
+                .execute(conn)
+                .await?;
+            }
+        }
+    }
+    Ok(receipt)
+}
+
 /// The one check every path makes, each in its own final transaction: whether the group a space
 /// names, read the way the Bot `stage` receives it, has its one switch off.
 pub async fn closed(conn: &mut SqliteConnection, space: Option<&str>, stage: &str) -> Result<bool> {
@@ -193,6 +294,11 @@ pub async fn closed(conn: &mut SqliteConnection, space: Option<&str>, stage: &st
     let Some((platform, namespace)) = receiver(conn, stage).await? else {
         return Ok(false);
     };
+    if matches!(platform.as_str(), "telegram" | "feishu" | "lark") {
+        return Ok(crate::operator::domain::get(conn, &native_key(space))
+            .await?
+            .is_some_and(|switch| switch["enabled"] == false));
+    }
     // A space that names no valid group number names no group to be closed; admission refuses it.
     let Ok(Some(group)) = Group::parse(space, &platform, &namespace) else {
         return Ok(false);

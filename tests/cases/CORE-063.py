@@ -576,6 +576,54 @@ class Manager:
         return json.loads(answered.read_bytes())
 
 
+def direct_page(ctx):
+    """An installed reader can open historical public URLs without enabling search."""
+    owner = Owner(ctx, "page-reader", 63)
+    peer = Manager(owner, ctx.working / "page-peer")
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
+            cfg.write(peer.config(ctx, ["webpage_read"], plugin="web-fetch"))
+        with owner.svc.running():
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            event = owner.human("读一下之前的茶单")
+            wire, answer = owner.wire(model)
+            names = wire_names(wire)
+            ctx.equal("direct page access declares no search or private reader RPC",
+                      [n for n in names if n in {"web_search", "read_webpage", "webpage_read"}],
+                      ["read_webpage"])
+            refused = [
+                call("no-url", "read_webpage", {}),
+                call("extra-page", "read_webpage", {"url": PAGE, "query": "x"}),
+                call("local-page", "read_webpage", {"url": "http://127.0.0.1/"}),
+                call("hidden-reader", "webpage_read", {"url": PAGE}),
+            ]
+            reply(answer, calls=refused)
+            wire, answer = owner.wire(model)
+            errors, _ = results(wire, {c["id"] for c in refused})
+            ctx.check("malformed, local and undeclared reads never reach the plugin",
+                      set(errors) == {c["id"] for c in refused} and not list(peer.folder.glob("call-*.json"))
+                      and all(v.get("ok") is False for v in errors.values()))
+            observed = []
+            for key, args in [("page-history", {"url": PAGE}), ("page-query", {"url": PAGE, "question": "茶价"})]:
+                reply(answer, calls=[call(key, "read_webpage", args)])
+                frame = peer.take()
+                params = frame["params"]
+                ctx.equal(key + " sends only the original page arguments to the installed reader",
+                          [params["name"], params["arguments"]], ["webpage_read", args])
+                data = {"sources": [{"url": PAGE, "relevant_content": PAGE_TEXT}], "partial_failure": False}
+                peer.answer(frame, data)
+                wire, answer = owner.wire(model)
+                seen, _ = results(wire, {key})
+                ctx.equal(key + " returns the actual page evidence to the model", seen[key]["sources"], data["sources"])
+                observed.append({"params": args, "sources": seen[key]["sources"]})
+            reply(answer, "done")
+            owner.finished(event)
+            ctx.equal("the page reader makes no extra model requests",
+                      owner.rows("SELECT count(*) FROM model_requests"), [(4,)])
+            return {"plugin": "web-fetch", "transport": "fixture", "calls": observed, "refused": errors}
+
+
 def manager(ctx):
     """Built-in tools whose backend is an installed Manager: the operation keeps the model's call, the
     Host call carries the RPC method, and copy_file copies bytes."""
@@ -1476,8 +1524,11 @@ def run(ctx):
     ctx.equal("a result with no business data, or an old failed receipt, is not read as confirmed",
               [outcome.state(v) == "confirmed" for v in ({}, {"state": "failed"}, None, {"ok": True}, {"id": 1})],
               [False, False, False, True, True])
+    from tests.harness import contract_fields
     pinned = contract(ctx)
+    contract_fields.verify(ctx, pinned)
     evidence, retired = live(ctx, pinned)
+    ctx.write("direct-page-reader.json", direct_page(ctx))
     evidence["self_memory"] = self_memory(ctx)
     hosted = manager(ctx)
     evidence["image_result"] = image_result(ctx)

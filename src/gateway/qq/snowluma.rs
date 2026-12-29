@@ -1,0 +1,532 @@
+use super::{Admission, Hub, Inner, Join, credentials, frame};
+use crate::Result;
+use axum::{
+    Json, Router,
+    extract::{
+        State,
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone)]
+struct Endpoint {
+    hub: Hub,
+    key: Option<credentials::Key>,
+}
+
+pub(super) fn routes(hub: Hub) -> Router {
+    let key = std::env::var("ONEBOT_ACCESS_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(|s| credentials::digest(&s));
+    let mut router = Router::new().route("/onebot/v11/snowluma/lifecycle-state", get(lifecycle));
+    if key.is_some() {
+        router = router
+            .route("/onebot/v11/snowluma/ws", get(upgrade))
+            .route("/onebot/v11/snowluma/ws/", get(upgrade));
+    }
+    router.with_state(Endpoint { hub, key })
+}
+
+impl Endpoint {
+    fn bearer<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        let all = headers.get_all("authorization");
+        let mut values = all.iter();
+        let (scheme, token) = values.next()?.to_str().ok()?.split_once(' ')?;
+        let token = token.trim();
+        (values.next().is_none()
+            && scheme.eq_ignore_ascii_case("bearer")
+            && !token.is_empty()
+            && credentials::same(&credentials::digest(token), self.key.as_ref()?))
+        .then_some(token)
+    }
+}
+
+async fn lifecycle(State(endpoint): State<Endpoint>, headers: HeaderMap) -> Response {
+    if endpoint.bearer(&headers).is_none() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"detail":"unauthorized"})),
+        )
+            .into_response();
+    }
+    let Some(inner) = endpoint.hub.0 else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"detail":"unavailable"})),
+        )
+            .into_response();
+    };
+    Json(inner.monitor.state(&inner)).into_response()
+}
+
+pub(super) async fn refuse(mut socket: WebSocket, reason: &'static str) {
+    let close = Message::Close(Some(CloseFrame {
+        code: 1008,
+        reason: reason.into(),
+    }));
+    let _ = tokio::time::timeout(Duration::from_secs(1), socket.send(close)).await;
+}
+
+async fn upgrade(
+    State(endpoint): State<Endpoint>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let ws = ws.max_message_size(1024 * 1024);
+    let Some(token) = endpoint.bearer(&headers) else {
+        let reason = if headers.contains_key("authorization") {
+            "Authorization Header is invalid"
+        } else {
+            "Missing Authorization Header"
+        };
+        return ws.on_upgrade(move |socket| refuse(socket, reason));
+    };
+    let Some(inner) = endpoint.hub.0 else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let bot = headers
+        .get("x-self-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    // The process token must also belong to the registered Bot. It cannot
+    // bypass a per-Bot key or activate a staged credential without proof.
+    let Admission::Current(generation) = inner.credentials.admit(bot, token) else {
+        return ws.on_upgrade(|socket| refuse(socket, "unavailable"));
+    };
+    if headers.get_all("x-self-id").iter().count() != 1 {
+        return ws.on_upgrade(|socket| refuse(socket, "invalid self id"));
+    }
+    let bot = bot.to_owned();
+    ws.on_upgrade(move |socket| {
+        let session = inner
+            .next
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        super::connection(inner, bot, socket, session, Join::Snow(generation))
+    })
+}
+
+pub(super) struct Health {
+    pub(super) snow: bool,
+    online: bool,
+    good: bool,
+    last: Instant,
+    stale_after: Duration,
+}
+
+impl Health {
+    pub(super) fn new(snow: bool) -> Self {
+        Self {
+            snow,
+            online: true,
+            good: true,
+            last: Instant::now(),
+            stale_after: Duration::from_secs(75),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Activity {
+    in_flight: usize,
+    last: Option<Instant>,
+    disconnected: HashMap<String, i64>,
+}
+
+pub(super) struct Monitor {
+    activity: Arc<Mutex<Activity>>,
+    max_age: i64,
+    started: i64,
+}
+
+impl Monitor {
+    pub(super) fn new() -> Result<Self> {
+        let max_age = std::env::var("ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS")
+            .ok()
+            .map(|s| s.parse::<i64>())
+            .transpose()?
+            .unwrap_or(3600);
+        if max_age < 0 {
+            return Err("invalid OneBot catch-up age".into());
+        }
+        Ok(Self {
+            activity: Arc::default(),
+            max_age,
+            started: now_millis(),
+        })
+    }
+
+    pub(super) fn disconnected(&self, bot: &str) {
+        self.activity
+            .lock()
+            .unwrap()
+            .disconnected
+            .entry(bot.to_owned())
+            .or_insert_with(now);
+    }
+
+    fn state(&self, inner: &Inner) -> Value {
+        let active = inner.active.lock().unwrap();
+        let activity = self.activity.lock().unwrap();
+        let connected = !active.is_empty();
+        let online = connected && active.values().all(|p| p.health.online);
+        let good = online
+            && active
+                .values()
+                .all(|p| p.health.good && p.health.last.elapsed() < p.health.stale_after);
+        let retired = inner.retired.lock().unwrap();
+        let pending: usize = active
+            .values()
+            .chain(retired.values())
+            .map(|p| {
+                p.probes
+                    .iter()
+                    .filter(|(key, tx)| !key.starts_with("catchup-") && !tx.is_closed())
+                    .count()
+            })
+            .sum();
+        let quiet = activity.last.map_or(86400.0, |t| t.elapsed().as_secs_f64());
+        json!({"connected":connected,"online":online,"good":good,
+               "in_flight_count":activity.in_flight+pending,
+               "quiet_seconds":(quiet*100.0).round()/100.0,"display_active":false})
+    }
+}
+
+pub(super) struct Handling(Arc<Mutex<Activity>>);
+impl Drop for Handling {
+    fn drop(&mut self) {
+        let mut activity = self.0.lock().unwrap();
+        activity.in_flight -= 1;
+        activity.last = Some(Instant::now());
+    }
+}
+
+pub(super) fn observe(inner: &Inner, bot: &str, session: u64, packet: &Value) -> Option<Handling> {
+    let mut active = inner.active.lock().unwrap();
+    let peer = active.get_mut(bot).filter(|p| p.session == session)?;
+    let h = &mut peer.health;
+    h.last = Instant::now();
+    if packet["post_type"] == "meta_event" {
+        if let Some(interval) = packet["interval"].as_u64().filter(|v| *v > 0) {
+            h.stale_after =
+                Duration::from_millis(interval.saturating_mul(5) / 2).max(Duration::from_secs(75));
+        }
+        h.online = packet["status"]["online"].as_bool().unwrap_or(h.online);
+        h.good = packet["status"]["good"].as_bool().unwrap_or(h.good);
+        if !h.online || !h.good {
+            inner.monitor.disconnected(bot);
+        }
+        return None;
+    }
+    let mut activity = inner.monitor.activity.lock().unwrap();
+    activity.last = Some(Instant::now());
+    activity.in_flight += 1;
+    Some(Handling(inner.monitor.activity.clone()))
+}
+
+fn now() -> i64 {
+    now_millis() / 1000
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(i64::MAX)
+}
+
+struct Target {
+    entry: String,
+    id: i64,
+    group: bool,
+    generation: i64,
+    since: i64,
+}
+
+impl Target {
+    fn accepts(&self, packet: &Value, bot: &str, until: i64) -> bool {
+        let scope = if self.group { "group" } else { "private" };
+        let field = if self.group { "group_id" } else { "user_id" };
+        let Some(sender) = frame::id(&packet["user_id"]) else {
+            return false;
+        };
+        packet["time"]
+            .as_i64()
+            .is_some_and(|t| (self.since..=until).contains(&t))
+            && sender != bot
+            && packet
+                .get("self_id")
+                .is_none_or(|v| frame::id(v).as_deref() == Some(bot))
+            && packet.get("message_type").is_none_or(|v| v == scope)
+            && packet.get("post_type").is_none_or(|v| v == "message")
+            && frame::id(&packet[field]).as_deref() == Some(self.id.to_string().as_str())
+            && frame::id(&packet["message_id"]).is_some()
+            && packet.get("topic_id").is_none_or(Value::is_null)
+    }
+}
+
+async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
+    use crate::ingress::group_recovery::Group;
+    use sqlx::Row;
+    let stage = &inner.bots[bot].stage;
+    let lost = inner
+        .monitor
+        .activity
+        .lock()
+        .unwrap()
+        .disconnected
+        .get(bot)
+        .copied();
+    let anchor: Option<i64> = match lost {
+        Some(n) => Some(n),
+        None => {
+            sqlx::query_scalar(
+                "SELECT max(occurred_at)/1000 FROM events WHERE bot_stage=? AND observed_at<?",
+            )
+            .bind(stage)
+            .bind(inner.monitor.started)
+            .fetch_one(inner.store.readers())
+            .await?
+        }
+    };
+    let Some(anchor) = anchor else {
+        return Ok(Vec::new());
+    };
+    let since = anchor
+        .saturating_sub(30)
+        .max(until.saturating_sub(inner.monitor.max_age));
+    let rows = sqlx::query(
+        "SELECT d.id,d.space,a.native,coalesce(w.generation,1) AS generation,
+           (SELECT max(x.observed_at)/1000 FROM events x JOIN main_controls c ON x.id=c.event
+            WHERE x.entry_id=d.id AND c.command='/ai new') AS reset_time
+         FROM entries d JOIN events e ON e.entry_id=d.id AND e.bot_stage=?1
+         JOIN accepted_sources ok ON ok.event_id=e.id
+         LEFT JOIN assignments s ON s.id=d.actor_stage AND s.status='active'
+         LEFT JOIN accounts a ON a.id=s.account_id
+         LEFT JOIN main_windows w ON w.conversation=d.id
+         WHERE d.closed_at IS NULL AND d.topic IS NULL AND (d.scope='group' OR
+             (d.bot_stage=?1 AND a.platform='qq' AND a.namespace=?2))
+         AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
+         GROUP BY d.id ORDER BY max(e.id) DESC",
+    )
+    .bind(stage)
+    .bind(&inner.namespace)
+    .fetch_all(inner.store.readers())
+    .await?;
+    let mut result = Vec::new();
+    let mut private = 0;
+    for row in rows {
+        let space: Option<String> = row.try_get("space")?;
+        let group = space.is_some();
+        let native = if let Some(space) = space {
+            let Ok(Some(g)) = Group::parse(&space, "qq", &inner.namespace) else {
+                continue;
+            };
+            if g.namespace != inner.namespace || !inner.groups.contains_key(&g.native) {
+                continue;
+            }
+            // Without an activation timestamp for a switched group we cannot
+            // prove which historical messages arrived while it was paused.
+            let switched: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=? AND native_group=?)",
+            )
+            .bind(&inner.namespace)
+            .bind(&g.native)
+            .fetch_one(inner.store.readers())
+            .await?;
+            if switched
+                || bot != inner.designated
+                || matches!(inner.groups[&g.native], super::GroupPolicy::Paused)
+            {
+                continue;
+            }
+            g.native
+        } else {
+            if private >= 50 {
+                continue;
+            }
+            private += 1;
+            row.try_get("native")?
+        };
+        let Ok(id) = native.parse::<i64>() else {
+            continue;
+        };
+        if id <= 0 || native != id.to_string() {
+            continue;
+        }
+        let reset: Option<i64> = row.try_get("reset_time")?;
+        result.push(Target {
+            entry: row.try_get("id")?,
+            generation: row.try_get("generation")?,
+            id,
+            group,
+            since: reset.map_or(since, |t| since.max(t + 1)),
+        });
+    }
+    Ok(result)
+}
+
+async fn history(
+    inner: &Inner,
+    bot: &str,
+    session: u64,
+    target: &Target,
+    until: i64,
+) -> Result<()> {
+    let echo = format!(
+        "catchup-{}",
+        inner
+            .next
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let request = if target.group {
+        json!({"action":"get_group_msg_history","params":{"group_id":target.id,"count":20},"echo":echo})
+    } else {
+        json!({"action":"get_friend_msg_history","params":{"user_id":target.id,"count":20},"echo":echo})
+    };
+    let (sender, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut active = inner.active.lock().unwrap();
+        let peer = active
+            .get_mut(bot)
+            .filter(|p| p.session == session && p.health.online && p.health.good)
+            .ok_or("connection changed")?;
+        peer.probes.retain(|_, tx| !tx.is_closed());
+        if peer.probes.len() >= 32 {
+            return Err("probe limit".into());
+        }
+        peer.tx.try_send(request.to_string())?;
+        peer.probes.insert(echo, sender);
+    }
+    let reply = tokio::time::timeout(Duration::from_secs(5), rx).await??;
+    if reply["status"] != "ok" || reply["retcode"] != 0 {
+        return Err("history unavailable".into());
+    }
+    let mut items = reply["data"]
+        .get("messages")
+        .and_then(Value::as_array)
+        .or_else(|| reply["data"].as_array())
+        .ok_or("invalid history")?
+        .clone();
+    items.sort_by_key(|v| v["time"].as_i64());
+    for mut item in items {
+        if !target.accepts(&item, bot, until) {
+            continue;
+        }
+        item["post_type"] = json!("message");
+        item["message_type"] = json!(if target.group { "group" } else { "private" });
+        item["self_id"] = json!(bot);
+        if super::recovery::command(&item, bot).is_some() {
+            continue;
+        }
+        let _route = inner.topology.read().await;
+        let current = inner
+            .active
+            .lock()
+            .unwrap()
+            .get(bot)
+            .is_some_and(|p| p.session == session && p.health.online && p.health.good);
+        if !current {
+            return Err("lost connection".into());
+        }
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id
+             WHERE d.id=? AND d.closed_at IS NULL AND coalesce(w.generation,1)=?
+             AND NOT EXISTS(SELECT 1 FROM event_locators WHERE receiver=? AND native_id=?)
+             AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=? AND native_group=?))",
+        )
+        .bind(&target.entry)
+        .bind(target.generation)
+        .bind(&inner.bots[bot].stage)
+        .bind(frame::id(&item["message_id"]))
+        .bind(&inner.namespace)
+        .bind(target.group.then(|| target.id.to_string()))
+        .fetch_one(inner.store.readers())
+        .await?;
+        if eligible {
+            let _handling = observe(inner, bot, session, &item);
+            frame::receive(inner, bot, &item).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Polled alongside both halves of this socket. Cancellation drops the pending
+/// probe and never completes a later connection's catch-up.
+pub(super) async fn catchup(inner: &Inner, bot: &str, session: u64, snow: bool) {
+    if snow && inner.monitor.max_age > 0 {
+        let until = now();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if let Ok(plan) = targets(inner, bot, until).await {
+            let mut complete = true;
+            for target in plan {
+                if history(inner, bot, session, &target, until).await.is_err() {
+                    complete = false;
+                }
+            }
+            if complete
+                && inner
+                    .active
+                    .lock()
+                    .unwrap()
+                    .get(bot)
+                    .is_some_and(|p| p.session == session && p.health.online && p.health.good)
+            {
+                inner
+                    .monitor
+                    .activity
+                    .lock()
+                    .unwrap()
+                    .disconnected
+                    .remove(bot);
+            }
+        }
+    }
+    std::future::pending().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn age_and_destination_are_both_checked_before_replay() {
+        let target = Target {
+            entry: "conversation".into(),
+            id: 200,
+            group: false,
+            generation: 1,
+            since: 400,
+        };
+        let mut item = json!({"user_id":200,"message_id":500,"time":400});
+        assert!(target.accepts(&item, "100", 4000));
+        for time in [399, 4001] {
+            item["time"] = json!(time);
+            assert!(!target.accepts(&item, "100", 4000));
+        }
+        item["time"] = json!(4000);
+        assert!(target.accepts(&item, "100", 4000));
+        for (key, value) in [
+            ("user_id", json!(201)),
+            ("self_id", json!(101)),
+            ("message_type", json!("group")),
+            ("post_type", json!("message_sent")),
+        ] {
+            let mut bad = item.clone();
+            bad[key] = value;
+            assert!(!target.accepts(&bad, "100", 4000));
+        }
+    }
+}

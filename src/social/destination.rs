@@ -119,6 +119,24 @@ pub(super) async fn select(
     actor: &str,
     op: &str,
 ) -> Result<(Route, Option<i64>)> {
+    if let Some(dest) = crate::host::personal::delivery::route(db, exec, op).await? {
+        crate::runtime::effects::authorize(db, exec, actor, true).await?;
+        if dest.platform != "qq" {
+            return Err(Refused("work_destination_unavailable").into());
+        }
+        return Ok((
+            Route {
+                entry: dest.entry,
+                stage: dest.stage,
+                target: dest.native.parse()?,
+                private_stage: Some(dest.binding),
+                group: false,
+                window: dest.generation,
+                revision: None,
+            },
+            None,
+        ));
+    }
     let mut home = send::route(db, exec, actor).await?;
     let raw:Option<String>=sqlx::query_scalar("SELECT json_extract(payload,'$.target') FROM operations WHERE namespace=? AND operation_id=? AND action='external' AND target='send'").bind(exec).bind(op).fetch_one(&mut *db).await?;
     let Some(raw) = raw else {
@@ -153,6 +171,9 @@ pub(super) async fn select(
     };
     if target.matches(db, &home.entry).await? {
         return Ok((home, None));
+    }
+    if actor.starts_with("proactive:") {
+        return Err("permission_denied".into());
     }
     // The directory is bounded to this original human; delegated Work cannot expand its home.
     let scope = query::members::scope(db, exec, actor).await?;

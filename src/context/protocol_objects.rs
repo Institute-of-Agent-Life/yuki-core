@@ -137,8 +137,15 @@ pub async fn history(
             calls.push(json!({"call_id":id,"effect_key":row.get::<String,_>("operation_id"),"tool":name,"arguments":args,"result":receipt}));
         }
         for row in &intents {
-            crate::media::append_image(conn, cfg, exec, row.try_get("operation_id")?, &mut body)
-                .await?;
+            crate::media::append_image(
+                conn,
+                cfg,
+                exec,
+                row.try_get("operation_id")?,
+                row.try_get("call_id")?,
+                &mut body,
+            )
+            .await?;
         }
         let paid_parts = parts(p, &body)?;
         let pieces = paid_parts

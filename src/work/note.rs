@@ -16,7 +16,11 @@ pub(super) async fn validate(
             if fact["text"].as_str().is_none_or(|s| s.trim().is_empty()) {
                 return Err("empty Work note fact".into());
             }
-            for reference in fact["refs"].as_array().ok_or("missing Work note refs")? {
+            let refs = fact["refs"]
+                .as_array()
+                .filter(|refs| !refs.is_empty())
+                .ok_or("missing Work note refs")?;
+            for reference in refs {
                 let reference = reference.as_str().ok_or("invalid Work note ref")?;
                 if reference == "goal" {
                     continue;

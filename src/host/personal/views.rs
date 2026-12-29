@@ -17,7 +17,7 @@ pub async fn me(conn: &mut SqliteConnection, who: &Principal) -> Result<Value> {
     let view = entry(conn, who, own).await?;
     let rows=sqlx::query("SELECT a.id,a.status,c.platform,p.name,p.id AS owner FROM assignments a JOIN accounts c ON c.id=a.account_id JOIN persons p ON p.id=a.original_person AND p.enabled WHERE coalesce(p.current_root,p.id)=? ORDER BY a.id").bind(&who.root).fetch_all(&mut *conn).await?;
     let bindings:Vec<_>=rows.iter().map(|r|json!({"binding_id":r.get::<&str,_>("id"),"platform":r.get::<&str,_>("platform"),"display_name":r.get::<&str,_>("name"),"status":r.get::<&str,_>("status"),"source_person_id":r.get::<&str,_>("owner")})).collect();
-    let rows=sqlx::query("SELECT d.id,d.purpose,d.label,d.created,d.revoked FROM personal_devices d JOIN device_origins x ON x.device_id=d.id JOIN persons p ON p.id=x.original_person AND p.enabled WHERE coalesce(p.current_root,p.id)=? ORDER BY d.created,d.id").bind(&who.root).fetch_all(&mut *conn).await?;
+    let rows=sqlx::query("SELECT d.id,d.purpose,d.label,d.created,d.revoked FROM personal_devices d JOIN device_origins x ON x.device_id=d.id JOIN persons p ON p.id=x.original_person AND p.enabled WHERE coalesce(p.current_root,p.id)=? AND NOT EXISTS(SELECT 1 FROM deleted_chat_devices gone WHERE gone.device=d.id) ORDER BY d.created,d.id").bind(&who.root).fetch_all(&mut *conn).await?;
     let mut devices = Vec::new();
     for r in rows {
         devices.push(json!({"device_id":r.get::<&str,_>("id"),"purpose":r.get::<&str,_>("purpose"),"label":r.get::<&str,_>("label"),"created_at":credentials::stamp(r.get("created"))?,"revoked_at":r.get::<Option<i64>,_>("revoked").map(credentials::stamp).transpose()?}));
@@ -35,7 +35,14 @@ pub async fn works(
     who: &Principal,
     before: Option<&str>,
     limit: i64,
+    group: Option<&str>,
+    origin: &str,
 ) -> Result<Value> {
+    if !matches!(group, None | Some("ended" | "active"))
+        || !matches!(origin, "all" | "this_entry" | "other")
+    {
+        return Err("validation_error".into());
+    }
     if !(1..=100).contains(&limit) {
         return Err("invalid_page_size".into());
     }
@@ -50,8 +57,8 @@ pub async fn works(
     {
         return Err("invalid_cursor".into());
     }
-    let rows:Vec<(String,i64)>=sqlx::query_as("SELECT w.id,w.updated FROM work_nodes w JOIN persons p ON p.id=w.principal AND p.enabled JOIN executions x ON x.id=w.owner_execution JOIN entries e ON e.id=w.entry AND e.closed_at IS NULL WHERE coalesce(p.current_root,p.id)=?1 AND w.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id) AND (?2 IS NULL OR (w.updated,w.id)<(?2,?3)) ORDER BY w.updated DESC,w.id DESC LIMIT ?4")
-        .bind(&who.root).bind(cursor.as_ref().map(|(t,_)|(*t*1000.).round() as i64)).bind(cursor.as_ref().map(|(_,k)|k)).bind(limit+1).fetch_all(&mut *conn).await?;
+    let rows:Vec<(String,i64)>=sqlx::query_as("SELECT w.id,w.updated FROM work_nodes w JOIN persons p ON p.id=w.principal AND p.enabled JOIN executions x ON x.id=w.owner_execution JOIN entries e ON e.id=w.entry AND e.closed_at IS NULL WHERE coalesce(p.current_root,p.id)=?1 AND w.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id) AND (?2 IS NULL OR (w.updated,w.id)<(?2,?3)) AND (?5 IS NULL OR (w.parent IS NULL AND ((?5='ended')=(w.status IN ('completed','cancelled','failed'))))) AND (?6='all' OR ((?6='this_entry')=(w.entry=?7))) ORDER BY w.updated DESC,w.id DESC LIMIT ?4")
+        .bind(&who.root).bind(cursor.as_ref().map(|(t,_)|(*t*1000.).round() as i64)).bind(cursor.as_ref().map(|(_,k)|k)).bind(limit+1).bind(group).bind(origin).bind(&who.entry).fetch_all(&mut *conn).await?;
     let mut out = Vec::new();
     for (id, _) in rows.iter().take(limit as usize) {
         out.push(work::project(conn, who, id).await?);
@@ -64,7 +71,14 @@ pub async fn works(
     };
     Ok(json!({"works":out,"next_before":next}))
 }
-pub async fn home(conn: &mut SqliteConnection, who: &Principal) -> Result<Value> {
+pub async fn home(
+    conn: &mut SqliteConnection,
+    who: &Principal,
+    filter: Option<&str>,
+) -> Result<Value> {
+    if filter.is_some_and(|v| v != "active") {
+        return Err("validation_error".into());
+    }
     let main = entry(
         conn,
         who,
@@ -76,7 +90,7 @@ pub async fn home(conn: &mut SqliteConnection, who: &Principal) -> Result<Value>
     for id in ids {
         items.push(entry(conn, who, &id).await?);
     }
-    let w = works(conn, who, None, 20).await?;
+    let w = works(conn, who, None, 20, filter, "all").await?;
     Ok(
         json!({"main":main,"entries":items,"works":w["works"],"snapshot_at":credentials::stamp(credentials::now()?)?}),
     )

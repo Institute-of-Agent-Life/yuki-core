@@ -1,0 +1,13 @@
+{
+  "commit": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
+  "files": {
+    "migrations/versions/0164_memory_profiles.py": "8fac8cb963c8ab877ee062ce7c1bf3c52dd529ba",
+    "migrations/versions/0166_memory_profile_topics.py": "a8abd81e91ff819001e8dfb05d8be7c80665c390",
+    "migrations/versions/0181_dream_publication.py": "e76106b8bdd92935599fc8b912320f4cda5066ed",
+    "src/yuki/memory/dream/repository.py": "0177507b286c6776dbef390fca337b09d38fae7d",
+    "src/yuki/memory/profile_admin.py": "d7f3225321c1ff96f377503f12b176f299b2c5f8",
+    "src/yuki/memory/profile_selection.py": "c259a939c856c09569e68afcc3f340fa5baf893b",
+    "src/yuki/memory/profiles.py": "f4635ed25a9d49ebf58a4c91f48725f60354a4bb",
+    "tests/integration/test_memory_recall_topics_e2e.py": "0b160ece9e039c89977b7d15529fc3923cd2f1c1"
+  }
+}

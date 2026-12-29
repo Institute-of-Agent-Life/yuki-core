@@ -22,7 +22,7 @@ const MEMORABLE: usize = 10;
 const TAIL_LINES: usize = 20;
 /// Plans one write transaction applies; a plan over many audiences takes several.
 const BATCH: usize = 16;
-const DEFAULT_ZONE: &str = "Asia/Shanghai";
+pub(super) const DEFAULT_ZONE: &str = "Asia/Shanghai";
 const HEADER: &str = "常驻记忆（少量稳定条目；其余记忆用 search_memory 查，可按 fact 编号读取。条目之间冲突时以编号大的为准，并说明存在冲突）";
 const UNTITLED: &str = "（未命名经历）";
 /// Explicit memory: an explicit attribution, or a fact the person's own `/ai memory add` created
@@ -138,6 +138,8 @@ pub enum Episodes {
 #[derive(clap::Subcommand, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Dream {
+    /// Read the lexical fallback graph of the caller's current partitions.
+    Neighbors { execution: String, actor: String },
     /// Start a run at the current fact snapshot; records each audience's and each due group's base and returns
     /// the pools, rooms and candidates.
     Begin,
@@ -184,6 +186,9 @@ pub struct Outcome {
     episodes: BTreeMap<String, Selection>,
     #[serde(default)]
     resident: BTreeMap<String, Picked>,
+    /// P4 profiles, each checked and committed on its own as the call records it.
+    #[serde(default)]
+    profiles: Vec<super::profiles::Proposal>,
 }
 /// A group's Dream choice (A1 ResidentSelection.select): the prefix of its unseen candidates the comparison
 /// was offered, and the set chosen from the kept facts and that prefix.
@@ -251,7 +256,7 @@ pub enum Change {
     },
 }
 
-fn now() -> String {
+pub(super) fn now() -> String {
     DateTime::<Utc>::from(std::time::SystemTime::now()).to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 fn numbers(list: &str) -> Result<Vec<i64>> {
@@ -387,6 +392,9 @@ pub async fn episodes(store: &Store, command: Episodes) -> Result<Value> {
 pub async fn dream(store: &Store, command: Dream) -> Result<Value> {
     let zone = zone(store);
     match command {
+        Dream::Neighbors { execution, actor } => {
+            super::retrieve::text_groups(store, &execution, &actor).await
+        }
         Dream::Begin => store.write(change(Change::DreamBegin { zone })).await,
         Dream::Stage { run, outcome } => {
             let outcome: Outcome = serde_json::from_str(&outcome)?;
@@ -483,21 +491,23 @@ async fn audience(conn: &mut SqliteConnection, entry: &str) -> Result<Audience> 
 
 /// One fact as the layers judge it; every condition comes back as a column.
 #[derive(Clone)]
-struct Fact {
+pub(super) struct Fact {
     number: i64,
-    scope: String,
+    pub(super) scope: String,
     body: String,
     title: Option<String>,
     day: NaiveDate,
     active: bool,
-    explicit: bool,
+    pub(super) explicit: bool,
     /// Episode, active, unexpired, not a third party's: what an index row may keep listing.
     listable: bool,
     /// Listable and shown now: conflict clear and the subject enabled. Hiding is reversible.
     eligible: bool,
     /// Resident conditions: active, clear, unexpired, a fact or preference, a person fact not a third party's.
-    resident: bool,
-    subject_root: Option<String>,
+    pub(super) resident: bool,
+    /// The person the fact was written about, as written; a merge moves only `subject_root`.
+    pub(super) subject: Option<String>,
+    pub(super) subject_root: Option<String>,
     space: Option<String>,
     visibility: String,
     visible_root: Option<String>,
@@ -542,19 +552,30 @@ impl Fact {
     }
 }
 
-enum Scope {
+pub(super) enum Scope {
     Numbers(Vec<i64>),
+    /// Active person facts whose subject's root is listed.
+    Persons(Vec<String>),
     Explicit(String),
     Episodes,
     EpisodesAbove(Vec<i64>, i64),
     Candidates,
 }
 
-async fn load(conn: &mut SqliteConnection, zone: &str, scope: Scope) -> Result<HashMap<i64, Fact>> {
+pub(super) async fn load(
+    conn: &mut SqliteConnection,
+    zone: &str,
+    scope: Scope,
+) -> Result<HashMap<i64, Fact>> {
     let (filter, list, bound): (String, String, i64) = match &scope {
         Scope::Numbers(n) => (
             "f.number IN(SELECT value FROM json_each(?))".into(),
             serde_json::to_string(n)?,
+            0,
+        ),
+        Scope::Persons(roots) => (
+            "f.status='active' AND f.kind='person' AND coalesce(p.current_root,p.id) IN(SELECT value FROM json_each(?))".into(),
+            serde_json::to_string(roots)?,
             0,
         ),
         Scope::Explicit(root) => (
@@ -583,7 +604,7 @@ async fn load(conn: &mut SqliteConnection, zone: &str, scope: Scope) -> Result<H
           strftime('%Y-%m-%dT%H:%M:%SZ',coalesce(d.valid_from,(SELECT created_at FROM memory_versions WHERE fact=f.id AND revision=1))) AS at,
           (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,{EXPLICIT} AS explicit,
           NOT EXISTS(SELECT 1 FROM memory_conflict_flags c WHERE c.fact=f.id AND ((c.role='original' AND f.status='active') OR (c.role='alternative' AND f.status='retracted'))) AS clear,
-          (f.person IS NULL OR (p.enabled AND r.enabled)) AS enabled,coalesce(p.current_root,p.id) AS subject_root,
+          (f.person IS NULL OR (p.enabled AND r.enabled)) AS enabled,f.person AS subject,coalesce(p.current_root,p.id) AS subject_root,
           vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root
          FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
          LEFT JOIN extract_fact_details d ON d.fact=f.id LEFT JOIN memory_attributions a ON a.fact=f.id
@@ -631,6 +652,7 @@ async fn load(conn: &mut SqliteConnection, zone: &str, scope: Scope) -> Result<H
                 && unexpired
                 && matches!(mkind.as_str(), "fact" | "preference")
                 && (!person || (not_third && enabled)),
+            subject: row.try_get("subject")?,
             subject_root: row.try_get("subject_root")?,
             space: row.try_get("space")?,
             visibility: row.try_get("visibility")?,
@@ -644,13 +666,17 @@ async fn load(conn: &mut SqliteConnection, zone: &str, scope: Scope) -> Result<H
 }
 
 /// Where one evidence row came from: a direct chat event or a tool or run receipt, and its conversation.
-struct Origin {
-    direct: bool,
-    private: bool,
-    root: Option<String>,
+pub(super) struct Origin {
+    pub(super) direct: bool,
+    pub(super) private: bool,
+    pub(super) root: Option<String>,
+    /// The conversation's counterpart and the row's author as recorded when the row was written, never
+    /// moved by a merge (the author is absent only for a tool receipt).
+    pub(super) person: Option<String>,
+    pub(super) author: Option<String>,
     space: Option<String>,
 }
-async fn origins(
+pub(super) async fn origins(
     conn: &mut SqliteConnection,
     numbers: impl IntoIterator<Item = i64>,
 ) -> Result<HashMap<i64, Vec<Origin>>> {
@@ -659,7 +685,7 @@ async fn origins(
     if wanted.is_empty() {
         return Ok(found);
     }
-    let rows = sqlx::query("SELECT f.number,e.kind='event' AS direct,n.scope='private' AS private,coalesce(p.current_root,p.id) AS root,n.space
+    let rows = sqlx::query("SELECT f.number,e.kind='event' AS direct,n.scope='private' AS private,coalesce(p.current_root,p.id) AS root,s.original_person AS person,e.author,n.space
         FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact JOIN entries n ON n.id=e.entry
         LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons p ON p.id=s.original_person
         WHERE f.number IN(SELECT value FROM json_each(?))")
@@ -672,6 +698,8 @@ async fn origins(
                 direct: row.try_get("direct")?,
                 private: row.try_get("private")?,
                 root: row.try_get("root")?,
+                person: row.try_get("person")?,
+                author: row.try_get("author")?,
                 space: row.try_get("space")?,
             });
     }
@@ -725,12 +753,26 @@ async fn steps(conn: &mut SqliteConnection, numbers: &[i64]) -> Result<HashMap<i
 
 /// Each listed number's current active fact and whether every step was a rewrite of the same one.
 /// A chain that ends without an active fact (forgotten, retracted without successor) is absent.
-async fn current(
+pub(super) async fn current(
     conn: &mut SqliteConnection,
     zone: &str,
     listed: &[i64],
     facts: &mut HashMap<i64, Fact>,
 ) -> Result<HashMap<i64, (i64, bool)>> {
+    Ok(chains(conn, zone, listed, facts)
+        .await?
+        .into_iter()
+        .map(|(n, (to, same, _))| (n, (to, same)))
+        .collect())
+}
+/// As `current`, with the numbers each chain passed on the way: the listed one first, the active one it
+/// ended at left out, so an active listed number walked nothing.
+pub(super) async fn chains(
+    conn: &mut SqliteConnection,
+    zone: &str,
+    listed: &[i64],
+    facts: &mut HashMap<i64, Fact>,
+) -> Result<HashMap<i64, (i64, bool, Vec<i64>)>> {
     let missing: Vec<i64> = listed
         .iter()
         .copied()
@@ -740,12 +782,12 @@ async fn current(
         facts.extend(load(conn, zone, Scope::Numbers(missing)).await?);
     }
     let mut resolved = HashMap::new();
-    let mut frontier: HashMap<i64, (i64, bool, HashSet<i64>)> = HashMap::new();
+    let mut frontier: HashMap<i64, (i64, bool, Vec<i64>)> = HashMap::new();
     for &n in listed {
         if facts.get(&n).is_some_and(|f| f.active) {
-            resolved.insert(n, (n, true));
+            resolved.insert(n, (n, true, vec![]));
         } else {
-            frontier.insert(n, (n, true, HashSet::from([n])));
+            frontier.insert(n, (n, true, vec![n]));
         }
     }
     while !frontier.is_empty() {
@@ -764,12 +806,13 @@ async fn current(
             let Some(&(following, rewrite)) = next.get(&at) else {
                 continue;
             };
-            if !walked.insert(following) {
+            if walked.contains(&following) {
                 continue;
             }
             if facts.get(&following).is_some_and(|f| f.active) {
-                resolved.insert(origin, (following, same && rewrite));
+                resolved.insert(origin, (following, same && rewrite, walked));
             } else {
+                walked.push(following);
                 advanced.insert(origin, (following, same && rewrite, walked));
             }
         }
@@ -934,8 +977,25 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
             .collect();
         sections.push((title, picked, MAX_SET, String::new()));
     }
+    // P4 profiles sit before the principles: a private chat's person, or the group's listed members. They
+    // degrade on their own, like the index.
+    let profiles = match aud {
+        Audience::Private(root) => super::profiles::private_lines(conn, root).await,
+        Audience::Space(space) => super::profiles::group_lines(conn, space).await,
+    };
+    let mut profiles = profiles.unwrap_or_else(|e| {
+        eprintln!(
+            "memory_profile_render_failed: {}",
+            super::profiles::failure(e.as_ref())
+        );
+        super::profiles::Rendered::default()
+    });
     let (mut seen, mut lines, mut rendered) = (HashSet::new(), vec![], vec![]);
     for (title, candidates, cap, note) in sections {
+        if title == "[我自己的原则]" {
+            lines.append(&mut profiles.lines);
+            rendered.append(&mut profiles.fact_ids);
+        }
         let entries: Vec<i64> = candidates
             .into_iter()
             .filter(|n| seen.insert(*n))
@@ -1718,8 +1778,9 @@ async fn dream_begin(conn: &mut SqliteConnection, zone: &str) -> Result<Value> {
         .execute(&mut *conn)
         .await?;
     }
+    let profiles = super::profiles::begin(conn, &run).await?;
     Ok(
-        json!({"run":run,"snapshot":snapshot,"episodes":episodes,"resident":resident_status(conn, &due).await?}),
+        json!({"run":run,"snapshot":snapshot,"episodes":episodes,"resident":resident_status(conn, &due).await?,"profiles":profiles}),
     )
 }
 
@@ -1749,9 +1810,11 @@ async fn record(conn: &mut SqliteConnection, run: &str, outcome: &Outcome) -> Re
             return Err(format!("not_in_run: space:{space}").into());
         }
     }
+    let profiles = super::profiles::propose(conn, run, &outcome.profiles).await?;
     Ok(json!({
         "episodes": outcome.episodes.keys().collect::<Vec<_>>(),
         "resident": outcome.resident.keys().map(|s| owner_label(&Some(s.clone()))).collect::<Vec<_>>(),
+        "profiles": profiles,
     }))
 }
 
@@ -1933,9 +1996,12 @@ async fn dream_finish(
     let status = outcome.status.as_deref().unwrap_or_default();
     let mut done = json!({"run":run,"status":status,"written":0,"unchanged":0,"deferred":[],"rejected":[],"conflicts":[],"locked":[],"resident":{"written":[],"rejected":[]}});
     if status != "failed" {
-        record(conn, run, outcome).await?;
+        let recorded = record(conn, run, outcome).await?;
         done["resident"] = publish_sets(conn, run).await?;
         publish_rows(conn, run, &r, zone, &mut done).await?;
+        let mut profiles = super::profiles::finish(conn, run).await?;
+        profiles["proposals"] = recorded["profiles"].clone();
+        done["profiles"] = profiles;
     }
     sqlx::query("DELETE FROM memory_dream_sets WHERE run=?")
         .bind(run)

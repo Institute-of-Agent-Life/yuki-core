@@ -4815,6 +4815,236 @@
         "additionalProperties": false
       }
     },
+    "maintenance.dream.begin": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.dream.begin",
+      "params": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "purpose": {
+            "const": "dream"
+          },
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "scope",
+          "purpose",
+          "run"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "const": "running"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run",
+          "status",
+          "replayed"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "maintenance.dream.publish": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.dream.publish",
+      "params": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "purpose": {
+            "const": "dream"
+          },
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "partial_failed",
+              "failed"
+            ]
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "uniqueItems": true,
+            "maxItems": 256
+          }
+        },
+        "required": [
+          "scope",
+          "purpose",
+          "run",
+          "status",
+          "operations"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "partial_failed",
+              "failed"
+            ]
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "uniqueItems": true,
+            "maxItems": 256
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published_state_event_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run",
+          "status",
+          "operations",
+          "published_at",
+          "published_state_event_id",
+          "replayed"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "maintenance.dream.rollback": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.dream.rollback",
+      "params": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "purpose": {
+            "const": "dream"
+          },
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "operation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "scope",
+          "purpose"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "run"
+            ]
+          },
+          {
+            "required": [
+              "operation"
+            ]
+          }
+        ]
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "uniqueItems": true,
+            "maxItems": 256
+          },
+          "retracted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run",
+          "operations",
+          "retracted",
+          "replayed"
+        ],
+        "additionalProperties": false
+      }
+    },
     "media.process": {
       "revision": 1,
       "direction": "host_to_plugin",

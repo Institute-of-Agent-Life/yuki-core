@@ -66,7 +66,7 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
 
 async fn view(pool: &SqlitePool, id: &str) -> Result<Value> {
     let row = sqlx::query(
-        "SELECT p.id, p.name, p.enabled, p.revision, r.id AS root, r.enabled AS root_enabled, r.admin,
+        "SELECT p.id, p.name, p.enabled, p.revision, r.id AS root, r.enabled AS root_enabled, (p.id=r.id AND p.admin) AS admin,
         (SELECT json_group_array(id) FROM
           (SELECT id FROM persons WHERE id = r.id OR current_root = r.id ORDER BY id)) AS family
         FROM persons p JOIN persons r ON r.id = coalesce(p.current_root,p.id) WHERE p.id = ?")
@@ -83,7 +83,7 @@ async fn view(pool: &SqlitePool, id: &str) -> Result<Value> {
 /// Resolve the authenticated device's stored origin at execution time, including both enable flags.
 async fn device_principal(pool: &SqlitePool, device: &str) -> Result<Value> {
     let row = sqlx::query(
-        "SELECT p.id AS original,r.id AS root,p.enabled AND r.enabled AS allowed,r.admin
+        "SELECT p.id AS original,r.id AS root,p.enabled AND r.enabled AS allowed,(p.id=r.id AND p.admin) AS admin
         FROM device_origins d JOIN persons p ON p.id=d.original_person
         JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE d.device_id=?",
     )
@@ -136,11 +136,16 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             let source = root(conn, from).await?;
             let target = root(conn, into).await?;
             if source != target {
-                // Combine only the two current roots' grants. Old aliases cannot revive a revoked grant.
-                sqlx::query("UPDATE persons SET
+                // Superuser authority belongs to its original principal, never to a merge target.
+                sqlx::query(
+                    "UPDATE persons SET
                     name=CASE WHEN name='' THEN (SELECT name FROM persons WHERE id=?) ELSE name END,
-                    admin=admin OR (SELECT admin FROM persons WHERE id=?), revision=revision+1 WHERE id=?")
-                    .bind(&source).bind(&source).bind(&target).execute(&mut *conn).await?;
+                    revision=revision+1 WHERE id=?",
+                )
+                .bind(&source)
+                .bind(&target)
+                .execute(&mut *conn)
+                .await?;
                 sqlx::query(
                     "UPDATE persons SET current_root=?, admin=0, revision=revision+1
                     WHERE id=? OR current_root=?",
@@ -167,6 +172,9 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         }
         Change::Admin(id, admin) => {
             let target = root(conn, id).await?;
+            if target != *id {
+                return Err("admin requires the original root".into());
+            }
             sqlx::query("UPDATE persons SET admin=?,revision=revision+(admin<>?) WHERE id=?")
                 .bind(admin)
                 .bind(admin)

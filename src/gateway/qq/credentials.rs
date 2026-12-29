@@ -73,11 +73,11 @@ pub(super) struct Credentials {
     slots: Mutex<Slots>,
 }
 
-fn digest(secret: &str) -> Key {
+pub(super) fn digest(secret: &str) -> Key {
     Sha256::digest(secret.as_bytes()).into()
 }
 
-fn same(a: &Key, b: &Key) -> bool {
+pub(super) fn same(a: &Key, b: &Key) -> bool {
     a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 

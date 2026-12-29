@@ -132,6 +132,7 @@ async fn prepare_documents(
             row.try_get("fact_key")?,
             row.try_get("body")?,
             p.max_characters,
+            p.template_version,
         );
         items.push((row, digest(text.as_bytes())));
         texts.push(text);
@@ -176,7 +177,7 @@ pub async fn query_job(
     raw: &str,
 ) -> Result<Value> {
     let reader = crate::memory::scope::Reader::at(conn, exec, actor, false, true).await?;
-    let text = bounded(raw, p.max_characters);
+    let text = bounded(raw, p.max_characters, p.template_version);
     if text.is_empty() || op.trim().is_empty() || op.len() > 256 {
         return Err("nonempty bounded query and operation required".into());
     }
@@ -366,6 +367,7 @@ pub async fn settle(
                             r.get("fact_key"),
                             r.get("body"),
                             p.max_characters,
+                            p.template_version,
                         )
                         .as_bytes(),
                     ) == item.get::<&str, _>("content_hash")
