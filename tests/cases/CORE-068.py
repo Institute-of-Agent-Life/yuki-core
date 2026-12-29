@@ -53,6 +53,7 @@ def run(ctx):
         shown_reads(ctx, s)
         forgotten_owner(ctx, s)
         counts = migration(ctx, s)
+        ctx.write("dream-publication-boundary.json", publication_boundary(ctx, s))
         s.stop()
     ctx.write("resident-prefix-by-audience.json", prefix)
     ctx.write("memory-migration-counts.json", counts)
@@ -129,9 +130,11 @@ class Scene:
         reply(t["q"], "NO_REPLY")
         self.o.finished(t["event"])
 
-    def fact(self, t, subject, body, kind="fact", day=None, actor=None):
+    def fact(self, t, subject, body, kind="fact", day=None, actor=None, importance=None):
         self.keys += 1
         metadata = {"kind": kind}
+        if importance is not None:
+            metadata["importance"] = importance
         if day:
             metadata["valid_from"] = day
         edit = {"action": "add", "subject": subject, "fact_key": "layers-" + str(self.keys), "body": body,
@@ -895,6 +898,55 @@ def derived_at_finish(ctx, s, states):
     ctx.equal("the next run builds that audience's row", (s.row("space", space) or {}).get("recent"), [restored])
     s.later = [label("space", first_space), label("private", ELI), label("space", space)]
     states.append({"event": "dream_finish after a restore", "recent": [one, two], "held_through": paused["snapshot"]})
+
+
+def publication_boundary(ctx, s):
+    def snapshot():
+        return {
+            "private": s.mem("resident", "render", "--entry", s.private_entry),
+            "group": s.mem("resident", "render", "--entry", turn["entry"]),
+            "sets": s.o.rows("SELECT * FROM memory_resident_sets ORDER BY owner_kind,owner_space"),
+        }
+
+    turn = s.turn("新群讨论周五聚会", "3072")
+    space = s.o.rows("SELECT space FROM entries WHERE id=?", turn["entry"])[0][0]
+    original = s.fact(turn, group(space), "聚会定在周五")
+    s.done(turn)
+    s.mem("resident", "set", "--space", space, "--facts", str(original))
+    s.mem("resident", "unlock", "--space", space)
+    finish(s, begin(s)["run"])
+    before = snapshot()
+    calls = s.requests()
+    turn = s.turn("周五的新议程要点", "3072")
+    facts = [s.fact(turn, group(space), "新议程要点%d" % i, importance=5) for i in range(11)]
+    s.done(turn)
+    after = snapshot()
+    ctx.equal("importance five never selects a resident or updates a prefix between Dreams", after, before)
+    ctx.equal("the only new model call was the incoming chat turn", s.requests() - calls, 1)
+    owner = label("space", space)
+    rejected = {}
+    for name, proposed in (("oversize", facts), ("duplicate", facts[:1] * 2),
+                           ("unknown", [facts[-1] + 1000000])):
+        run = begin(s)
+        pending = next(r for r in run["resident"]["pending"] if r["owner"] == owner)
+        ctx.equal("all unpublished candidates remain available for " + name, pending["unseen"], facts)
+        choice = {space: {"offered": facts, "selected": proposed}}
+        result = finish(s, run["run"], resident=choice)["resident"]
+        ctx.equal("invalid resident choice leaves all resident rows unchanged: " + name,
+                  [[r["owner"] for r in result["rejected"]], snapshot()], [[owner], before])
+        rejected[name] = result["rejected"][0]["code"]
+    run = begin(s)
+    selected = facts[:10]
+    stage(s, run["run"], resident={space: {"offered": facts, "selected": selected}})
+    ctx.equal("staged resident facts remain invisible until successful finish", snapshot(), before)
+    result = finish(s, run["run"])["resident"]
+    published = snapshot()
+    ctx.equal("a valid retry publishes only the chosen group facts",
+              [result["written"], s.core_set(space)["fact_ids"], published["private"]],
+              [[owner], selected, before["private"]])
+    ctx.check("the next group render includes the chosen facts", set(selected) <= set(published["group"]["fact_ids"]))
+    return {"before": before, "pending": facts, "after_ingress": after, "rejected": rejected,
+            "published": published, "selection_calls": s.requests() - calls - 1}
 
 
 def resident_runs(ctx, s, states):
