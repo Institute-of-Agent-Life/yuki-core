@@ -110,9 +110,9 @@ def run(ctx):
             return peer
 
         pa = connect(a)
-        # Private body/obsolete alias cannot create a canonical group.
+        # Private body/extra argument cannot create a canonical group.
         send(pa, event(a, 900, 1, private=True))
-        send(pa, event(a, 901, 2, "/ai on"))
+        send(pa, event(a, 901, 2, "/ai on extra"))
         send(pa, event(a, 901, 12, "/ai on", private=True))
         malformed = event(a, 900, 30)
         malformed["group_id"] = "not-a-native-id"
@@ -244,6 +244,6 @@ def run(ctx):
         "before": {"700": "paused", "905": "unregistered"},
         "after": receipts,
         "wire": transcript,
-        "old_alias": "/ai on",
+        "rejected_extra_argument": "/ai on extra",
         "domains": ["native-qq"],
     }

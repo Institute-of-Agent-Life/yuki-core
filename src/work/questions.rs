@@ -9,9 +9,16 @@ use sqlx::{Row, SqliteConnection};
 pub(super) async fn register(conn: &mut SqliteConnection, work: &str, exec: &str) -> Result<()> {
     // Bind the latest actual Social question from this execution, not an unconfirmed plan or a forwarded locator.
     sqlx::query("INSERT INTO work_user_questions(work,execution,generation,source_event,outbound) SELECT ?,t.execution,t.window,coalesce((SELECT m.event FROM work_request_marks m JOIN work_proposals p ON p.logical=m.logical WHERE p.execution=t.execution AND p.kind='need_input' ORDER BY p.rowid DESC LIMIT 1),0),
-      (SELECT o.id FROM social_outbound o JOIN operations c ON c.namespace=o.namespace AND c.operation_id=o.child AND c.state='confirmed' WHERE o.namespace=t.execution AND o.entry=t.conversation AND o.locator IS NOT NULL AND NOT o.recalled AND o.body!='{}' ORDER BY o.id DESC LIMIT 1) FROM main_turns t WHERE t.execution=? ON CONFLICT(work) DO UPDATE SET execution=excluded.execution,generation=excluded.generation,source_event=excluded.source_event,outbound=excluded.outbound")
+      (SELECT o.id FROM social_outbound o JOIN operations c ON c.namespace=o.namespace AND c.operation_id=o.child AND c.state='confirmed' WHERE o.namespace=t.execution AND (o.entry=t.conversation OR EXISTS (
+        SELECT 1 FROM personal_send_moves p JOIN personal_work_moves m ON m.id=p.location
+         WHERE p.execution=o.namespace AND p.operation=coalesce(c.parent,c.operation_id) AND m.destination=o.entry
+         AND NOT EXISTS(SELECT 1 FROM personal_work_moves n WHERE n.previous=m.id)))
+       AND o.locator IS NOT NULL AND NOT o.recalled AND o.body!='{}' ORDER BY o.id DESC LIMIT 1) FROM main_turns t WHERE t.execution=? ON CONFLICT(work) DO UPDATE SET execution=excluded.execution,generation=excluded.generation,source_event=excluded.source_event,outbound=excluded.outbound")
         .bind(work).bind(exec).execute(&mut *conn).await?;
-    let events:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM events e JOIN accepted_sources a ON a.event_id=e.id JOIN work_user_questions q ON q.work=? AND e.id>q.source_event JOIN work_nodes w ON w.id=q.work AND e.entry_id=w.entry ORDER BY e.id").bind(work).fetch_all(&mut *conn).await?;
+    let events:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM events e JOIN accepted_sources a ON a.event_id=e.id JOIN work_user_questions q ON q.work=? AND e.id>q.source_event JOIN work_nodes w ON w.id=q.work AND e.entry_id=coalesce(
+        (SELECT m.destination FROM personal_work_moves m WHERE m.work=w.root
+         AND NOT EXISTS(SELECT 1 FROM personal_work_moves newer WHERE newer.previous=m.id)), w.entry)
+       ORDER BY e.id").bind(work).fetch_all(&mut *conn).await?;
     for event in events {
         if route(conn, event, None).await? {
             break;
@@ -69,7 +76,7 @@ pub async fn route(
     }
     let frame: Frame = serde_json::from_str(e.try_get("envelope")?)?;
     let reply = frame.segments.iter().find_map(|s| {
-        if let Segment::Reply { native_id } = s {
+        if let Segment::Reply { native_id, .. } = s {
             Some(native_id.as_str())
         } else {
             None
@@ -79,7 +86,18 @@ pub async fn route(
         return Ok(false);
     }
     let q=sqlx::query("SELECT n.id,n.entry,q.execution,q.outbound FROM work_user_questions q JOIN work_nodes n ON n.id=q.work JOIN persons owner ON owner.id=n.principal AND owner.enabled JOIN persons sender ON sender.id=?1 AND sender.enabled WHERE n.goal IS NOT NULL AND n.status='need_input' AND q.source_event<?2 AND q.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1) AND coalesce(owner.current_root,owner.id)=coalesce(sender.current_root,sender.id)
-     AND ((?3 IS NULL AND n.entry=?4) OR (n.id=?3 AND ?5 IN('app','acp'))) AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=n.id)
+     AND ((NOT EXISTS(SELECT 1 FROM personal_work_moves m WHERE m.work=n.root)
+         AND ((?3 IS NULL AND n.entry=?4) OR (n.id=?3 AND ?5 IN('app','acp'))))
+        OR EXISTS(SELECT 1 FROM personal_work_moves m
+          JOIN entries dst ON dst.id=m.destination AND dst.closed_at IS NULL
+          JOIN assignments a ON a.id=dst.actor_stage AND a.status='active'
+          JOIN assignments b ON b.id=dst.bot_stage AND b.status='active'
+          WHERE m.work=n.root AND m.destination=?4 AND m.event<?2 AND (?3 IS NULL OR ?3=n.id)
+          AND NOT EXISTS(SELECT 1 FROM personal_work_moves newer WHERE newer.previous=m.id)
+          AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=m.event)
+          AND m.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=dst.id),1)
+          AND (q.outbound IS NULL OR EXISTS(SELECT 1 FROM personal_live_deliveries ack
+              WHERE ack.id=q.outbound AND ack.entry=dst.id AND ack.event>m.event)))) AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=n.id)
      AND (?5!='qq' OR EXISTS(SELECT 1 FROM social_outbound last JOIN operations last_op ON last_op.namespace=last.namespace AND last_op.operation_id=last.child JOIN social_outbound part ON part.namespace=last.namespace AND part.entry=last.entry AND part.stage=last.stage JOIN operations part_op ON part_op.namespace=part.namespace AND part_op.operation_id=part.child WHERE last.id=q.outbound AND part_op.parent=last_op.parent AND part_op.state='confirmed' AND part.stage=?6 AND part.locator=?7 AND NOT part.recalled AND part.body!='{}')) ORDER BY q.rowid DESC LIMIT 1")
         .bind(e.try_get::<String,_>("raw_actor")?).bind(event).bind(explicit).bind(e.try_get::<String,_>("entry_id")?).bind(&platform).bind(e.try_get::<String,_>("bot_stage")?).bind(reply).fetch_optional(&mut *conn).await?;
     let Some(q) = q else { return Ok(false) };
@@ -164,7 +182,9 @@ pub(crate) async fn resume_history(
         JOIN work_nodes w ON w.id=r.work
         JOIN work_mail m ON m.work=r.work AND m.kind='human_answer' AND m.body IS NOT NULL
         JOIN work_wait_mail link ON link.mail=m.id
-        JOIN personal_live_deliveries d ON d.event=link.source_event AND d.entry=w.entry
+        JOIN personal_live_deliveries d ON d.event=link.source_event AND (d.entry=w.entry OR EXISTS(
+            SELECT 1 FROM personal_work_moves dest WHERE dest.work=w.root AND dest.destination=d.entry
+            AND dest.event<d.event AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=dest.event)))
         JOIN work_runs sender ON sender.execution=d.namespace AND sender.work=r.work
         WHERE r.execution=? ORDER BY d.id",
     )
@@ -184,4 +204,76 @@ pub(crate) async fn resume_history(
         }
     }
     Ok(messages)
+}
+
+/// The canonical event from a live Social receipt, never a raw locator, an
+/// inbound question or an unconfirmed part of a send. Bind the original
+/// conversation and window even when the same user holds several Works.
+pub(super) async fn owns(conn: &mut SqliteConnection, wait: &str, event: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM work_waits w JOIN work_nodes n ON n.id=w.work
+            JOIN work_runs r ON r.work=w.work
+            JOIN main_turns t ON t.execution=r.execution AND t.window=w.generation
+            JOIN personal_live_deliveries d ON d.namespace=r.execution AND d.entry=n.entry
+            JOIN operations o ON o.namespace=d.namespace AND o.operation_id=d.child AND o.state='confirmed'
+            WHERE w.id=?1 AND d.event=?2 AND d.locator IS NOT NULL
+              AND w.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1)
+        )",
+    )
+    .bind(wait)
+    .bind(event)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// A reply may have arrived between the question and the model asking to wait.
+/// Recheck ownership and liveness when matching, without trusting a sender
+/// label, a quote on a different bot or a new assignment of an old account.
+pub(super) async fn answer(
+    conn: &mut SqliteConnection,
+    wait: &str,
+    question: &str,
+) -> Result<Option<i64>> {
+    if !owns(conn, wait, question).await? {
+        return Ok(None);
+    }
+    Ok(sqlx::query_scalar(
+        "WITH asked AS (
+            SELECT m.value ->> '$.data.qq' AS native
+            FROM personal_live_deliveries d, json_each(
+                CASE WHEN json_type(d.body,'$.message')='array'
+                     THEN json_extract(d.body,'$.message') ELSE '[]' END) m
+            WHERE d.event=?2 AND json_extract(m.value,'$.type')='at'
+        )
+        SELECT e.id FROM work_waits w JOIN work_nodes n ON n.id=w.work
+        JOIN personal_live_deliveries d ON d.event=?2 AND d.entry=n.entry
+        JOIN entries dest ON dest.id=d.entry AND dest.closed_at IS NULL
+        JOIN assignments bot ON bot.id=d.stage AND bot.status='active'
+        JOIN accounts receiver ON receiver.id=bot.account_id
+        JOIN events e ON e.entry_id=d.entry AND e.bot_stage=d.stage AND e.id>d.event
+        JOIN accepted_sources ok ON ok.event_id=e.id
+        JOIN assignments a ON a.id=e.actor_stage AND a.status='active' AND a.kind='person'
+        JOIN accounts sender ON sender.id=a.account_id AND sender.platform=receiver.platform
+             AND sender.namespace=receiver.namespace
+        JOIN persons author ON author.id=e.raw_actor AND author.enabled
+        JOIN persons owner ON owner.id=n.principal AND owner.enabled
+        WHERE w.id=?1 AND json_extract(e.envelope,'$.kind')='message'
+          AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
+          AND NOT EXISTS(SELECT 1 FROM work_wait_routed wr WHERE wr.work=w.work AND wr.event=e.id)
+          AND EXISTS(SELECT 1 FROM json_each(e.envelope,'$.segments') s
+                     WHERE json_extract(s.value,'$.type')='reply'
+                       AND json_extract(s.value,'$.native_id')=d.locator)
+          AND CASE WHEN dest.scope='private' THEN dest.actor_stage=e.actor_stage
+                   WHEN EXISTS(SELECT 1 FROM asked) THEN EXISTS(
+                       SELECT 1 FROM asked WHERE native=sender.native AND
+                           (a.started_at IS NULL OR a.started_at<=d.observed_at))
+                   ELSE coalesce(author.current_root,author.id)=coalesce(owner.current_root,owner.id)
+              END
+        ORDER BY e.id LIMIT 1",
+    )
+    .bind(wait)
+    .bind(question)
+    .fetch_optional(conn)
+    .await?)
 }

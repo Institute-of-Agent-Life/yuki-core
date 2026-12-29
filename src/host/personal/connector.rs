@@ -94,6 +94,22 @@ pub(super) async fn callback(
     )
 }
 
+/// The connector device whose open connection `handle` is, for `plugin`'s current generation.
+pub(super) async fn holder(
+    db: &mut SqliteConnection,
+    plugin: &str,
+    generation: &str,
+    handle: &str,
+) -> Result<Option<String>> {
+    let device: Option<String> = sqlx::query_scalar("SELECT c.device FROM connector_connections c JOIN connector_epochs e ON e.plugin=c.plugin AND e.device=c.device AND e.epoch=c.epoch WHERE c.hash=? AND c.plugin=? AND c.generation=? AND c.expires>? AND NOT c.closed")
+        .bind(credentials::hash(handle)).bind(plugin).bind(generation).bind(credentials::now()?).fetch_optional(&mut *db).await?;
+    let Some(device) = device else {
+        return Ok(None);
+    };
+    credentials::device(db, &device, Purpose::Connector).await?;
+    Ok(Some(device))
+}
+
 /// Whether `plugin`'s current installation holds an open connection to `device`, which must still
 /// be a connector device: the computer is reached only through such a connection.
 pub(crate) async fn live(db: &mut SqliteConnection, plugin: &str, device: &str) -> Result<bool> {

@@ -101,19 +101,42 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
             }
             Some("forward") => Segment::Media {
                 kind: "forward".into(),
+                onebot: None,
                 reference: id(&data["id"]).ok_or("forward lacks reference")?,
             },
             Some("reply") => Segment::Reply {
                 native_id: id(&data["id"]).ok_or("reply lacks locator")?,
+                snapshot: data["text"].as_str().filter(|s| !s.is_empty()).map(|text| {
+                    admit::ReplySnapshot {
+                        text: text.into(),
+                        segments: vec![],
+                        attachments: vec![],
+                    }
+                }),
             },
             Some(kind @ ("image" | "record" | "video" | "file")) => {
-                let reference = id(&data["file"])
+                let onebot = if kind == "file" {
+                    id(&data["file_id"]).map(|file_id| {
+                        Box::new(admit::OneBotFile {
+                            file_id,
+                            busid: id(&data["busid"]).and_then(|s| s.parse().ok()),
+                            file_hash: id(&data["file_hash"]),
+                        })
+                    })
+                } else {
+                    None
+                };
+                let reference = (kind == "file")
+                    .then(|| id(&data["url"]))
+                    .flatten()
+                    .or_else(|| id(&data["file"]))
                     .or_else(|| id(&data["file_id"]))
                     .or_else(|| id(&data["url"]))
                     .ok_or("media lacks reference")?;
                 Segment::Media {
                     kind: kind.into(),
                     reference,
+                    onebot,
                 }
             }
             Some(kind) => Segment::Opaque { kind: kind.into() },

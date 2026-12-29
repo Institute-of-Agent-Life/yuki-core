@@ -4,6 +4,7 @@ in-flight receipts still settle; official and OneBot IDs stay in their own names
 leaves as its own message with its own receipt; and a group switched off refuses plugin commands
 and new sends. The later sections turn each blocking finding of the first review into its own check."""
 
+import http.client
 import json
 import os
 import select
@@ -19,6 +20,7 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import CaseFailure, outcome
+from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
@@ -44,7 +46,7 @@ KEYS = {
 }
 # The relay's own application, which its inbound messages and native uploads name.
 RELAY_MEDIA = {"application": "core072-relay", "tenant": "core072-tenant"}
-# The admin forms of the group switch; the short aliases stay outside the core (CORE-056).
+# Both long forms and exact short aliases use native group authorization.
 OFF, ON = "/ai admin group current disable", "/ai admin group current enable"
 MEMBER = "00000000-0000-4000-8000-000000000721"
 OFFICIAL_PERSON = "00000000-0000-4000-8000-000000000722"
@@ -475,7 +477,7 @@ def disabled(s):
         ctx.equal("a member who is not a superuser cannot switch the group off", replied(peer),
                   "group control: denied")
         ctx.equal("the refused switch leaves the group open", route(), [])
-        peer.send(s.packet(OFF, user="200"))
+        peer.send(s.packet("/ai off", user="200"))
         ctx.equal("the superuser's disable closes the group", replied(peer), "group control: disabled")
         ctx.equal("the group's one switch is off and pins no Bot", route(), [(None, 0)])
         late = s.packet("/game again", user="201")
@@ -493,7 +495,7 @@ def disabled(s):
         ctx.equal("the refused send never left its intent",
                   s.rows("SELECT state FROM operations WHERE namespace=? AND operation_id='after-off'", execution),
                   [("intent",)])
-        peer.send(s.packet(ON, user="200"))
+        peer.send(s.packet("/ai on", user="200"))
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 700})
         ctx.equal("enable opens the group through recovery", replied(peer), "group recovery: enabled")
@@ -504,8 +506,7 @@ def disabled(s):
             "closed_group": {"plugin_command_admitted": False, "plugin_invocations": 1, "new_send": "refused",
                              "wire_frames": 0},
             "reopened": {"reply": "group recovery: enabled", "plugin_invocations": 2},
-            "short_aliases": {"status": "pending",
-                              "reason": "#734 reads /ai off and /ai on; the v3.2 ruling adds no alias and CORE-056 keeps /ai on inert"},
+            "short_aliases": {"off": "disabled", "on": "enabled"},
             "plugin_platform_spaces": {"status": "pending",
                                        "reason": "a gateway plugin's own Space has no enabled switch in the core"}}
 
@@ -1565,6 +1566,103 @@ def secrets(ctx, s):
     ctx.equal("no synthetic key appears in an artifact or the database", leaked, [])
 
 
+def snowluma(s):
+    """Exercise authentication and reconnects through the actual reverse socket and HTTP listener."""
+    ctx, service = s.ctx, s.o.svc
+    path = "/onebot/v11/snowluma/ws"
+    key = KEYS["env"]
+    env = {**s.env, "ONEBOT_ACCESS_TOKEN": key}
+    def read(auth=None):
+        headers = {"Authorization": auth} if auth else {}
+        with closing(http.client.HTTPConnection(service.address, timeout=5)) as client:
+            client.request("GET", "/onebot/v11/snowluma/lifecycle-state", headers=headers)
+            response = client.getresponse()
+            return response.status, json.loads(response.read())
+
+    def state():
+        code, body = read("bearer " + key)
+        ctx.equal("authenticated health endpoint", code, 200)
+        return body
+
+    (s.data / "yuki.toml").write_text(s.base, encoding="utf-8")
+    with service.running(environment={**s.env, "ONEBOT_ACCESS_TOKEN": ""}):
+        ctx.equal("an unconfigured lifecycle token is never accepted", read("Bearer " + key)[0], 401)
+        ctx.rejects("SnowLuma reverse socket is absent without a token", ValueError,
+                    lambda: Peer(service.address, BOT, key, path=path))
+    with service.running(environment=env):
+        ctx.equal("the monitor is unavailable before QQ is configured", read("Bearer " + key)[0], 503)
+        ctx.equal("an invalid token cannot discover monitor readiness", read("Bearer nope")[0], 401)
+    s.configure("env")
+    startup = ctx.working / "startup-snowluma" / "config" / "onebot.json"
+    bundled = {**env, "COMPOSE_PROFILES": "snowluma", "SNOWLUMA_CONFIG_OUTPUT": str(startup),
+               "SNOWLUMA_REVERSE_WS_URL": "ws://gateway.test/snowluma/ws"}
+    if os.name == "posix":
+        bundled.update(SNOWLUMA_UID=str(os.getuid()), SNOWLUMA_GID=str(os.getgid()))
+    with service.running(environment=bundled):
+        client, = json.loads(startup.read_text())["networks"]["wsClients"]
+        ctx.check("startup passes the configured token and reverse URL privately",
+                  client["accessToken"] == key and client["url"] == bundled["SNOWLUMA_REVERSE_WS_URL"])
+        if os.name == "posix":
+            ctx.equal("gateway file and directory retain the configured owner",
+                      [(p.stat().st_uid, p.stat().st_gid) for p in (startup, startup.parent)],
+                      [(os.getuid(), os.getgid())] * 2)
+        for auth in (None, "Bearer wrong", "Basic " + key, "Bearer " + KEYS["other"]):
+            ctx.equal("missing, foreign and malformed bearer credentials fail", read(auth)[0], 401)
+        offline = state()
+        ctx.equal("the monitor starts offline", offline["connected"], False)
+        with closing(Peer(service.address, BOT, key, path=path)) as peer:
+            s.until(lambda: state()["good"])
+            for secret, reason in ((None, "Missing Authorization Header"), ("wrong", "Authorization Header is invalid"),
+                                   (key, "provider_conflict")):
+                with closing(Peer(service.address, BOT, secret, path=path + "/")) as duplicate:
+                    ctx.equal("a rejected socket receives a close", duplicate.receive(), None)
+                    ctx.equal("authentication precedes duplicate-account checks", duplicate.closure, (1008, reason))
+            def heartbeat(online):
+                peer.send({"post_type": "meta_event", "meta_event_type": "heartbeat", "self_id": int(BOT),
+                           "status": {"online": online, "good": online}, "interval": 30000})
+                s.until(lambda: state()["online"] == online)
+            heartbeat(False)
+            ctx.equal("an offline heartbeat retains the connection", state()["connected"], True)
+            heartbeat(True)
+            packet = s.packet("existing session remains usable", private=True)
+            packet["time"] = int(time.time())
+            peer.send(packet)
+            s.until(lambda: s.event(packet["message_id"]))
+            live = state()
+            execution = s.op("ingress", "claim", s.event(packet["message_id"])[0][0])["execution"]
+            s.intent(execution, "snow-pending", {"text": "生命周期回条"})
+            with ThreadPoolExecutor(1) as pool:
+                pending = pool.submit(s.deliver, execution, "snow-pending")
+                sent = expect(peer, "send_private_msg")
+                busy = state()
+                ctx.check("the monitor reports an outstanding gateway send", busy["in_flight_count"] >= 1)
+                ack(peer, sent, {"message_id": 990073})
+                pending.result(timeout=15)
+                s.until(lambda: state()["in_flight_count"] == 0)
+        s.until(lambda: not state()["connected"])
+        with closing(Peer(service.address, BOT, key, path=path + "/")) as peer:
+            s.until(lambda: state()["online"])
+            target = s.packet("missed while reconnecting", private=True)
+            target["time"] = packet["time"]
+            old = s.packet("beyond maximum replay age", private=True)
+            old["time"] = target["time"] - 3601
+            for _ in range(80):
+                action = peer.receive()
+                if action["action"] == "get_friend_msg_history" and action["params"]["user_id"] == 200:
+                    ack(peer, action, {"messages": [packet, target, old, target]})
+                    break
+                ack(peer, action, {"messages": []})
+            s.until(lambda: s.event(target["message_id"]))
+            marker = s.packet("history barrier", private=True)
+            peer.send(marker)
+            s.until(lambda: s.event(marker["message_id"]))
+            ctx.equal("history respects age, original identity and replay deduplication",
+                      [len(s.event(p["message_id"])) for p in (packet, target, old)], [1, 1, 0])
+        s.until(lambda: not state()["connected"])
+        return {"initial": offline, "live": live, "busy": busy, "closed": state(), "conflict": "provider_conflict",
+                "catchup": target["message_id"]}
+
+
 def run(ctx):
     s = Scene(ctx)
     source = review(ctx)
@@ -1585,7 +1683,9 @@ def run(ctx):
                                     ("B9", control_replay, "group-control-replays.json"),
                                     ("r2-B3", restarted_notice, "restarted-group-notification.json"),
                                     ("r3-B2-B4", spellings, "group-spellings.json"),
-                                    ("r3-rows", older_rows, "older-group-rows.json")):
+                                    ("r3-rows", older_rows, "older-group-rows.json"),
+                                    ("snowluma", snowluma, "snowluma-lifecycle.json"),
+                                    ("deployment", lifecycle, "snowluma-deployment.json")):
         try:
             evidence[artifact] = section(s)
             ctx.write(artifact, evidence[artifact])

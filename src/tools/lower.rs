@@ -293,8 +293,18 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
         }
         SearchMemory => {
             if let Some(fact) = args.get("fact_id").filter(|v| !v.is_null()) {
+                // #692: a fact read is one exact read, so a search argument beside it is refused, not ignored.
+                let others = args
+                    .as_object()
+                    .is_some_and(|o| o.iter().any(|(k, v)| k != "fact_id" && !v.is_null()));
+                if others {
+                    return Err(invalid(
+                        "fact_id 读取单条记忆时不要再给 query、target、limit 或时间范围",
+                    ));
+                }
                 Request::Memory(memory::Request::Read(
                     fact.as_i64()
+                        .filter(|n| *n > 0)
                         .ok_or_else(|| invalid("参数 fact_id：须为正整数"))?,
                 ))
             } else {
@@ -483,6 +493,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 work::Request::Get {
                     id,
                     messages: args["view"] == "messages",
+                    timeline: args["view"] == "timeline",
                     limit: args["limit"].as_i64(),
                     cursor: text(args, "cursor"),
                 }
@@ -503,6 +514,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             let reason = text(args, "text").unwrap_or_default();
             Request::Work(match args["action"].as_str().unwrap_or_default() {
                 "start" => work::Request::Start {
+                    event_id: args["event_id"].as_i64(),
                     goal: text(args, "goal").unwrap_or_default(),
                 },
                 "update" => work::Request::Update {
@@ -527,7 +539,8 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     id,
                     text: text(args, "text"),
                 },
-                _ => return Err(unsupported("release")),
+                "release" => work::Request::Release { id },
+                _ => return Err(invalid("未知的 action")),
             })
         }
         Wait => {
@@ -537,6 +550,12 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     wait::Term::Run(run.as_str().unwrap_or_default().into())
                 } else if term.get("message").is_some() {
                     wait::Term::Message
+                } else if let Some(question) = term.get("question_event_id") {
+                    let id = question
+                        .as_i64()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(|| invalid("question_event_id 须为已送达的问题编号"))?;
+                    wait::Term::Question(id.to_string())
                 } else if let Some(seconds) = term.get("seconds") {
                     wait::Term::After(
                         seconds
@@ -561,7 +580,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             }))
         }
         StartSubtask => {
-            if [
+            let delegated = [
                 "executor",
                 "session",
                 "cwd",
@@ -571,28 +590,32 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 "fork",
             ]
             .iter()
-            .any(|k| args.get(*k).is_some())
-            {
-                return Err(unsupported("编码 Agent 委派"));
-            }
+            .any(|k| args.get(*k).is_some_and(|v| !v.is_null()));
             Request::Work(work::Request::Subtask {
                 goal: text(args, "goal").unwrap_or_default(),
                 context: args.get("context").filter(|v| !v.is_null()).cloned(),
                 acceptance: args.get("acceptance").filter(|v| !v.is_null()).cloned(),
                 files: args.get("files").filter(|v| !v.is_null()).cloned(),
+                delegation: delegated.then(|| work::delegation::Spec {
+                    agent: text(&args["executor"], "agent"),
+                    device: text(&args["executor"], "device"),
+                    session: text(args, "session"),
+                    cwd: text(args, "cwd"),
+                    relationship: text(args, "relationship"),
+                    scope: args.get("scope").filter(|v| !v.is_null()).cloned(),
+                    notify_turn_end: args["notify_turn_end"].as_bool(),
+                    fork: args["fork"] == true,
+                }),
             })
         }
-        MessageTask => {
-            if args.get("answer").is_some() || args.get("mode").is_some() {
-                return Err(unsupported("编码 Agent 回答"));
-            }
-            Request::Work(work::Request::Message {
-                child: text(args, "id"),
-                text: text(args, "text").unwrap_or_default(),
-                ask: args["ask"] == true,
-                reply_to: text(args, "reply_to"),
-            })
-        }
+        MessageTask => Request::Work(work::Request::Message {
+            child: text(args, "id"),
+            text: text(args, "text").unwrap_or_default(),
+            ask: args["ask"] == true,
+            reply_to: text(args, "reply_to"),
+            answer: args.get("answer").filter(|v| !v.is_null()).cloned(),
+            mode: text(args, "mode"),
+        }),
         GetSchedules => Request::Schedule(match (args["id"].as_i64(), args["history"] == true) {
             (None, _) => schedule::Request::List {
                 limit: args["limit"].as_i64(),
@@ -683,6 +706,23 @@ mod tests {
     }
 
     #[test]
+    fn question_wait_requires_a_positive_event_number() {
+        for bad in [json!(0), json!(-1), json!("9"), json!(false), Value::Null] {
+            let args = json!({"for":[{"question_event_id":bad}]});
+            assert!(lower(Builtin::Wait, &args).is_err());
+        }
+        let args = json!({"for":[{"question_event_id":9},{"message":true}],"all":true});
+        let Ok(Request::Work(work::Request::Wait(wait))) = lower(Builtin::Wait, &args) else {
+            panic!("expected question wait");
+        };
+        assert!(wait.all);
+        assert_eq!(
+            wait.terms,
+            vec![wait::Term::Question("9".into()), wait::Term::Message]
+        );
+    }
+
+    #[test]
     fn work_and_sandbox_calls_reach_their_domain_shapes() {
         let Ok(Request::Work(work::Request::Wait(wait))) = lower(
             Builtin::Wait,
@@ -707,15 +747,19 @@ mod tests {
             lower(Builtin::ManageTask, &json!({"action":"start","goal":"g"})),
             Ok(Request::Work(work::Request::Start { .. }))
         ));
+        let Ok(Request::Work(work::Request::Subtask {
+            delegation: Some(spec),
+            ..
+        })) = lower(
+            Builtin::StartSubtask,
+            &json!({"goal":"g","executor":{"agent":"a"},"session":"s"}),
+        )
+        else {
+            panic!("an executor makes start_subtask a delegation");
+        };
         assert_eq!(
-            lower(
-                Builtin::StartSubtask,
-                &json!({"goal":"g","executor":{"agent":"a"}}),
-            )
-            .err()
-            .map(|r| r.error)
-            .as_deref(),
-            Some("not_supported")
+            (spec.agent.as_deref(), spec.session.as_deref()),
+            (Some("a"), Some("s"))
         );
         for (tool, args, rpc, wire) in [
             (
@@ -747,6 +791,59 @@ mod tests {
                 panic!("{} lowers to a Manager method", tool.name());
             };
             assert_eq!((method.rpc(), args), (rpc, wire));
+        }
+    }
+
+    #[test]
+    fn memory_write_requires_exactly_one_supported_target() {
+        let save = |target| {
+            lower(
+                Builtin::SaveMemory,
+                &json!({"content":"原话","target":target}),
+            )
+        };
+        for (target, expected) in [
+            (json!({"person_id":"p"}), memory::About::Person("p".into())),
+            (json!({"space_id":"g"}), memory::About::Space("g".into())),
+            (json!({"self":true}), memory::About::Myself),
+        ] {
+            let Ok(Request::Memory(memory::Request::Save(write))) = save(target) else {
+                panic!("save target rejected")
+            };
+            assert_eq!(write.about, expected);
+        }
+        for target in [
+            json!(null),
+            json!({}),
+            json!({"self":false}),
+            json!({"person_id":""}),
+            json!({"person_id":"p","space_id":"g"}),
+            json!({"conversation_id":"dm"}),
+            json!({"self":true,"foreign":"x"}),
+        ] {
+            assert!(save(target).is_err());
+        }
+    }
+
+    #[test]
+    fn a_fact_read_takes_no_search_argument() {
+        assert!(matches!(
+            lower(Builtin::SearchMemory, &json!({"fact_id":3,"query":null})),
+            Ok(Request::Memory(memory::Request::Read(3)))
+        ));
+        for args in [
+            json!({"fact_id":3,"query":"q"}),
+            json!({"fact_id":3,"limit":5}),
+            json!({"fact_id":3,"target":{"self":true}}),
+            json!({"fact_id":0}),
+        ] {
+            assert_eq!(
+                lower(Builtin::SearchMemory, &args)
+                    .err()
+                    .map(|r| r.error)
+                    .as_deref(),
+                Some("tool_input_validation_failed")
+            );
         }
     }
 

@@ -46,6 +46,11 @@ while (raw := read_frame(sys.stdin.buffer)) is not None:
         kind, method, args = calls.receive(message)
         if method == 'command.invoke':
             (folder / 'command.json').write_text(json.dumps({'id': message['id'], 'params': args}))
+        elif method == 'tool.call':
+            # Held, like a command, until the case writes reply.json; its handle is the model's tool call.
+            stage = folder / 'tool.tmp'
+            stage.write_text(json.dumps({'id': message['id'], 'params': args}))
+            stage.replace(folder / 'tool.json')
     else:
         with lock:
             calls.receive(message)

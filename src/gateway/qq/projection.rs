@@ -30,7 +30,9 @@ pub(super) fn render(parts: &mut [Segment], bots: &HashSet<&str>) -> String {
                 )
                 .chars(),
             ),
-            Segment::Media { kind, reference } => {
+            Segment::Media {
+                kind, reference, ..
+            } => {
                 let display = if reference.starts_with("base64://")
                     || reference.starts_with("data:")
                     || reference.contains("://")

@@ -1,0 +1,321 @@
+{
+ "format": 1,
+ "card": "CORE-064",
+ "about": "Source review of ordinary Work continuity and external delegation at the oracle's pins, from the upstream PRs the card's source_ref names and the tool-kernel document. Read through gh api at A1; pending items say why.",
+ "repository": "YuanYeYouTao/Yuki",
+ "a1": "b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+ "documents": [
+  {
+   "path": "docs/architecture/tool-kernel.md",
+   "blob_sha": "c28871bc76f1340b67d1b0404a673651792c06a3",
+   "copy": "docs/taskbook/v4.1/audit/source/upstream-yuki-delta/tool-kernel.md",
+   "status": "verified"
+  },
+  {
+   "path": "docs/architecture/main-agent-runtime.md",
+   "blob_sha": "5418643d3b7a4075a8b3082e9896660f4ad08aa4",
+   "copy": null,
+   "status": "verified"
+  },
+  {
+   "path": "docs/architecture/persistent-subagents.md",
+   "blob_sha": "a874fbec7660d416bc56dc00c0e708487893ebf4",
+   "copy": null,
+   "status": "verified"
+  }
+ ],
+ "pull_requests": [
+  {
+   "number": 577,
+   "merge_commit": "fe3d8536e3ae31f50ed280d3554593854b871d05",
+   "merged_at": "2026-11-08T02:40:49Z",
+   "changed_files": 97,
+   "title": "普通执行连续性与插话接续：私聊 Host 接纳 Work、删除段机制、自动化排队",
+   "findings": [
+    {
+     "claim": "A private-chat Main is admitted into a Work by the Host before its first tool batch holding a call that is neither send nor a Work control; the goal is `完成本人私聊请求 event:<id>`; pure send, no tools, group chat and a batch with the model's own start or resume are not admitted",
+     "producer": "src/yuki/runtime/turn_execution.py, work_control.py _admit_in_session (PR body C02, HIGH-1 fix)",
+     "consumer": "Main turn loop before the batch is bound to call identities",
+     "core": "src/runtime/main/step.rs admit(): only for an execution with no Work ID yet, in the Prepare writer that returns the batch to pair, records work_accept_sources(admission='host') and attaches the execution under occurrence admit:<event>",
+     "status": "verified",
+     "evidence": "PR #577 body C02 and its HIGH-1 review fix; CORE-064 K00-1 asserts the goal, the one Work, its occurrence and the call left at intent"
+    },
+    {
+     "claim": "A crash after the admission commits and before the first tool resumes the original response once; the input, Work, root and occurrence stay the original ones and no second Work appears",
+     "producer": "turn_execution.py, work_session.py (PR body table row: crash after admission)",
+     "consumer": "Runner recovery of a paired-but-undispatched batch",
+     "core": "Prepare's writer commits the admission with the paired batch; the host-admitted barrier kills the owner before dispatch; recovery pairs the original intents under the same Work",
+     "status": "verified",
+     "evidence": "CORE-064 K00-1: kill_writer at host-admitted, then the restarted owner runs the original call once and the redelivered frame maps to the original event"
+    },
+    {
+     "claim": "The segment mechanism is deleted: no per-segment model request limit; explicit limits live only in the root budget",
+     "producer": "docs/architecture/main-agent-runtime.md (A1 blob 5418643), development-contract.md section 2",
+     "consumer": "Main step loop",
+     "core": "src/runtime/main/segment.rs removed with its config and store field; a [work_segments] table in yuki.toml is read and ignored; queued segment-yielded Works continue under the same Work on their next prepare",
+     "status": "verified",
+     "evidence": "CORE-064 K00-1 configures model_requests=1 and asserts three requests on one execution and no main_segments row"
+    },
+    {
+     "claim": "After admission new private input joins the same Work through preserve_active; the model's own start then answers work_already_active_use_update",
+     "producer": "work_control.py _admit_in_session; PR body C04 and its table row",
+     "consumer": "domain::admit_human",
+     "core": "admit_human already merges private input into an execution bound to a Work; control::start refuses work_already_active_use_update only while the newest consumed input is the one the Host admitted, and queues a Work accepted from a newer input; results::authorize widens reads only between Host-admitted Works, never to an older Work ID",
+     "status": "verified",
+     "evidence": "CORE-064 K00-1: the interjection reaches the admitted Work's next request; B13: a second start for the admitted input is refused and one for a newer input is queued from it; B12-admission and B12-results: an older Work ID is neither re-admitted nor read across"
+    },
+    {
+     "claim": "Automation and Work resumption queue behind the conversation lock instead of being dropped as conversation_activation_busy",
+     "producer": "automation/worker.py, services/work_resume.py (PR body C05)",
+     "consumer": "core automation lanes",
+     "core": "not changed by this card",
+     "status": "pending",
+     "reason": "Rust automation lanes were not re-read against C05 in this card; CORE-064 asserts private-chat continuity only"
+    }
+   ]
+  },
+  {
+   "number": 616,
+   "merge_commit": "d433cba6b245418fb4d05602409a5f737c108372",
+   "merged_at": "2026-11-12T14:36:37Z",
+   "changed_files": 7,
+   "title": "feat(work): 記錄私聊請求由程式自行接納的 Work，客戶端可據此不在聊天主畫面顯示",
+   "findings": [
+    {
+     "claim": "The Client projection of a Work exposes admission: host_execution for the Host's own admission, null for every other Work, with no backfill",
+     "producer": "src/yuki/client_api/works.py (A1 blob 312e8fc) reads checkpoint_json.admission",
+     "consumer": "Client chat view, which leaves Host-admitted Works out of the main chat",
+     "core": "src/host/personal/work.rs project() reads work_accept_sources.admission",
+     "status": "verified",
+     "evidence": "CORE-064 K00-1 reads /client/v1/works/<id> and asserts admission=host_execution"
+    }
+   ]
+  },
+  {
+   "number": 637,
+   "merge_commit": "cf4dc2019464cf66c1f2e6a12ac2bbbc7f2f2c12",
+   "merged_at": "2026-11-18T08:02:17Z",
+   "changed_files": 30,
+   "title": "fix(external-agents): coding-agent dispatch never holds the Work (anti-stall phase 1)",
+   "findings": [
+    {
+     "claim": "Dispatching a coding-agent delegation never holds the Work: start_subtask registers the record and returns; the device write-out happens after the commit and outside the writer",
+     "producer": "src/yuki/external_agents/delegation.py (A1 blob 5840651)",
+     "consumer": "start_subtask tool result",
+     "core": "src/work/delegation.rs start() writes the record and a pending control; flush() claims it in a writer that runs the Host's dispatch checks again (installation at the control's revision, grant, device owner, source authority), then writes it out through Hub::agent_control after that commit, under the control's key and revision. The plugin's answer settles it sent or refused; a write-out with no answer stays writing and is asked about by its key, never sent again unless the plugin says it never got it",
+     "status": "verified",
+     "evidence": "CORE-064 contract: the start_subtask result reaches the model before the connector answers; B1-crash: after a crash the owner asks by the key and the plugin holds one prompt; B1-refused: {ok:false} is refused and told to the issuer; B2: a control whose device was revoked after it was queued is refused and never written"
+    }
+   ]
+  },
+  {
+   "number": 639,
+   "merge_commit": "bcab90a34df0600350e3f8fb374a9abc9582e001",
+   "merged_at": "2026-11-19T03:25:24Z",
+   "changed_files": 272,
+   "title": "外部 Agent 委派与协作第二阶段：任务书与实现",
+   "findings": [
+    {
+     "claim": "start_subtask takes executor {agent, device?}, session, cwd, relationship delegate|observe|takeover and scope; a delegation or takeover is a child Work of the caller, an observation a root Work; no Main runs for either",
+     "producer": "src/yuki/external_agents/subtasks.py, delegation.py, migration 0159 (runtime_subagents.executor_json)",
+     "consumer": "start_subtask declaration of tool contract 41",
+     "core": "src/tools/lower.rs lowers the fields into work::delegation::Spec; work_delegations holds the executor facts; tree::create makes the record without a run",
+     "status": "verified",
+     "evidence": "CORE-064 contract and K00-4 read the record rows and assert no work_runs row"
+    },
+    {
+     "claim": "A delegation that names no scope is fixed at full access {write_paths:[/], network:true, commands:[*]}; an observation has none",
+     "producer": "src/yuki/external_agents/subtasks.py",
+     "consumer": "the write-out's arguments",
+     "core": "delegation::Spec::scope; CHECK((relationship='observe')=(scope IS NULL))",
+     "status": "verified",
+     "evidence": "CORE-064 contract and K00-4"
+    },
+    {
+     "claim": "One native session has one live owner; a second start answers conflict naming the owner",
+     "producer": "src/yuki/external_agents/subtasks.py DelegationConflict -> conflict",
+     "consumer": "start_subtask result",
+     "core": "unique index work_delegation_owner(device,agent,session) over live non-observe records; start() reports the owner. A record holds its session until the device lets it go (a cancel or detach receipt, or its own end); a new session is owned once the device reports it; a fork owns its new session, never the one it was forked from",
+     "status": "verified",
+     "evidence": "CORE-064 B7-new: the reported session is owned and a second start conflicts; B7-fork: fork only on creation, later controls go to the fork's session; B9-cascade and B9-refused: the session keeps its owner until the device confirms the cancel"
+    },
+    {
+     "claim": "A session is read as a native session ID only once the agent is fixed; a bare session must name a known record",
+     "producer": "src/yuki/external_agents/subtasks.py (#644 follow-up)",
+     "consumer": "start_subtask",
+     "core": "delegation::start(): without executor.agent a session must be a record ID, else unknown_session",
+     "status": "verified",
+     "evidence": "CORE-064 K00-4 asserts unknown_session for a bare native ID"
+    },
+    {
+     "claim": "An observation only watches: text, steer and answers are refused as observe_only; cancel or release only stops watching",
+     "producer": "src/yuki/external_agents/subtasks.py observe_only",
+     "consumer": "message_task, manage_task",
+     "core": "delegation::message() refuses observe_only before writing any control, and so does the Client's work.input (delegation::client_input); stop() writes detach. An observed turn end goes back to the watching conversation as one ordinary Main (failed always, completed when notify_turn_end asked)",
+     "status": "verified",
+     "evidence": "CORE-064 K00-4 asserts observe_only from the model and from the Client, no control row, no Main and no connector call; B8: an observed turn end reaches the original conversation and nothing reaches the session"
+    }
+   ]
+  },
+  {
+   "number": 656,
+   "merge_commit": "867323c797ce8e3c52a1b6db1c2dfc787e9e4d87",
+   "merged_at": "2026-11-20T13:48:50Z",
+   "changed_files": 5,
+   "title": "fix(runtime): let protocol GC reach unowned objects behind owned ones",
+   "findings": [
+    {
+     "claim": "Protocol GC selects owner-less candidates directly, so owned rows never fill a page ahead of them",
+     "producer": "src/yuki/runtime/protocol_store.py _gc_page (A1 blob 4ba5776)",
+     "consumer": "maintenance GC",
+     "core": "media gc deletes work_protocol_objects with no ref of either kind in one statement",
+     "status": "verified",
+     "evidence": "CORE-064 K00-5 asserts the owner-less objects are freed and the read one stays"
+    }
+   ]
+  },
+  {
+   "number": 658,
+   "merge_commit": "bb71e4ebc004427e543c8ed68fb710fbdc7ef36e",
+   "merged_at": "2026-11-20T15:31:53Z",
+   "changed_files": 12,
+   "title": "fix(external-agents): settle a released session's unowned waits with the release's deny (#645)",
+   "findings": [
+    {
+     "claim": "A released session's unowned waits are settled with the release's own deny and recorded on the released record's timeline, waking no parent",
+     "producer": "src/yuki/external_agents/service.py (PR #658)",
+     "consumer": "manage_task(release)",
+     "core": "release writes detach and closes the record; no deny settlement of later unowned waits",
+     "status": "pending",
+     "reason": "the core has no unowned-wait state for a released session yet; settling them needs the connector's dispatchable() facts, which are Host adapter work outside this card's core semantics"
+    }
+   ]
+  },
+  {
+   "number": 659,
+   "merge_commit": "8ca84d33bfafba9cde7bc3df8d6e5971243643a2",
+   "merged_at": "2026-11-20T15:58:48Z",
+   "changed_files": 13,
+   "title": "fix(delegation): refuse waiting on a delegation that waits on its parent",
+   "findings": [
+    {
+     "claim": "wait on a delegation record that has requests the parent may answer (answer_at yuki_or_user or deny_only; an observation's native_terminal excluded) is refused run_waiting_for_you, listing permission_id, kind, tool and received time; no wait is registered",
+     "producer": "src/yuki/runtime/work_control.py _refuse_waiting_on_self/_wait (A1, tool-kernel-41 sources)",
+     "consumer": "wait tool",
+     "core": "work::wait::propose checks the run is the Work's own, then refuses through delegation::unanswered before inserting work_waits; a request or control result that reached the Work before its wait armed hits the wait when it arms",
+     "status": "verified",
+     "evidence": "CORE-064 K00-3 asserts run_waiting_for_you, the listed permission and no wait; B3: a Work that does not own the run learns none of its requests; B4: a request between propose and arm wakes the parent"
+    },
+    {
+     "claim": "message_task answers carry remaining; an answer counts as answered in flight or once the receipt says response_submitted; a failed or unknown receipt leaves the request open to answer again",
+     "producer": "PR #659 body",
+     "consumer": "message_task result",
+     "core": "delegation::message() and the control_receipt branch of delegation::event(); a turn end that arrives while an answer is in flight is kept and applied in the writer that settles the last answer",
+     "status": "verified",
+     "evidence": "CORE-064 contract: response_submitted settles the request; K00-2: a rejected receipt reopens it and tells the issuer; B5-receipt: the receipt that removes the last blocker completes the record"
+    }
+   ]
+  },
+  {
+   "number": 670,
+   "merge_commit": "ccc1197f8ca119db8ee7dff337272c7d3a01abda",
+   "merged_at": "2026-11-21T05:11:26Z",
+   "changed_files": 10,
+   "title": "fix(external-agents): 控制回执与发起 Work 的 control 输入同一事务提交 (#668)",
+   "findings": [
+    {
+     "claim": "A control's receipt and the control input it owes the Work that issued it commit in one writer transaction, deduplicated by the control's key; a delegated executor's successful respond only resolves the request",
+     "producer": "src/yuki/external_agents/repository.py response(), service._settle (A1 blob b266807; PR #670 failure list R1-R7)",
+     "consumer": "the issuing Work's mailbox and wait",
+     "core": "delegation::settle() writes the receipt, then (commit barrier control-receipt-written) the 'control' mail keyed control:<key> and the hit on the issuer's wait, all in the native.notify writer; a refusal by the plugin or by the Host's checks settles through the same writer",
+     "status": "verified",
+     "evidence": "CORE-064 K00-2: a crash at the barrier leaves neither; the resent receipt writes both once; a repeat is a replay"
+    }
+   ]
+  },
+  {
+   "number": 672,
+   "merge_commit": "a9126e4b45acbcc39192729c3a27a0f0dfd455dc",
+   "merged_at": "2026-11-21T05:11:48Z",
+   "changed_files": 4,
+   "title": "fix(runtime): settle a parallel tool batch's post-call failure as a serial batch does (#669)",
+   "findings": [
+    {
+     "claim": "A failure after a call in a parallel batch settles the same way a serial batch does",
+     "producer": "src/yuki/runtime/turn_execution.py (PR #672)",
+     "consumer": "tool batch settlement",
+     "core": "not changed by this card",
+     "status": "pending",
+     "reason": "src/tools/batch.rs was not re-read against #672's failure cases in this card"
+    }
+   ]
+  },
+  {
+   "number": 712,
+   "merge_commit": "d4b8c69464d22c6d990b09433f5548498bf1e353",
+   "merged_at": "2026-11-23T13:38:47Z",
+   "changed_files": 6,
+   "title": "fix(runtime): 续接委派的结果归续接方，自有运行结束即重新结算推迟的完成 (#709)",
+   "findings": [
+    {
+     "claim": "manage_task(resume) on a delegation record moves its parent to the resumer when the original parent is closed and no ancestor waits, within one conversation; results and wait(run) then belong to the resumer",
+     "producer": "src/yuki/runtime/work_repository.py (A1 blob 3769b59), PR #712 body",
+     "consumer": "manage_task(resume)",
+     "core": "delegation::resume() transfers parent and root in the writer that reopens the record and opens its new turn with the prompt control; an event of an earlier turn only enters the timeline, kept apart as late",
+     "status": "verified",
+     "evidence": "CORE-064 contract: the resumed run's result reaches the resumer and not the finished parent; B6: the first turn's late end leaves the resumed turn running"
+    },
+    {
+     "claim": "A deferred completion is resettled in the writer where the Work's own run ends",
+     "producer": "WorkRepository.resettle_deferred (PR #712)",
+     "consumer": "parent completion",
+     "core": "work::settle() defers a completion while a delegation record under the Work is open (work_deferred_completions): the Work stays open with no run. The writer that closes the last such record wakes it to settle again; a request from one wakes it at once",
+     "status": "verified",
+     "evidence": "CORE-064 B5-deferred: the parent's finish waits while its delegation runs; the delegation's end wakes it with the result; its second finish completes it"
+    }
+   ]
+  },
+  {
+   "number": 725,
+   "merge_commit": "99129a679ab8e14508682f5dbe6aec4c929dfe6f",
+   "merged_at": "2026-11-23T17:25:36Z",
+   "changed_files": 25,
+   "title": "fix(runtime): 没有原生 continuation 的 Work 唤醒也沿原链追加（#646）",
+   "findings": [
+    {
+     "claim": "A Work wake without a native continuation appends to the original chain",
+     "producer": "src/yuki/runtime/work_scheduler.py (PR #725)",
+     "consumer": "Work wake",
+     "core": "tree::wake mints a run under the Work and occurrence; unchanged here",
+     "status": "pending",
+     "reason": "the core's wake chain was not compared with #725's chain append in this card"
+    }
+   ]
+  },
+  {
+   "number": 740,
+   "merge_commit": "dc3174efb28bd249b34898356289cee04b987ee9",
+   "merged_at": "2026-11-27T20:40:50Z",
+   "changed_files": 3,
+   "title": "fix(runtime): 已关闭 Work 不再新增 protocol_refs（#728）",
+   "findings": [
+    {
+     "claim": "A closed Work takes no new protocol ref: a late receipt registers its object without a ref, so GC reclaims it",
+     "producer": "protocol_store.py _can_own_refs/publish_refs (A1 blob 4ba5776)",
+     "consumer": "late native events",
+     "core": "trigger work_protocol_refs_open ignores a work ref on a closed Work; late events are kept apart (late=1); trigger work_protocol_refs_closed drops a closed Work's refs only when it can no longer be resumed, whichever of it and its root closed first",
+     "status": "verified",
+     "evidence": "CORE-064 K00-5: the late object has no ref and GC frees it; B10: a completed record keeps its unread object after its root closes and a resumer reads it; delegation::tests::closing_order_never_decides_which_refs_stay"
+    },
+    {
+     "claim": "Terminal release follows 0158: cancelled Works and completed non-workers drop their refs; a paid reader's ref is never dropped by it",
+     "producer": "migration 0158_closed_work_protocol_refs.py",
+     "consumer": "protocol GC",
+     "core": "trigger work_protocol_refs_closed deletes kind='work' refs only; reader refs stay",
+     "status": "verified",
+     "evidence": "CORE-064 K00-5: the object shown to a paid request survives GC"
+    }
+   ]
+  }
+ ]
+}

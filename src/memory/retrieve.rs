@@ -49,6 +49,7 @@ struct Index {
     profile: String,
     dimension: usize,
     max_chars: usize,
+    template_version: u8,
 }
 struct Flags {
     eligible: i64,
@@ -139,6 +140,7 @@ pub(super) async fn scoped(
         profile: e.profile.identity(),
         dimension: e.profile.dimensions,
         max_chars: e.profile.max_characters,
+        template_version: e.profile.template_version,
     });
     let mut vector = None;
     let mut failed = false;
@@ -180,81 +182,85 @@ pub(super) async fn scoped(
         approximate: false,
     };
     let mut hits = BTreeMap::new();
-    let (words, short) = rank::terms(&text, 12);
+    let terms = rank::lexical::Terms::new(&text);
     let b = Binding {
         eligible: &eligible,
         ids: &ids,
         start,
         end,
     };
-    if !words.is_empty() {
-        let expression = words
-            .iter()
-            .map(|v| format!("\"{v}\""))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+    let mut documents = BTreeMap::new();
+    // The FTS expression contains only quoted alphanumeric tokens. Batch
+    // all terms: the batch size is not a limit on the query.
+    let mut indexed = std::collections::BTreeSet::new();
+    if !terms.index.is_empty() {
+        let expressions: Vec<_> = terms
+            .index
+            .chunks(12)
+            .map(|words| {
+                words
+                    .iter()
+                    .map(|v| format!("\"{v}\""))
+                    .collect::<Vec<_>>()
+                    .join(" OR ")
+            })
+            .collect();
         let sql = format!(
-            "{eligible} SELECT d.*,bm25(memory_retrieval_fts,1.,4.,2.) AS fts FROM memory_retrieval_fts JOIN eligible d ON d.number=memory_retrieval_fts.rowid WHERE memory_retrieval_fts MATCH ?4 ORDER BY fts,d.number LIMIT ?5"
+            "{eligible} SELECT d.number FROM json_each(?4) words CROSS JOIN memory_retrieval_fts ON memory_retrieval_fts MATCH words.value JOIN eligible d ON d.number=memory_retrieval_fts.rowid WHERE memory_retrieval_fts.rank MATCH 'bm25(1.0,4.0,2.0)' GROUP BY d.number ORDER BY sum(memory_retrieval_fts.rank),d.number LIMIT ?5"
         );
-        let rows = sqlx::query(&sql)
+        let ids_in_order = sqlx::query_scalar::<_, i64>(&sql)
             .bind(&ids)
             .bind(start)
             .bind(end)
-            .bind(expression)
+            .bind(serde_json::to_string(&expressions)?)
             .bind(i64::try_from(q.candidates + 1)?)
             .fetch_all(&mut *tx)
             .await?;
-        flags.truncated |= rows.len() > q.candidates;
-        for r in rows.iter().take(q.candidates) {
-            let score = -r.get::<f64, _>("fts");
-            let mut h = hit(r)?;
-            h.lexical = Some(score);
-            hits.insert(h.number, h);
-        }
+        flags.truncated |= ids_in_order.len() > q.candidates;
+        indexed.extend(ids_in_order.into_iter().take(q.candidates));
     }
-    if !short.is_empty() {
-        // SQLite's built-in lower() only folds ASCII. The v4 short-query branch
-        // searches normalized fact content and treats all query terms literally.
-        let sql = format!("{eligible} SELECT d.* FROM eligible d ORDER BY d.number");
+    {
+        let mut scanned = BTreeMap::new();
+        // Names and episode titles are mutable and are read in the same
+        // authorization snapshot. A private document never contributes to IDF.
+        let sql=format!("{eligible} SELECT d.*,coalesce(f.title,'') AS title,
+            coalesce(root.name,'')||' '||coalesce((SELECT group_concat(n.name,' ') FROM person_names n WHERE n.person=root.id),'') AS entity
+            FROM eligible d JOIN memory_facts f ON f.id=d.id
+            LEFT JOIN persons p ON p.id=d.person AND p.enabled
+            LEFT JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
+            ORDER BY d.number");
         let mut rows = sqlx::query(&sql)
             .bind(&ids)
             .bind(start)
             .bind(end)
             .fetch(&mut *tx);
-        let mut found = 0;
-        while let Some(r) = rows.try_next().await? {
-            let h = hit(&r)?;
-            let fields = [
-                rank::normalize(&h.text),
-                rank::normalize(&h.key),
-                rank::normalize(&h.category),
-            ];
-            if !short
-                .iter()
-                .any(|term| fields.iter().any(|field| field.contains(term)))
-            {
-                continue;
+        while let Some(row) = rows.try_next().await? {
+            let h = hit(&row)?;
+            let doc = rank::lexical::Document {
+                entity: rank::normalize(row.try_get("entity")?),
+                title: rank::normalize(row.try_get("title")?),
+                key: rank::normalize(&format!("{} {}", h.key, h.category)),
+                body: rank::normalize(&h.text),
+            };
+            let score = terms.scan_score(&doc);
+            if score != 0 {
+                scanned.insert((score, h.importance, h.number), (h, doc));
+                if scanned.len() > q.candidates {
+                    flags.truncated = true;
+                    let (_, (removed, doc)) = scanned.pop_first().unwrap();
+                    if indexed.contains(&removed.number) {
+                        documents.insert(removed.number, doc);
+                        hits.insert(removed.number, removed);
+                    }
+                }
+            } else if indexed.contains(&h.number) {
+                documents.insert(h.number, doc);
+                hits.insert(h.number, h);
             }
-            found += 1;
-            if found > q.candidates {
-                flags.truncated = true;
-                break;
-            }
-            hits.entry(h.number).or_insert(Hit {
-                lexical: Some(-1000.),
-                ..h
-            });
         }
-        if hits.len() > q.candidates {
-            flags.truncated = true;
-            let mut scores: Vec<_> = hits
-                .values()
-                .map(|h| (h.lexical.unwrap_or_default(), h.number))
-                .collect();
-            scores.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-            for (_, id) in scores.into_iter().skip(q.candidates) {
-                hits.remove(&id);
-            }
+        for (h, doc) in scanned.into_values() {
+            documents.insert(h.number, doc);
+            hits.insert(h.number, h);
         }
     }
     if count > 0
@@ -280,6 +286,22 @@ pub(super) async fn scoped(
             .await?;
         }
     }
+    // A semantic-only candidate is also part of the IDF denominator.
+    for (&id, h) in &hits {
+        documents
+            .entry(id)
+            .or_insert_with(|| rank::lexical::Document {
+                entity: String::new(),
+                title: String::new(),
+                key: rank::normalize(&format!("{} {}", h.key, h.category)),
+                body: rank::normalize(&h.text),
+            });
+    }
+    let scores = terms.scores(&documents);
+    hits.retain(|id, h| {
+        h.lexical = scores.get(id).copied();
+        h.lexical.is_some() || h.semantic.is_some()
+    });
     flags.truncated |= hits.len() > q.limit;
     let items = rank::global(hits, &text, q.limit);
     let mut result = json!({"items":items,"mode":if index.is_some(){"hybrid"}else{"lexical-only"},"authorized":flags.eligible,"covered":if index.is_some(){Some(flags.covered)}else{None},"stale":flags.stale>0,"stale_count":flags.stale,"lexical_missing":flags.lexical_missing,"backend":if index.is_none(){"lexical"}else if q.backend==Backend::Vec1{"vec1"}else{"exact"},"approximate":flags.approximate,"truncated":flags.truncated,"partial_failure":flags.lexical_missing>0||index.is_some()&&(flags.provider_failed||flags.covered<flags.eligible),"provider_failure":flags.provider_failed});
@@ -323,6 +345,10 @@ fn hit(r: &sqlx::sqlite::SqliteRow) -> Result<Hit> {
         text: r.try_get("content")?,
         conflict: r.try_get("conflict_state")?,
         importance: r.try_get("importance")?,
+        updated: r.try_get("created_at")?,
+        confidence: r
+            .try_get::<Option<f64>, _>("confidence")?
+            .unwrap_or_default(),
         key: r.try_get("fact_key")?,
         category: r.try_get("category")?,
         lexical: None,
@@ -364,6 +390,7 @@ async fn semantic(
             r.get("fact_key"),
             r.get("content"),
             index.max_chars,
+            index.template_version,
         );
         if r.get::<i64, _>("indexed_revision") != r.get::<i64, _>("revision")
             || r.get::<i64, _>("dimension") != i64::try_from(index.dimension)?
@@ -443,6 +470,7 @@ async fn native(
                     r.get("fact_key"),
                     r.get("content"),
                     idx.max_chars,
+                    idx.template_version,
                 )
                 .as_bytes(),
             );
@@ -501,4 +529,51 @@ fn metadata_sql(eligible: &str, table: &str) -> String {
         "{} SELECT d.*,m.revision AS indexed,m.content_hash AS indexed_hash,v.content_hash AS current_hash,v.dimension AS dim,length(v.vector) AS bytes,v.revision AS vector_revision,EXISTS(SELECT 1 FROM {table} n WHERE n.rowid=d.number) AS present FROM eligible d LEFT JOIN retrieval_index_members m ON m.fact=d.id AND m.profile=?4 LEFT JOIN fact_vectors v ON v.rowid=(SELECT max(rowid) FROM fact_vectors v2 WHERE v2.fact=d.id AND v2.profile=?4 AND v2.purpose='document') ORDER BY d.number",
         eligible
     )
+}
+
+/// Dream's lexical fallback takes the entire readable partition, never a
+/// search result page. Two facts with unlike visibility have separate IDFs.
+pub(super) async fn text_groups(store: &Store, execution: &str, actor: &str) -> Result<Value> {
+    if store.vectors.is_some() {
+        return Err("text grouping requires an unconfigured embedding route".into());
+    }
+    let mut tx = store.readers().begin().await?;
+    let reader = Reader::at(&mut tx, execution, actor, false, false).await?;
+    let ids = scope::visible(&mut tx, &reader, None, "", i64::MAX).await?;
+    let mut partitions = BTreeMap::<String, BTreeMap<i64, String>>::new();
+    let sql = format!(
+        "WITH eligible AS MATERIALIZED ({ELIGIBLE})
+        SELECT d.number,d.fact_key,d.content,
+        json_array(d.scope_type,coalesce(p.current_root,p.id),d.space,d.kind,f.visibility,
+          coalesce(peer.current_root,peer.id),visible.space) AS bucket
+        FROM eligible d JOIN memory_facts f ON f.id=d.id
+        LEFT JOIN persons p ON p.id=d.person
+        LEFT JOIN entries visible ON visible.id=f.visibility_entry
+        LEFT JOIN assignments a ON a.id=visible.actor_stage
+        LEFT JOIN persons peer ON peer.id=a.original_person
+        WHERE d.conflict_state='clear' AND (f.visibility<>'private' OR peer.enabled)
+          AND (f.visibility<>'group' OR visible.space IS NOT NULL)"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(serde_json::to_string(&ids)?)
+        .bind(None::<i64>)
+        .bind(None::<i64>)
+        .fetch_all(&mut *tx)
+        .await?;
+    for row in rows {
+        let text = format!(
+            "{} {}",
+            row.try_get::<&str, _>("fact_key")?,
+            row.try_get::<&str, _>("content")?
+        );
+        partitions
+            .entry(row.try_get("bucket")?)
+            .or_default()
+            .insert(row.try_get("number")?, text);
+    }
+    let mut result = BTreeMap::new();
+    for group in partitions.values() {
+        result.extend(rank::lexical::neighbors(group));
+    }
+    Ok(json!({"mode":"lexical-only","neighbors":result}))
 }

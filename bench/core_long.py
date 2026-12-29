@@ -5,7 +5,8 @@ import json
 import os
 import time
 import uuid
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -13,6 +14,7 @@ from urllib.request import Request, urlopen
 
 def run(ctx, index, *, withdraw_question=False, erase_file=False):
     from tests.harness.compact import Owner, call, reply
+    from tests.harness.crash import kill_writer
     from bench.work_trace import projection
     from tests.peers.chat.recorder import Recorder
     from tests.peers.onebot.peer import Peer
@@ -182,8 +184,37 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                 "text": "Use Taipei, preserve the original work",
             }
             # Stop at the natural waiting boundary. The next cold owner admits the phone input.
+        @contextmanager
+        def answer_owner():
+            # CORE-064 retired automatic segment yields. Prove the old waiting
+            # question survives a normal cold start before cutting the real
+            # fourth request at its durable tool-pair boundary.
+            with o.svc.running(environment=env):
+                if withdraw_question:
+                    yield None
+                    return
+                current = http("/client/v1/works/" + work, phone["token"])
+                ctx.equal("cold phone sees the same waiting question",
+                          current["waiting_question"]["event_id"], original["waiting_question"]["event_id"])
+            child = "work_delivery_crash_child"
+            phase = "paired-before-normal-observation"
+            sample = f"long-{index}"
+            log = ctx.output / f"{child}-{phase}-{sample}.log"
+
+            def address():
+                if log.exists():
+                    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+                        if line.startswith("{") and '"listen"' in line and line.endswith("}"):
+                            return json.loads(line)["listen"]
+                return None
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                death = pool.submit(kill_writer, ctx, o.svc.data, child, phase, env, sample=sample)
+                o.svc.address = o.until(address)
+                yield death
+
         configure(1)
-        with o.svc.running(environment=env):
+        with answer_owner() as death:
             answer = http(
                 "/client/v1/works/" + work + "/inputs", phone["token"], request
             )
@@ -247,11 +278,11 @@ def run(ctx, index, *, withdraw_question=False, erase_file=False):
                     )
                 ],
             )
-            o.until(
-                lambda: o.rows(
-                    "SELECT id FROM work_nodes WHERE id=? AND status='queued'", work
-                )
-            )
+            death.result()
+            ctx.equal("no synthetic segment was opened on the fourth request",
+                      o.rows("SELECT count(*) FROM main_segments"), [(0,)])
+            ctx.equal("fourth request is paired before cold continuation",
+                      o.rows("SELECT count(*) FROM model_tool_intents WHERE call_id='after-input-read'"), [(1,)])
             ctx.equal(
                 "one segment slot adds exactly one request",
                 o.rows(

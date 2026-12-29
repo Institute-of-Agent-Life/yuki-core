@@ -87,7 +87,7 @@ impl Runtime {
                 .build()?,
         }))
     }
-    async fn receive(&self, hub: &Hub, proof: &Value) -> Result<Snapshot> {
+    async fn receive(&self, store: &Store, hub: &Hub, proof: &Value) -> Result<Snapshot> {
         let reference = proof["origin"]
             .as_str()
             .ok_or("original media reference unavailable")?;
@@ -97,6 +97,7 @@ impl Runtime {
         }
         let (action, args) = match kind {
             "image" => ("get_image", json!({"file":reference})),
+            "file" => original_file(store, proof).await?,
             "audio" | "record" => ("get_record", json!({"file":reference,"out_format":"mp3"})),
             _ => return Err("original media needs an authorized byte source".into()),
         };
@@ -116,6 +117,16 @@ impl Runtime {
         } else {
             info
         };
+        if kind == "file" {
+            let url = info["url"]
+                .as_str()
+                .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                .ok_or("original receiver returned no file URL")?;
+            return self
+                .direct(url)
+                .await?
+                .ok_or_else(|| "unauthorized media origin".into());
+        }
         let keys = if action == "get_record" {
             ["base64", "file", "url"]
         } else {
@@ -407,6 +418,64 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
 async fn write(store: &Store, change: Change) -> Result<Value> {
     store.write(Mutation::Media(Box::new(change))).await
 }
+/// A file lookup is scoped by the event behind the authorized media handle,
+/// never by the destination of a forward or by a group number in the payload.
+async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Value)> {
+    use crate::ingress::group_recovery::{self, Group};
+    let stage = proof["stage"].as_str().ok_or("missing receiver")?;
+    let mut conn = store.readers().acquire().await?;
+    let r=sqlx::query(
+        "SELECT d.space,a.native,b.namespace,json_extract(e.envelope,'$.segments['||s.segment||'].onebot') AS locator
+         FROM media_sources s JOIN events e ON e.id=s.event AND s.stage=e.bot_stage
+         JOIN entries d ON d.id=e.entry_id AND d.closed_at IS NULL
+         JOIN assignments bot ON bot.id=e.bot_stage AND bot.status='active' AND bot.kind='self'
+         JOIN accounts b ON b.id=bot.account_id AND b.platform='qq'
+         JOIN event_locators l ON l.event_id=e.id AND l.receiver=bot.id
+         JOIN assignments actor ON actor.id=e.actor_stage AND actor.status='active' AND actor.kind='person'
+         JOIN accounts a ON a.id=actor.account_id AND a.platform=b.platform AND a.namespace=b.namespace
+         WHERE s.stage=? AND s.event=? AND s.slot=? AND s.kind='file' AND s.state!='erased'
+           AND (d.scope='group' OR (d.bot_stage=bot.id AND d.actor_stage=actor.id))
+           AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)",
+    )
+    .bind(stage).bind(proof["source"].as_i64()).bind(proof["slot"].as_i64())
+    .fetch_one(&mut *conn).await?;
+    let file: crate::ingress::admit::OneBotFile = serde_json::from_str(
+        r.try_get::<Option<&str>, _>("locator")?
+            .ok_or("original file ID unavailable")?,
+    )?;
+    if file.file_id.trim().is_empty() {
+        return Err("empty OneBot file ID".into());
+    }
+    let mut params = json!({"file_id":file.file_id});
+    if let Some(space) = r.try_get::<Option<&str>, _>("space")? {
+        let ns: &str = r.try_get("namespace")?;
+        let group = Group::parse(space, "qq", ns)?
+            .filter(|g| g.namespace == ns)
+            .ok_or("invalid original group")?;
+        if group_recovery::route(&mut conn, ns, &group.native)
+            .await?
+            .is_some_and(|(pin, _, enabled)| !enabled || pin.is_some_and(|p| p != stage))
+        {
+            return Err("original group unavailable".into());
+        }
+        params["group_id"] = json!(group.id()?);
+        if let Some(busid) = file.busid {
+            params["busid"] = json!(busid);
+        }
+        Ok(("get_group_file_url", params))
+    } else {
+        let peer = r.try_get::<&str, _>("native")?.parse::<i64>()?;
+        if peer <= 0 {
+            return Err("invalid private file peer".into());
+        }
+        params["user_id"] = json!(peer);
+        if let Some(hash) = file.file_hash {
+            params["file_hash"] = json!(hash);
+        }
+        Ok(("get_private_file_url", params))
+    }
+}
+
 pub(crate) async fn acquire(
     store: &Store,
     hub: &Hub,
@@ -454,7 +523,7 @@ pub(crate) async fn acquire(
         let root = rt.inputs.clone();
         tokio::task::spawn_blocking(move || root.snapshot(&path)).await??
     } else {
-        rt.receive(hub, &proof).await?
+        rt.receive(store, hub, &proof).await?
     };
     proof["acquired_via"] = json!(if hosted {
         "gateway.media"

@@ -54,21 +54,23 @@ pub(super) async fn read(db: &mut SqliteConnection, actor: &Actor, args: &Value)
     )
 }
 
-// Match the deterministic failures retained by the fixed v4 command executor.
+// Match the deterministic failures retained by the fixed v4 command executor, and a profile write's refusals,
+// which are as deterministic: a rule the request broke against the store it was admitted to.
 fn cacheable(reason: &str) -> bool {
-    matches!(
-        reason,
-        "validation_error"
-            | "version_conflict"
-            | "not_found"
-            | "precondition_failed"
-            | "binding_ambiguous"
-            | "route_ambiguous"
-            | "populated_merge_forbidden"
-            | "secret_not_readable"
-            | "operation_unavailable"
-            | "configuration_unavailable"
-    )
+    crate::memory::profiles::refusal(reason)
+        || matches!(
+            reason,
+            "validation_error"
+                | "version_conflict"
+                | "not_found"
+                | "precondition_failed"
+                | "binding_ambiguous"
+                | "route_ambiguous"
+                | "populated_merge_forbidden"
+                | "secret_not_readable"
+                | "operation_unavailable"
+                | "configuration_unavailable"
+        )
 }
 
 pub(crate) fn outcome(value: Value) -> Result<Value> {

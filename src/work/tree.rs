@@ -65,7 +65,7 @@ pub(super) async fn provenance(
 pub async fn detail(conn: &mut SqliteConnection, s: &Scope, id: &str) -> Result<Value> {
     authorize(conn, s, id).await?;
     let r =
-        sqlx::query("SELECT id,root,parent,goal,status,note,summary FROM work_nodes WHERE id=?")
+        sqlx::query("SELECT id,root,parent,goal,status,note,summary,revision FROM work_nodes JOIN personal_work_revisions ON work=id WHERE id=?")
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;
@@ -77,7 +77,7 @@ pub async fn detail(conn: &mut SqliteConnection, s: &Scope, id: &str) -> Result<
             "operation":item.try_get::<String,_>("ref")?,"state":item.try_get::<String,_>("kind")?}));
     }
     Ok(
-        json!({"work_id":id,"root_work_id":r.try_get::<String,_>("root")?,"parent_work_id":r.try_get::<Option<String>,_>("parent")?,"goal":r.try_get::<Option<String>,_>("goal")?,
+        json!({"work_id":id,"revision":r.try_get::<i64,_>("revision")?,"root_work_id":r.try_get::<String,_>("root")?,"parent_work_id":r.try_get::<Option<String>,_>("parent")?,"goal":r.try_get::<Option<String>,_>("goal")?,
         "status":r.try_get::<String,_>("status")?,"context_note":r.try_get::<Option<String>,_>("note")?.as_deref().map(serde_json::from_str::<Value>).transpose()?,"result":r.try_get::<Option<String>,_>("summary")?,"recent_activity":activity}),
     )
 }
@@ -145,6 +145,12 @@ pub async fn wake(
     {
         return Ok(exec);
     }
+    // #712: a finish the Work deferred is superseded by the run woken after it; that run's own
+    // finish is the one that commits.
+    sqlx::query("DELETE FROM work_deferred_completions WHERE work=?")
+        .bind(work)
+        .execute(&mut *conn)
+        .await?;
     let r=sqlx::query("SELECT owner_execution,parent,entry,budget,profile,goal FROM work_nodes WHERE id=? AND goal IS NOT NULL").bind(work).fetch_one(&mut *conn).await?;
     let cfg: Config = serde_json::from_str(r.try_get("profile")?)?;
     let delegated = r.try_get::<Option<String>, _>("parent")?.is_some();
@@ -210,12 +216,32 @@ pub async fn terminal(
     .bind(id)
     .execute(&mut *conn)
     .await?;
+    sqlx::query("DELETE FROM work_deferred_completions WHERE work=?")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("INSERT OR IGNORE INTO work_activities SELECT ?,o.namespace,o.state,o.operation_id FROM operations o JOIN work_runs r ON r.execution=o.namespace WHERE r.work=? AND o.state!='intent'").bind(id).bind(id).execute(&mut *conn).await?;
     provenance(conn, id, exec).await?;
     if status != "need_input"
         && let Some(parent) = row.try_get::<Option<String>, _>("parent")?
     {
-        mailbox::put(conn, &parent, exec, key, "child_terminal", summary, None).await?;
+        let mail = mailbox::put(conn, &parent, exec, key, "child_terminal", summary, None).await?;
+        // This notification and its boundary are published by the same writer.
+        // A cancellation or refused prompt has no settling event of its own.
+        sqlx::query(
+            "INSERT INTO work_result_boundaries(work,terminal_operation,through_event,settled_by,mail,status)
+             SELECT d.work,?2,coalesce(e.sequence,
+                (SELECT max(sequence) FROM work_delegation_events WHERE work=d.work),0),e.sequence,?3,?4
+             FROM work_delegations d LEFT JOIN work_delegation_events e ON e.work=d.work
+                AND e.kind||':'||e.work||':'||e.event_key=?2 AND NOT e.late
+             WHERE d.work=?1 ON CONFLICT(work,terminal_operation) DO NOTHING",
+        )
+        .bind(id)
+        .bind(key)
+        .bind(mail)
+        .bind(status)
+        .execute(&mut *conn)
+        .await?;
     }
     Ok(())
 }

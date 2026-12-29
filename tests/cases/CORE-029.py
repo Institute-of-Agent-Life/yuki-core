@@ -57,6 +57,7 @@ def populate(db, gold, owner, foreign, ex, profile):
 
 def run(ctx):
     gold = json.loads((ctx.root / "fixtures/retrieval/v4-gold.json").read_bytes())
+    main = json.loads((ctx.root / "fixtures/retrieval/main-ranking.json").read_bytes())
     o = Owner(ctx, "ranking", 22)
     stranger = str(uuid.uuid4())
     with o.svc.running():
@@ -130,11 +131,11 @@ def run(ctx):
                 (6, 6),
             )
             ctx.equal(
-                "full rank, signals and reasons agree with fixed v4",
+                "full rank, signals and reasons agree with Yuki main",
                 [
                     (
                         r["fact_id"],
-                        r["relevance_band"],
+                        "relevance_band" in r,
                         r["selection_reason"],
                         r["lexical_rank"],
                         r["semantic_rank"],
@@ -144,19 +145,19 @@ def run(ctx):
                 [
                     (
                         r["fact_id"],
-                        r["band"],
+                        False,
                         r["reason"],
                         r["lexical_rank"],
                         r["semantic_rank"],
                     )
-                    for r in gold["expected"]
+                    for r in main["expected"]
                 ],
             )
             ctx.check(
                 "weighted RRF values match original across pool",
                 all(
                     abs(h["fusion_score"] - r["fusion"]) < 1e-12
-                    for h, r in zip(actual["items"], gold["expected"])
+                    for h, r in zip(actual["items"], main["expected"])
                 ),
             )
             second = get(fx, stranger, "fresh-foreign", gold["query"], "--limit", "2")
@@ -447,7 +448,8 @@ def run(ctx):
         and decision["matches"] == decision["cases"] == 36,
     )
     return {
-        "original": gold["source_commit"],
+        "corpus": gold["source_commit"],
+        "original": main["source_commit"],
         "full": actual,
         "backend_decision": decision,
         "main_result": paid,

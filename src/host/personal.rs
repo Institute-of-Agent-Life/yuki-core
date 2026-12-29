@@ -1,12 +1,16 @@
 mod artifacts;
+mod client21;
 pub(crate) mod connector;
 pub(crate) mod credentials;
+pub(crate) mod delivery;
 mod domains;
+mod grants;
 mod http;
 mod native;
 mod receipts;
 mod selection;
 mod stream;
+mod updates;
 mod upload_body;
 mod uploads;
 mod views;
@@ -30,11 +34,22 @@ pub enum Operator {
         #[arg(long)]
         source_stage: Option<String>,
     },
+    UpdateInventory {
+        person: String,
+    },
+    ApproveUpdate {
+        person: String,
+        request_id: String,
+        token: String,
+        #[arg(long, default_value_t = 600)]
+        ttl: u32,
+    },
     Revoke {
         device: String,
     },
 }
 pub enum Request {
+    PublishWork(String, String, String),
     Operator(Operator),
     Pair {
         purpose: Purpose,
@@ -52,6 +67,14 @@ pub enum Command {
     ConnectionProof(String),
     Issue(String, Purpose),
     Revoke(String),
+    Delete(String, String),
+    Publish(grants::Publish),
+    RevokeAccess(String, String),
+    Sync(updates::Catalog),
+    Claim(String),
+    Record(updates::Receipt),
+    Session(String),
+    Move(String, String, String, Option<String>),
     Work(String, Value, bool),
     Proof(String, String, bool),
     Message(Value),
@@ -64,6 +87,7 @@ pub async fn write(store: &Store, r: Request) -> Result<Value> {
 }
 pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
     match r {
+        Request::PublishWork(exec, actor, op) => delivery::publish(conn, exec, actor, op).await,
         Request::Operator(Operator::Issue {
             owner,
             request_id,
@@ -80,6 +104,15 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
             )
             .await
         }
+        Request::Operator(Operator::UpdateInventory { person }) => {
+            updates::inventory(conn, person).await
+        }
+        Request::Operator(Operator::ApproveUpdate {
+            person,
+            request_id,
+            token,
+            ttl,
+        }) => updates::approve(conn, person, request_id, token, *ttl).await,
         Request::Operator(Operator::Revoke { device }) => {
             credentials::revoke(conn, device, None).await
         }
@@ -127,6 +160,16 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
                     .await
                 }
                 Command::Revoke(id) => credentials::revoke(conn, id, Some(&who.root)).await,
+                Command::Publish(body) => grants::publish(conn, &who, body).await,
+                Command::RevokeAccess(id, key) => grants::revoke(conn, &who, id, key).await,
+                Command::Sync(body) => updates::sync(conn, &who, body).await,
+                Command::Claim(id) => updates::claim(conn, &who, id).await,
+                Command::Record(body) => updates::result(conn, &who, body).await,
+                Command::Delete(id, key) => client21::delete(conn, &who, id, key).await,
+                Command::Session(key) => client21::new_session(conn, &who, key).await,
+                Command::Move(id, key, target, previous) => {
+                    client21::relocate(conn, &who, id, key, target, previous.as_deref()).await
+                }
                 Command::Work(id, v, cancel) => work::apply(conn, &who, id, v, *cancel).await,
                 Command::Correct(n, v) => domains::correct(conn, &who, *n, v).await,
                 Command::Schedule(n, action, v) => {

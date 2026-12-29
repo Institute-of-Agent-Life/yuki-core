@@ -9,12 +9,12 @@ import struct
 
 
 class Peer:
-    def __init__(self, address, bot, key, *, claimed=None):
+    def __init__(self, address, bot, key, *, claimed=None, path=None):
         host, port = address.rsplit(":", 1)
         self.socket = socket.create_connection((host, int(port)), timeout=5)
         nonce = base64.b64encode(os.urandom(16)).decode()
         headers = [
-            f"GET /onebot/{bot} HTTP/1.1",
+            f"GET {path or '/onebot/' + bot} HTTP/1.1",
             f"Host: {address}",
             "Upgrade: websocket",
             "Connection: Upgrade",
@@ -22,7 +22,7 @@ class Peer:
             "Sec-WebSocket-Key: " + nonce,
             "X-Client-Role: Universal",
             "X-Self-ID: " + (claimed or bot),
-            "Authorization: Bearer " + key,
+            *(["Authorization: Bearer " + key] if key is not None else []),
             "",
             "",
         ]
@@ -83,6 +83,7 @@ class Peer:
                 raise ValueError("oversized test frame")
             data = self.reader.read(n)
             if opcode == 8:
+                self.closure = (struct.unpack("!H", data[:2])[0], data[2:].decode()) if len(data) >= 2 else None
                 return None
             if opcode == 9:
                 self.frame(10, data)

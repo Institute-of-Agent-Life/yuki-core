@@ -59,11 +59,16 @@ pub struct Profile {
     pub batch_size: usize,
     #[serde(default = "limit")]
     pub max_characters: usize,
+    #[serde(default = "current_template")]
+    pub template_version: u8,
     #[serde(default = "instruct")]
     pub query_instruction: String,
 }
 fn batch() -> usize {
     16
+}
+fn current_template() -> u8 {
+    2
 }
 fn limit() -> usize {
     2048
@@ -90,6 +95,7 @@ impl Profile {
             || !(1..=8192).contains(&self.dimensions)
             || !(1..=100).contains(&self.batch_size)
             || !(16..=8192).contains(&self.max_characters)
+            || !matches!(self.template_version, 1 | 2)
             || (self.provider == Dialect::QwenDashscope
                 && (self.key_env.is_none()
                     || self.dimensions != 1024
@@ -119,7 +125,7 @@ impl Profile {
             self.base_url.trim_end_matches('/'),
             self.dimensions,
             "dense",
-            1,
+            self.template_version,
             self.max_characters,
             self.query_instruction,
             self.key_env
@@ -188,7 +194,7 @@ impl Profile {
     }
 }
 static DIGITS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\d+").unwrap());
-pub fn bounded(text: &str, max: usize) -> String {
+pub fn bounded(text: &str, max: usize, version: u8) -> String {
     let clean: String = text
         .nfkc()
         .map(|c| {
@@ -199,13 +205,17 @@ pub fn bounded(text: &str, max: usize) -> String {
             }
         })
         .collect();
-    let anon = DIGITS.replace_all(&clean, |c: &regex::Captures<'_>| {
-        if (5..=20).contains(&c[0].chars().count()) {
-            "[id]".to_string()
-        } else {
-            c[0].to_string()
-        }
-    });
+    let anon = if version == 1 {
+        DIGITS.replace_all(&clean, |c: &regex::Captures<'_>| {
+            if (5..=20).contains(&c[0].chars().count()) {
+                "[id]".to_string()
+            } else {
+                c[0].to_string()
+            }
+        })
+    } else {
+        std::borrow::Cow::Borrowed(clean.as_str())
+    };
     anon.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -213,13 +223,20 @@ pub fn bounded(text: &str, max: usize) -> String {
         .take(max)
         .collect()
 }
-pub fn document(kind: &str, category: &str, key: &str, body: &str, max: usize) -> String {
+pub fn document(
+    kind: &str,
+    category: &str,
+    key: &str,
+    body: &str,
+    max: usize,
+    version: u8,
+) -> String {
     format!(
         "Kind: {}\nCategory: {}\nKey: {}\nFact: {}",
-        bounded(kind, max),
-        bounded(category, max),
-        bounded(key, max),
-        bounded(body, max)
+        bounded(kind, max, version),
+        bounded(category, max, version),
+        bounded(key, max, version),
+        bounded(body, max, version)
     )
     .chars()
     .take(max)
@@ -229,6 +246,25 @@ pub fn document(kind: &str, category: &str, key: &str, body: &str, max: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn current_template_preserves_numbers_and_separates_the_profile_cache() {
+        let text = "Ａ１２３４ \t 12345 12345678901234567890 123456789012345678901";
+        assert_eq!(
+            bounded(text, 100, 1),
+            "A1234 [id] [id] 123456789012345678901"
+        );
+        assert_eq!(
+            bounded(text, 100, 2),
+            "A1234 12345 12345678901234567890 123456789012345678901"
+        );
+        let mut cfg:Profile=serde_json::from_value(json!({"provider":"openai_compatible","base_url":"http://127.0.0.1/v1","model":"fixture","dimensions":2})).unwrap();
+        assert_eq!(cfg.template_version, 2);
+        let current = cfg.identity();
+        cfg.template_version = 1;
+        assert_ne!(cfg.identity(), current);
+        cfg.template_version = 3;
+        assert!(cfg.validate().is_err());
+    }
     #[test]
     fn matches_the_original_v4_document_and_four_physical_request_bodies() {
         let v: Value =
@@ -240,6 +276,7 @@ mod tests {
             f["memory_key"].as_str().unwrap(),
             f["content"].as_str().unwrap(),
             2048,
+            1,
         );
         assert_eq!(text, v["projection"]);
         assert_eq!(digest(text.as_bytes()), v["sha256"]);

@@ -152,6 +152,17 @@ pub async fn callback(
         .await;
     }
     let native = method.starts_with("native.");
+    if native
+        && let Some(device) = super::connector::holder(
+            conn,
+            plugin,
+            generation,
+            args["handle"].as_str().ok_or("handle_required")?,
+        )
+        .await?
+    {
+        return crate::work::delegation::event(conn, plugin, &device, method, args).await;
+    }
     let row=sqlx::query("SELECT device,work,selected_entry FROM personal_sessions WHERE hash=? AND plugin=? AND generation=? AND scope=? AND expires>?").bind(credentials::hash(args["handle"].as_str().ok_or("handle_required")?)).bind(plugin).bind(generation).bind(if native{"native"}else{"work"}).bind(credentials::now()?).fetch_optional(&mut *conn).await?.ok_or("handle_unavailable")?;
     let who = super::selection::delegated(
         conn,

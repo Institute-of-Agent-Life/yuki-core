@@ -8,6 +8,7 @@ pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
 }
 mod projection;
 mod recovery;
+mod snowluma;
 
 use crate::{Result, store::Store};
 use axum::{
@@ -154,6 +155,7 @@ pub enum Action {
 #[derive(Clone)]
 pub struct Hub(Option<Arc<Inner>>);
 struct Inner {
+    monitor: snowluma::Monitor,
     reply: crate::social::split::Limits,
     store: Store,
     namespace: String,
@@ -180,6 +182,7 @@ enum Phase {
     Closed,
 }
 struct Peer {
+    health: snowluma::Health,
     session: u64,
     generation: u64,
     tx: mpsc::Sender<String>,
@@ -274,6 +277,7 @@ impl Hub {
             .fetch_one(store.readers())
             .await?;
         Ok(Self(Some(Arc::new(Inner {
+            monitor: snowluma::Monitor::new()?,
             reply: config.reply,
             store,
             namespace: config.namespace,
@@ -299,12 +303,15 @@ impl Hub {
     }
 
     pub fn router(&self) -> Router {
+        let router = snowluma::routes(self.clone());
         if self.0.is_none() {
-            return Router::new();
+            return router;
         }
-        Router::new()
-            .route("/onebot/{bot}", get(upgrade))
-            .with_state(self.clone())
+        router.merge(
+            Router::new()
+                .route("/onebot/{bot}", get(upgrade))
+                .with_state(self.clone()),
+        )
     }
     pub async fn operator(&self, action: Action) -> Result<Value> {
         let inner = self.0.as_ref().ok_or("QQ not configured")?;
@@ -405,6 +412,7 @@ async fn login(bot: &str, echo: &str, socket: &mut WebSocket) -> Result<bool> {
 
 /// How a connection joins its Bot: under the Bot's current key, or as the switch to a staged one.
 enum Join {
+    Snow(u64),
     Current(u64),
     Switch(u64),
 }
@@ -481,12 +489,18 @@ async fn connection(
     let (tx, outgoing) = mpsc::channel(32);
     let (cancel, cancelled) = watch::channel(Phase::Live);
     let registering = inner.topology.write().await;
+    let snow = matches!(join, Join::Snow(_));
     let registered = {
         let mut active = inner.active.lock().unwrap();
         let generation = match join {
             // A connection admitted under a key the Bot has since left never displaces a newer one.
+            Join::Snow(generation) => (generation == inner.credentials.generation(&bot)
+                && !active.contains_key(&bot))
+            .then_some(generation),
             Join::Current(generation) => (generation == inner.credentials.generation(&bot)
-                && active.get(&bot).is_none_or(|p| p.generation <= generation))
+                && active
+                    .get(&bot)
+                    .is_none_or(|p| !p.health.snow && p.generation <= generation))
             .then_some(generation),
             // The one switch point: the key file, the Bot's generation and its outbound route
             // change together, under the lock every outbound request takes to pick a connection.
@@ -494,6 +508,7 @@ async fn connection(
         };
         if let Some(generation) = generation {
             let peer = Peer {
+                health: snowluma::Health::new(snow),
                 session,
                 generation,
                 tx,
@@ -519,6 +534,10 @@ async fn connection(
     };
     drop(registering);
     let Some(generation) = registered else {
+        if snow {
+            snowluma::refuse(socket, "provider_conflict").await;
+            return;
+        }
         let _ =
             tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
@@ -530,6 +549,7 @@ async fn connection(
     tokio::select! {
         biased;
         _ = drained(cancelled.clone()) => {}
+        _ = snowluma::catchup(&inner, &bot, session, snow) => {}
         _ = inbound(&inner, &bot, &mut stream, session, generation, cancelled.clone()) => {}
         _ = outbound(&mut sink, cancelled.clone(), outgoing) => {}
     }
@@ -544,6 +564,7 @@ async fn connection(
     let _unregister = inner.topology.write().await;
     let mut active = inner.active.lock().unwrap();
     if active.get(&bot).is_some_and(|p| p.session == session) {
+        inner.monitor.disconnected(&bot);
         active.remove(&bot);
     }
     inner.retired.lock().unwrap().remove(&session);
@@ -609,8 +630,16 @@ async fn inbound(
                             inner.credentials.late(bot);
                             continue;
                         }
+                        let handling = snowluma::observe(inner, bot, session, &packet);
                         if let Some(control)=recovery::command(&packet,bot){
-                            if controls.len()<8 {controls.spawn(recovery::handle(inner.clone(),bot.to_owned(),session,packet,control));}
+                            if controls.len()<8 {
+                                let hub=inner.clone();
+                                let name=bot.to_owned();
+                                controls.spawn(async move {
+                                    let _handling=handling;
+                                    recovery::handle(hub,name,session,packet,control).await
+                                });
+                            }
                             continue;
                         }
                         if frame::receive(inner,bot,&packet).await.is_err(){break}

@@ -24,7 +24,7 @@ fn name(text: &str) -> String {
         .to_string()
 }
 pub async fn line(conn: &mut SqliteConnection, id: i64, zone: &str) -> Result<String> {
-    line_with_audio(conn, id, zone, false).await
+    line_with_audio(conn, id, zone, false, None).await
 }
 
 async fn line_with_audio(
@@ -32,6 +32,7 @@ async fn line_with_audio(
     id: i64,
     zone: &str,
     pending: bool,
+    execution: Option<&str>,
 ) -> Result<String> {
     let row=sqlx::query("SELECT e.envelope,e.raw_actor,e.occurred_at,e.entry_id,e.bot_stage,a.native FROM events e JOIN accounts a ON a.id=e.account_id WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(id).fetch_one(&mut *conn).await?;
     let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
@@ -54,28 +55,63 @@ async fn line_with_audio(
         display
     };
     let mut fields = vec![format!("#{id}")];
-    if let Some(native) = frame.segments.iter().find_map(|s| {
-        if let Segment::Reply { native_id } = s {
-            Some(native_id)
+    // A native locator is a transport detail. Only the immutable link resolved
+    // when this event arrived can contribute to the current conversation.
+    let mut quote = None;
+    if let Some(snapshot) = frame.segments.iter().find_map(|s| {
+        if let Segment::Reply { snapshot, .. } = s {
+            Some(snapshot)
         } else {
             None
         }
     }) {
-        let target=sqlx::query("SELECT e.id,e.raw_actor,e.envelope FROM event_locators l JOIN events e ON e.id=l.event_id WHERE l.receiver=? AND l.native_id=? AND e.entry_id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(row.try_get::<String,_>("bot_stage")?).bind(native).bind(row.try_get::<String,_>("entry_id")?).fetch_optional(&mut *conn).await?;
-        if let Some(target) = target {
-            let raw: Frame = serde_json::from_str(target.try_get("envelope")?)?;
-            let display = raw
-                .sender
-                .as_ref()
-                .and_then(|s| s.card.as_deref().or(s.nickname.as_deref()))
+        let target = sqlx::query(
+            "SELECT l.state,t.id,t.raw_actor,t.envelope FROM event_reply_links l
+            JOIN events source ON source.id=l.event
+            LEFT JOIN events t ON t.id=l.target AND t.entry_id=source.entry_id
+             AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=t.id)
+            WHERE l.event=?",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(row) = target.as_ref()
+            && let Some(target_id) = row.try_get::<Option<i64>, _>("id")?
+        {
+            let envelope: &str = row.try_get("envelope")?;
+            let raw: serde_json::Value = serde_json::from_str(envelope)?;
+            let display = raw["sender"]["card"]
+                .as_str()
+                .or_else(|| raw["sender"]["nickname"].as_str())
                 .map(name)
                 .unwrap_or_default();
-            fields.push(format!(
-                "回复:#{}/{}|person:{}",
-                target.try_get::<i64, _>("id")?,
-                display,
-                target.try_get::<String, _>("raw_actor")?
-            ));
+            let actor = row
+                .try_get::<Option<String>, _>("raw_actor")?
+                .unwrap_or_default();
+            fields.push(format!("回复:#{target_id}/{display}|person:{actor}"));
+            if let Some(exec) = execution {
+                sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
+                    .bind(exec)
+                    .bind(target_id)
+                    .execute(&mut *conn)
+                    .await?;
+                // References are resolved by media_handles. Never render raw attachment URLs.
+                let segments:Vec<_>=raw["segments"].as_array().into_iter().flatten().map(|part|{
+                    serde_json::json!({"type":part["type"],"text":part["text"],"label":part["label"],"kind":part["kind"]})
+                }).collect();
+                quote = Some(
+                    serde_json::json!({"event":target_id,"text":crate::runtime::main::event_text(envelope)?,"segments":segments}),
+                );
+            }
+        } else if target
+            .as_ref()
+            .is_some_and(|r| r.get::<&str, _>("state") == "external")
+            && let Some(snapshot) = snapshot
+        {
+            fields.push("回复:外部引用".into());
+            if execution.is_some() {
+                quote = Some(serde_json::to_value(snapshot)?);
+            }
         } else {
             fields.push("回复:引用不可用".into());
         }
@@ -153,6 +189,9 @@ async fn line_with_audio(
         "[{clock}{display}|person:{person}]\n{}>{text}",
         fields.join("|")
     );
+    if let Some(quote) = quote {
+        rendered.push_str(&format!("\n引用消息（仅作上下文） {quote}"));
+    }
     if !frame.segments.iter().any(|segment| {
         matches!(segment, Segment::Media { kind, .. } if matches!(kind.as_str(), "audio" | "record"))
     }) {
@@ -218,6 +257,7 @@ fn render_agent_spans(text: &str, spans: &[(usize, usize, bool)]) -> String {
 }
 pub async fn trigger(
     conn: &mut SqliteConnection,
+    execution: &str,
     events: &[i64],
     zone: &str,
     audio: Option<&BTreeSet<i64>>,
@@ -229,8 +269,16 @@ pub async fn trigger(
     let scene = if kind == "group" { "群聊" } else { "私聊" };
     let mut rendered = Vec::new();
     for id in events {
-        rendered
-            .push(line_with_audio(conn, *id, zone, audio.is_some_and(|a| a.contains(id))).await?);
+        rendered.push(
+            line_with_audio(
+                conn,
+                *id,
+                zone,
+                audio.is_some_and(|a| a.contains(id)),
+                Some(execution),
+            )
+            .await?,
+        );
     }
     Ok(format!(
         "当前是{scene}。\n资料：{}\n\n{}",

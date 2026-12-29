@@ -51,6 +51,17 @@ async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> 
         .bind(o.get::<i64, _>("id"))
         .execute(&mut *conn)
         .await?;
+    // Reader 18 counts every terminal transition, including a refusal
+    // before dispatch. Undo just that transition in the same owner transaction.
+    if state == "blocked"
+        && o.try_get::<Option<&str>, _>("turn_diagnostic")?
+            == Some("original_schedule_authority_denied")
+    {
+        sqlx::query("UPDATE schedules SET run_count=run_count-1 WHERE id=? AND run_count>0")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
     let s=sqlx::query("SELECT s.*,v.trigger_json,v.zone FROM schedules s JOIN schedule_versions v ON v.schedule=s.id AND v.version=s.version WHERE s.id=?")
         .bind(id).fetch_one(&mut *conn).await?;
     let status: String = s.try_get("status")?;
@@ -68,9 +79,7 @@ async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> 
     } else if s.try_get::<Option<i64>, _>("next_due")? == Some(planned) {
         let rule: Trigger = serde_json::from_str(s.get("trigger_json"))?;
         let due = rule.after_completion(planned, now, s.get("zone"))?;
-        let next_status = if status == "paused" {
-            "paused"
-        } else if state == "blocked" {
+        let next_status = if state == "blocked" {
             "blocked"
         } else if due.is_none() {
             if state == "succeeded" {
@@ -78,6 +87,8 @@ async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> 
             } else {
                 "failed"
             }
+        } else if status == "paused" {
+            "paused"
         } else {
             "active"
         };

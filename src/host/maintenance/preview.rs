@@ -376,32 +376,12 @@ pub(super) async fn prepare(db: &mut SqliteConnection, c: &Change, g: &Granted) 
     }
     view(db, &id, false).await
 }
-pub(super) async fn apply(db: &mut SqliteConnection, c: &Change, g: &Granted) -> Result<Value> {
-    if !g.policy.methods.contains("maintenance.evidence") || g.policy.write_subject.is_none() {
-        return Err("apply requires explicit evidence and subject authority".into());
-    }
-    let preview = c.params["preview"]
-        .as_str()
-        .ok_or("original preview required")?;
-    let operation = c.params["operation"]
-        .as_str()
-        .ok_or("original apply key required")?;
-    let digest = memory::scope::hash(&c.params);
-    if let Some((original, result)) = sqlx::query_as::<_, (String, String)>(
-        "SELECT digest,result FROM maintenance_apply WHERE plugin=? AND operation=?",
-    )
-    .bind(&c.plugin)
-    .bind(operation)
-    .fetch_optional(&mut *db)
-    .await?
-    {
-        if original != digest {
-            return Err("original apply arguments conflict".into());
-        }
-        return Ok(serde_json::from_str(&result)?);
-    }
-    let row=sqlx::query("SELECT * FROM maintenance_previews WHERE id=? AND plugin=? AND revision=? AND scope=? AND purpose=? AND state='ready'")
-        .bind(preview).bind(&c.plugin).bind(&g.revision).bind(c.params["scope"].as_str()).bind(c.params["purpose"].as_str()).fetch_one(&mut *db).await?;
+pub(super) async fn validate_inputs(
+    db: &mut SqliteConnection,
+    c: &Change,
+    g: &Granted,
+    preview: &str,
+) -> Result<Vec<(String, i64, String, String)>> {
     let refs: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT event,role,version FROM maintenance_sources WHERE preview=? AND role IN('primary','context') ORDER BY event",
     )
@@ -435,6 +415,36 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change, g: &Granted) ->
             return Err("original tool or event proof changed".into());
         }
     }
+    Ok(fact_inputs)
+}
+
+pub(super) async fn apply(db: &mut SqliteConnection, c: &Change, g: &Granted) -> Result<Value> {
+    if !g.policy.methods.contains("maintenance.evidence") || g.policy.write_subject.is_none() {
+        return Err("apply requires explicit evidence and subject authority".into());
+    }
+    let preview = c.params["preview"]
+        .as_str()
+        .ok_or("original preview required")?;
+    let operation = c.params["operation"]
+        .as_str()
+        .ok_or("original apply key required")?;
+    let digest = memory::scope::hash(&c.params);
+    if let Some((original, result)) = sqlx::query_as::<_, (String, String)>(
+        "SELECT digest,result FROM maintenance_apply WHERE plugin=? AND operation=?",
+    )
+    .bind(&c.plugin)
+    .bind(operation)
+    .fetch_optional(&mut *db)
+    .await?
+    {
+        if original != digest {
+            return Err("original apply arguments conflict".into());
+        }
+        return Ok(serde_json::from_str(&result)?);
+    }
+    let row=sqlx::query("SELECT * FROM maintenance_previews WHERE id=? AND plugin=? AND revision=? AND scope=? AND purpose=? AND state='ready'")
+        .bind(preview).bind(&c.plugin).bind(&g.revision).bind(c.params["scope"].as_str()).bind(c.params["purpose"].as_str()).fetch_one(&mut *db).await?;
+    let fact_inputs = validate_inputs(db, c, g, preview).await?;
     let actions: Vec<Edit> = serde_json::from_str(row.get("actions"))?;
     let approved: BTreeSet<usize> = serde_json::from_value(c.params["approved"].clone())?;
     let mut results = vec![];

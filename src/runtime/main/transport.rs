@@ -9,7 +9,7 @@ use crate::{
     runtime::effects::{self, Outcome},
     store::Store,
     tools::{
-        contract::Builtin,
+        contract::{Builtin, PAGE_READER},
         lower::{self, Request},
     },
 };
@@ -82,6 +82,19 @@ impl Dispatch {
         } else {
             t.action.as_str()
         };
+        if actor.starts_with("proactive:") {
+            let code = {
+                let mut db = store.readers().acquire().await?;
+                super::watchdog::refusal(&mut db, &exec, name, &t.payload).await?
+            };
+            if let Some(code) = code {
+                let refusal = crate::tools::contract::Refusal::new(
+                    code,
+                    "主动私聊只向当前收件人报告，未执行此操作。",
+                );
+                return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
+            }
+        }
         if crate::tools::contract::retired(name) {
             // A paid call under a retired name, v63's local get and put included, settles
             // without running: judged by its original name before anything local runs.
@@ -151,6 +164,11 @@ impl Dispatch {
             Request::Work(_) | Request::Schedule(_) => {
                 crate::work::perform(store, cfg, exec, actor, id).await?;
             }
+            Request::Search(q)
+                if q.url.is_some() && effect.provider(PAGE_READER).await?.is_some() =>
+            {
+                return effect.provide(PAGE_READER, original).await;
+            }
             Request::Search(q) if cfg.bridge_search => {
                 crate::model::search::tool(store, exec, actor, id, q, cfg.bridge_search_limit)
                     .await?
@@ -182,6 +200,22 @@ impl Dispatch {
             Request::Send if cfg.binding_endpoint.is_none() => {
                 let delivery: Result<()> = async {
                     crate::media::freeze_send_path(store, exec, actor, id, &t.payload).await?;
+                    use crate::host::personal;
+                    let moved =
+                        personal::delivery::route(&mut *store.readers().acquire().await?, exec, id)
+                            .await?;
+                    if moved.is_some_and(|d| matches!(d.platform.as_str(), "app" | "acp")) {
+                        personal::write(
+                            store,
+                            personal::Request::PublishWork(
+                                exec.to_string(),
+                                actor.to_string(),
+                                id.to_string(),
+                            ),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
                     if let Some(host) = &store.host
                         && host.deliver(store, exec, actor, id).await?.is_some()
                     {
@@ -366,6 +400,17 @@ impl Effect {
                 Ok(None) => {}
             }
         }
+        // A missing direct reader never hands the URL to a different provider.
+        if name == PAGE_READER {
+            return crate::tools::reject(
+                &store,
+                &exec,
+                &actor,
+                &id,
+                "page_reader_unavailable".into(),
+            )
+            .await;
+        }
         let endpoint = cfg
             .binding_endpoint
             .as_ref()
@@ -503,20 +548,14 @@ pub async fn run(
             None
         };
         let soul = std::fs::read_to_string(data.join("SOUL.md"))?;
-        let step = write(
-            store,
-            cfg,
-            Change::Prepare(exec.to_owned(), soul, store.work_segments, audio),
-        )
-        .await?;
+        let step = write(store, cfg, Change::Prepare(exec.to_owned(), soul, audio)).await?;
         if step["audio_input_changed"] == true {
             continue;
         }
         audio_deadline = None;
-        if step["segment_yielded"] == true {
-            #[cfg(test)]
-            crate::store::tests::commit_barrier("work-segment-yielded").await;
-            return Ok(());
+        #[cfg(test)]
+        if step["admitted"] == true {
+            crate::store::tests::commit_barrier("host-admitted").await;
         }
         if step.is_null() {
             return Ok(());

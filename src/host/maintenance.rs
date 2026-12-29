@@ -1,5 +1,6 @@
 mod background;
 mod content;
+mod dream;
 mod fact_sources;
 mod preview;
 mod quality;
@@ -182,6 +183,9 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value
         return background::open(db, c, &granted).await;
     }
     let result = match c.method.as_str() {
+        "maintenance.dream.begin" | "maintenance.dream.publish" | "maintenance.dream.rollback" => {
+            dream::apply(db, c, &granted).await?
+        }
         "maintenance.tool.page" => tools::page(db, c, &granted).await?,
         "maintenance.dependencies" => content::dependencies(db, c, &granted).await?,
         "maintenance.content" => content::read(db, c, &granted).await?,

@@ -1,0 +1,171 @@
+//! Only an opt-in private route may receive a watchdog report. Discovery
+//! reads the database without a model request. Admission and each subsequent
+//! dispatch recheck that the same occurrence still belongs to this audience.
+use super::{Action, Config, domain};
+use crate::{
+    Result,
+    identity::new_id,
+    social::{
+        content::{Canonical, Stored, stored_target},
+        send::Route,
+    },
+};
+use serde_json::{Value, json};
+use sqlx::{Row, SqliteConnection, SqlitePool};
+
+pub(super) fn interval(value: Option<&str>) -> Result<u64> {
+    Ok(value.unwrap_or("300").parse()?)
+}
+pub(super) async fn configure(
+    db: &mut SqliteConnection,
+    person: &str,
+    entry: Option<&str>,
+) -> Result<Value> {
+    let Some(entry) = entry else {
+        sqlx::query("UPDATE proactive_routes SET enabled=0 WHERE person=?")
+            .bind(person)
+            .execute(db)
+            .await?;
+        return Ok(json!({"person":person,"enabled":false}));
+    };
+    let available: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM proactive_destinations WHERE person=? AND entry=?)",
+    )
+    .bind(person)
+    .bind(entry)
+    .fetch_one(&mut *db)
+    .await?;
+    if !available {
+        return Err("active private receiver required".into());
+    }
+    let revision = new_id(db).await?;
+    sqlx::query(
+        "INSERT INTO proactive_routes(person,entry,revision,enabled) VALUES(?,?,?,1)
+        ON CONFLICT(person) DO UPDATE SET entry=excluded.entry,revision=excluded.revision,enabled=1
+        WHERE entry<>excluded.entry OR enabled=0",
+    )
+    .bind(person)
+    .bind(entry)
+    .bind(revision)
+    .execute(db)
+    .await?;
+    Ok(json!({"person":person,"entry":entry,"enabled":true}))
+}
+
+pub(super) async fn discover(pool: &SqlitePool) -> Result<Vec<(String, String)>> {
+    Ok(sqlx::query_as("SELECT c.failure,c.person FROM watchdog_candidates c
+        WHERE NOT EXISTS(SELECT 1 FROM watchdog_reports r WHERE r.failure=c.failure AND r.recipient=c.person)
+        ORDER BY c.failure,c.person LIMIT 32").fetch_all(pool).await?)
+}
+
+pub(super) async fn admit(
+    db: &mut SqliteConnection,
+    cfg: &Config,
+    failure: &str,
+    person: &str,
+) -> Result<Value> {
+    let candidate = sqlx::query(
+        "SELECT entry,revision,category FROM watchdog_candidates c
+        WHERE c.failure=? AND c.person=? AND NOT EXISTS(
+        SELECT 1 FROM watchdog_reports r WHERE r.failure=c.failure AND r.recipient=c.person)",
+    )
+    .bind(failure)
+    .bind(person)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(candidate) = candidate else {
+        return Ok(Value::Null);
+    };
+    let entry: String = candidate.try_get("entry")?;
+    let category: &str = candidate.try_get("category")?;
+    let origin = format!("proactive:{}", new_id(db).await?);
+    sqlx::query("INSERT INTO main_origins(ref,kind,conversation) VALUES(?,'self',?)")
+        .bind(&origin)
+        .bind(entry)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("INSERT INTO watchdog_reports(origin,failure,recipient,route_revision,category) VALUES(?,?,?,?,?)")
+        .bind(&origin).bind(failure).bind(person).bind(candidate.try_get::<&str,_>("revision")?).bind(category)
+        .execute(&mut *db).await?;
+    let issue = if category == "model_request_capacity" {
+        "任务超过本次请求容量，已暂停。"
+    } else {
+        "任务因运行异常中止。"
+    };
+    let body=json!({"text":format!("请只用 send 向当前私聊报告一次：{issue} 不要执行、取消或重试任务。")}).to_string();
+    domain::operator(
+        db,
+        cfg,
+        &Action::Trigger {
+            id: origin,
+            key: "report".into(),
+            body,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn route(db: &mut SqliteConnection, exec: &str) -> Result<Route> {
+    let row = sqlx::query(
+        "SELECT c.entry,c.stage,c.actor_stage,c.target,t.window
+        FROM executions x JOIN watchdog_reports r ON r.origin=x.origin
+        JOIN watchdog_candidates c ON c.failure=r.failure AND c.person=r.recipient
+          AND c.revision=r.route_revision AND c.category=r.category
+        JOIN main_turns t ON t.execution=x.id AND t.conversation=c.entry
+        JOIN main_windows w ON w.conversation=c.entry AND w.generation=t.window
+        WHERE x.id=? AND NOT x.cancelled",
+    )
+    .bind(exec)
+    .fetch_optional(db)
+    .await?
+    .ok_or("proactive_recipient_changed")?;
+    Ok(Route {
+        entry: row.try_get("entry")?,
+        stage: row.try_get("stage")?,
+        target: row.try_get::<&str, _>("target")?.parse()?,
+        private_stage: Some(row.try_get("actor_stage")?),
+        group: false,
+        window: row.try_get("window")?,
+        revision: None,
+    })
+}
+
+pub(super) async fn refusal(
+    db: &mut SqliteConnection,
+    exec: &str,
+    name: &str,
+    payload: &str,
+) -> Result<Option<&'static str>> {
+    let denied = match name {
+        "send" => {
+            let material: Value = serde_json::from_str(payload)?;
+            let home = route(db, exec).await?;
+            let target = match stored_target(material.get("target"))? {
+                None => return Ok(None),
+                Some(Stored::Target(target)) => Canonical::resolve(db, target).await?,
+                Some(Stored::Canonical(target)) => target,
+                Some(Stored::Legacy { .. }) => return Ok(Some("permission_denied")),
+            };
+            if target.matches(db, &home.entry).await? {
+                return Ok(None);
+            }
+            "permission_denied"
+        }
+        "read_chat" | "read_result" => return Ok(None),
+        "manage_task" | "start_subtask" | "message_task" | "wait" => "work_control_unavailable",
+        _ => "report_only_source",
+    };
+    Ok(Some(denied))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interval_is_independent_of_self() {
+        assert_eq!(interval(None).unwrap(), 300);
+        assert_eq!(interval(Some("0")).unwrap(), 0);
+        assert_eq!(interval(Some("17")).unwrap(), 17);
+        assert!(interval(Some("-5")).is_err());
+    }
+}

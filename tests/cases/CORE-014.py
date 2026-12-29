@@ -390,7 +390,12 @@ def run(ctx):
                 )
             )
             paid, reply = peer.receive()
-            receipt = json.loads(json.loads(paid)["messages"][-1]["content"])
+            # A context reminder can follow the receipt. Require exactly one matching tool response.
+            (result_message,) = (
+                m for m in json.loads(paid)["messages"]
+                if m["role"] == "tool" and m.get("tool_call_id") == "history-call"
+            )
+            receipt = json.loads(result_message["content"])
             ctx.equal(
                 "model actual tool result is an original authorized row",
                 receipt["events"][0]["event_id"],

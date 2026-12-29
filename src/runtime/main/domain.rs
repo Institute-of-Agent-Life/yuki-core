@@ -128,6 +128,9 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
             .await?;
             Ok(json!({"origin":id,"enabled":false}))
         }
+        Action::ProactiveRoute { person, entry } => {
+            super::watchdog::configure(conn, person, entry.as_deref()).await
+        }
         Action::Inspect { execution } => inspect(conn, execution).await,
     }
 }

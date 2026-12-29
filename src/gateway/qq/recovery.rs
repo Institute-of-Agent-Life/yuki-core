@@ -12,8 +12,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-/// A group's one switch, read before ingress. Only the admin forms count: the v3.2 ruling adds no
-/// short alias, and CORE-056 keeps `/ai on` inert.
+/// The short and long forms share the same native group authorization and replay checks.
 #[derive(Clone, Copy)]
 pub(super) enum Control {
     Enable,
@@ -56,8 +55,8 @@ pub(super) fn command(packet: &Value, bot: &str) -> Option<Control> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["/ai", "admin", "group", "current", "enable"] => Some(Control::Enable),
-        ["/ai", "admin", "group", "current", "disable"] => Some(Control::Disable),
+        ["/ai", "on"] | ["/ai", "admin", "group", "current", "enable"] => Some(Control::Enable),
+        ["/ai", "off"] | ["/ai", "admin", "group", "current", "disable"] => Some(Control::Disable),
         _ => None,
     }
 }

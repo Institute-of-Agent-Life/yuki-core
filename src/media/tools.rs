@@ -259,6 +259,7 @@ pub async fn append_image(
     cfg: &Profile,
     exec: &str,
     op: &str,
+    call: &str,
     body: &mut Value,
 ) -> Result<()> {
     if !cfg.vision_input || !crate::host::selected_processor::presentable(conn, exec, op).await? {
@@ -269,31 +270,36 @@ pub async fn append_image(
        UNION ALL SELECT v.mime,b.bytes,p.ordinal FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE h.execution=?1 AND h.operation=?2
        UNION ALL SELECT v.mime,b.bytes,p.ordinal FROM result_image_reads r JOIN host_media_presentations p ON p.handle=r.handle AND p.ordinal=r.ordinal AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2 ORDER BY n")
         .bind(exec).bind(op).bind(handles::now()?).fetch_all(&mut *conn).await?;
+    let mut images = Vec::with_capacity(rows.len());
     for row in rows {
-        append_one(cfg, body, row)?;
+        let content_type: String = row.try_get("mime")?;
+        let encoded = STANDARD.encode(row.try_get::<Vec<u8>, _>("bytes")?);
+        images.push(image_block(cfg.protocol, &content_type, &encoded));
     }
-    Ok(())
+    use crate::context::request_media;
+    request_media::append(cfg.protocol, body, &request_media::header(call, op), images)
 }
-fn append_one(cfg: &Profile, body: &mut Value, row: sqlx::sqlite::SqliteRow) -> Result<()> {
-    let content_type: String = row.try_get("mime")?;
-    let encoded = STANDARD.encode(row.get::<Vec<u8>, _>("bytes"));
-    native_image(cfg.protocol, body, &content_type, &encoded)
+pub(crate) fn image_block(p: Protocol, mime: &str, encoded: &str) -> Value {
+    if p.is_messages() {
+        json!({"type":"image","source":{"type":"base64","media_type":mime,"data":encoded}})
+    } else if p.is_gemini() {
+        json!({"inlineData":{"mimeType":mime,"data":encoded}})
+    } else {
+        let uri = format!("data:{mime};base64,{encoded}");
+        if p.is_chat() {
+            json!({"type":"image_url","image_url":{"url":uri}})
+        } else {
+            json!({"type":"input_image","image_url":uri})
+        }
+    }
 }
 pub(crate) fn native_image(p: Protocol, body: &mut Value, mime: &str, encoded: &str) -> Result<()> {
-    let uri = format!("data:{mime};base64,{encoded}");
+    let image = image_block(p, mime, encoded);
     let (key, part) = if p.is_chat() {
-        (
-            "messages",
-            json!({"role":"user","content":[{"type":"image_url","image_url":{"url":uri}}]}),
-        )
+        ("messages", json!({"role":"user","content":[image]}))
     } else if p.is_gemini() {
-        (
-            "contents",
-            json!({"role":"user","parts":[{"inlineData":{"mimeType":mime,"data":encoded}}]}),
-        )
+        ("contents", json!({"role":"user","parts":[image]}))
     } else if p.is_messages() {
-        let image =
-            json!({"type":"image","source":{"type":"base64","media_type":mime,"data":encoded}});
         if let Some(v) = body["messages"]
             .as_array_mut()
             .and_then(|msgs| msgs.last_mut())
@@ -307,10 +313,7 @@ pub(crate) fn native_image(p: Protocol, body: &mut Value, mime: &str, encoded: &
         }
         ("messages", json!({"role":"user","content":[image]}))
     } else {
-        (
-            "input",
-            json!({"role":"user","content":[{"type":"input_image","image_url":uri}]}),
-        )
+        ("input", json!({"role":"user","content":[image]}))
     };
     body[key]
         .as_array_mut()

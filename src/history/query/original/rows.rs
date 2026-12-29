@@ -320,7 +320,7 @@ async fn render(
         .find(|s| s["type"] == "reply")
         .and_then(|s| s["native_id"].as_str());
     let reply = if let Some(native) = reply {
-        let matches:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT p.event FROM event_locators l JOIN history_public_events p ON p.event=l.event_id WHERE l.receiver=? AND l.native_id=? AND p.entry=? AND p.event<? UNION SELECT d.event FROM social_outbound o JOIN personal_live_deliveries d ON d.id=o.id WHERE o.stage=? AND o.locator=? AND o.entry=? AND d.event<?").bind(r.get::<String,_>("bot_stage")).bind(native).bind(&entry).bind(event).bind(r.get::<String,_>("bot_stage")).bind(native).bind(&entry).bind(event).fetch_all(&mut *db).await?;
+        let matches:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT p.event FROM event_reply_links l JOIN history_public_events p ON p.event=l.target WHERE p.entry=? AND l.event=? UNION SELECT d.event FROM social_outbound o JOIN personal_live_deliveries d ON d.id=o.id WHERE o.stage=? AND o.locator=? AND o.entry=? AND d.event<?").bind(&entry).bind(event).bind(r.get::<String,_>("bot_stage")).bind(native).bind(&entry).bind(event).fetch_all(&mut *db).await?;
         if matches.len() == 1 {
             Some(matches[0])
         } else {

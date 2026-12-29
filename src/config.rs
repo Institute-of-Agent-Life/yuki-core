@@ -21,8 +21,9 @@ pub struct Config {
     pub main: Option<crate::runtime::main::Config>,
     #[serde(default)]
     pub memory: crate::memory::embedding::Config,
-    #[serde(default)]
-    pub work_segments: crate::runtime::main::segment::Config,
+    /// Retired with the segment limit: an old file's table is read and ignored.
+    #[serde(default, rename = "work_segments", skip_serializing)]
+    _work_segments: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     pub extraction: Option<crate::memory::extract::Config>,
     #[serde(default)]
@@ -63,7 +64,6 @@ impl Config {
             });
         }
         config.memory.validate()?;
-        config.work_segments.validate()?;
         if let Some(search) = &config.search {
             search.validate()?;
         }
@@ -142,11 +142,18 @@ fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
 #[derive(Clone)]
 pub struct Owner {
     _file: std::sync::Arc<File>,
+    _legacy: Option<std::sync::Arc<File>>,
     pub data: PathBuf,
 }
 
 impl Owner {
     pub fn acquire(data: &Path) -> Result<Self> {
+        let mut owner = Self::lock_directory(data)?;
+        owner._legacy = crate::cutover::writer_guard(&owner.data)?.map(std::sync::Arc::new);
+        Ok(owner)
+    }
+
+    pub(crate) fn lock_directory(data: &Path) -> Result<Self> {
         let data = data.canonicalize()?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -160,6 +167,7 @@ impl Owner {
             .map_err(|error| format!("data directory writer unavailable: {error}"))?;
         Ok(Self {
             _file: std::sync::Arc::new(file),
+            _legacy: None,
             data,
         })
     }

@@ -262,6 +262,7 @@ pub(crate) async fn apply(
         _ => identity::capability(method)
             .or_else(|| bindings::capability(method))
             .or_else(|| presences::capability(method))
+            .or_else(|| crate::memory::profiles::capability(method))
             .ok_or("unsupported_control_method")?,
     };
     let actor = config::authorize(db, service.operators.as_deref(), authority, capability).await?;
@@ -286,6 +287,17 @@ pub(crate) async fn apply(
             service.operators.as_deref(),
             authority,
             "control.execution.content.read",
+        )
+        .await?;
+    }
+    if let Request::Read(_, method, args) = request
+        && crate::memory::profiles::reads_content(method, args)
+    {
+        config::authorize(
+            db,
+            service.operators.as_deref(),
+            authority,
+            "control.memory.content.read",
         )
         .await?;
     }
@@ -323,6 +335,15 @@ pub(crate) async fn apply(
                 "person.list" | "person.get" => identity::read(db, m, args).await,
                 "binding.list" | "binding.get" => bindings::read(db, m, args).await,
                 "presence.list" | "presence.get" => presences::read(db, m, args).await,
+                m if m.starts_with("memory.profile.") => {
+                    let seen = match authority {
+                        Authority::Invocation { handle, .. } => {
+                            crate::memory::profiles::Seen::of_handle(db, handle).await?
+                        }
+                        _ => crate::memory::profiles::Seen::All,
+                    };
+                    crate::memory::profiles::read(db, m, args, &seen).await
+                }
                 _ => Err("unsupported_control_method".into()),
             },
             Request::Write(_, m, body) => match m.as_str() {
@@ -380,6 +401,17 @@ pub(crate) async fn apply(
                 | "presence.state"
                 | "presence.unregister"
                 | "presence.transfer" => presences::write(db, &actor, m, body).await,
+                m if m.starts_with("memory.profile.") => {
+                    crate::memory::profiles::dto(m, body)?;
+                    if let Some(old) = previous(db, &actor, m, body).await? {
+                        return Ok(old["result"].clone());
+                    }
+                    let result = crate::memory::profiles::write(db, m, body)
+                        .await
+                        .map_err(crate::memory::profiles::receipt_error)?;
+                    record(db, &actor, m, body, &result).await?;
+                    Ok(result)
+                }
                 _ => Err("unsupported_control_method".into()),
             },
             Request::CommitSoul(_, id) => soul::commit(db, service, &actor, id).await,

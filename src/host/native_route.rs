@@ -103,6 +103,23 @@ pub(super) async fn check(
     args: &Value,
 ) -> Result<()> {
     let entry = args["route"]["entry"].as_str().unwrap_or_default();
+    use crate::ingress::group_recovery;
+    let target: Option<(String, String)> = sqlx::query_as(
+        "SELECT d.space,i.bot_stage FROM entries d JOIN host_installations i ON i.plugin=?
+         WHERE d.id=? AND d.scope='group' AND i.platform IN ('telegram','feishu','lark')",
+    )
+    .bind(plugin)
+    .bind(entry)
+    .fetch_optional(&mut *db)
+    .await?;
+    if group_recovery::source_closed(db, execution).await? {
+        return Err(group_recovery::Closed.into());
+    }
+    if let Some((space, stage)) = target
+        && group_recovery::closed(db, Some(&space), &stage).await?
+    {
+        return Err(group_recovery::Closed.into());
+    }
     if args["route"].get("topic_root") != original(db, plugin, execution, entry).await?.as_ref() {
         return Err("original topic route differs".into());
     }

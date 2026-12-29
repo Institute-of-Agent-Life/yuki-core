@@ -216,8 +216,7 @@ pub(super) async fn open(
 ) -> Response {
     async fn start(store: Store, h: HeaderMap, filter: Filter) -> Result<Subscription> {
         let active = match filter.works.as_deref() {
-            None => false,
-            Some("active") => true,
+            None | Some("active") => true,
             _ => return Err("validation_error".into()),
         };
         let shutdown = store.draining_http.subscribe();

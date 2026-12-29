@@ -24,6 +24,15 @@ pub async fn input(
     event: i64,
     text: &str,
 ) -> Result<Value> {
+    if let Some(control) =
+        super::delegation::client_input(conn, id, manager, key, event, text).await?
+    {
+        sqlx::query("UPDATE personal_work_revisions SET revision=revision+1 WHERE work=?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        return Ok(json!({"input_id":control,"event_id":event,"replay":false}));
+    }
     let state: String = sqlx::query_scalar("SELECT status FROM work_nodes WHERE id=?")
         .bind(id)
         .fetch_one(&mut *conn)
@@ -89,7 +98,8 @@ pub async fn cancel(
     let actor = row.get::<&str, _>("actor");
     effects::authorize(conn, manager, actor, true).await?;
     let scope = tree::scope(conn, manager, actor, true).await?;
-    control::stop(
+    // The state the Work took: an observation stops watching and completes.
+    let state = control::stop(
         conn,
         &scope,
         id,
@@ -98,11 +108,12 @@ pub async fn cancel(
         "cancelled",
         "Cancelled by original owner",
     )
-    .await?;
+    .await?["status"]
+        .clone();
     let revision: i64 =
         sqlx::query_scalar("SELECT revision FROM personal_work_revisions WHERE work=?")
             .bind(id)
             .fetch_one(conn)
             .await?;
-    Ok(json!({"work_id":id,"state":"cancelled","revision":revision,"replay":false}))
+    Ok(json!({"work_id":id,"state":state,"revision":revision,"replay":false}))
 }

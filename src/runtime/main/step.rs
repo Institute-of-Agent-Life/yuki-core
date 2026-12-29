@@ -17,7 +17,6 @@ pub async fn prepare(
     cfg: &Config,
     exec: &str,
     soul: &str,
-    policy: &super::segment::Config,
     audio: Option<&std::collections::BTreeSet<i64>>,
 ) -> Result<Value> {
     crate::model::profile_store::runtime::pin(conn, exec, cfg).await?;
@@ -44,7 +43,17 @@ pub async fn prepare(
     if crate::social::model_receipt::stale(conn, exec, &actor).await? {
         return hold(conn, exec, crate::social::model_receipt::CHANGED).await;
     }
-    super::segment::begin(conn, exec, policy).await?;
+    // A Work an earlier segment limit queued continues under the same Work, root and occurrence.
+    sqlx::query("UPDATE work_nodes SET status='active' WHERE status='queued' AND id IN(SELECT work FROM work_runs WHERE execution=?)")
+        .bind(exec)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE main_turns SET diagnostic=NULL WHERE execution=? AND diagnostic='segment_budget'",
+    )
+    .bind(exec)
+    .execute(&mut *conn)
+    .await?;
     if let Some(next) =
         crate::context::compact_public::job::recover(conn, cfg, exec, &actor).await?
     {
@@ -58,7 +67,7 @@ pub async fn prepare(
     }
     let activation = format!("main:{exec}");
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
-    let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,
+    let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,p.usage_json,r.request_chain,
       coalesce(p.hop_request,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
         .bind(&activation).fetch_optional(&mut *conn).await?;
     let fresh: Vec<i64> = sqlx::query_scalar(
@@ -73,11 +82,13 @@ pub async fn prepare(
     };
     let zone = cfg.timezone.as_deref().unwrap_or("Asia/Shanghai");
     if !fresh.is_empty() {
-        material.text = crate::context::event::trigger(conn, &fresh, zone, audio).await?;
+        material.text = crate::context::event::trigger(conn, exec, &fresh, zone, audio).await?;
         sqlx::query("INSERT OR IGNORE INTO exec_public_tails(execution,first_event,last_event,message) VALUES(?,?,?,?)")
             .bind(exec).bind(fresh[0]).bind(fresh[fresh.len()-1]).bind(&material.text).execute(&mut *conn).await?;
     }
     let mut index = 0;
+    let mut media = crate::context::request_media::Window::default();
+    let mut measure = crate::context::trigger::Measure::default();
     let mut original_logical = None;
     // The hop whose protocol the conversation is held in: the one that answered the previous
     // request, or the head for a first request.
@@ -127,6 +138,16 @@ pub async fn prepare(
         let answering = chain::carried(cfg, hop)?;
         let p = answering.protocol;
         body = serde_json::from_str::<Value>(row.try_get("sent")?)?;
+        media.remember(p, &body);
+        if let Some(chain) = row.try_get::<Option<&str>, _>("request_chain")?
+            && chain == attempt::main_chain(conn, exec).await?
+        {
+            measure = crate::context::trigger::Measure::prior(
+                &answering,
+                &body,
+                row.try_get("usage_json")?,
+            );
+        }
         let result = answering.protocol.decode(&raw, task, &answering, &body);
         let fresh_mail = crate::work::has_mail(conn, exec).await?;
         let mut continue_turn = !fresh.is_empty() || fresh_mail;
@@ -147,7 +168,8 @@ pub async fn prepare(
                             .flatten()
                             .is_none()
                     }) {
-                        return Ok(json!({"pair":logical,"actor":actor}));
+                        let admitted = admit(conn, cfg, exec, &actor, &logical).await?;
+                        return Ok(json!({"pair":logical,"actor":actor,"admitted":admitted}));
                     }
                     for t in &tools {
                         p.output(
@@ -164,11 +186,16 @@ pub async fn prepare(
                         )?;
                     }
                     for t in tools {
+                        media.fresh.insert(crate::context::request_media::header(
+                            t.try_get("call_id")?,
+                            t.try_get("operation_id")?,
+                        ));
                         crate::media::append_image(
                             conn,
                             &answering,
                             exec,
                             t.try_get("operation_id")?,
+                            t.try_get("call_id")?,
                             &mut body,
                         )
                         .await?;
@@ -214,9 +241,6 @@ pub async fn prepare(
                 }
                 p.user(&mut body, &format!("Correct the structured result: {err}"))?;
             }
-        }
-        if let Some(yielded) = super::segment::exhausted(conn, exec, policy).await? {
-            return Ok(yielded);
         }
         if crate::work::bound(conn, exec).await?.is_some() {
             let mut state = crate::work::context(conn, exec).await?;
@@ -318,8 +342,11 @@ pub async fn prepare(
             crate::context::compact_exec::adopt(conn, target, exec, logical, &mut body).await?;
         }
         loop {
+            if !media.carry(target, &mut body)? {
+                return hold(conn, exec, "media_request_budget_exceeded").await;
+            }
             match crate::context::compact_public::job::consider(
-                conn, cfg, target, exec, &actor, &mut body, structured,
+                conn, cfg, target, exec, &actor, &mut body, structured, measure,
             )
             .await
             {
@@ -338,6 +365,9 @@ pub async fn prepare(
                 continue;
             }
             break;
+        }
+        if !media.carry(target, &mut body)? {
+            return hold(conn, exec, "media_request_budget_exceeded").await;
         }
         let Some(turns) = crate::model::ask::turns(target.protocol, &body) else {
             break ((hop > 0).then_some(hop), None);
@@ -387,6 +417,7 @@ pub async fn prepare(
         &body,
         structured,
         continuation,
+        measure,
     )
     .await
     {
@@ -472,6 +503,51 @@ fn retool(
     Ok(())
 }
 
+/// Whether the Host admits this private request into a Work before the batch is paired: its first
+/// batch holding a call that is neither send nor a Work control, unless the model starts or resumes
+/// a Work in it. Group chat, children, Work runs and automation are never admitted.
+async fn admit(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    exec: &str,
+    actor: &str,
+    logical: &str,
+) -> Result<bool> {
+    if crate::work::bound(conn, exec).await?.is_some() {
+        return Ok(false);
+    }
+    let event: Option<i64> = sqlx::query_scalar("SELECT x.source FROM executions x JOIN events e ON e.id=x.source JOIN entries d ON d.id=e.entry_id WHERE x.id=? AND x.origin IS NULL AND x.work_id IS NULL AND d.scope='private'")
+        .bind(exec)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(event) = event else {
+        return Ok(false);
+    };
+    let calls: Vec<(String, String)> = sqlx::query_as("SELECT CASE WHEN o.action='external' THEN o.target ELSE o.action END,o.payload FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE i.logical=? AND i.paired_receipt IS NULL")
+        .bind(logical)
+        .fetch_all(&mut *conn)
+        .await?;
+    const WORK_CONTROL: [&str; 5] = [
+        "get_tasks",
+        "manage_task",
+        "wait",
+        "start_subtask",
+        "message_task",
+    ];
+    let own = calls.iter().any(|(name, payload)| {
+        name == "manage_task"
+            && serde_json::from_str::<Value>(payload)
+                .is_ok_and(|p| matches!(p["action"].as_str(), Some("start" | "resume")))
+    });
+    let effect = calls
+        .iter()
+        .any(|(name, _)| name != "send" && !WORK_CONTROL.contains(&name.as_str()));
+    if own || !effect {
+        return Ok(false);
+    }
+    crate::work::admit(conn, cfg, exec, actor, event).await?;
+    Ok(true)
+}
 pub async fn hold(conn: &mut SqliteConnection, exec: &str, diagnostic: &str) -> Result<Value> {
     sqlx::query("UPDATE executions SET state='held' WHERE id=? AND state IN ('pending','running')")
         .bind(exec)

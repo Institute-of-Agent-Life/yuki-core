@@ -366,9 +366,19 @@ async fn act(
         Request::Read(number) => {
             let id = fact(conn, *number).await?;
             let value = facts::read(conn, r, Some(&id), "", 1, false, false).await?;
-            let row = value["items"][0].clone();
+            let mut row = value["items"][0].clone();
             sqlx::query("INSERT INTO memory_paid_reads VALUES(?,?,?,?) ON CONFLICT(execution,fact) DO UPDATE SET revision=excluded.revision,proof=excluded.proof").bind(exec).bind(&id).bind(row["revision"].as_i64()).bind(row["proof"].as_str()).execute(&mut *conn).await?;
             bind_sources(conn, exec, &id).await?;
+            // The proof stays with the paid read; the model sees the excerpts this chat may show and a count
+            // of the rest, never a row's ID, author or text beyond that (#692).
+            let fields = row.as_object_mut().ok_or("fact read without a row")?;
+            fields.remove("proof");
+            fields.remove("readable_evidence");
+            let (shown, hidden) = shown_evidence(conn, r, &id).await?;
+            row["evidence"] = json!(shown);
+            if hidden > 0 {
+                row["evidence_hidden"] = json!(hidden);
+            }
             return Ok(row);
         }
         Request::Save(s) => return save(conn, r, exec, op, s).await,
@@ -412,6 +422,111 @@ async fn act(
         _ => false,
     };
     commit(conn, r, exec, op, &edit, explicit).await
+}
+/// A fact read's result as the model reads it again when its turn is replayed. A receipt paired before fact
+/// reads were projected (#692) still holds the read's proof and every readable row: both go, and the excerpts
+/// this chat may show now, with the count of the rest, take their place. Every other receipt is unchanged.
+pub(crate) async fn replayed(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    op: &str,
+    receipt: &str,
+) -> Result<Option<String>> {
+    if !receipt.contains("\"proof\"") && !receipt.contains("\"readable_evidence\"") {
+        return Ok(None);
+    }
+    let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(receipt) else {
+        return Ok(None);
+    };
+    let call: Option<(String, String, String)> = sqlx::query_as("SELECT o.target,o.payload,coalesce(x.original_actor,x.origin) FROM operations o
+        JOIN executions x ON x.id=o.namespace WHERE o.namespace=? AND o.operation_id=? AND o.action='external'")
+        .bind(exec).bind(op).fetch_optional(&mut *conn).await?;
+    let Some((target, payload, actor)) = call else {
+        return Ok(None);
+    };
+    let Ok(crate::tools::lower::Request::Memory(Request::Read(number))) =
+        crate::tools::lower::stored(&target, &payload)
+    else {
+        return Ok(None);
+    };
+    for key in ["proof", "readable_evidence", "evidence", "evidence_hidden"] {
+        fields.remove(key);
+    }
+    // A fact erased or forgotten since shows no excerpt at all; the receipt itself was scrubbed with it.
+    if let Some(id) = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM memory_facts WHERE number=? AND status<>'erased'",
+    )
+    .bind(number)
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        // A reader no longer authorised for this turn reads the fact with no excerpt, rather than failing it.
+        let Ok(reader) = Reader::at(conn, exec, &actor, false, false).await else {
+            return Ok(Some(Value::Object(fields).to_string()));
+        };
+        let (shown, hidden) = shown_evidence(conn, &reader, &id).await?;
+        fields.insert("evidence".into(), json!(shown));
+        if hidden > 0 {
+            fields.insert("evidence_hidden".into(), json!(hidden));
+        }
+    }
+    Ok(Some(Value::Object(fields).to_string()))
+}
+/// The evidence a fact read shows in this chat: each readable event row from a group, and, in a private chat,
+/// one this chat's counterpart wrote in a private chat with the same person, both as recorded; by event.
+/// Every other row is only counted.
+async fn shown_evidence(
+    conn: &mut SqliteConnection,
+    r: &Reader,
+    id: &str,
+) -> Result<(Vec<Value>, i64)> {
+    let readable = super::evidence::readable(conn, r, &r.actor, id, false).await?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_evidence WHERE fact=?")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+    // A private chat's counterpart as recorded: a row is judged by whom it belonged to when written, so a
+    // merge since shows no one the chat another person had then.
+    const PLACE: &str = "SELECT n.scope,n.space,s.original_person FROM entries n LEFT JOIN assignments s ON s.id=n.actor_stage WHERE n.id=?";
+    let home: (String, Option<String>, Option<String>) = sqlx::query_as(PLACE)
+        .bind(&r.base.home)
+        .fetch_one(&mut *conn)
+        .await?;
+    let mut shown = vec![];
+    for item in readable.iter().filter(|e| e["kind"] == "event") {
+        let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT event,entry,author FROM memory_evidence WHERE id=? AND event IS NOT NULL",
+        )
+        .bind(item["id"].as_i64())
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((event, entry, author)) = row else {
+            continue;
+        };
+        let at: (String, Option<String>, Option<String>) = sqlx::query_as(PLACE)
+            .bind(&entry)
+            .fetch_one(&mut *conn)
+            .await?;
+        // `readable` kept only the rows of conversations this reader may read, so a direct event of any
+        // of those groups is shown wherever the read runs.
+        let fits = match (home.0.as_str(), at.0.as_str()) {
+            (_, "group") => true,
+            ("private", "private") => at.2.is_some() && at.2 == home.2 && author == home.2,
+            _ => false,
+        };
+        if fits {
+            shown.push((event, item["quote"].clone()));
+        }
+    }
+    shown.sort_by_key(|(event, _)| *event);
+    let hidden = total - shown.len() as i64;
+    Ok((
+        shown
+            .into_iter()
+            .map(|(event, excerpt)| json!({"event_id":event,"excerpt":excerpt}))
+            .collect(),
+        hidden,
+    ))
 }
 /// Bind a fact to the execution that read it. Its sources become the execution's dependencies: the erase
 /// trigger's set (0015), its evidence events and, for each execution behind its evidence or behind any of its

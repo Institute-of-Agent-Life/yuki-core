@@ -161,5 +161,8 @@ pub(crate) async fn receipt<'a>(
     if let Some(receipt) = crate::social::model_receipt::confirmed_parts(db, exec, op).await? {
         return Ok(receipt.into());
     }
+    if let Some(read) = crate::memory::tools::replayed(db, exec, op, original).await? {
+        return Ok(read.into());
+    }
     Ok(original.into())
 }

@@ -10,7 +10,7 @@ Acceptance exercises a subscription with an omitted actor, a visible fact with i
 
 ## Public request flow
 
-The candidate exposes twelve `maintenance.*` methods through both SDK packages. The complete input and result shapes are in `methods.json`. Rust SDK `1.0.0-alpha.8` and Python SDK `1.0.0a8` carry these shapes with Host schema 2 and handshake schema 1.
+The candidate defines fifteen `maintenance.*` methods in `methods.json`. Clients negotiate individual method revisions under Host schema 2 and handshake schema 1.
 
 1. An installed policy names a scope, its original Person and exact entry, allowed methods and purposes, auxiliary route names, embedding routes and an optional exact write subject. The plugin also implements `forget.owner`. Every call repeats its installed `scope` and `purpose`.
 2. `history.page` returns original event/version pairs. `fact.page` returns fact/revision/source_version. `tool.page` requires evidence permission and returns actual confirmed operation receipts with their original Work ancestry. Select primary inputs and contextual inputs explicitly.
@@ -87,6 +87,26 @@ If a human turn starts while the auxiliary HTTP response is outstanding, the
 Host stops waiting and records the original physical attempt as unknown.
 The original request remains observable by the same key. Its usage stays
 unknown and the original physical attempt consumes its daily slot.
+
+## Scoped Dream receipts
+
+Each Dream call requires its own grant, purpose `dream`, a write subject,
+`maintenance.evidence` and `maintenance.extract.apply` in the installed
+scope. Existing clients can omit the three grants.
+
+1. `maintenance.dream.begin` reserves one running ID per plugin revision
+   and scope. Repeating the running ID returns its receipt.
+2. `maintenance.dream.publish` binds the ordered apply keys to the run.
+   Only original additions from `dream` or `distill` previews qualify.
+   A completed or partially failed run records the Host timestamp and
+   fact-state event watermark, including when the list is empty. A failed
+   run takes an empty list and leaves both fields null. The receipt covers
+   already applied facts. It never publishes global resident sets or profiles.
+3. `maintenance.dream.rollback` takes either a run ID or one apply key.
+   It rechecks scope, original evidence and unchanged fact proofs before
+   retracting additions through the memory writer. A whole-run retry skips
+   entries already retracted. Erased sources and later edits block new
+   writes. The original publication boundary stays fixed.
 
 ## Verification scope
 

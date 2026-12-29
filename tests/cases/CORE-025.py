@@ -102,10 +102,14 @@ def profile_cases(ctx, env, original_png):
                     ack(peer, action, {"base64":encoded})
                     body, q = o.wire(http)
                     blocks = body["messages"][-1]["content"]
+                    operation = outcome.operation(o, "picture")
                     ctx.equal("paired Messages tool_result precedes native user image",
-                        [b["type"] for b in blocks], ["tool_result","image"])
+                        ([b["type"] for b in blocks], blocks[0]["tool_use_id"],
+                         blocks[1]["text"].startswith(f"[Host 工具媒体观察：call_id=picture；operation={operation}；"),
+                         "<runtime_context>" in blocks[3]["text"] and '"kind":"accept"' in blocks[3]["text"]),
+                        (["tool_result","text","image","text"], "picture", True, True))
                     ctx.equal("Messages embeds exact original bytes in typed block",
-                        blocks[-1]["source"], {"type":"base64","media_type":"image/png","data":encoded})
+                        blocks[2]["source"], {"type":"base64","media_type":"image/png","data":encoded})
                     ctx.write("paid-messages-image.json", body)
                     q.put(messages([{"type":"text","text":"done"}],"end_turn"))
                 else:

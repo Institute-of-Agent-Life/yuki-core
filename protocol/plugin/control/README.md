@@ -22,6 +22,16 @@ and `/admin/v1`; `protocol/baseline-v4/admin-openapi.json` retains the HTTP DTOs
 | `model.read`, `model.stats` | `model.apply`, `model.secret`, `model.test`, `model.discover` | Operator model configuration capabilities |
 | `health.read`, `operation.get` | — | `control.health.read`, `control.operation.read` |
 | `trace.read`, `trace.export` | — | `control.execution.metadata.read`; content additionally requires `control.execution.content.read` |
+| `memory.profile.show`, `memory.profile.history`, `memory.profile.members`, `memory.profile.diff` | `memory.profile.apply`, `memory.profile.rollback`, `memory.profile.lock`, `memory.profile.unlock`, `memory.profile.pin`, `memory.profile.unpin` | `control.memory.metadata.read`; `content` and `diff` additionally require `control.memory.content.read`; writes `control.memory.mutate` |
+
+Profile content read through a `tool.call` handle is the model's read in that
+turn's conversation: a group sees only public profiles, a private chat only its
+counterpart's own two, and anything else is `forbidden`. A `command.invoke`
+handle and the operator read every profile.
+
+`memory.profile.apply` carries the `signature` its caller read from
+`memory.profile.show` (`available.signature`). It is refused with
+`signature_changed` if the profile's available facts have changed since then.
 
 A write body uses the fixed DTO with `request_id` and, where required,
 `expected_revision`. Resource actions add `id`; plugin actions add `plugin_id`.

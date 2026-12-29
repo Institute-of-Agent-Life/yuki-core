@@ -198,8 +198,17 @@ pub async fn expire(conn: &mut SqliteConnection, at: i64) -> Result<Value> {
     let freed = sqlx::query(
         "DELETE FROM media_objects WHERE digest NOT IN(SELECT digest FROM live_media_digests)",
     )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    // Protocol objects nothing owns: no timeline holds them and no paid request was shown them.
+    let protocol = sqlx::query(
+        "DELETE FROM work_protocol_objects WHERE digest NOT IN(SELECT object FROM work_protocol_refs)",
+    )
     .execute(conn)
     .await?
     .rows_affected();
-    Ok(json!({"expired":expired,"unreferenced_blobs_removed":freed}))
+    Ok(
+        json!({"expired":expired,"unreferenced_blobs_removed":freed,"protocol_objects_removed":protocol}),
+    )
 }

@@ -26,18 +26,25 @@ def guest(cards):
     out = Path("/tmp/yuki/out")
     out.mkdir(exist_ok=False)
     os.environ["YUKI_V4_HOST"] = "win"
+    failed = False
     anchor = None
     for card in cards:
         dest = out / card / "ci"
         args = argparse.Namespace(card=card, out=dest, fault=None)
         if check.run_card(args, anchor):
-            return 1
+            # A case failure need not hide other regressions. Never reuse an unverified build
+            # or continue after a storage or cleanup failure.
+            stage = json.loads((dest / "k16-stage.json").read_bytes())
+            if not anchor or stage["status"] != "pass" or stage["over_h"] or stage["validation"]:
+                return 1
+            failed = True
+            continue
         receipt = json.loads((dest / "manifest.json").read_bytes())
         if receipt["status"] != "verified" or receipt["card"] != card:
             raise ValueError("missing native verification")
         if not anchor:
             anchor = dest, receipt
-    return 0
+    return int(failed)
 
 
 def main():

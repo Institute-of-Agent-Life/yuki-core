@@ -2,11 +2,11 @@ pub(crate) mod activity;
 mod audio;
 mod domain;
 pub(crate) use domain::{human_text as event_text, window};
-pub(crate) mod segment;
 mod self_report;
 mod step;
 pub(crate) use step::hold as hold_original;
 pub(crate) mod transport;
+pub(crate) mod watchdog;
 use crate::{
     Result,
     store::{Mutation, Store},
@@ -53,6 +53,10 @@ pub struct Config {
     pub native_web_search: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vision_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_max_frames_per_turn: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_max_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bridge_search: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,6 +69,8 @@ pub struct Config {
     pub timezone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_soft_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_trigger_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +138,14 @@ impl Config {
         Ok(cfg)
     }
     pub fn validate(&self) -> Result<()> {
+        if self.vision_max_frames_per_turn == Some(0) || self.media_max_bytes == Some(0) {
+            return Err("image limits must be positive".into());
+        }
+        if self.compact_soft_tokens.is_some() && self.compact_trigger_tokens.is_some() {
+            return Err(
+                "choose either compact_trigger_tokens or legacy compact_soft_tokens".into(),
+            );
+        }
         if self.code_projection == Some(true) {
             return Err(
                 "code_projection is retired with Code; remove it or set it to false".into(),
@@ -172,6 +186,7 @@ impl Config {
         }
         if [
             self.compact_soft_tokens,
+            self.compact_trigger_tokens,
             self.max_input_tokens,
             self.context_window,
         ]
@@ -258,6 +273,11 @@ impl Config {
 #[derive(Subcommand, Deserialize, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// Allow reports to an existing private route. Omit entry to revoke.
+    ProactiveRoute {
+        person: String,
+        entry: Option<String>,
+    },
     Register {
         kind: String,
         id: String,
@@ -307,12 +327,8 @@ pub enum Change {
     Defer(i64, i64),
     Wait(String, i64),
     Schedule(i64, i64),
-    Prepare(
-        String,
-        String,
-        segment::Config,
-        Option<std::collections::BTreeSet<i64>>,
-    ),
+    Watchdog(String, String),
+    Prepare(String, String, Option<std::collections::BTreeSet<i64>>),
     Hold(String, String),
     /// A paid send waits for its receiver: the turn sleeps until then, never held.
     Reconnect(String, i64),
@@ -326,7 +342,14 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
             crate::work::schedule::due::reconcile(conn, cfg, *id, *now).await?;
             Ok(Value::Null)
         }
-        Change::Operator(cmd) => domain::operator(conn, cfg, cmd).await,
+        Change::Watchdog(failure, person) => watchdog::admit(conn, cfg, failure, person).await,
+        Change::Operator(cmd) => {
+            if matches!(cmd,Action::Register{id,..}|Action::Trigger{id,..} if id.starts_with("proactive:"))
+            {
+                return Err("reserved proactive origin".into());
+            }
+            domain::operator(conn, cfg, cmd).await
+        }
         Change::Human(event, now) => {
             domain::admit_human(conn, cfg, *event, *now).await?;
             sqlx::query("DELETE FROM main_admission_delays WHERE event=?")
@@ -341,8 +364,8 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
                 .bind(event).bind(until).execute(conn).await?;
             Ok(Value::Null)
         }
-        Change::Prepare(exec, soul, policy, audio) => {
-            step::prepare(conn, cfg, exec, soul, policy, audio.as_ref()).await
+        Change::Prepare(exec, soul, audio) => {
+            step::prepare(conn, cfg, exec, soul, audio.as_ref()).await
         }
         Change::Hold(exec, reason) => step::hold(conn, exec, reason).await,
         Change::Reconnect(exec, until) => {
@@ -399,6 +422,12 @@ pub fn start(
         data,
         active: HashMap::new(),
         tasks: tokio::task::JoinSet::new(),
+        watchdog_interval: watchdog::interval(
+            std::env::var("WATCHDOG_CHECK_INTERVAL_SECONDS")
+                .ok()
+                .as_deref(),
+        )?,
+        watchdog_last: None,
     };
     Ok(Some(tokio::spawn(runner.serve())))
 }
@@ -416,6 +445,8 @@ struct Runner {
     data: PathBuf,
     active: HashMap<String, Job>,
     tasks: tokio::task::JoinSet<String>,
+    watchdog_interval: u64,
+    watchdog_last: Option<std::time::Instant>,
 }
 impl Runner {
     async fn serve(mut self) {
@@ -448,6 +479,27 @@ impl Runner {
             .await?
             .ok_or("Main not configured")?;
         let timestamp = now()?;
+        if self.watchdog_interval != 0
+            && self
+                .watchdog_last
+                .is_none_or(|last| last.elapsed().as_secs() >= self.watchdog_interval)
+        {
+            self.watchdog_last = Some(std::time::Instant::now());
+            // Scheduling a report never changes the Work or blocks normal admission.
+            match watchdog::discover(self.store.readers()).await {
+                Ok(items) => {
+                    for (failure, person) in items {
+                        if write(&self.store, &self.cfg, Change::Watchdog(failure, person))
+                            .await
+                            .is_err()
+                        {
+                            eprintln!("Watchdog report admission failed");
+                        }
+                    }
+                }
+                Err(_) => eprintln!("Watchdog discovery failed"),
+            }
+        }
         for schedule in crate::work::schedule::due::ready(self.store.readers(), timestamp).await? {
             write(
                 &self.store,
@@ -458,6 +510,8 @@ impl Runner {
             #[cfg(test)]
             crate::store::tests::commit_barrier("schedule-admitted").await;
         }
+        // Controls a crash or an offline connector left unwritten go out again under their keys.
+        crate::work::delegation::kick(&self.store);
         let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
         for wait in waits {
             let mut read = self.store.readers().begin().await?;

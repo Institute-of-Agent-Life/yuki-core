@@ -76,6 +76,7 @@ pub enum Mutation {
     Host(Box<crate::host::Change>),
     Tool(Box<crate::tools::Change>),
     Work(Box<crate::work::Call>),
+    Delegation(crate::work::delegation::Change),
     WorkSignal(crate::work::signal::Action),
     Vector(Box<crate::memory::embedding::Change>),
     Media(Box<crate::media::Change>),
@@ -245,6 +246,9 @@ impl Driver for SqliteDriver {
                 return crate::work::signal::apply(self.connection(), action).await;
             }
             Mutation::Work(call) => return crate::work::apply(self.connection(), call).await,
+            Mutation::Delegation(change) => {
+                return crate::work::delegation::apply(self.connection(), change).await;
+            }
             Mutation::Tool(change) => return crate::tools::apply(self.connection(), change).await,
             Mutation::History(change) => {
                 return crate::history::apply(self.connection(), change).await;
@@ -398,7 +402,6 @@ pub struct Store {
     pub vectors: Option<Arc<crate::memory::embedding::Engine>>,
     pub search: Option<Arc<crate::model::search::Engine>>,
     pub main: Option<Arc<crate::runtime::main::Config>>,
-    pub work_segments: crate::runtime::main::segment::Config,
     commands: mpsc::Sender<Command>,
     readers: SqlitePool,
     signals: Arc<Signals>,
@@ -426,6 +429,7 @@ impl Store {
             crate::model::attempt::recover_unanswered(driver.connection()).await?;
             crate::social::send::recover(driver.connection()).await?;
             crate::work::management::recover(driver.connection()).await?;
+            crate::work::delegation::recover(driver.connection()).await?;
             read_pool(data).await
         }
         .await;
@@ -517,7 +521,6 @@ impl Store {
             media: None,
             search: None,
             main: None,
-            work_segments: Default::default(),
             host: None,
             commands,
             readers,

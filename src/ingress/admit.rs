@@ -41,6 +41,17 @@ pub struct Span {
     pub end: usize,
 }
 
+/// Native locator only. The conversation is always derived from the stored event.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OneBotFile {
+    pub file_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busid: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_hash: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Segment {
@@ -59,6 +70,8 @@ pub enum Segment {
     Media {
         kind: String,
         reference: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        onebot: Option<Box<OneBotFile>>,
     },
     Opaque {
         kind: String,
@@ -69,6 +82,8 @@ pub enum Segment {
     },
     Reply {
         native_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<ReplySnapshot>,
     },
 }
 
@@ -104,6 +119,64 @@ pub struct Frame {
     pub text: Option<String>,
 }
 
+/// The wire snapshot is display-only. It cannot mint media handles or account identifiers.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReplySnapshot {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub segments: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<String>,
+}
+
+impl Frame {
+    fn without_reply_snapshot(&self) -> Self {
+        let mut f = self.clone();
+        for segment in &mut f.segments {
+            if let Segment::Reply { snapshot, .. } = segment {
+                *snapshot = None;
+            }
+        }
+        f
+    }
+
+    async fn admitted_envelope(
+        &self,
+        conn: &mut SqliteConnection,
+        entry: Option<&str>,
+    ) -> Result<String> {
+        let mut replies = self.segments.iter().filter_map(|segment| {
+            if let Segment::Reply {
+                native_id,
+                snapshot,
+            } = segment
+            {
+                Some((native_id, snapshot))
+            } else {
+                None
+            }
+        });
+        if let Some((native, Some(snapshot))) = replies.next() {
+            if snapshot.segments.len() > 256
+                || snapshot.attachments.len() > 256
+                || serde_json::to_vec(snapshot)?.len() > 65536
+            {
+                return Err("reply snapshot exceeds display limit".into());
+            }
+            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM event_locators l JOIN events t ON t.id=l.event_id WHERE l.receiver=? AND l.native_id=? AND t.entry_id=?)")
+                .bind(&self.bot_stage).bind(native).bind(entry).fetch_one(conn).await?;
+            if linked || replies.next().is_some() || entry.is_none() {
+                return Ok(serde_json::to_string(&self.without_reply_snapshot())?);
+            }
+        } else if replies.next().is_some() {
+            return Ok(serde_json::to_string(&self.without_reply_snapshot())?);
+        }
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
 impl Frame {
     fn source_scope(&self, stage: Option<&str>) -> Result<String> {
         if self.source.is_empty()
@@ -137,7 +210,7 @@ impl Frame {
                 Segment::Opaque { .. } => false,
                 Segment::Media { reference, .. } => !reference.is_empty(),
                 Segment::Face { id, .. } => !id.is_empty(),
-                Segment::Reply { native_id } => !native_id.is_empty(),
+                Segment::Reply { native_id, .. } => !native_id.is_empty(),
             })
     }
 }
@@ -419,12 +492,16 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         original.observed = f.observed; // Arrival timestamps may differ on redelivery.
         original.space =
             group_recovery::canonical(conn, original.space.as_deref(), &original.bot_stage).await?;
+        let hidden=original!=*f && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM event_reply_links WHERE event=? AND state!='external')")
+            .bind(row.try_get::<i64,_>("id")?).fetch_one(&mut *conn).await?;
         let shared_peer = request.shared_image.is_some() && original.bot_stage != f.bot_stage;
         if (shared_peer
             && (original.account != f.account
                 || original.kind != f.kind
                 || original.occurred != f.occurred))
-            || (!shared_peer && original != *f)
+            || (!shared_peer
+                && original != *f
+                && !(hidden && original == f.without_reply_snapshot()))
         {
             return Err("source key reused with different envelope".into());
         }
@@ -446,13 +523,14 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             &verified
         };
         let entry = entry_for(conn, f, facts, &older).await?;
+        let envelope = f.admitted_envelope(conn, entry.as_deref()).await?;
         let id:i64=sqlx::query_scalar("INSERT INTO events(source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,
             bot_stage,occurred_at,observed_at,envelope,mentions,observed_generation)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,
                 CASE WHEN ?3 IS NOT NULL THEN coalesce((SELECT generation FROM main_windows WHERE conversation=?3),1) END)
             RETURNING id")
             .bind(&scope).bind(&f.source).bind(&entry).bind(&f.account).bind(&facts.actor).bind(&facts.stage)
-            .bind(&f.bot_stage).bind(f.occurred).bind(f.observed).bind(serde_json::to_string(f)?)
+            .bind(&f.bot_stage).bind(f.occurred).bind(f.observed).bind(envelope)
             .bind(facts.mentions.to_string()).fetch_one(&mut *conn).await?;
         (id, entry.is_some(), true)
     };
@@ -503,6 +581,11 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
     {
         receipt["work_answer"] = json!({"matched":routed});
     }
+    if let Some(state)=sqlx::query_scalar::<_,String>("SELECT CASE WHEN c.reply_state='suppressed' THEN 'revoked' ELSE 'preview' END FROM memory_command_events c WHERE c.event=? AND (c.reply_state='suppressed' OR EXISTS(SELECT 1 FROM own_erasure_previews WHERE event=c.event))")
+        .bind(id).fetch_optional(&mut *conn).await?{
+        receipt["forgetme"]=json!({"state":state});
+        if state=="preview"{receipt["forgetme"]["number"]=json!(id);}
+    }
     Ok((receipt, created))
 }
 
@@ -529,7 +612,9 @@ async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -
         == 1;
     if let Some(work) = &frame.answer_work_id {
         crate::work::questions::explicit(conn, event, work).await?;
-    } else if !crate::memory::route(conn, event, frame).await? {
+    } else if !crate::privacy::confirmation::route(conn, event, frame).await?
+        && !crate::memory::route(conn, event, frame).await?
+    {
         crate::host::domain::route_command(conn, event, frame).await?;
     }
     Ok(inserted)

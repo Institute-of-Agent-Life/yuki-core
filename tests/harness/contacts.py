@@ -1,6 +1,7 @@
 from tests.harness import outcome
 import json, sqlite3, time, uuid
 from contextlib import closing
+from queue import Empty
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
 
@@ -96,6 +97,15 @@ def run(ctx):
                 outcome.declaration("find_contacts"),
             )
 
+            def turn_usage():
+                return rows(
+                    "SELECT e.state,t.diagnostic,r.reserved_requests,r.max_requests,"
+                    "r.reserved_units,r.max_units,b.used_calls,b.max_calls "
+                    "FROM executions e JOIN main_turns t ON t.execution=e.id "
+                    "JOIN root_budgets r ON r.root=e.id JOIN root_tool_budgets b ON b.root=e.id "
+                    "WHERE e.source=?", event,
+                )
+
             def invoke_many(name, arguments):
                 nonlocal q
                 calls = [
@@ -105,7 +115,13 @@ def run(ctx):
                 ]
                 message = {"role": "assistant", "content": None, "tool_calls": calls}
                 q.put(({"choices": [{"message": message, "finish_reason": "tool_calls"}]}, 0))
-                wire, q = model.receive()
+                try:
+                    wire, q = model.receive()
+                except Empty as exc:
+                    raise AssertionError(
+                        f"no model continuation after {name} "
+                        f"(state, diagnostic, requests/max, units/max, tools/max): {turn_usage()}"
+                    ) from exc
                 responses = {m["tool_call_id"]: m["content"] for m in json.loads(wire)["messages"]
                              if m.get("tool_call_id")}
                 results = []
@@ -157,14 +173,16 @@ def run(ctx):
                 # The model payload drops null fields, so the last page carries no cursor.
                 and second.get("next_cursor") is None,
             )
-            private = invoke("find_contacts", {"target": {"binding_id": aa["assignment"]}})
+            # Each continuation reserves the full serialized context again. Group independent
+            # reads under the same root budget, while keeping cursor and privacy probes sequential.
+            private, group, matched = invoke_many("find_contacts", [
+                {"target": {"binding_id": aa["assignment"]}},
+                {"type": "group", "platform": "qq"},
+                {"account": "201", "platform": "qq"},
+            ])
             ctx.check(
                 "private conversation discovery does not enumerate a peer's history",
                 private["items"] and all(x["person_id"] == a for x in private["items"]),
-            )
-            group = invoke(
-                "find_contacts",
-                {"type": "group", "platform": "qq"},
             )
             ctx.equal(
                 "one canonical group entry has a real observed binding",
@@ -172,7 +190,6 @@ def run(ctx):
                 1,
             )
             group_id = group["items"][0]["target_id"]
-            matched = invoke("find_contacts", {"account": "201", "platform": "qq"})
             ctx.equal("an exact account disambiguates two people with the same name",
                       [row["target_id"] for row in matched["items"]], [b])
             misses = [
@@ -194,9 +211,11 @@ def run(ctx):
                 ctx.check("no empty-page advice on match " + number, "note" not in page)
                 ctx.equal("an exact identifier never grants private history " + number,
                           page["items"][0].get("conversations", []), [])
-            by_name = invoke("find_contacts", {"name": "silent newcomer"})
+            by_name, exact_group = invoke_many("find_contacts", [
+                {"name": "silent newcomer"},
+                {"account": "700", "platform": "qq"},
+            ])
             ctx.equal("name search does not resolve an unobserved speaker", by_name["items"], [])
-            exact_group = invoke("find_contacts", {"account": "700", "platform": "qq"})
             ctx.equal("a group number can match without a type hint",
                       [row["target_id"] for row in exact_group["items"]], [group_id])
             ctx.check(

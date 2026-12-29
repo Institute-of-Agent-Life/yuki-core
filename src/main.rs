@@ -1,6 +1,8 @@
 mod config;
 mod context;
+mod cutover;
 mod gateway;
+mod handoff;
 mod history;
 mod host;
 mod identity;
@@ -40,12 +42,36 @@ struct Args {
 enum Action {
     /// Describe the compiled stable plugin surface without opening a data directory.
     PluginSurface,
+    /// Update the bundled gateway profile in a deployment's private environment.
+    Setup {
+        #[command(subcommand)]
+        command: gateway::snowluma::Setup,
+    },
+    /// Merge one managed reverse WebSocket client with existing settings.
+    RenderSnowlumaConfig {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Resolve gateway paths and ports without opening an external session.
+    SnowlumaRuntime,
     Init {
         #[arg(long, value_enum, default_value = "hybrid")]
         memory_mode: memory::embedding::Mode,
     },
     Migrate,
     ImportModels(model::profile_store::legacy::Options),
+    /// Read a stopped snapshot into the owner’s non-executable history database.
+    ImportHistory(handoff::Options),
+    /// Prepare, activate or retire a fenced, stopped-source handoff.
+    Cutover {
+        #[command(subcommand)]
+        command: cutover::Command,
+    },
+    /// Read v4 Work data by the revision it was written under, without writing it.
+    InspectWork {
+        #[arg(long)]
+        source: std::path::PathBuf,
+    },
     Doctor,
     Run,
     Operator {
@@ -98,6 +124,19 @@ async fn execute(args: Args) -> Result<()> {
         println!("{}", host::grants::profile_description());
         return Ok(());
     }
+    if let Action::InspectWork { source } = &args.command {
+        println!("{}", work::legacy::inspect(source).await?);
+        return Ok(());
+    }
+    match &args.command {
+        Action::Setup { command } => return gateway::snowluma::setup(command),
+        Action::RenderSnowlumaConfig { output } => return gateway::snowluma::render(output, false),
+        Action::SnowlumaRuntime => {
+            println!("{}", gateway::snowluma::runtime()?);
+            return Ok(());
+        }
+        _ => {}
+    }
     let data = args.data.ok_or("--data is required")?;
     let marked = data.join("plugin-base-1.0").try_exists()?;
     let stable = host::grants::selected_build()
@@ -108,7 +147,10 @@ async fn execute(args: Args) -> Result<()> {
     }
     host::grants::select_base(stable || marked)?;
     match args.command {
-        Action::PluginSurface => unreachable!("handled before acquiring data"),
+        Action::PluginSurface
+        | Action::Setup { .. }
+        | Action::RenderSnowlumaConfig { .. }
+        | Action::SnowlumaRuntime => unreachable!("handled before acquiring data"),
         Action::Init { memory_mode } => {
             let owner = config::init(&data, memory_mode)?;
             let version = store::bootstrap(&owner.data).await?;
@@ -117,6 +159,9 @@ async fn execute(args: Args) -> Result<()> {
                 json!({"status":"initialized","schema_version":version})
             );
         }
+        Action::InspectWork { .. } => unreachable!("inspect-work runs before the data directory"),
+        Action::Cutover { command } => println!("{}", cutover::run(&data, command).await?),
+        Action::ImportHistory(options) => println!("{}", handoff::run(&data, options).await?),
         Action::ImportModels(options) => {
             let result = model::profile_store::legacy::run(&data, options).await?;
             println!("{}", result);
@@ -143,6 +188,7 @@ async fn execute(args: Args) -> Result<()> {
         Action::Run => {
             let mut config = config::Config::read(&data)?;
             let owner = config::Owner::acquire(&data)?;
+            gateway::snowluma::start()?;
             #[cfg(unix)]
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -161,7 +207,6 @@ async fn execute(args: Args) -> Result<()> {
                 &config.bot_aliases,
             )?);
             operator::domain::invoke(&store, operator::domain::Request::Start).await?;
-            store.work_segments = config.work_segments;
             if let Some(path) = &config.model_profiles_file {
                 let baseline = store
                     .main

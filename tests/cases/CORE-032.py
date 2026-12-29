@@ -325,6 +325,35 @@ grants=["observe.metadata","tool.call"]
                 != group["event"],
                 True,
             )
+
+            def native_switch(key, text, accept=True, topic="thread-A", occurred=10):
+                body = {**frame(key, text, accept), "space": "-917", "topic": topic, "occurred": occurred}
+                return record("tg", "gateway.inbound", body)["result"]
+
+            op("person", "set-admin", actor, "true")
+            off = native_switch("off", "/ai off")
+            ctx.equal("group control bypasses Main", off["accepted"], False)
+            op("person", "set-admin", actor, "false")
+            native_switch("unprivileged", "/ai on")
+            blocked = native_switch("blocked", "hidden payload", topic="thread-B")
+            ctx.equal("disabled across topics", blocked["accepted"], False)
+            ctx.equal(
+                "closed group content never stored for later promotion",
+                rows("SELECT json_extract(envelope,'$.kind'), instr(envelope,'hidden payload') FROM events WHERE id=?", blocked["event"]),
+                [("data", 0)],
+            )
+            op("person", "set-admin", actor, "true")
+            native_switch("open", "/ai admin group current enable", occurred=11)
+            ctx.equal("control replay does not reapply", native_switch("off", "/ai off"), off)
+            native_switch("stale", "/ai off", occurred=9)
+            op("person", "set-admin", actor, "false")
+            ctx.equal("no promotion after reopen", native_switch("blocked", "hidden payload", topic="thread-B"), blocked)
+            opened = native_switch("fresh", "new observation", False, occurred=12)
+            ctx.equal(
+                "only new messages reach the reopened group",
+                rows("SELECT json_extract(envelope,'$.kind') FROM events WHERE id=?", opened["event"]),
+                [("message",)],
+            )
             target = {"source": "obs", "sender": "200"}
             ctx.equal(
                 "query original gateway result",
@@ -478,7 +507,12 @@ grants=["observe.metadata","tool.call"]
             )
             q.put((reply([tool("host_probe", "call-1", {"value": "result"})]), 0))
             follow, q = peer.receive()
-            r = json.loads(json.loads(follow)["messages"][-1]["content"])
+            # A context reminder can follow the receipt. Require exactly one matching tool response.
+            (result_message,) = (
+                m for m in json.loads(follow)["messages"]
+                if m["role"] == "tool" and m.get("tool_call_id") == "call-1"
+            )
+            r = json.loads(result_message["content"])
             ctx.equal(
                 "reverse status was processed during pending host call",
                 r["data"]["status"]["state"],
@@ -522,7 +556,12 @@ grants=["observe.metadata","tool.call"]
                     "calls": rows("SELECT method,state FROM host_calls"),
                 })
                 raise
-            rust_envelope = json.loads(json.loads(follow)["messages"][-1]["content"])
+            # A context reminder can follow the receipt. Require exactly one matching tool response.
+            (result_message,) = (
+                m for m in json.loads(follow)["messages"]
+                if m["role"] == "tool" and m.get("tool_call_id") == "rust-1"
+            )
+            rust_envelope = json.loads(result_message["content"])
             if "data" not in rust_envelope:
                 ctx.write("host-rust-result-diagnostic.json", {
                     "result": rust_envelope,
