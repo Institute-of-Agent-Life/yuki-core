@@ -104,6 +104,7 @@ CREATE TABLE original_effects(id INTEGER PRIMARY KEY,state TEXT,body TEXT);INSER
         ctx.equal('disabled vision stays disabled',doc['vision']['enabled'],False)
         ctx.equal('ASR inherits one complete Qwen credential pair',doc['asr']['base_url'],doc['vision']['base_url'])
         secrets=json.loads((f['out']/'model_profiles.secrets.json').read_text())['keys']
+        ctx.check('retired search key is never imported', 'synthetic-tavily' not in secrets.values())
         ctx.equal('ASR retains original full credential pair',secrets[doc['asr']['api_key_env']],'synthetic-vision')
         ctx.check('public TOML contains aliases only','synthetic-tavily' not in (f['out']/'model_profiles.toml').read_text())
         ctx.equal('read-only source permissions retained',source_bytes(f),before);proof.append(result)

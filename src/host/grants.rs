@@ -269,9 +269,10 @@ impl Install {
             return Err("invalid environment allowlist".into());
         }
         for t in &self.tools {
-            // Contract-41 names and every retired name stay reserved for the core.
+            // A saved external-search policy stays readable for receipt lookup only.
             if crate::tools::contract::Builtin::from_name(&t.name).is_some()
-                || crate::tools::contract::retired(&t.name)
+                || (crate::tools::contract::retired(&t.name)
+                    && !(t.name == "tavily_search" && self.external_search.is_some()))
             {
                 return Err(format!("plugin tool name {} is reserved", t.name).into());
             }

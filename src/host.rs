@@ -29,7 +29,6 @@ use crate::{
     Result,
     store::{Mutation, Store},
 };
-pub(crate) use external_search::can_offer_external_search;
 pub use grants::Install;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -47,7 +46,7 @@ pub enum Change {
     Maintenance(Box<maintenance::Change>),
     PluginSession(Box<plugin_sessions::Change>),
     Notification(notification::Change),
-    Configure(Vec<Install>, bool),
+    Configure(Vec<Install>),
     Start(String, bool, String),
     Online(String, String),
     Close(String, String),
@@ -273,14 +272,7 @@ impl Hub {
                 .fetch_one(store.readers())
                 .await?
         {
-            write(
-                store,
-                Change::Configure(
-                    installs.clone(),
-                    store.search.as_ref().is_some_and(|s| s.external_enabled()),
-                ),
-            )
-            .await?;
+            write(store, Change::Configure(installs.clone())).await?;
         }
         let slots = installs
             .into_iter()

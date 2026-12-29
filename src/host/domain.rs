@@ -331,9 +331,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             gate.check(conn, plugin, generation).await?;
             Ok(Value::Null)
         }
-        Change::Configure(installs, external_search) => {
-            crate::operator::domain::put(conn, "external-search-enabled", &json!(external_search))
-                .await?;
+        Change::Configure(installs) => {
+            crate::operator::domain::put(conn, "external-search-enabled", &json!(false)).await?;
             configure(conn, installs).await
         }
         Change::Start(id, cleanup, declaration) => {

@@ -323,7 +323,7 @@ pub(super) fn convert(
                 "disabled"
             })
         };
-        document["search"] = json!({"mode":mode,"tavily_api_key_env":alias(&mut keys,&mut updates,"search",text(&env,"TAVILY_API_KEY")?)});
+        document["search"] = json!({"mode":mode});
         migrated.push("search".into());
     }
     if let Some(value) = values.get("llm.model") {
