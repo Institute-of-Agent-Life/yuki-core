@@ -13,7 +13,7 @@ pub(super) fn capability(method: &str) -> Option<&'static str> {
         "person.superuser.grant" | "person.superuser.revoke" => "identity.person.superuser",
         "person.forget" => "identity.person.forget",
         "person.client-pair" => "identity.client.pair",
-        "device.revoke" => "identity.client.revoke",
+        "device.revoke" | "device.delete" => "identity.client.revoke",
         _ => return None,
     })
 }
@@ -74,7 +74,7 @@ pub(super) async fn write(
         "person.create" => "PersonBody",
         "person.rename" => "RenameBody",
         "person.merge" => "TransferBody",
-        "person.forget" | "device.revoke" => "IdentityRequest",
+        "person.forget" | "device.revoke" | "device.delete" => "IdentityRequest",
         "person.client-pair" => "PairCodeBody",
         _ => "CommandBody",
     };
@@ -123,7 +123,10 @@ pub(super) async fn write(
     }
     if let Some(prior) = prior {
         let mut result = prior["result"].clone();
-        if matches!(method, "person.merge" | "person.rename" | "device.revoke") {
+        if matches!(
+            method,
+            "person.merge" | "person.rename" | "device.revoke" | "device.delete"
+        ) {
             result["replay"] = json!(true);
         }
         return Ok(result);
@@ -172,6 +175,33 @@ pub(super) async fn write(
             };
             let report = crate::privacy::forget::apply(db, &key, &target).await?;
             json!({"person_id":target,"deleted":true,"peer_cleanup":report["owners_pending"],"managed_storage":report["managed_storage"]})
+        }
+        "device.delete" => {
+            // Preserve the same immutable tombstone as client21::delete: native
+            // operation receipts still reference the original device identity.
+            let (purpose, revoked): (String, Option<i64>) = sqlx::query_as(
+                "SELECT purpose,revoked FROM personal_devices WHERE id=?1
+                 AND NOT EXISTS(SELECT 1 FROM deleted_chat_devices WHERE device=?1)",
+            )
+            .bind(&target)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or("not_found")?;
+            if purpose != "chat" || revoked.is_none() {
+                return Err("precondition_failed".into());
+            }
+            sqlx::query(
+                "UPDATE personal_devices SET token_hash='deleted:'||id,label='' WHERE id=?",
+            )
+            .bind(&target)
+            .execute(&mut *db)
+            .await?;
+            sqlx::query("INSERT INTO deleted_chat_devices(device,deleted) VALUES(?,?)")
+                .bind(&target)
+                .bind(crate::host::personal::credentials::now()?)
+                .execute(&mut *db)
+                .await?;
+            json!({"device_id":target,"deleted":true,"replay":false})
         }
         "device.revoke" => {
             let mut result = crate::host::personal::credentials::revoke(db, &target, None).await?;

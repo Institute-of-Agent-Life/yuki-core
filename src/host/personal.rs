@@ -3,12 +3,15 @@ mod client21;
 pub(crate) mod connector;
 pub(crate) mod credentials;
 pub(crate) mod delivery;
+mod devices_api;
 mod domains;
 mod grants;
 mod http;
 mod native;
+mod profile_api;
 mod receipts;
 mod selection;
+mod sharing_api;
 mod stream;
 mod updates;
 mod upload_body;
@@ -64,6 +67,9 @@ pub enum Request {
     },
 }
 pub enum Command {
+    Devices(devices_api::Action),
+    Sharing(sharing_api::Action),
+    Profile(profile_api::Action),
     ConnectionProof(String),
     Issue(String, Purpose),
     Revoke(String),
@@ -137,7 +143,10 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
                 {
                     native::proof(conn, &who, plugin, w, *native).await
                 }
+                Command::Devices(action) => devices_api::apply(conn, &who, *purpose, action).await,
                 _ if *purpose != Purpose::Chat => Err("unauthenticated".into()),
+                Command::Sharing(action) => sharing_api::apply(conn, &who, action).await,
+                Command::Profile(action) => profile_api::apply(conn, &who, action).await,
                 Command::Issue(op, p) => {
                     if receipts::find(conn, &who, op).await?.is_some() {
                         return Err("request_conflict".into());

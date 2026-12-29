@@ -2593,9 +2593,205 @@ ROUND_E = [("E-B1", resumer_finished), ("E-B2", cancelled_during_resume), ("E-B3
            ("E-B7", last_answer_runs)]
 
 
+def client_delegation_routes(ctx, s):
+    """Client answers are tied to the original Work, turn and native permission."""
+    with Bench(ctx, s, "client-shares") as b, b.running():
+        o, c = b.o, b.connector
+        token = phone(o)
+        path = "/client/v1"
+        shares = path + "/agent-shares"
+        s.equal("anonymous clients cannot list instance grants", http(o, "GET", shares)[0], 401)
+        s.equal("a pairing alone does not register an instance",
+                http_json(o, shares, token)["instances"], [])
+        s.equal("connector tokens cannot view personal grants",
+                http(o, "GET", shares, b.device["token"])[0], 401)
+        s.equal("no provider questions before a grant",
+                http_json(o, shares + "/requests", token)["requests"], [])
+        body = {"request_id": str(uuid.uuid4()), "option_id": "allow"}
+        s.equal("an absent provider permission cannot be answered",
+                http(o, "POST", shares + "/requests/1/answer", token, body)[0], 404)
+        record, parent, prompt, q = delegated(b)
+        c.sent(prompt)
+        b.notify(record, "permission-client", request(prompt, "private-native-id"))
+        s.behaviour()
+        listing = path + "/delegations"
+        s.equal("invalid delegation groups are refused", http(o, "GET", listing + "?group=all", token)[0], 422)
+        item, = http_json(o, listing, token)["delegations"]
+        s.equal("delegation retains original Work", item["work_id"], record)
+        pending, = item["delegation"]["pending"]
+        s.check("public permission is scoped to one turn",
+                pending["permission_id"].isdigit() and pending["answer_at"] == "yuki_or_user")
+        timeline = path + "/works/" + parent + "/steps"
+        s.equal("zero page size refused", http(o, "GET", timeline + "?limit=0", token)[0], 422)
+        steps = http_json(o, timeline + "?limit=1", token)
+        s.equal("children match their real parent", [row["work_id"] for row in steps["children"]], [record])
+        s.check("private arguments are absent from public steps", "login.py" not in json.dumps(steps["steps"]))
+        route = path + "/works/" + record + "/native-requests/" + pending["permission_id"] + "/answer"
+        s.equal("foreign Work cannot redirect an answer",
+                http(o, "POST", route.replace(record, parent), token, body)[0], 404)
+        s.equal("two competing answer representations refused",
+                http(o, "POST", route, token, dict(body, response={}))[0], 422)
+        first = http_json(o, route, token, body)
+        answer = c.take("Client answer dispatched through connector")
+        c.sent(answer)
+        args = answer["params"]["arguments"]
+        s.equal("native dispatch uses original IDs and original answer",
+                (args["permission_id"], args["answer"], first["operation_id"]),
+                ("private-native-id", "allow", key(answer)))
+        s.equal("same Client answer replays its queued receipt", http_json(o, route, token, body),
+                dict(first, replay=True))
+        s.equal("same request cannot switch options", http(o, "POST", route, token, dict(body, option_id="deny"))[0], 409)
+        s.equal("duplicate answers never issue a second control", o.rows(
+            "SELECT count(*) FROM work_native_controls WHERE work=? AND intent='respond'", record), [(1,)])
+        reply(q, "好的")
+    return {"work_id": record, "steps_token": steps["steps_token"], "native_answer": first["operation_id"]}
+
+
+def acp_cancel_route(ctx, s):
+    owner = Owner(ctx, "client-cancel", 63)
+    s.watch(owner)
+    with owner.svc.running():
+        token = phone(owner)
+        path = "/client/v1/acp/sessions"
+        session = http_json(owner, path, token, {"request_id": str(uuid.uuid4())})["session_id"]
+        request_id = str(uuid.uuid4())
+        cancel = f"{path}/{session}/requests/{request_id}/cancel"
+        s.behaviour()
+        s.equal("unknown ACP request never cancelled", http(owner, "POST", cancel, token)[0], 404)
+        message = {"text": "only this request", "request_id": request_id}
+        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token,
+                   "X-Yuki-Conversation": session}
+        req = urllib.request.Request("http://" + owner.svc.address + "/client/v1/messages",
+                                     data=json.dumps(message).encode(), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=8) as response:
+            original = json.load(response)["data"]
+        status, result = http(owner, "POST", cancel, token)
+        s.equal("only this ACP session can cancel its prompt", status, 200)
+        receipt = result["data"]
+        s.equal("cancel returns original event and conversation",
+                (receipt["event_id"], receipt["conversation_id"]), (original["event_id"], session))
+        s.equal("cancel replay is stable", http(owner, "POST", cancel, token)[1]["data"], receipt)
+        s.check("unclaimed ACP request withdrawn", receipt["cancelled"] and not receipt["cancelled_work_ids"])
+    return {"event": original["event_id"], "withdrawn": receipt["cancelled"]}
+
+
+def client_share_revocation(ctx, s):
+    """Real Host and authenticated wire 5 directory, with an isolated connector peer."""
+    from tests.peers.personal.wire4 import Daemon
+
+    with Bench(ctx, s, "client-shared-record") as b, b.running():
+        o, c = b.o, b.connector
+        provider = str(uuid.uuid4())
+        o.op("person", "create", provider)
+
+        def pair(purpose):
+            code = o.op("personal", "issue", provider, str(uuid.uuid4()), purpose)["code"]
+            route = "/client/v1/pair" if purpose == "chat" else "/agents/v1/pair"
+            return http_json(o, route, body={"code": code, "device_label": "sharing fixture"})
+
+        token = pair("chat")["token"]
+        recipient = phone(o)
+        b.device = pair("connector")
+        b.link()
+        address, port = o.svc.address.rsplit(":", 1)
+        with closing(Daemon((address, int(port)), b.device["token"])) as peer:
+            peer.send(dict(type="hello", protocol_version=5, device_id=b.mine,
+                           instances=[dict(id="local", label="fixture", driver="test", capabilities=[])]))
+            peer.send({"type": "ping"})
+            s.equal("resource owner publishes a real directory", peer.receive(), {"type": "pong"})
+            shares = "/client/v1/agent-shares"
+            instance, = http_json(o, shares, token)["instances"]
+            published = http_json(o, shares, token, dict(instance_id=instance["instance_id"],
+                                  grantee_person_id=o.actor, label="private", request_id=str(uuid.uuid4())))
+            records, parent, prompts, q = b.started("delegate one task", ("isolated grant",
+                                            {"executor": {"device": b.mine, "agent": instance["instance_id"]}}))
+            record, = records
+            prompt, = prompts
+            s.behaviour()
+            b.notify(record, "first-approval", request(prompt, "p1"))
+            requests = http_json(o, shares + "/requests", token)["requests"]
+            s.equal("owner receives only its resource question", [r["grant_id"] for r in requests], [published["id"]])
+            revoke = shares + "/" + published["id"] + "/revoke"
+            data = {"request_id": str(uuid.uuid4())}
+            s.equal("recipient cannot revoke another person's grant", http(o, "POST", revoke, recipient, data)[0], 404)
+            original = http_json(o, revoke, token, data)
+            s.equal("the live parent was told without a native stop",
+                    (original["told_records"], len(original["denied"]), original["stopped"]), (1, 1, []))
+            denial = c.take("pending resource approval is denied")
+            s.equal("the original native prompt is denied", denial["params"]["arguments"]["answer"], "deny")
+            c.sent(denial)
+            s.equal("replaying revocation does not resend a notice", http_json(o, revoke, token, data), original)
+            again = http_json(o, revoke, token, {"request_id": str(uuid.uuid4())})
+            s.equal("different request key does not repeat delivery", again["told_records"], 0)
+            notices = o.rows("SELECT body FROM work_mail WHERE work=? AND kind='external_agent_share_ended'", parent)
+            s.equal("one notification is bound to its original child", [json.loads(r[0])["work_id"] for r in notices], [record])
+            b.notify(record, "denied-receipt", {"kind": "control_receipt", "control": key(denial),
+                                                "outcome": "rejected", "status": "withheld-native-result"})
+            s.equal("a late refusal keeps only its lifecycle outcome", o.rows(
+                "SELECT receipt FROM work_native_controls WHERE key=?", key(denial)), [('{"outcome":"rejected"}',)])
+            b.notify(record, "late", request(prompt, "new-question"))
+            s.equal("no new or reopened approval after revoke", o.rows(
+                "SELECT count(*) FROM work_delegation_requests WHERE work=? AND answer_state='open'", record), [(0,)])
+            more = {"request_id": str(uuid.uuid4()), "text": "must not queue"}
+            s.equal("no new inputs after revocation", http(o, "POST", f"/client/v1/works/{record}/inputs",
+                                                           recipient, more)[0], 409)
+            b.notify(record, "finished", {"kind": "turn_end", "control": key(prompt), "text": "withheld-native-result"})
+            s.equal("the native end settles without exposing its later result", o.rows(
+                "SELECT status,coalesce(summary,'') FROM work_nodes WHERE id=?", record), [("completed", "")])
+            s.equal("later native content never enters the timeline", o.rows(
+                "SELECT count(*) FROM work_delegation_events e JOIN work_protocol_objects p ON p.digest=e.object "
+                "WHERE e.work=? AND (p.body LIKE '%withheld-native-result%' OR p.body LIKE '%new-question%')",
+                record), [(0,)])
+            reply(q, "好的")
+    return {"record": record, "parent": parent, "notices": len(notices)}
+
+
+def acp_batch_cancel(ctx, s):
+    """Cancel each position in an admitted merge without spending its sibling's input."""
+    owner = Owner(ctx, "client-merged-acp", 63)
+    s.watch(owner)
+    path = "/client/v1/acp/sessions"
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        cfg = owner.svc.data / "yuki.toml"
+        cfg.write_text(cfg.read_text().replace("merge_ms=2", "merge_ms=2500"))
+        with owner.svc.running():
+            token = phone(owner)
+            for remove in (0, 1):
+                session = http_json(owner, path, token, {"request_id": str(uuid.uuid4())})["session_id"]
+                headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token,
+                           "X-Yuki-Conversation": session}
+                messages = [{"request_id": str(uuid.uuid4()), "text": f"batch-{remove}-prompt-{n}"} for n in (0, 1)]
+                ids = []
+                for message in messages:
+                    req = urllib.request.Request("http://" + owner.svc.address + "/client/v1/messages",
+                                                 data=json.dumps(message).encode(), headers=headers, method="POST")
+                    with urllib.request.urlopen(req, timeout=8) as response:
+                        ids.append(json.load(response)["data"]["event_id"])
+                s.until("both prompts are pending on one owner", owner, lambda: owner.rows(
+                    "SELECT execution FROM main_inputs WHERE event IN (?,?) AND consumed=0 "
+                    "GROUP BY execution HAVING count(*)=2", *ids))
+                s.behaviour()
+                cancel = f"{path}/{session}/requests/{messages[remove]['request_id']}/cancel"
+                code, result = http(owner, "POST", cancel, token)
+                s.equal("the targeted pending input is withdrawn", (code,result["data"]["cancelled"]), (200,True))
+                s.equal("same cancellation keeps its original receipt", http(owner,"POST",cancel,token)[1],result)
+                wire, q = s.wire("the surviving ACP input alone reaches Main", owner, model)
+                text = str(wire["messages"][-1]["content"])
+                s.check("only the survivor is the current prompt", messages[1-remove]["text"] in text
+                        and messages[remove]["text"] not in text)
+                reply(q, "ok")
+                owner.finished(ids[1-remove])
+                s.equal("the original input has a separate held claim", owner.rows(
+                    "SELECT state,cancelled FROM executions WHERE source=?", ids[remove]), [("held",1)])
+    return {"positions": [0, 1]}
+
+
 def run(ctx):
     found, outcomes, kept = {}, {}, {}
-    for name, scenario in [("review", review), ("contract", contract)] + K00 + REVIEWED + ROUND2 + ROUND3 + ROUND_E:
+    for name, scenario in [("review", review), ("contract", contract)] + K00 + REVIEWED + ROUND2 + ROUND3 + ROUND_E + [
+            ("client-delegations", client_delegation_routes), ("client-acp-cancel", acp_cancel_route),
+            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)]:
         s = Scenario(ctx, name)
         try:
             found[name] = scenario(ctx, s)

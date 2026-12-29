@@ -138,6 +138,21 @@ enum Said {
     /// The device detached the record from its session.
     Detached,
 }
+// After revocation, keep only the finite state transition. Neither plugin
+// errors nor arbitrary native status strings are safe to relay to the parent.
+fn lifecycle(said: Said) -> &'static str {
+    match said {
+        Said::Unknown => "unknown",
+        Said::Refused => "refused",
+        Said::Rejected => "rejected",
+        Said::Missing => "original_operation_not_found",
+        Said::Took => "accepted",
+        Said::Ended(outcome) => outcome,
+        Said::Answered => "response_submitted",
+        Said::Resolved => "request_resolved",
+        Said::Detached => "detached",
+    }
+}
 fn error_code(receipt: &Value) -> Option<&str> {
     receipt["error"]["code"]
         .as_str()
@@ -327,7 +342,12 @@ async fn control(
     .bind(work)
     .fetch_one(&mut *conn)
     .await?;
-    let revision = if cleanup(intent) {
+    // Deny an outstanding shared permission on its original turn even
+    // when the provider has gone away. Admission still checks that exact
+    // revision and authorisation before any control reaches a device.
+    let revision = if cleanup(intent)
+        || (issuer.is_none() && intent == "respond" && body["answer"] == "deny")
+    {
         started.ok_or_else(unavailable)?
     } else {
         match provider(conn, exec).await? {
@@ -454,12 +474,25 @@ pub async fn start(
             }
         }
     };
-    if !matches!(
+    let grant = if matches!(
         crate::host::devices::owner(conn, exec, &json!({"device_id":device})).await?,
         crate::host::devices::Devices::Owned(_)
     ) {
-        return Err(Refused::new("device_not_authorized", "这台电脑不属于本轮的请求者").into());
-    }
+        None
+    } else {
+        // A recipient may only start a fresh delegation on the exact shared instance.
+        // Native session selection, observation, takeover and cwd stay owner-only.
+        if relationship != "delegate" || spec.session.is_some() || spec.fork || spec.cwd.is_some() {
+            return Err(Refused::new("device_not_authorized", "共享实例只允许新委派").into());
+        }
+        Some(
+            shared_grant(conn, exec, &device, agent, None, false)
+                .await?
+                .ok_or_else(|| {
+                    Refused::new("device_not_authorized", "这台电脑不属于本轮的请求者")
+                })?,
+        )
+    };
     if !crate::host::personal::connector::live(conn, &plugin, &device).await? {
         return Err(Refused::new("device_unavailable", "这台电脑现在没有在线连接").into());
     }
@@ -505,6 +538,13 @@ pub async fn start(
     .bind(tree::tick()?)
     .execute(&mut *conn)
     .await?;
+    if let Some(grant) = grant {
+        sqlx::query("INSERT INTO agent_share_runs(work,grant_id) VALUES(?,?)")
+            .bind(&id)
+            .bind(grant)
+            .execute(&mut *conn)
+            .await?;
+    }
     let mut text = goal.to_owned();
     for (label, key) in [
         ("背景", "context"),
@@ -582,6 +622,9 @@ pub async fn message(
     mode: Option<&str>,
 ) -> Result<Value> {
     let r = record(conn, s, id).await?;
+    if share_ended(conn, id).await? {
+        return Err(Refused::new("device_not_authorized", "该实例的共享已结束").into());
+    }
     if r.relationship == "observe" {
         return Err(observe_only().into());
     }
@@ -652,6 +695,110 @@ pub async fn message(
     let remaining = unanswered(conn, id).await?;
     Ok(json!({"work_id":id,"control":key,"status":"queued","remaining":remaining}))
 }
+/// Provider approval is narrower than Work ownership. Only the currently
+/// open resource prompt of this provider's exact grant can cross this boundary.
+pub(crate) async fn provider_answer(
+    conn: &mut SqliteConnection,
+    owner: &str,
+    permission: i64,
+    operation: &str,
+    answer: &Value,
+) -> Result<Value> {
+    let (id,manager,native): (String,String,String) = sqlx::query_as(
+        "SELECT d.work,w.owner_execution,r.permission FROM client_native_permissions r
+         JOIN work_delegations d ON d.work=r.work AND d.turn=r.turn
+         JOIN work_nodes w ON w.id=d.work JOIN agent_share_runs a ON a.work=d.work
+         JOIN agent_share_status g ON g.id=a.grant_id
+         WHERE r.id=? AND g.provider=? AND g.state='active' AND r.answer_state='open'
+         AND r.answer_at='deny_only' AND d.state='waiting_parent'
+         AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=d.work)")
+        .bind(permission).bind(owner).fetch_optional(&mut *conn).await?.ok_or("not_found")?;
+    sqlx::query("UPDATE work_delegation_requests SET answer_state='answering' WHERE (work,turn,permission)=(SELECT work,turn,permission FROM agent_permission_ids WHERE id=?)")
+        .bind(permission).execute(&mut *conn).await?;
+    sync_questions(conn, &id).await?;
+    let key = control(
+        conn,
+        &id,
+        None,
+        &manager,
+        operation,
+        "respond",
+        json!({"permission_id":native,"answer":answer,"text":null}),
+        None,
+    )
+    .await?;
+    Ok(
+        json!({"permission_id":permission.to_string(),"operation_id":key,"status":"queued","error":null}),
+    )
+}
+
+async fn share_ended(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_share_runs a JOIN agent_share_status g ON g.id=a.grant_id
+        WHERE a.work=? AND g.state<>'active')").bind(id).fetch_one(conn).await?)
+}
+
+/// Notify only a live parent of its own record. The inbox key is independent
+/// of the HTTP request ID, so a second revoke cannot deliver a second notice.
+pub(crate) async fn notify_share_ended(conn: &mut SqliteConnection, grant: &str) -> Result<usize> {
+    let pairs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT w.id,w.parent FROM agent_share_runs a JOIN work_nodes w ON w.id=a.work
+         JOIN work_nodes p ON p.id=w.parent
+         WHERE a.grant_id=? AND w.status IN ('active','queued','need_input')
+         AND p.status IN ('active','queued','need_input')
+         AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event
+                        WHERE s.work IN (w.id,p.id)) ORDER BY w.id",
+    )
+    .bind(grant)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut count = 0;
+    for (id, parent) in pairs {
+        let key = format!("share-ended:{grant}:{id}");
+        let notified: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM work_mail WHERE work=? AND source_key=?)",
+        )
+        .bind(&parent)
+        .bind(&key)
+        .fetch_one(&mut *conn)
+        .await?;
+        if notified {
+            continue;
+        }
+        let from = origin(conn, &id).await?;
+        let card = json!({"kind":"external_agent_share_ended","grant_id":grant,"work_id":id,
+            "detail":"机主已撤销共享。新的输入和提问已停止转交。已收到的成果仍可用，在途操作是否停止须以原生回执为准。"});
+        mailbox::put(
+            conn,
+            &parent,
+            &from,
+            &key,
+            "external_agent_share_ended",
+            &card.to_string(),
+            None,
+        )
+        .await?;
+        // Keep only approvals whose denial is already on its way. A refusal
+        // cannot reopen the grantee's question after the grant has ended.
+        sqlx::query(
+            "UPDATE work_delegation_requests SET answer_state='resolved'
+            WHERE work=? AND answer_state='open' AND answer_at!='native_terminal'",
+        )
+        .bind(&id)
+        .execute(&mut *conn)
+        .await?;
+        // An unread delegation question must not surface after its permission ends.
+        sqlx::query("UPDATE work_mail SET body=NULL WHERE work=? AND kind='delegation_request'
+            AND source_key GLOB ? AND id>coalesce((SELECT watermark FROM work_consumption WHERE work=?),0)")
+            .bind(&parent).bind(format!("request:{id}:*")).bind(&parent).execute(&mut *conn).await?;
+        sync_questions(conn, &id).await?;
+        signal(conn, &parent, &id, &format!("request:{key}")).await?;
+        ask_deferred(conn, &parent, &key).await?;
+        recompute(conn, &id).await?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 fn observe_only() -> Refused {
     Refused::new(
         "observe_only",
@@ -677,6 +824,9 @@ pub async fn client_input(
     let Some(row) = row else {
         return Ok(None);
     };
+    if share_ended(conn, id).await? {
+        return Err("precondition_failed".into());
+    }
     if row.try_get::<String, _>("relationship")? == "observe" {
         return Err("observe_only".into());
     }
@@ -795,6 +945,9 @@ pub async fn resume(
     text: Option<&str>,
 ) -> Result<Value> {
     let r = record(conn, s, id).await?;
+    if share_ended(conn, id).await? {
+        return Err(Refused::new("device_not_authorized", "该实例的共享已结束").into());
+    }
     if r.relationship == "observe" {
         return Err(Refused::new("observe_only", "观察关系不能续接").into());
     }
@@ -1097,6 +1250,18 @@ pub async fn event(
     // the record's current turn; one that names no turn only enters the timeline.
     let current = kind == "control_receipt" || (named.is_some() && named == turn.as_deref());
     let late = closed || (kind != "control_receipt" && named.is_some() && !current);
+    // A revoked run still owes settlement for its original controls. Preserve
+    // the original fingerprint for duplicate detection, but discard new text,
+    // questions and result bodies before storing the public timeline.
+    let revoked = share_ended(conn, id).await?;
+    let redacted;
+    let payload = if revoked {
+        redacted = json!({"kind":kind,"control":named,"execution_status":ended(kind,payload),
+                         "outcome":lifecycle(said(payload))});
+        &redacted
+    } else {
+        payload
+    };
     let body = payload.to_string();
     let object = format!("{:x}", Sha256::digest(&body));
     let now = tree::tick()?;
@@ -1124,9 +1289,12 @@ pub async fn event(
         .execute(&mut *conn)
         .await?;
     let accepted = json!({"accepted":true,"replay":false,"late":late});
+    if revoked && kind == "request" {
+        return Ok(accepted);
+    }
     if kind == "control_receipt" {
         let control = named.ok_or("control_required")?;
-        return settle(conn, id, control, payload, said(payload))
+        return settle(conn, id, control, payload, said(&args["payload"]))
             .await
             .map(|_| accepted);
     }
@@ -1147,11 +1315,22 @@ pub async fn event(
             let permission = payload["permission_id"]
                 .as_str()
                 .ok_or("permission_id_required")?;
-            let answer_at = if observe {
+            let mut answer_at = if observe {
                 "native_terminal"
             } else {
                 payload["answer_at"].as_str().unwrap_or("yuki_or_user")
             };
+            if answer_at == "yuki_or_user"
+                && payload["request"].as_str().unwrap_or("permission") == "permission"
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM agent_share_runs WHERE work=?)",
+                )
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await?
+            {
+                answer_at = "deny_only";
+            }
             let fresh = sqlx::query(
                 "INSERT OR IGNORE INTO work_delegation_requests VALUES(?,?,?,?,?,?,?,'open')",
             )
@@ -1287,6 +1466,11 @@ async fn answer(
         sqlx::query("INSERT OR IGNORE INTO work_delegation_requests VALUES(?,?,?,'permission',NULL,'native_terminal',?,'resolved')")
             .bind(id).bind(turn).bind(permission).bind(tree::tick()?).execute(&mut *conn).await?;
     }
+    let state = if state == "open" && share_ended(conn, id).await? {
+        "resolved"
+    } else {
+        state
+    };
     let changed = sqlx::query("UPDATE work_delegation_requests SET answer_state=?1 WHERE work=?2 AND turn=?3 AND permission=?4
         AND (answer_state='answering' OR (?5 AND answer_state='open'))")
         .bind(state).bind(id).bind(turn).bind(permission).bind(native).execute(&mut *conn).await?;
@@ -1512,6 +1696,14 @@ async fn settle(
         }
         _ => {}
     }
+    // Journal reads and plugin refusals can bypass the native event path.
+    let redacted;
+    let receipt = if share_ended(conn, id).await? {
+        redacted = json!({"outcome":lifecycle(said)});
+        &redacted
+    } else {
+        receipt
+    };
     sqlx::query("UPDATE work_native_controls SET receipt=?,state=? WHERE key=?")
         .bind(receipt.to_string())
         .bind(rule.state)
@@ -1642,6 +1834,62 @@ async fn restore(conn: &mut SqliteConnection, id: &str, undo: &Value) -> Result<
     Ok(())
 }
 
+// Check the original actor, never a principal supplied by the model. Cleanup can
+// outlive revocation but only for the specific native run originally admitted.
+async fn shared_grant(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    device: &str,
+    agent: &str,
+    work: Option<&str>,
+    cleanup: bool,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar("WITH RECURSIVE lineage(id) AS (
+        SELECT ?1 UNION SELECT o.parent FROM lineage l JOIN executions x ON x.id=l.id
+        JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
+        SELECT g.id FROM lineage l JOIN executions x ON x.id=l.id AND x.source IS NOT NULL
+        JOIN persons p ON p.id=x.original_actor AND p.enabled
+        JOIN agent_share_status g ON g.grantee=coalesce(p.current_root,p.id)
+        JOIN personal_devices d ON d.id=g.device AND d.revoked IS NULL
+        JOIN device_origins o ON o.device_id=d.id
+        JOIN persons provider ON provider.id=o.original_person AND provider.enabled
+            AND coalesce(provider.current_root,provider.id)=g.provider
+        WHERE g.device=?2 AND g.instance=?3 AND (g.state='active' OR ?5)
+          AND (?4 IS NULL OR EXISTS(SELECT 1 FROM agent_share_runs a WHERE a.work=?4 AND a.grant_id=g.id))")
+        .bind(exec).bind(device).bind(agent).bind(work).bind(cleanup).fetch_optional(conn).await?)
+}
+
+async fn authorized_device(
+    conn: &mut SqliteConnection,
+    row: &SqliteRow,
+    exec: &str,
+    device: &str,
+    cleanup: bool,
+) -> Result<bool> {
+    let work: &str = row.try_get("work")?;
+    let shared: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_share_runs WHERE work=?)")
+            .bind(work)
+            .fetch_one(&mut *conn)
+            .await?;
+    if shared {
+        return Ok(shared_grant(
+            conn,
+            exec,
+            device,
+            row.try_get("agent")?,
+            Some(work),
+            cleanup,
+        )
+        .await?
+        .is_some());
+    }
+    Ok(matches!(
+        crate::host::devices::owner(conn, exec, &json!({"device_id":device})).await?,
+        crate::host::devices::Devices::Owned(_)
+    ))
+}
+
 /// The Host's dispatch check for one pending control, at the transaction that hands it to the
 /// plugin's pipe: whether it still goes out through `generation`, under the authority it is bound to.
 enum Admission {
@@ -1692,10 +1940,7 @@ async fn admission(
             return Ok(Admission::Moot("turn_over"));
         }
         let started: String = row.try_get("started")?;
-        if !matches!(
-            crate::host::devices::owner(conn, &started, &json!({"device_id":device})).await?,
-            crate::host::devices::Devices::Owned(_)
-        ) {
+        if !authorized_device(conn, row, &started, &device, true).await? {
             return Ok(Admission::Refuse("device_not_authorized"));
         }
     } else {
@@ -1709,10 +1954,9 @@ async fn admission(
             return Ok(Admission::Moot("request_resolved"));
         }
         let exec: String = row.try_get("execution")?;
-        if !matches!(
-            crate::host::devices::owner(conn, &exec, &json!({"device_id":device})).await?,
-            crate::host::devices::Devices::Owned(_)
-        ) {
+        let deny = intent == "respond"
+            && serde_json::from_str::<Value>(row.try_get("body")?)?["answer"] == "deny";
+        if !authorized_device(conn, row, &exec, &device, deny).await? {
             return Ok(Admission::Refuse("device_not_authorized"));
         }
         if !read {

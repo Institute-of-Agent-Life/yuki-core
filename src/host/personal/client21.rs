@@ -10,7 +10,7 @@ use crate::{
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
-struct Mutation<'a> {
+pub(super) struct Mutation<'a> {
     who: &'a Principal,
     request: &'a str,
     kind: &'static str,
@@ -19,7 +19,7 @@ struct Mutation<'a> {
 }
 
 impl<'a> Mutation<'a> {
-    fn new(
+    pub(super) fn new(
         who: &'a Principal,
         request: &'a str,
         kind: &'static str,
@@ -37,7 +37,7 @@ impl<'a> Mutation<'a> {
         })
     }
 
-    async fn previous(&self, db: &mut SqliteConnection) -> Result<Option<Value>> {
+    pub(super) async fn previous(&self, db: &mut SqliteConnection) -> Result<Option<Value>> {
         let Some(row) = receipts::before_mutation(db, self.who, self.request).await? else {
             return Ok(None);
         };
@@ -52,7 +52,7 @@ impl<'a> Mutation<'a> {
         Ok(Some(result))
     }
 
-    async fn record(
+    pub(super) async fn record(
         &self,
         db: &mut SqliteConnection,
         event: i64,

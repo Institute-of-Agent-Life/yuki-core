@@ -4,6 +4,7 @@ mod character;
 mod health;
 pub(crate) mod http;
 mod identity;
+mod platforms;
 mod plugins;
 mod presences;
 pub(crate) mod receipts;
@@ -255,7 +256,10 @@ pub(crate) async fn apply(
         | "plugin.doctor"
         | "plugin.discover"
         | "plugin.outbox.retry" => "control.plugin.mutate",
-        "model.stats" => config::READ_MODELS,
+        "model.stats" | "model.oauth.list" | "platform.list" => config::READ_MODELS,
+        "model.oauth.login" | "model.oauth.complete" | "model.oauth.logout" | "platform.apply" => {
+            config::WRITE_MODELS
+        }
         "health.read" => "control.health.read",
         "work.list" | "work.get" => "control.work.read",
         "work.cancel" | "work.resume" => "control.work.mutate",
@@ -331,6 +335,15 @@ pub(crate) async fn apply(
                 "character.get" | "character.public" => character::read(db).await,
                 "character.identity" => character::identity(db, service).await,
                 "character.soul.read" => soul::read(db, service).await,
+                "platform.list" => platforms::list(db, service).await,
+                "model.oauth.list"
+                | "model.oauth.login"
+                | "model.oauth.complete"
+                | "model.oauth.logout" => {
+                    // The selected runtime has no ChatGPT account provider. Never
+                    // start a login, consume a callback, or claim a revocation.
+                    Err("configuration_unavailable".into())
+                }
                 "operation.get" => receipts::read(db, &actor, args).await,
                 "person.list" | "person.get" => identity::read(db, m, args).await,
                 "binding.list" | "binding.get" => bindings::read(db, m, args).await,
@@ -394,7 +407,9 @@ pub(crate) async fn apply(
                 | "person.superuser.revoke"
                 | "person.forget"
                 | "person.client-pair"
-                | "device.revoke" => identity::write(db, &actor, m, body).await,
+                | "device.revoke"
+                | "device.delete" => identity::write(db, &actor, m, body).await,
+                "platform.apply" => platforms::apply(db, service, &actor, body).await,
                 "binding.attach" | "binding.enable" | "binding.disable" | "binding.unbind"
                 | "binding.transfer" => bindings::write(db, &actor, m, body).await,
                 "presence.register"
@@ -581,6 +596,11 @@ pub(crate) fn save(
                 return Err(error.to_owned().into());
             }
             return Ok(value);
+        }
+        if method == "platform.apply" && value["prepared"] == true {
+            // Publish only after the writer commits the checksummed intent.
+            // A second authorization also covers revocation between phases.
+            return invoke(store, Request::Write(authority, method, body)).await;
         }
         if method == "character.soul.save" && value["prepared"] == true {
             #[cfg(test)]
