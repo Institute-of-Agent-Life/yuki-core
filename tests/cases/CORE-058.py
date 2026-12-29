@@ -173,6 +173,8 @@ def run(ctx):
         "binary_sha256":hashlib.sha256(owner.svc.binary.read_bytes()).hexdigest(),
         "real_consumer":"pending EXT-027 and EXT-047",
     })
+    proof["agent_send"] = agent_send(ctx, sdk, aux)
+    ctx.write("notification-agent-send.json", proof["agent_send"])
     proof["administrator_grants"] = administrator_grants(ctx, sdk, aux)
     ctx.write("notification-administrator-grants.json", proof["administrator_grants"])
     proof["commit_recovery"] = commit_recovery(ctx, sdk, aux)
@@ -246,6 +248,87 @@ def private_owner(ctx, sdk, name, model=None, media=False, tool=None, granted=Tr
     target = {"target_type":"private","target_id":owner.actor,"conversation_id":entry}
     params = request(entry, "", "original", target=target)
     return owner, folder, entry, alternate, params
+
+
+def agent_send(ctx, sdk, aux):
+    """A plugin-origin Main turn must consume its QQ receipt without a human history principal."""
+    from tests.harness import outcome
+
+    with Recorder() as http:
+        plugin = "subscription-monitor"
+        owner, folder, entry, _, params = private_owner(ctx, sdk, plugin, http)
+        peer = aux.Peer(owner, folder)
+        environment = {**os.environ, "YUKI_NOTIFICATION_QQ": "offline-subscription"}
+        notice = dict(params, event_key="release-42", text="", ask_agent=True,
+                      summary="Subscription update", agent_intent="Announce the release",
+                      payload={"title": "Release 42"})
+        with owner.svc.running(environment=environment):
+            owner.until((folder / "ready.json").exists)
+            qq = connected(owner, environment["YUKI_NOTIFICATION_QQ"])
+            try:
+                accepted = peer.call("notification.publish", notice)
+                execution = accepted["agent_execution"]
+                ctx.check("subscription creates one agent execution without direct delivery",
+                          execution and accepted["agent_turn_enqueued"] and
+                          not accepted["delivery_enqueued"] and not accepted["deduplicated"])
+                replay = peer.call("notification.publish", notice)
+                ctx.equal("in-flight replay retains the publication and original agent execution",
+                          (replay["deduplicated"], replay["notification_id"], replay["agent_execution"]),
+                          (True, accepted["notification_id"], execution))
+                first, q = owner.wire(http)
+                ctx.check("agent request includes the original publisher and update",
+                          all(value in json.dumps(first["messages"]) for value in (plugin, "Release 42")))
+                reply(q, calls=[call("release42", "send", {"text": "Release 42"})])
+                frame = receive(ctx, qq, "send_private_msg", 5442)
+                ctx.equal("agent sends the exact update to the granted private account",
+                          (str(frame["params"]["user_id"]), frame["params"]["message"]),
+                          ("200", [{"type": "text", "data": {"text": "Release 42"}}]))
+
+                def continuation():
+                    state, = owner.rows("SELECT x.state,t.diagnostic FROM executions x "
+                                        "JOIN main_turns t ON t.execution=x.id WHERE x.id=?", execution)
+                    if state[0] == "held":
+                        raise AssertionError(f"notification agent held after QQ acknowledgement: {state[1]}")
+                    return not http.wires.empty()
+
+                owner.until(continuation)
+                second, q = owner.wire(http)
+                result, = [json.loads(m["content"]) for m in second["messages"]
+                           if m.get("tool_call_id") == "release42"]
+                ctx.equal("confirmed agent send is paired with its persisted operation",
+                          outcome.settled(owner, "release42", result), "confirmed")
+                event, = owner.rows("SELECT p.event FROM personal_deliveries p "
+                                    "JOIN social_outbound o ON o.id=p.outbound "
+                                    "WHERE o.namespace=? AND o.entry=? AND o.locator='5442'", execution, entry)
+                data = result["data"]
+                ctx.equal("agent receives the acknowledged event from its own publication destination",
+                          (result["ok"], result["mutation_committed"], data["status"], data["original_conversation_id"],
+                           data["event_id"], data["original_event_id"], data["delivered_text"]),
+                          (True, True, "succeeded", entry, event[0], event[0], "Release 42"))
+                reply(q, "done")
+                owner.until(lambda: owner.rows("SELECT id FROM executions WHERE id=? AND state='completed'", execution))
+            finally:
+                qq.close()
+
+        with owner.svc.running(environment=environment):
+            owner.until(lambda: owner.rows("SELECT plugin FROM host_installations WHERE plugin=? AND online", plugin))
+            cold = peer.call("notification.publish", notice)
+            ctx.equal("cold subscription replay preserves the completed agent",
+                      (cold["deduplicated"], cold["notification_id"], cold["source_event_id"], cold["agent_execution"]),
+                      (True, accepted["notification_id"], accepted["source_event_id"], execution))
+            ctx.equal("completed subscription has no fabricated human principal",
+                      owner.rows("SELECT x.state,x.source,x.original_actor,m.kind,m.conversation "
+                                 "FROM notification_publications p JOIN executions x ON x.id=p.agent_execution "
+                                 "JOIN main_origins m ON m.ref=x.origin AND m.ref=p.origin WHERE p.id=?",
+                                 accepted["notification_id"]), [("completed", None, None, "plugin", entry)])
+            ctx.equal("only the original agent issued an outbound effect",
+                      owner.rows("SELECT namespace,entry,locator FROM social_outbound"), [(execution, entry, "5442")])
+            ctx.equal("agent notification created no direct delivery row",
+                      owner.rows("SELECT count(*) FROM notification_deliveries"), [(0,)])
+            ctx.equal("only two model turns were dispatched across restart",
+                      owner.rows("SELECT count(*) FROM model_attempts"), [(2,)])
+        return {"publication": accepted["notification_id"], "execution": execution,
+                "event": event[0], "model_turns": 2, "qq": "loopback acknowledgement", "cold_replay": True}
 
 
 def administrator_grants(ctx, sdk, aux):

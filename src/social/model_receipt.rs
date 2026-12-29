@@ -14,6 +14,38 @@ impl std::fmt::Display for SourceChanged {
 }
 impl std::error::Error for SourceChanged {}
 
+/// Notification turns have an origin, not a human history principal. Their
+/// receipts are limited to the one still-authorized publication destination.
+/// This does not grant the plugin access to the recipient's conversation history.
+enum ReceiptScope {
+    Publication { entry: String, receiver: String },
+    History(Vec<String>),
+}
+
+impl ReceiptScope {
+    fn permits(&self, entry: &str, stage: &str) -> bool {
+        match self {
+            Self::Publication {
+                entry: target,
+                receiver,
+            } => target == entry && receiver == stage,
+            Self::History(entries) => entries.iter().any(|item| item == entry),
+        }
+    }
+}
+
+async fn receipt_scope(db: &mut SqliteConnection, exec: &str, actor: &str) -> Result<ReceiptScope> {
+    if let Some((_, entry, receiver)) = crate::host::notification::binding(db, exec).await? {
+        crate::runtime::effects::authorize(db, exec, actor, false).await?;
+        return Ok(ReceiptScope::Publication { entry, receiver });
+    }
+    Ok(ReceiptScope::History(
+        crate::history::query::members::scope(db, exec, actor)
+            .await?
+            .entries,
+    ))
+}
+
 pub(crate) async fn confirmed_text(
     db: &mut SqliteConnection,
     exec: &str,
@@ -40,8 +72,8 @@ pub(crate) async fn confirmed_text(
     let entry: &str = r.try_get("entry")?;
     let event: i64 = r.try_get("event")?;
     let stage: &str = r.try_get("stage")?;
-    let scope = crate::history::query::members::scope(db, exec, actor).await?;
-    let live: Option<String> = if scope.entries.iter().any(|e| e == entry) {
+    let scope = receipt_scope(db, exec, actor).await?;
+    let live: Option<String> = if scope.permits(entry, stage) {
         sqlx::query_scalar(
             "SELECT json_extract(l.body,'$.message[0].data.text') FROM personal_live_deliveries l
              JOIN history_public_events h ON h.event=l.event AND h.outbound=l.id AND h.entry=l.entry
@@ -115,11 +147,11 @@ pub(crate) async fn confirmed_parts(
         return Ok(None);
     }
     let entry: &str = first.try_get("entry")?;
-    let scope = crate::history::query::members::scope(db, exec, first.try_get("actor")?).await?;
+    let scope = receipt_scope(db, exec, first.try_get("actor")?).await?;
     let Some(subject) = first.try_get::<Option<&str>, _>("subject")? else {
         return Ok(None);
     };
-    if !scope.entries.iter().any(|e| e == entry) {
+    if !scope.permits(entry, first.try_get("stage")?) {
         return Ok(None);
     }
     let target = json!({"kind":if first.try_get::<&str,_>("scope")?=="private"{"person"}else{"space"},"id":subject});
@@ -221,7 +253,7 @@ pub(crate) async fn confirmed_parts(
 /// Previously sent provider bodies are immutable: once any included delivery loses
 /// its read proof, stop this execution instead of sending copied text or a derived reply.
 pub(crate) async fn stale(db: &mut SqliteConnection, exec: &str, actor: &str) -> Result<bool> {
-    let rows=sqlx::query("SELECT a.entry,
+    let rows=sqlx::query("SELECT a.entry,a.stage,
         EXISTS(SELECT 1 FROM personal_live_deliveries l
             JOIN history_public_events h ON h.event=l.event AND h.outbound=l.id AND h.entry=l.entry
             JOIN entries e ON e.id=l.entry AND e.closed_at IS NULL
@@ -242,10 +274,10 @@ pub(crate) async fn stale(db: &mut SqliteConnection, exec: &str, actor: &str) ->
     if rows.is_empty() {
         return Ok(false);
     }
-    let scope = crate::history::query::members::scope(db, exec, actor).await?;
+    let scope = receipt_scope(db, exec, actor).await?;
     for row in rows {
         if !row.try_get::<bool, _>("visible")?
-            || !scope.entries.contains(&row.try_get::<String, _>("entry")?)
+            || !scope.permits(row.try_get("entry")?, row.try_get("stage")?)
         {
             return Ok(true);
         }
