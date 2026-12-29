@@ -2,6 +2,7 @@ use crate::Result;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -32,26 +33,9 @@ impl ReflectionBudget {
         self.quiet_seconds
     }
 
-    pub(crate) async fn admit(
-        &self,
-        db: &mut SqliteConnection,
-        attempt: &str,
-        purpose: &str,
-        origin: &serde_json::Value,
-    ) -> Result<()> {
-        if purpose != "reflect" || !origin["maintenance"].is_string() {
-            return Ok(());
-        }
+    fn day_bounds(&self, utc: NaiveDateTime) -> Result<(String, String)> {
         let timezone: Tz = self.timezone.parse()?;
-        let dispatched: String =
-            sqlx::query_scalar("SELECT dispatched_at FROM model_attempts WHERE id=?")
-                .bind(attempt)
-                .fetch_one(&mut *db)
-                .await?;
-        let day = NaiveDateTime::parse_from_str(&dispatched, "%Y-%m-%d %H:%M:%S")?
-            .and_utc()
-            .with_timezone(&timezone)
-            .date_naive();
+        let day = utc.and_utc().with_timezone(&timezone).date_naive();
         let midnight = day.and_hms_opt(0, 0, 0).ok_or("invalid reflection day")?;
         let next = day
             .succ_opt()
@@ -64,14 +48,87 @@ impl ReflectionBudget {
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string())
         };
+        Ok((boundary(midnight)?, boundary(next)?))
+    }
+
+    /// Physical provider attempts, including retries, share the quota's
+    /// calendar. A reservation without a dispatch does not consume a call.
+    pub(crate) async fn health(&self, db: &mut SqliteConnection, result: &mut Value) -> Result<()> {
+        let now = DateTime::<Utc>::from(std::time::SystemTime::now());
+        let (start, end) = self.day_bounds(now.naive_utc())?;
+        let groups = sqlx::query_as::<_, (String, String, i64, Option<i64>, i64)>(
+            "SELECT CASE WHEN a.ordinal=0 THEN 'initial' ELSE 'retry' END AS kind,
+                    CASE a.state WHEN 'response' THEN 'succeeded' WHEN 'paired' THEN 'succeeded'
+                      WHEN 'rejected' THEN 'failed' ELSE a.state END AS outcome,
+                    count(*),sum(CASE WHEN json_valid(a.usage_json)
+                      AND json_type(a.usage_json,'$.output')='integer'
+                      THEN json_extract(a.usage_json,'$.output') END),
+                    sum(a.dispatched_at>=? AND a.dispatched_at<?)
+             FROM host_aux_requests q JOIN model_attempts a ON a.logical=q.logical
+             WHERE q.purpose='reflect' AND json_type(q.origin,'$.maintenance')='text'
+             GROUP BY kind,outcome ORDER BY kind,outcome",
+        )
+        .bind(start)
+        .bind(end)
+        .fetch_all(&mut *db)
+        .await?;
+        let mut requests = Vec::new();
+        let mut today = 0i64;
+        for (kind, status, count, tokens, calls) in groups {
+            today += calls;
+            requests.push(json!({
+                "attempt_kind":kind,"status":status,"count":count,"output_tokens":tokens
+            }));
+        }
+        // A model response alone does not prove the reviewed edits were applied.
+        let last: Option<String> = sqlx::query_scalar(
+            "SELECT CASE WHEN p.state='erased' THEN 'erased'
+                      WHEN EXISTS(SELECT 1 FROM maintenance_apply m WHERE m.preview=p.id)
+                        THEN 'completed'
+                      WHEN a.state='rejected' THEN 'failed'
+                      WHEN a.state IN ('unknown','response_held') THEN 'unknown'
+                      ELSE 'processing' END
+             FROM host_aux_requests q JOIN model_attempts a ON a.logical=q.logical
+             LEFT JOIN maintenance_previews p ON p.plugin=q.plugin AND p.request=q.id
+             WHERE q.purpose='reflect' AND json_type(q.origin,'$.maintenance')='text'
+             ORDER BY a.dispatched_at DESC,a.rowid DESC LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await?;
+        result["timezone"] = json!(self.timezone);
+        result["calls_today"] = json!(today);
+        result["last_run_status"] = json!(last);
+        result["backlog"] = json!({"calls_today":today,"provider_requests":requests});
+        Ok(())
+    }
+
+    pub(crate) async fn admit(
+        &self,
+        db: &mut SqliteConnection,
+        attempt: &str,
+        purpose: &str,
+        origin: &serde_json::Value,
+    ) -> Result<()> {
+        if purpose != "reflect" || !origin["maintenance"].is_string() {
+            return Ok(());
+        }
+        let dispatched: String =
+            sqlx::query_scalar("SELECT dispatched_at FROM model_attempts WHERE id=?")
+                .bind(attempt)
+                .fetch_one(&mut *db)
+                .await?;
+        let (start, end) = self.day_bounds(NaiveDateTime::parse_from_str(
+            &dispatched,
+            "%Y-%m-%d %H:%M:%S",
+        )?)?;
         let attempts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM host_aux_requests q
              JOIN model_attempts a ON a.logical=q.logical
              WHERE q.purpose='reflect' AND json_type(q.origin,'$.maintenance')='text'
                AND a.dispatched_at>=? AND a.dispatched_at<?",
         )
-        .bind(boundary(midnight)?)
-        .bind(boundary(next)?)
+        .bind(start)
+        .bind(end)
         .fetch_one(db)
         .await?;
         if attempts > i64::from(self.max_daily_calls) {

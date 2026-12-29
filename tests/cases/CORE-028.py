@@ -3,6 +3,7 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.request import urlopen
 from tests.harness.compact import Owner
 from tests.harness.service import Service
 from tests.peers.chat.recorder import Recorder
@@ -116,6 +117,12 @@ def run(ctx):
                 )
                 == [(1,)]
             )
+            with urlopen("http://" + o.svc.address + "/healthz", timeout=5) as response:
+                public = json.load(response)
+            ctx.equal("public hybrid probe only projects runtime availability",
+                      public["memory"], {"mode": "hybrid", "degraded": False})
+            ctx.check("hybrid probe reports configured embeddings",
+                      public["memory_embedding_enabled"] and public["memory_embedding_configured"])
             partial = o.op("memory", "vector-status")
             ctx.equal(
                 "partial indexed only valid original slot",

@@ -106,6 +106,52 @@ async fn fixture() -> (Temp, SqliteDriver, SqlitePool) {
 }
 
 #[tokio::test]
+async fn public_health_does_not_require_history_tables_or_provider_access() {
+    use axum::extract::State;
+
+    let (temp, driver, pool) = fixture().await;
+    let owner = crate::config::Owner::acquire(&temp.0).unwrap();
+    let mut store = Store::start(driver, pool, &owner);
+    let config = serde_json::from_value(json!({
+        "mode":"hybrid",
+        "embedding":{"provider":"openai_compatible","model":"offline",
+                     "base_url":"http://127.0.0.1:1/v1","dimensions":2}
+    }))
+    .unwrap();
+    let vectors = crate::memory::embedding::start(&mut store, config)
+        .await
+        .unwrap()
+        .unwrap();
+    let control = crate::operator::domain::Service::open(&temp.0, None, "test", &[]).unwrap();
+    control.worker("memory_vectors", true, Some(&vectors));
+    store.control = Some(control);
+    // Only the probe's reader sees an empty database. SELECT 1 works; the
+    // detailed vector, Work, Automation and Dream tables are all absent.
+    let mut probe = store.clone();
+    probe.readers = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    assert!(crate::memory::embedding::status(&probe).await.is_err());
+    let public = crate::health(State(probe.clone())).await.0;
+    assert_eq!(public["status"], "ok");
+    assert_eq!(public["memory"], json!({"mode":"hybrid","degraded":false}));
+    assert_eq!(
+        public["memory_self_reflection"],
+        json!({"enabled":false,"running":false})
+    );
+    probe.readers.close().await;
+    let unavailable = crate::health(State(probe)).await.0;
+    assert_eq!(unavailable["database_read"], "unavailable");
+    assert_eq!(unavailable["database_writer"], "accepting");
+    assert_eq!(unavailable["status"], "degraded");
+    vectors.abort();
+    let _ = vectors.await;
+    let stopped = crate::health(State(store.clone())).await.0;
+    assert_eq!(stopped["database"], "ok");
+    assert_eq!(stopped["status"], "degraded");
+    assert_eq!(stopped["memory"]["degraded"], true);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn writer_lock_survives_canceled_shutdown_and_outstanding_reader() {
     let (temp, inner, pool) = fixture().await;
     let owner = crate::config::Owner::acquire(&temp.0).unwrap();
@@ -244,6 +290,10 @@ async fn r01_unknown_close_stops_new_writers_while_reader_works() {
     let health = store.health().await;
     assert!(health.reader_ok);
     assert!(!health.writer_accepting);
+    let public = crate::health(axum::extract::State(store.clone())).await.0;
+    assert_eq!(public["database_read"], "ok");
+    assert_eq!(public["database_writer"], "stopped");
+    assert_eq!(public["status"], "degraded");
     assert!(
         store
             .write(Mutation::SetLabel("forbidden".into()))

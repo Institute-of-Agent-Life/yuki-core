@@ -375,15 +375,8 @@ async fn commit(
     Ok(record.receipt)
 }
 
-pub(crate) async fn apply(
-    db: &mut SqliteConnection,
-    service: &Service,
-    request: &Request,
-) -> Result<Value> {
-    if matches!(request, Request::Start) {
-        return start(db, service).await;
-    }
-    let (authority, capability) = match request {
+fn permission(request: &Request) -> Option<(&Authority, &'static str)> {
+    Some(match request {
         Request::Read(authority) | Request::Receipt(authority, _) => {
             (authority, config::READ_MODELS)
         }
@@ -391,7 +384,17 @@ pub(crate) async fn apply(
         | Request::Secret(authority, _)
         | Request::Commit(authority, _)
         | Request::ProbeAuth(authority) => (authority, config::WRITE_MODELS),
-        Request::Start => unreachable!(),
+        Request::Start => return None,
+    })
+}
+
+pub(crate) async fn apply(
+    db: &mut SqliteConnection,
+    service: &Service,
+    request: &Request,
+) -> Result<Value> {
+    let Some((authority, capability)) = permission(request) else {
+        return start(db, service).await;
     };
     let actor = config::authorize(db, service.operators.as_deref(), authority, capability).await?;
     let command = match request {
@@ -727,10 +730,18 @@ async fn fallbacks(store: &Store) -> Result<Value> {
 }
 
 pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {
-    let service = store
-        .profile_files
-        .as_ref()
-        .ok_or("configuration_unavailable")?;
+    let Some(service) = store.profile_files.as_ref() else {
+        // Keep the credential boundary even when no file-backed model profile exists.
+        if let Some((authority @ Authority::Bearer(_), capability)) = permission(&request) {
+            let operators = store
+                .control
+                .as_ref()
+                .and_then(|control| control.operator_path());
+            let mut db = store.readers().begin().await?;
+            config::authorize(&mut db, operators, authority, capability).await?;
+        }
+        return Err("configuration_unavailable".into());
+    };
     crate::operator::domain::receipts::outcome(
         store
             .write(Mutation::ProfileConfig(service.clone(), Box::new(request)))

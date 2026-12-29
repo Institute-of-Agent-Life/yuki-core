@@ -51,10 +51,28 @@ def character(ctx, results):
             ctx.equal('local CLI and Admin share the original role',
                       owner.op('control', 'read', 'character.get'), initial)
             ctx.equal('character read grant does not grant health access', wire(owner.svc.address, '/admin/v1/health', reader)[0], 403)
+            for suffix in ('', '/apply', '/secrets', '/test', '/discover'):
+                url = '/admin/v1/models' + suffix
+                payload = {} if suffix else None
+                ctx.equal('unknown model credential before profile lookup ' + url,
+                          wire(owner.svc.address, url, identity(), payload)[0], 401)
+                ctx.equal('model scope required before profile lookup ' + url,
+                          wire(owner.svc.address, url, reader, payload)[0], 403)
             code, health = wire(owner.svc.address, '/admin/v1/health', writer)
             ctx.equal('operator health endpoint is available', code, 200)
             modules = {v['name']:v for v in health['data']}
             ctx.check('health observes actual Main scheduler', modules['work']['running'] and modules['automation']['running'])
+            reflection = modules['memory_self_reflection']
+            ctx.equal('fresh authorized reflection detail has no fabricated work',
+                      (reflection['enabled'], reflection['running'], reflection['calls_today'],
+                       reflection['last_run_status'], reflection['backlog']['provider_requests']),
+                      (False, False, 0, None, []))
+            with urlopen('http://' + owner.svc.address + '/healthz', timeout=5) as response:
+                public = json.load(response)
+            ctx.equal('public probe exposes only reflection runtime flags',
+                      public['memory_self_reflection'], {'enabled': False, 'running': False})
+            ctx.check('public probe sees both running workers',
+                      public['runtime_work']['running'] and public['automation_worker_running'])
             original = owner.human('keep the original identity and SOUL after operator edit')
             before, answer = owner.wire(http)
             change = {'request_id': identity(), 'expected_revision': initial['revision'], 'display_name': '新名稱'}

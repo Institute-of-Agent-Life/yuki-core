@@ -55,6 +55,14 @@ def run(ctx):
             health("/livez")
             ctx.check("ready without QQ", health("/readyz")["ready"])
             before = health("/healthz")
+            ctx.equal("public database classification",
+                      (before["status"], before["database"], before["database_read"], before["database_writer"]),
+                      ("ok", "ok", "ok", "accepting"))
+            ctx.equal("unconfigured reflection has no private history on the public path",
+                      before["memory_self_reflection"], {"enabled": False, "running": False})
+            ctx.equal("no Main means no Work or Automation worker",
+                      (before["runtime_work"], before["automation_enabled"], before["automation_worker_running"]),
+                      ({"enabled": False, "running": False}, False, False))
             ctx.check("reader and writer reported separately",
                       before["reader_ok"] and before["writer_accepting"])
             database = json.loads(command("operator", "database-info").stdout)
