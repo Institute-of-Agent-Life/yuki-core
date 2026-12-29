@@ -1055,6 +1055,11 @@ def capability_steps(initialized):
 
 def run(ctx):
     root = ctx.root
+    api = json.loads((ctx.output / "api10-sdk-consumers.json").read_bytes())
+    ctx.equal("the original Python entry points keep their separate API contract",
+              [api["api_version"], api["exports"], api["module_values"]], ["10.0", [6, 21], 13])
+    ctx.check("the original SDK consumer tests ran without a failure or skip",
+              bool(api["tests"]) and api["failure_count"] == api["skipped_count"] == 0)
     ctx.check("ci/stable_contract.py, the 1.4 lock's builder and checker, is in the checkout",
               (root / "ci/stable_contract.py").is_file())
     sc = load(root)

@@ -1,0 +1,182 @@
+"""Stable, dependency-light value objects shared by Yuki plugins."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+type JsonScalar = str | int | float | bool | None
+type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
+
+
+class StrictModel(BaseModel):
+    """Base for public SDK payloads; unknown fields are never silently accepted."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class PermissionLevel(StrEnum):
+    USER = "user"
+    TRUSTED = "trusted"
+    MODERATOR = "moderator"
+    SUPERUSER = "superuser"
+
+
+class RiskClass(StrEnum):
+    READ = "read"
+    GENERATE = "generate"
+    SEND = "send"
+    MUTATE = "mutate"
+    DESTRUCTIVE = "destructive"
+
+
+class RetryPolicy(StrEnum):
+    NONE = "none"
+    TRANSIENT_ONCE = "transient_once"
+
+
+class RestartPolicy(StrEnum):
+    NEVER = "never"
+    ON_FAILURE = "on_failure"
+
+
+class TurnOrigin(StrEnum):
+    USER_MESSAGE = "user_message"
+    AUTONOMOUS_GROUP = "autonomous_group"
+    SELF_INITIATIVE = "self_initiative"
+    SCHEDULED_AUTOMATION = "scheduled_automation"
+    SYSTEM_TASK = "system_task"
+    PLUGIN_SESSION = "plugin_session"
+    PLUGIN_BACKGROUND = "plugin_background"
+
+
+class PromptStage(StrEnum):
+    CORE_IDENTITY = "core_identity"
+    CORE_SECURITY = "core_security"
+    CORE_BEHAVIOR = "core_behavior"
+    TRUSTED_TIME = "trusted_time"
+    TRUSTED_AUTHORITY = "trusted_authority"
+    SCENE = "scene"
+    MEMORY = "memory"
+    VISUAL_CONTEXT = "visual_context"
+    WEB_POLICY = "web_policy"
+    PLUGIN_CONTEXT = "plugin_context"
+    TOOL_GUIDANCE = "tool_guidance"
+    FINAL_CONSTRAINTS = "final_constraints"
+
+
+class PromptTarget(StrEnum):
+    AGENT = "agent"
+
+
+class TrustedLevel(StrEnum):
+    CORE = "core"
+    HOST = "host"
+    PLUGIN_UNTRUSTED = "plugin_untrusted"
+
+
+class PromptFragment(StrictModel):
+    """One prompt contribution; third-party text remains untrusted."""
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9_.-]{0,127}$")
+    plugin_id: str | None = None
+    stage: PromptStage
+    priority: int = Field(default=0, ge=-10_000, le=10_000)
+    content: str = Field(min_length=1)
+    trusted_level: TrustedLevel = TrustedLevel.PLUGIN_UNTRUSTED
+    target: PromptTarget = PromptTarget.AGENT
+    source: str = Field(default="plugin", min_length=1, max_length=128)
+
+
+class CanonicalIdentityProjection(StrictModel):
+    """Canonical identity projection stamped by the host when applicable."""
+
+    person_id: str | None = Field(default=None, max_length=36)
+    space_id: str | None = Field(default=None, max_length=36)
+    conversation_id: str | None = Field(default=None, max_length=36)
+    presence_id: str | None = Field(default=None, max_length=36)
+
+
+class CurrentMessage(CanonicalIdentityProjection):
+    """Sanitized current-event projection, never a raw NoneBot event."""
+
+    event_id: int | None = None
+    event_kind: str = "message"
+    occurred_at: datetime | None = None
+    observed_at: datetime | None = None
+    sender_nickname: str = ""
+    sender_group_card: str = ""
+    reply_to_event_id: int | None = None
+    attachments: tuple[dict[str, JsonValue], ...] = ()
+    asr: tuple[dict[str, JsonValue], ...] = ()
+    author_presence_id: str | None = None
+    ingress_presence_id: str | None = None
+    platform: str = ""
+    author_kind: str | None = None
+    author_account_id: str | None = None
+    native_message_id: str | None = None
+    sender_user_id: str = Field(min_length=1, max_length=64)
+    scope_type: str = Field(pattern=r"^(private|group)$")
+    group_id: str | None = Field(default=None, max_length=64)
+    text: str = ""
+    content: str | None = None
+    mentions: tuple[dict[str, JsonValue], ...] = ()
+    received_at: datetime
+
+
+class PluginResourceLimits(StrictModel):
+    background_tasks: int = Field(default=0, ge=0, le=64)
+    http_concurrency: int = Field(default=1, ge=1, le=64)
+    storage_mb: int = Field(default=10, ge=1, le=10_240)
+
+
+class NotificationTarget(StrictModel):
+    target_type: Literal["group", "private"]
+    # Internal Person/Space identity. Transport account and chat IDs stay in adapters.
+    target_id: str = Field(min_length=1, max_length=64)
+    conversation_id: str | None = None
+
+
+class PublishNotificationRequest(StrictModel):
+    event_key: str = Field(min_length=1, max_length=255)
+    event_type: str = Field(min_length=1, max_length=128)
+    external_source: str = Field(min_length=1, max_length=64)
+    target: NotificationTarget
+    occurred_at: datetime
+    summary: str = Field(min_length=1, max_length=4_000)
+    payload: dict[str, JsonValue] = Field(default_factory=dict)
+    text: str = Field(default="", max_length=12_000)
+    media_handles: tuple[str, ...] = Field(default=(), max_length=4)
+    ask_agent: bool = False
+    resume_waiting_work: bool = False
+    agent_intent: str = Field(default="", max_length=1_000)
+
+
+class NotificationPublishReceipt(StrictModel):
+    notification_id: str = Field(min_length=1, max_length=64)
+    source_event_id: int = Field(ge=1)
+    event_created: bool
+    delivery_enqueued: bool
+    agent_turn_enqueued: bool
+    deduplicated: bool
+
+
+class BackgroundTargetGrantView(StrictModel):
+    target_type: Literal["group", "private"]
+    target_id: str = Field(min_length=1, max_length=64)
+    bot_user_id: str = Field(min_length=1, max_length=64)
+    enabled: bool
+    created_by_user_id: str = Field(min_length=1, max_length=64)
+    conversation_id: str | None = None
+
+
+class MediaArtifactHandle(StrictModel):
+    handle_id: str = Field(min_length=1, max_length=128)
+    content_type: str = Field(min_length=1, max_length=128)
+    filename: str = Field(min_length=1, max_length=255)
+    byte_size: int = Field(ge=1)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expires_at: datetime
