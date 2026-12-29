@@ -294,7 +294,7 @@ def search_profile(ctx):
         with owner.svc.running(environment=env):
             execution = owner.rows("SELECT id FROM executions WHERE source=?", fresh)[0][0]
             rejection = owner.svc.command("operator", "search", execution, owner.actor, "disabled-after-restart", json.dumps({"query": "must stay disabled"}), accepted=False)
-            ctx.check("saved disabled search mode takes effect at restart", "native bridge disabled" in rejection)
+            ctx.check("saved disabled search mode takes effect at restart", "native_search_unavailable" in rejection)
             ctx.check("disabled search issues no additional provider request", old.wires.empty() and new.wires.empty())
         return {"receipt": receipt, "physical_search_requests": 2, "disabled_receipt": disabled_receipt}
 
