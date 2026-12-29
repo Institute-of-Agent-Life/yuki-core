@@ -20,7 +20,7 @@ mod work;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use clap::{Parser, Subcommand};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -93,10 +93,45 @@ async fn ready(State(store): State<store::Store>) -> (StatusCode, Json<serde_jso
     )
 }
 async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
-    let mut health = json!(store.health().await);
-    health["memory"] = match memory::embedding::status(&store).await {
-        Ok(v) => json!({"mode":v["mode"],"degraded":v["degraded"].as_bool().unwrap_or(false)}),
-        Err(_) => json!({"degraded":true}),
+    let database = store.health().await;
+    let mut health = json!(database);
+    let available = database.reader_ok && database.writer_accepting;
+    health["database"] = json!(if available { "ok" } else { "unavailable" });
+    health["database_read"] = json!(if database.reader_ok {
+        "ok"
+    } else {
+        "unavailable"
+    });
+    health["database_writer"] = json!(if database.writer_accepting {
+        "accepting"
+    } else {
+        "stopped"
+    });
+    // Only runtime signals belong on the public path. Vector coverage and usage
+    // remain available through the authenticated operator's vector-status command.
+    let vectors = store.vectors.is_some();
+    let worker = |name| {
+        store
+            .control
+            .as_ref()
+            .map_or((false, false), |service| service.worker_state(name))
+    };
+    let (work, work_running) = worker("work");
+    let (automation, automation_running) = worker("automation");
+    let (_, vector_running) = worker("memory_vectors");
+    health["runtime_work"] = json!({"enabled":work,"running":work_running});
+    health["automation_enabled"] = json!(automation);
+    health["automation_worker_running"] = json!(automation_running);
+    health["memory_embedding_enabled"] = json!(vectors);
+    health["memory_embedding_configured"] = json!(vectors);
+    health["memory"] = json!({
+        "mode":if vectors { "hybrid" } else { "lexical-only" },
+        "degraded":vectors && !vector_running
+    });
+    health["memory_self_reflection"] = if database.reader_ok {
+        host::reflection_state(&store).await.unwrap_or(Value::Null)
+    } else {
+        Value::Null
     };
     if store
         .profile_files
@@ -106,6 +141,12 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
         health["memory"]["degraded"] = json!(true);
         health["memory"]["reason"] = json!("original_configuration_pending_restart");
     }
+    let degraded = !available
+        || (work && !work_running)
+        || (automation && !automation_running)
+        || health["memory"]["degraded"] == true
+        || health["memory_self_reflection"].is_null();
+    health["status"] = json!(if degraded { "degraded" } else { "ok" });
     Json(health)
 }
 

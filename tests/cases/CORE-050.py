@@ -395,7 +395,9 @@ def reflection_budget(ctx, sdk):
             # The physical attempt is committed while the HTTP response is still held.
             second.call("llm.complete", blocked, False)
             ctx.check("parallel reflection shares one physical quota", upstream.wires.empty())
-            reply(wire, json.dumps({"actions": []}))
+            wire.put(({"choices": [{"message": {"role": "assistant", "content": json.dumps({"actions": []})},
+                                    "finish_reason": "stop"}],
+                       "usage": {"prompt_tokens": 8, "completion_tokens": 17, "total_tokens": 25}}, 0))
             paid = first.receive(first_job)
             ctx.equal("original attempt completed", paid["state"], "response")
             ctx.equal("blocked quota keeps just one physical attempt",
@@ -424,6 +426,19 @@ def reflection_budget(ctx, sdk):
             time.sleep(1.1)
             applied = first.call("maintenance.extract.apply", apply)
             ctx.equal("paid reflection can settle after the daily limit", applied["applied"], [])
+            from urllib.request import urlopen
+            with urlopen("http://" + owner.svc.address + "/healthz", timeout=5) as response:
+                public = json.load(response)
+            ctx.equal("public reflection status excludes authorized history",
+                      public["memory_self_reflection"], {"enabled": True, "running": True})
+            detail, = [row for row in owner.op("control", "read", "health.read")
+                       if row["name"] == "memory_self_reflection"]
+            ctx.equal("cold replay and blocked requests preserve daily accounting",
+                      (detail["calls_today"], detail["last_run_status"], detail["timezone"]),
+                      (1, "completed", "Asia/Shanghai"))
+            ctx.equal("only the original physical reflection receipt contributes usage",
+                      detail["backlog"]["provider_requests"],
+                      [{"attempt_kind": "initial", "status": "succeeded", "count": 1, "output_tokens": 17}])
             ctx.equal("cold full-quota ledger preserves the two logical requests and one physical attempt",
                       owner.rows("SELECT (SELECT count(*) FROM host_aux_requests),(SELECT count(*) FROM model_attempts a JOIN host_aux_requests q ON q.logical=a.logical)"),
                       [(2, 1)])

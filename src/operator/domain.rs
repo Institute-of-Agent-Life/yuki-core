@@ -41,6 +41,10 @@ pub(crate) struct Service {
     workers: health::Workers,
 }
 impl Service {
+    pub(crate) fn operator_path(&self) -> Option<&Path> {
+        self.operators.as_deref()
+    }
+
     pub(crate) fn open(
         data: &Path,
         operators: Option<&Path>,

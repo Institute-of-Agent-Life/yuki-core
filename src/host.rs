@@ -102,6 +102,42 @@ pub enum Action {
     },
 }
 
+/// Current registration and connection flags only. Do not wait on a plugin
+/// session lock (which can be held for the duration of a process handshake).
+pub(crate) async fn reflection_state(store: &Store) -> Result<Value> {
+    let mut enabled = false;
+    let mut running = false;
+    if let Some(hub) = &store.host {
+        let owners: std::collections::BTreeSet<_> = hub
+            .installed()
+            .into_iter()
+            .filter(|(_, slot)| {
+                slot.spec.maintenance.as_ref().is_some_and(|policy| {
+                    policy
+                        .scopes
+                        .values()
+                        .any(|scope| scope.purposes.contains("reflect"))
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if !owners.is_empty() {
+            for (plugin, online) in sqlx::query_as::<_, (String, bool)>(
+                "SELECT plugin,online FROM host_installations WHERE enabled",
+            )
+            .fetch_all(store.readers())
+            .await?
+            {
+                if owners.contains(&plugin) {
+                    enabled = true;
+                    running |= online;
+                }
+            }
+        }
+    }
+    Ok(json!({"enabled":enabled,"running":running}))
+}
+
 impl Hub {
     fn installed(&self) -> Vec<(String, Arc<Slot>)> {
         self.slots
