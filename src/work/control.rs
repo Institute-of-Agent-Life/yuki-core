@@ -1,5 +1,6 @@
 use super::{
     Request, mailbox,
+    progress::{self, View},
     tree::{self, Scope},
 };
 use crate::{Result, runtime::main::Config};
@@ -20,6 +21,7 @@ struct Page<'a> {
 async fn list(
     conn: &mut SqliteConnection,
     s: &Scope,
+    exec: &str,
     a: Page<'_>,
     children_only: bool,
 ) -> Result<Value> {
@@ -30,15 +32,15 @@ async fn list(
     let status = a
         .status
         .unwrap_or(if children_only { "all" } else { "active" });
-    let limit = a.limit.unwrap_or(10).clamp(1, 50);
+    let limit = a.limit.unwrap_or(8).clamp(1, 50);
     let rows:Vec<String>=sqlx::query_scalar("WITH RECURSIVE mine(id) AS(SELECT ?1 UNION SELECT w.id FROM work_nodes w JOIN mine m ON w.parent=m.id) SELECT w.id FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.principal=?2 AND w.entry=?3 AND w.goal IS NOT NULL AND (NOT ?4 OR w.id IN mine) AND (?5 IS NULL OR w.parent=?5) AND (NOT ?6 OR w.parent IS NOT NULL) AND w.id>?7 AND (?8='all' OR (?8='terminal')=(w.status IN('completed','failed','cancelled'))) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN (SELECT event FROM main_dependencies WHERE execution=owner.id)) ORDER BY w.id LIMIT ?9")
         .bind(&s.work).bind(&s.principal).bind(&s.entry).bind(s.child).bind(parent).bind(children_only).bind(a.cursor.unwrap_or("")).bind(status).bind(limit+1).fetch_all(&mut *conn).await?;
     let mut items = Vec::new();
     for id in rows.iter().take(limit as usize) {
-        items.push(tree::detail(conn, s, id).await?);
+        items.push(progress::read(conn, s, exec, id, View::Overview).await?);
     }
     Ok(
-        json!({"items":items,"next_cursor":if rows.len()>limit as usize{rows.get(limit as usize-1)}else{None}}),
+        json!({"items":items,"tasks":items,"next_cursor":if rows.len()>limit as usize{rows.get(limit as usize-1)}else{None}}),
     )
 }
 
@@ -326,7 +328,19 @@ pub async fn run(
 ) -> Result<Value> {
     let current = s.work.as_deref();
     match request {
-        Request::Get { id } => tree::detail(conn, s, id).await,
+        Request::Get {
+            id,
+            messages,
+            limit,
+            cursor,
+        } => {
+            let view = if *messages {
+                View::Messages(*limit, cursor.as_deref())
+            } else {
+                View::Summary(*limit)
+            };
+            progress::read(conn, s, exec, id, view).await
+        }
         Request::List {
             parent,
             status,
@@ -339,7 +353,7 @@ pub async fn run(
                 limit: *limit,
                 cursor: cursor.as_deref(),
             };
-            list(conn, s, page, false).await
+            list(conn, s, exec, page, false).await
         }
         Request::Start { goal } => start(conn, cfg, s, exec, op, goal).await,
         Request::Update { id, goal, note } => {
@@ -388,7 +402,16 @@ pub async fn run(
             text,
             ask,
             ..
-        } => to_parent(conn, s, exec, op, text, *ask).await,
+        } => {
+            let mut sent = to_parent(conn, s, exec, op, text, *ask).await?;
+            let stamp = chrono::DateTime::from_timestamp_millis(tree::tick()?)
+                .ok_or("invalid worker report time")?;
+            if sent["wait"] == true {
+                sent["status"] = json!("waiting_parent");
+            }
+            sent["at"] = json!(stamp.to_rfc3339());
+            Ok(sent)
+        }
         Request::Message {
             child: Some(id),
             text,

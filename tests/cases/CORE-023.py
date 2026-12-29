@@ -172,10 +172,14 @@ def gemini_text(q, text):
     )
 
 
+# Keep contract 42's declarations below the soft limit until the large private call.
+HANDOFF_LIMIT = 40_000
+
+
 def native_handoff(ctx):
     o = Owner(ctx, "native-E-to-P", 18)
     with Recorder("/v1beta/models/fixture:generateContent") as http:
-        o.config(http, 'protocol="gemini"\ncompact_soft_tokens=23000\n')
+        o.config(http, f'protocol="gemini"\ncompact_soft_tokens={HANDOFF_LIMIT}\n')
         with o.svc.running():
             seed = o.human("PUBLIC SOURCE FOR NATIVE COMPACT")
             _, q = o.wire(http)
@@ -183,6 +187,11 @@ def native_handoff(ctx):
             o.finished(seed)
             current = o.human("THIS ACTIVATION IS PRIVATE")
             ordinary, q = o.wire(http)
+            ctx.check(
+                "native handoff starts on ordinary private input",
+                "THIS ACTIVATION IS PRIVATE" in str(ordinary["contents"])
+                and "[Host 会话上下文压缩要求]" not in str(ordinary),
+            )
             # Contract 41 retired get; a chat search carries the same oversized arguments.
             args = {"query": "original lookup " + "原" * 14_000}
             signed = {
@@ -295,14 +304,20 @@ def native_handoff(ctx):
 def public_handoff(ctx, reject):
     o = Owner(ctx, "P-to-E-" + str(reject), 18)
     with Recorder() as http:
-        o.config(http, "compact_soft_tokens=23000\n")
+        o.config(http, f"compact_soft_tokens={HANDOFF_LIMIT}\n")
         with o.svc.running():
             seed = o.human("source for P fallback")
             _, q = o.wire(http)
             reply(q, "ok")
             o.finished(seed)
             current = o.human("private present input")
-            _, q = o.wire(http)
+            ordinary, q = o.wire(http)
+            ctx.check(
+                "public handoff starts on ordinary private input",
+                "private present input" in str(ordinary["messages"])
+                and "[Host 会话上下文压缩要求]" not in str(ordinary)
+                and approx(ordinary) < HANDOFF_LIMIT,
+            )
             args = {"query": "expensive paired private input " + "重" * 14_000}
             reply(q, calls=[call("h07-original", "read_chat", args)])
             public, q = o.wire(http)

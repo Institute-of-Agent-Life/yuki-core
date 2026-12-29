@@ -68,7 +68,11 @@ async fn summary(
     home_only: bool,
     detail: bool,
 ) -> Result<Value> {
-    let row=sqlx::query("SELECT f.*,state.status AS current_status,state.conflict_state,(SELECT authority FROM memory_attributions a WHERE a.fact=f.id) AS attribution,v.body,v.confidence FROM memory_facts f JOIN memory_fact_states state ON state.id=f.id JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision WHERE f.id=?").bind(id).fetch_one(&mut *conn).await?;
+    let row=sqlx::query("SELECT f.*,state.status AS current_status,state.conflict_state,coalesce((SELECT authority FROM memory_attributions a WHERE a.fact=f.id),
+        CASE WHEN f.kind IN ('person','person_group') AND EXISTS(
+            SELECT 1 FROM memory_operations m JOIN operations o ON o.namespace=m.execution AND o.operation_id=m.original_key
+            WHERE m.fact=f.id AND m.revision=f.revision AND o.action='external' AND o.target IN ('save_memory','edit_memory')
+        ) THEN 'self_report' END) AS attribution,v.body,v.confidence FROM memory_facts f JOIN memory_fact_states state ON state.id=f.id JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision WHERE f.id=?").bind(id).fetch_one(&mut *conn).await?;
     let revision: i64 = row.try_get("revision")?;
     let evidence = evidence::readable(conn, r, actor, id, home_only).await?;
     let metadata = super::metadata::read(conn, id).await?;
@@ -84,6 +88,11 @@ async fn summary(
        "fact_key":row.try_get::<String,_>("fact_key")?,"body":row.try_get::<Option<String>,_>("body")?,"confidence":row.try_get::<Option<f64>,_>("confidence")?,
        "readable_evidence":evidence.len(),"proof":binding,"metadata":metadata});
     if let Some(authority) = row.try_get::<Option<String>, _>("attribution")? {
+        result["source_type"] = json!(if authority == "explicit" {
+            "explicit"
+        } else {
+            "automatic"
+        });
         result["authority"] = json!(authority);
     }
     if evidence.iter().any(|e| e["relation"] == "group_statement") {

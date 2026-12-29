@@ -1,4 +1,4 @@
-//! Lower one validated contract-41 call to the typed request its domain backend runs. The
+//! Lower one validated contract-42 call to the typed request its domain backend runs. The
 //! operation keeps the model's original arguments; backends receive only these requests.
 use super::{
     contract::{Builtin, Method, Refusal, Target},
@@ -22,6 +22,7 @@ pub enum Request {
     /// send reads its own typed message from the stored call.
     Send,
     Recall,
+    Status,
     ShortNote(transient::Note),
     Chat(original::Request),
     Contacts(contacts::Contacts),
@@ -133,6 +134,23 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
     use Builtin::*;
     Ok(match tool {
         // A file by path or from a computer is the delivery's to settle, not lowering's.
+        Yuki => match args["command"].as_str().map(str::trim) {
+            Some("status") => Request::Status,
+            Some("") | None => return Err(invalid("command 不能为空")),
+            _ => return Err(unsupported("该管理命令")),
+        },
+        Draw => {
+            return Err(Refusal::new(
+                "drawing_unavailable",
+                "没有可用的绘图服务，未生成或计费",
+            ));
+        }
+        RunCommand if args.get("secrets").is_some() => {
+            return Err(Refusal::new(
+                "private_input_unavailable",
+                "当前没有可验证的本人私有输入授权，未执行",
+            ));
+        }
         Send => Request::Send,
         RecallMessage => Request::Recall,
         SetShortNote => Request::ShortNote(transient::Note {
@@ -214,6 +232,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             let page = text(args, "cursor");
             let contact = |kind: &str, target_id: Option<String>| {
                 Request::Contacts(contacts::Contacts {
+                    account: text(args, "account"),
                     kind: kind.into(),
                     target_id,
                     subject_ref: None,
@@ -248,10 +267,10 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 Some(Target::Person(id)) => contact("person", Some(id)),
                 Some(_) => return Err(invalid("参数 target：不接受该键")),
                 None => contact(
-                    if args["type"] == "group" {
-                        "space"
-                    } else {
-                        "person"
+                    match args["type"].as_str() {
+                        Some("group") => "space",
+                        Some("person") => "person",
+                        _ => "any",
                     },
                     None,
                 ),
@@ -323,6 +342,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 kind: text(args, "kind").unwrap_or_else(|| "fact".into()),
                 importance: args["importance"].as_i64(),
                 visibility: text(args, "visibility"),
+                user_requested: args["user_requested"] == true,
                 evidence: evidence(args)?,
             }))
         }
@@ -333,6 +353,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             match args["action"].as_str() {
                 Some("correct") => Request::Memory(memory::Request::Correct {
                     fact,
+                    user_requested: args["user_requested"] == true,
                     content: text(args, "content")
                         .filter(|c| !c.trim().is_empty())
                         .ok_or_else(|| invalid("correct 需要非空 content 作为新内容"))?,
@@ -424,7 +445,11 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
         }
         ReadResult => Request::ReadResult(results::Read {
             handle: text(args, "handle").ok_or_else(|| invalid("参数 handle：必填"))?,
-            path: args["path"].as_array().cloned().unwrap_or_default(),
+            path: match args.get("path") {
+                None => vec![],
+                Some(Value::Array(path)) => path.clone(),
+                Some(_) => return Err(invalid("参数 path：须为 JSON 路径数组")),
+            },
             query: text(args, "query"),
             structure: args["structure"] == true,
             limit: args["limit"].as_u64(),
@@ -452,7 +477,15 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 return Err(unsupported("编码 Agent 目录"));
             }
             Request::Work(if let Some(id) = text(args, "id") {
-                work::Request::Get { id }
+                if args["native_usage"] == true {
+                    return Err(unsupported("原生 Agent 用量"));
+                }
+                work::Request::Get {
+                    id,
+                    messages: args["view"] == "messages",
+                    limit: args["limit"].as_i64(),
+                    cursor: text(args, "cursor"),
+                }
             } else {
                 work::Request::List {
                     parent: text(args, "parent"),
@@ -612,13 +645,42 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
 
 /// The typed request an operation runs, from its stored model call.
 pub fn stored(target: &str, payload: &str) -> crate::Result<Request> {
-    let tool = Builtin::from_name(target).ok_or("operation is not a contract-41 call")?;
+    let tool = Builtin::from_name(target).ok_or("operation is not a contract-42 call")?;
     Ok(lower(tool, &serde_json::from_str(payload)?)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn result_paths_keep_the_type_of_every_component() {
+        let select = |path: Value| {
+            let args = json!({"handle":"id","path":path});
+            let Request::ReadResult(read) = lower(Builtin::ReadResult, &args).unwrap() else {
+                panic!("missing stored result request")
+            };
+            let raw = r#"{"state":"confirmed","result":{"0":[{"0":41}],"other":"private"}}"#;
+            results::page(raw, &read.selection(), 4096).unwrap()
+        };
+        let hit = select(json!(["0", 0, "0"]));
+        assert_eq!(hit["value"], 41);
+        assert_eq!(hit["path"], json!(["0", 0, "0"]));
+        for path in [
+            json!([0]),
+            json!(["0", "0"]),
+            json!(["0", 1]),
+            json!(["0", 0, "missing"]),
+            json!(["0", 0, "0", "past_scalar"]),
+        ] {
+            let failed = select(path);
+            assert_eq!(failed["error_code"], "artifact_path_not_found");
+            assert!(failed.get("value").is_none());
+            assert!(!failed.to_string().contains("private"));
+        }
+        let invalid = json!({"handle":"id","path":"0"});
+        assert!(lower(Builtin::ReadResult, &invalid).is_err());
+    }
 
     #[test]
     fn work_and_sandbox_calls_reach_their_domain_shapes() {

@@ -52,6 +52,7 @@ pub struct Save {
     pub kind: String,
     pub importance: Option<i64>,
     pub visibility: Option<String>,
+    pub user_requested: bool,
     pub evidence: Evidence,
 }
 /// One memory call: read a fact, save a new one, or edit one already read.
@@ -61,6 +62,7 @@ pub enum Request {
     Save(Save),
     Correct {
         fact: i64,
+        user_requested: bool,
         content: String,
         evidence: Evidence,
     },
@@ -193,6 +195,27 @@ async fn own(conn: &mut SqliteConnection, r: &Reader, person: &str) -> Result<bo
             .await?;
     Ok(root.as_deref() == Some(r.root.as_str()))
 }
+// A model claim can carry an explicit request only on the original person's live turn.
+// Scope and the original evidence are checked independently of this flag.
+async fn requested(
+    conn: &mut SqliteConnection,
+    r: &Reader,
+    exec: &str,
+    flag: bool,
+) -> Result<bool> {
+    if !flag || r.myself || r.delegated {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM executions x JOIN events e ON e.id=x.source
+         JOIN persons p ON p.id=e.raw_actor WHERE x.id=? AND x.source_occurrence IS NULL
+         AND coalesce(p.current_root,p.id)=? AND json_extract(e.envelope,'$.kind')='message')",
+    )
+    .bind(exec)
+    .bind(&r.root)
+    .fetch_one(conn)
+    .await?)
+}
 async fn save(
     conn: &mut SqliteConnection,
     r: &Reader,
@@ -227,6 +250,7 @@ async fn save(
             }
             let claim = super::attribution::Claim {
                 subject: super::attribution::Reference::Group,
+                explicit: false,
                 content: &body,
                 evidence: &s.evidence,
             };
@@ -243,6 +267,7 @@ async fn save(
             };
             let claim = super::attribution::Claim {
                 subject,
+                explicit: requested(conn, r, exec, s.user_requested).await?,
                 content: &body,
                 evidence: &s.evidence,
             };
@@ -287,7 +312,9 @@ async fn save(
         evidence: vec![original_event(conn, exec, op, &s.evidence).await?],
         metadata: Some(metadata),
     };
-    commit(conn, r, exec, op, &edit).await
+    let explicit =
+        matches!(s.about, About::Person(_)) && requested(conn, r, exec, s.user_requested).await?;
+    commit(conn, r, exec, op, &edit, explicit).await
 }
 async fn commit(
     conn: &mut SqliteConnection,
@@ -295,9 +322,31 @@ async fn commit(
     exec: &str,
     op: &str,
     edit: &Edit,
+    explicit: bool,
 ) -> Result<Value> {
     let mut receipt = facts::edit(conn, r, exec, &r.actor, op, edit, false).await?;
     let id = receipt["fact"].as_str().ok_or("fact receipt missing")?;
+    // A correction changes the current basis without rewriting the author's past evidence.
+    if explicit {
+        sqlx::query(
+            "INSERT INTO memory_attributions(fact,authority) VALUES(?,'explicit')
+                     ON CONFLICT(fact) DO UPDATE SET authority='explicit'",
+        )
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+        if matches!(edit, Edit::Add { .. }) {
+            sqlx::query("UPDATE memory_evidence SET attribution='explicit' WHERE fact=?")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+    } else if matches!(edit, Edit::Correct { .. }) {
+        sqlx::query("DELETE FROM memory_attributions WHERE fact=? AND authority='explicit' AND supersedes IS NULL")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
     let number: i64 = sqlx::query_scalar("SELECT number FROM memory_facts WHERE id=?")
         .bind(id)
         .fetch_one(&mut *conn)
@@ -356,7 +405,13 @@ async fn act(
             proof,
         },
     };
-    commit(conn, r, exec, op, &edit).await
+    let explicit = match change {
+        Request::Correct { user_requested, .. } => {
+            requested(conn, r, exec, *user_requested).await?
+        }
+        _ => false,
+    };
+    commit(conn, r, exec, op, &edit, explicit).await
 }
 /// Bind a fact to the execution that read it. Its sources become the execution's dependencies: the erase
 /// trigger's set (0015), its evidence events and, for each execution behind its evidence or behind any of its

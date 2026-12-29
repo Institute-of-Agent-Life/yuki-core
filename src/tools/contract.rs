@@ -1,12 +1,12 @@
-//! Tool contract 41: the 27 built-in model tools, their one-key targets, the pre-dispatch rules the
-//! schema cannot express, and the shape a model reads back. The declarations are the upstream A1
+//! Tool contract 42: the 29 built-in model tools, their one-key targets, the pre-dispatch rules the
+//! schema cannot express, and the shape a model reads back. The declarations are the upstream main
 //! definitions extracted by ci/v4/tool_contract.py; nothing here restates a schema.
 use super::registry::Tool;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
 static CONTRACT: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("contract-41.json")).expect("pinned tool contract 41")
+    serde_json::from_str(include_str!("contract-42.json")).expect("pinned tool contract 42")
 });
 
 macro_rules! builtins {
@@ -14,7 +14,7 @@ macro_rules! builtins {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Builtin { $($variant),* }
         impl Builtin {
-            pub const ALL: [Builtin; 27] = [$(Builtin::$variant),*];
+            pub const ALL: [Builtin; 29] = [$(Builtin::$variant),*];
             pub fn name(self) -> &'static str {
                 match self { $(Builtin::$variant => $name),* }
             }
@@ -34,7 +34,7 @@ builtins! {
     GetEnvironment => "get_environment", Computer => "computer", Browser => "browser",
     GetTasks => "get_tasks", ManageTask => "manage_task", StartSubtask => "start_subtask",
     MessageTask => "message_task", Wait => "wait", GetSchedules => "get_schedules",
-    ManageSchedule => "manage_schedule",
+    ManageSchedule => "manage_schedule", Yuki => "yuki", Draw => "draw",
 }
 
 impl Builtin {
@@ -439,19 +439,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pinned_contract_declares_27_distinct_tools() {
+    fn the_pinned_contract_declares_29_distinct_tools() {
         let names: Vec<_> = CONTRACT["tools"]
             .as_array()
             .unwrap()
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 27);
+        assert_eq!(names.len(), 29);
         for b in Builtin::ALL {
             assert_eq!(Builtin::from_name(b.name()), Some(b));
             assert!(names.contains(&b.name()));
         }
-        assert_eq!(CONTRACT["version"], 41);
+        assert_eq!(CONTRACT["version"], 42);
         for old in [
             "execute_code",
             "lookup_tools",

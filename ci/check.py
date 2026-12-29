@@ -26,7 +26,7 @@ JSON = "--message-format=json-render-diagnostics"  # cargo's artifacts as JSON, 
 # The prepare, in order: name, compiler mode, profile, cargo arguments and the seconds after which a
 # stage is taken to hang. Every check, the test harness and the service binary build under the ci
 # profile; release builds only for a card that packages, benchmarks or releases ("release" in
-# checks.json). One build job compiles a crate at a time, so a cold stage takes many minutes.
+# checks.json).
 STAGES = (
     ("rust-format", "format", None, ["fmt", "--all", "--", "--check"], 600),
     ("rust-clippy", "check+lint", "ci", ["clippy", "--all-targets", JSON, "--", "-D", "warnings"], 3600),
@@ -60,9 +60,14 @@ def clean_environment():
                "YUKI_V4_WORKSPACE"}
     result = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     # K16 (taskbook §5.4): CI never reuses incremental state, which roughly doubles a target, and
-    # builds one crate at a time, whatever the caller set.
+    # ignores caller-supplied parallelism. Only the guarded Docker target gets parallel Cargo.
     result.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", CARGO_NET_OFFLINE="true", CARGO_INCREMENTAL="0",
                   CARGO_BUILD_JOBS="1", UV_OFFLINE="1", NO_PROXY="127.0.0.1,::1,localhost")
+    if (result.get("YUKI_V4_HOST") == "win" and result.get("YUKI_V4_LEASE")
+            and result.get("CARGO_TARGET_DIR") == "/tmp/yuki/cargo-target"
+            and os.environ.get("YUKI_WIN_IMAGE", "").startswith("sha256:")
+            and sys.platform == "linux" and Path("/.dockerenv").is_file()):
+        result["CARGO_BUILD_JOBS"] = str(min(32, len(os.sched_getaffinity(0))))
     return result
 
 

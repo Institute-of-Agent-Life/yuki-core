@@ -346,12 +346,12 @@ def run(ctx):
         with o.svc.running():
             probe = o.human("probe")
             first, q = o.wire(http)
-            base = approx(first)
+            ctx.check("probe fits before the frozen public prefix", approx(first) < 96_000)
             reply(q)
             o.finished(probe)
-            seed = "original-public-marker " + "公" * max(
-                1, (96_000 - base - 11_000) // 2
-            )
+            # Keep the recorded P-2 and P-3 inputs byte-identical across tool revisions.
+            # The wire checks below still require both prefixes to fit and the send to cross 96k.
+            seed = "original-public-marker " + "公" * 31_248
             # Each record is one real Windows CLI invocation, below its UTF-16
             # argument limit. Together the two original events form the public prefix.
             midpoint = len(seed) // 2

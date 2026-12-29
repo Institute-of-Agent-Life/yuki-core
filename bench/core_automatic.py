@@ -7,7 +7,7 @@ import shutil
 from contextlib import closing
 
 from bench.automatic_trace import observation
-from tests.harness.compact import Owner, call, reply
+from tests.harness.compact import Owner, approx, call, reply
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
@@ -36,6 +36,13 @@ def run(ctx, *, withdraw=False, refused=False):
         )
     )
     stimulus = oracle["stimulus"]
+    # Contract 42's declarations put the unchanged history at ~97.4k.
+    # Place the watermark between that prefix and the two copies of the
+    # fixed ASCII answer (send arguments and six acknowledged parts).
+    answer = stimulus["answer"]
+    if not answer.isascii():
+        raise ValueError("automatic compact fixture requires an ASCII answer")
+    watermark = stimulus["trigger"] + (len(answer) + 2) // 3
     scenario = "p_refused" if refused else "finish"
     prefix = "withdrawn" if withdraw else scenario
     owner = Owner(ctx, "auto-" + prefix)
@@ -78,7 +85,7 @@ utility_structured = "main"
             f.write(
                 f'\n[main]\nendpoint="{model.url}"\nmodel="synthetic-model"\nname="Yuki"\n'
                 f"max_output=1024\nroot_slots=12\nmax_input_units=4000000\nmerge_ms=0\n"
-                f'compact_soft_tokens={stimulus["trigger"]}\n[qq]\nnamespace="compact"\n'
+                f'compact_soft_tokens={watermark}\n[qq]\nnamespace="compact"\n'
                 f'designated_ingress="100"\n[qq.groups]\n"20001"="open"\n[[qq.bots]]\nself_id="100"\nstage="{owner.bot["assignment"]}"\n'
                 'token_env="YUKI_AUTOMATIC_TEST_QQ"\n'
             )
@@ -97,6 +104,9 @@ utility_structured = "main"
                 ][0]
             )
             ctx.write(prefix + "-prior-history-request.json", setup)
+            prior_tokens = approx(setup)
+            if not prior_tokens < watermark < prior_tokens + 2 * (len(answer) // 3):
+                raise ValueError("automatic compact watermark must straddle the send")
             if refused:
                 owner.op("person", "set-admin", owner.actor, "true")
                 group = json.dumps(["qq", "compact", "20001"], separators=(",", ":"))
@@ -181,7 +191,7 @@ utility_structured = "main"
                             calls=[
                                 call(
                                     "prior-observed-write",
-                                    "update_short_state",
+                                    "set_short_note",
                                     {
                                         "slot": 1,
                                         "text": "PRIVATE_TOOL_RESULT_MUST_NOT_ENTER_PUBLIC_CHECKPOINT",
@@ -225,7 +235,7 @@ utility_structured = "main"
                             reply(
                                 q,
                                 calls=[
-                                    call("after-withdrawal", "time_get_current", {})
+                                    call("after-withdrawal", "get_tasks", {})
                                 ],
                             )
                         else:
@@ -295,6 +305,9 @@ utility_structured = "main"
     )
     return {
         "scenario": prefix,
+        "original_trigger": stimulus["trigger"],
+        "prior_tokens": prior_tokens,
+        "compact_soft_tokens": watermark,
         "physical_requests": len(wire),
         "confirmed_parts": len(deliveries),
         "original_oracle": oracle["arms"],

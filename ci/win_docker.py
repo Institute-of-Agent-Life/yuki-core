@@ -99,7 +99,7 @@ def build_image(recipe):
     raise ValueError("pinned CI image unavailable on win, refusing an unbounded image build")
 
 
-def snapshot(root, stream):
+def snapshot(root, stream, *, focused=False):
     """Send only regular Git source files, never local untracked files, caches or .git."""
     if (root / ".yuki-source.json").exists():
         raise ValueError("run from a Git checkout")
@@ -110,6 +110,16 @@ def snapshot(root, stream):
         print("Untracked files excluded. Stage any new CI inputs before running.", file=sys.stderr)
         source["dirty"] = True
         source["files"] = {k: v for k, v in source["files"].items() if k in tracked}
+        source["tree_sha256"] = digest(json.dumps(source["files"], sort_keys=True).encode())
+    if focused:
+        # Targeted checks carry the executable inputs, never a full-suite identity.
+        source["focused"] = True
+        source["dirty"] = True
+        source["files"] = {
+            name: sha for name, sha in source["files"].items()
+            if not name.startswith(("artifacts/", "docs/")) or (
+                name.startswith("docs/taskbook/v4.1/") and name.endswith(".md"))
+        }
         source["tree_sha256"] = digest(json.dumps(source["files"], sort_keys=True).encode())
     if not {RECIPE, "ci/win_docker.py"} <= source["files"].keys():
         raise ValueError("the runner and Dockerfile must be in the Git index")
@@ -128,7 +138,7 @@ def snapshot(root, stream):
                 raise ValueError("changed while packing: " + name)
             put(name, data)
         put(".yuki-source.json", json.dumps(source).encode())
-        if "ci/released_host.py" in source["files"]:
+        if not focused and "ci/released_host.py" in source["files"]:
             from released_host import linux_inputs
             if any(n.split("/")[0] == ".yuki-releases" for n in source["files"]):
                 raise ValueError("reserved release input path")
@@ -208,7 +218,7 @@ def run(image, out, packed, history, command=RUN, stage_name=STAGE):
         # Never mount an unbounded scratch volume alongside the measured slot.
         # Reap orphaned stage children so a dead holder cannot keep the K16 slot busy.
         result = remote("run", "--rm", "-i", "--name", "yuki-core-win-ci", "--init", "--pull=never",
-                        "--platform", "linux/amd64", "--cpus=16", "--memory=32g", "--pids-limit=1024",
+                        "--platform", "linux/amd64", "--cpus=32", "--cpu-shares=512", "--memory=32g", "--pids-limit=1024",
                         "--read-only", "--ipc=none", "--tmpfs", MOUNT, "--log-driver=none",
                         "--user", "1000:1000", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                         "-e", "TMPDIR=/tmp/yuki/tmp", "-e", "HOME=/tmp/yuki/home", "-e", "YUKI_WIN_IMAGE=" + image["image_id"],

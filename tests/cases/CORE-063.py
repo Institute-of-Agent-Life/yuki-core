@@ -1,4 +1,4 @@
-"""Tool contract 41 on the real Rust owner: the 27 pinned tools on the paid wire, old names and
+"""Tool contract 42 on the real Rust owner: the 29 pinned tools on the paid wire, old names and
 shapes refused before dispatch, two equal calls kept as two effects, legal calls that reach their
 backends and feed the next call, built-ins an installed Manager backs, reserved names, and retired
 Code history that stays readable and never runs."""
@@ -84,7 +84,7 @@ def lever(ctx):
 def contract(ctx):
     """The contract read from the pinned upstream bytes, checked against CORE-062's oracle."""
     tool_contract = lever(ctx)
-    ctx.equal("every upstream snapshot is the blob the A1 tree pins", tool_contract.verify_sources(), [])
+    ctx.equal("every upstream snapshot is the blob the main tree pins", tool_contract.verify_sources(), [])
     tampered = ctx.working / "tampered-sources"
     shutil.copytree(tool_contract.BASE, tampered)
     social = tampered / "sources/src/yuki/social/tools.py"
@@ -96,10 +96,10 @@ def contract(ctx):
     pinned = tool_contract.extract()
     oracle = json.loads((ctx.root / "baseline/v4/delta-oracles/feature-parity-baseline.json").read_bytes())
     facts = {f["id"]: f for f in oracle["facts"]}
-    ctx.equal("the extracted names are CORE-062's 27 built-in tools",
-              sorted(t["name"] for t in pinned["tools"]), sorted(facts["builtin_tools"]["value"]))
-    ctx.equal("the extracted contract is version 41", pinned["version"], facts["tool_contract_version"]["value"])
-    golden = json.loads((ctx.root / "src/tools/contract-41.json").read_bytes())
+    ctx.equal("main adds draw and yuki to the historical tool set",
+              sorted(t["name"] for t in pinned["tools"]), sorted([*facts["builtin_tools"]["value"], "draw", "yuki"]))
+    ctx.equal("the extracted contract is version 42", [facts["tool_contract_version"]["value"], pinned["version"]], [41, 42])
+    golden = json.loads((ctx.root / "src/tools/contract-42.json").read_bytes())
     ctx.equal("the owner's packaged contract is the extraction", golden, pinned)
     return pinned
 
@@ -174,7 +174,7 @@ def calm(owner, model, text):
 
 def live(ctx, pinned):
     """QQ owner with web configured: the wire, two equal sends, every refused shape, and the results
-    of contract-41 calls that feed the next call."""
+    of contract-42 calls that feed the next call."""
     owner = Owner(ctx, "kernel", 63)
     search = card(ctx, "CORE-024")
     expected = {t["name"]: {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}
@@ -191,7 +191,7 @@ def live(ctx, pinned):
             event = owner.human("看一下工具", group=GROUP)
             wire, answer = owner.wire(model)
             names = wire_names(wire)
-            ctx.equal("the paid wire declares exactly the pinned 27 tools", sorted(names), sorted(expected))
+            ctx.equal("the paid wire declares exactly the pinned 29 tools", sorted(names), sorted(expected))
             declared = wire_tools(wire)
             for name in sorted(expected):
                 ctx.equal("the wire declaration of " + name + " is the pinned name, description and parameters",
@@ -199,6 +199,17 @@ def live(ctx, pinned):
             for name in ["execute_code", "lookup_tools", "use_coding_agent", "get_coding_agents", "external_agent"]:
                 ctx.check("the wire never declares " + name, name not in names)
             evidence["wire"] = {"names": names, "equal_to_pinned": True}
+
+            reply(answer, calls=[call("management", "yuki", {"command": "status"}),
+                                 call("drawing", "draw", {"prompt": "一朵花"}),
+                                 call("private", "run_command", {"command": "true", "secrets": ["DEMO"]})])
+            wire, answer = owner.wire(model)
+            changes, order = results(wire, {"management", "drawing", "private"})
+            ctx.equal("new calls settle in order", order, ["management", "drawing", "private"])
+            ctx.equal("management reads live owner health", changes["management"]["ready"], True)
+            ctx.equal("no provider means no generated media", changes["drawing"]["error"], "drawing_unavailable")
+            ctx.equal("no private bindings leave the owner", changes["private"]["error"], "private_input_unavailable")
+            evidence["main_changes"] = changes
 
             # Two calls with the same arguments are two operations and two deliveries, paired in order.
             same = {"text": "同一句话"}
@@ -300,7 +311,7 @@ def live(ctx, pinned):
 
 
 def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
-    """Legal contract-41 calls reach their backends, and each result feeds the next call."""
+    """Legal contract-42 calls reach their backends, and each result feeds the next call."""
     calls = [
         call("page-1", "read_chat", {"limit": 1}),
         call("around", "read_chat", {"around": first, "context": 1}),
@@ -600,7 +611,9 @@ def manager(ctx):
             names = wire_names(wire)
             ctx.equal("a Manager's RPC methods back built-ins and are never declared themselves",
                       [n for n in names if n in METHODS], [])
-            ctx.equal("with a Manager installed the wire still declares the other 25", len(names), 25)
+            expected = [t["name"] for t in lever(ctx).extract()["tools"]
+                        if t["name"] not in {"web_search", "read_webpage"}]
+            ctx.equal("the Manager exposes exactly the 27 non-web tools", sorted(names), sorted(expected))
             foreign = [
                 call("cross-copy", "copy_file", {"path": "C:/a.txt", "device": theirs, "destination": "b.txt"}),
                 call("cross-to-device", "copy_file", {"path": "notes/a.txt", "destination": "D:/a.txt", "to_device": theirs}),
@@ -882,7 +895,7 @@ def reader63(ctx, source, name):
         for revision, body in db.execute("SELECT revision,body FROM tool_manifests").fetchall():
             tools = json.loads(body)["tools"]
             bare = json.dumps({n: {"code_direct": False, **t} for n, t in tools.items()}, ensure_ascii=False)
-            # v63 keyed a manifest by the hash of its own bytes, never by contract 41's.
+            # v63 keyed a manifest by the hash of its own bytes, never by contract 42's.
             rekeyed = hashlib.sha256(bare.encode()).hexdigest()
             db.execute("INSERT INTO tool_manifests VALUES(?,?)", (rekeyed, bare))
             db.execute("UPDATE execution_tool_views SET revision=? WHERE revision=?", (rekeyed, revision))
@@ -968,11 +981,11 @@ def v63_pending_send(ctx):
     first send in flight, a second still an intent, a third naming another kind than its binding,
     a retired put, and a profile that enabled Code. Main starts before QQ: the second waits for QQ
     and goes out once, the third fails, the put never runs, Main is never held, and the next paid
-    request declares contract 41's tools."""
+    request declares contract 42's tools."""
     owner = Owner(ctx, "v63-paid", 63)
     first_text, pending_text = "升级前正在发出的消息", "升级前已付、尚未发出的消息"
     env = {**os.environ, "CORE063_QQ": "v63-fixture"}
-    contract41 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-41.json").read_text(encoding="utf-8"))["tools"]}
+    contract42 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-42.json").read_text(encoding="utf-8"))["tools"]}
     with Recorder() as model:
         owner.config(model, binding=False)
         with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
@@ -1057,15 +1070,15 @@ def v63_pending_send(ctx):
                               upgraded.rows("SELECT count(*) FROM local_effect_values WHERE target='tea-key'")
                               + upgraded.rows("SELECT count(*) FROM internal_values WHERE target='tea-key'"), [(0,), (0,)])
                     names = wire_names(wire)
-                    ctx.check("the next paid request declares only contract 41's tools", bool(names) and set(names) <= set(contract41))
+                    ctx.check("the next paid request declares only contract 42's tools", bool(names) and set(names) <= set(contract42))
                     ctx.equal("the next paid request declares no name only v63 had",
-                              sorted(set(names) & (v63_names - set(contract41))), [])
-                    ctx.equal("the next paid request declares contract 41's send, not v63's",
-                              wire_tools(wire)["send"]["parameters"], contract41["send"]["parameters"])
-                    ctx.equal("the turn goes on under a frozen contract-41 manifest",
+                              sorted(set(names) & (v63_names - set(contract42))), [])
+                    ctx.equal("the next paid request declares contract 42's send, not v63's",
+                              wire_tools(wire)["send"]["parameters"], contract42["send"]["parameters"])
+                    ctx.equal("the turn goes on under a frozen contract-42 manifest",
                               [json.loads(b)["contract"] for (b,) in upgraded.rows(
                                   "SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?", execution)],
-                              [41])
+                              [42])
                     reply(answer, "")
                     upgraded.finished(event)
                 ctx.check("no send goes out again on the " + start + " start", quiet(qq, 1.0))
@@ -1085,10 +1098,10 @@ def v63_pending_send(ctx):
 
 def v63_reserved_request(ctx):
     """A request v63 reserved after a paid call and never sent goes out after the upgrade with
-    contract 41's tools and the history v63 paid for. One whose stored body cannot take contract
-    41's tools is refused before anything is sent."""
+    contract 42's tools and the history v63 paid for. One whose stored body cannot take contract
+    42's tools is refused before anything is sent."""
     owner = Owner(ctx, "v63-reserved", 63)
-    contract41 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-41.json").read_text(encoding="utf-8"))["tools"]}
+    contract42 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-42.json").read_text(encoding="utf-8"))["tools"]}
     with Recorder() as model:
         owner.config(model, binding=False)
         # The owner is killed with the next request on the wire; each copy below then takes that
@@ -1129,12 +1142,12 @@ def v63_reserved_request(ctx):
             wire, answer = carried.wire(model)
             names = wire_names(wire)
             ctx.write("v63-reserved-request.json", {"tools": names})
-            ctx.check("a v63 request reserved and never sent declares only contract 41's tools when it is sent",
-                      bool(names) and set(names) <= set(contract41))
+            ctx.check("a v63 request reserved and never sent declares only contract 42's tools when it is sent",
+                      bool(names) and set(names) <= set(contract42))
             ctx.equal("the reserved v63 request declares no name only v63 had",
-                      sorted(set(names) & (v63_names - set(contract41))), [])
-            ctx.equal("the reserved v63 request declares contract 41's send, not v63's",
-                      wire_tools(wire)["send"]["parameters"], contract41["send"]["parameters"])
+                      sorted(set(names) & (v63_names - set(contract42))), [])
+            ctx.equal("the reserved v63 request declares contract 42's send, not v63's",
+                      wire_tools(wire)["send"]["parameters"], contract42["send"]["parameters"])
             retooled = ("tools", "tool_choice", "toolConfig")
             ctx.equal("the reserved v63 request keeps the history v63 paid for",
                       {k: v for k, v in wire.items() if k not in retooled}, {k: v for k, v in paid.items() if k not in retooled})
@@ -1144,17 +1157,17 @@ def v63_reserved_request(ctx):
             carried.finished(event)
         ctx.equal("the reserved v63 request is sent once, under its original logical request",
                   carried.rows("SELECT id FROM model_attempts WHERE logical=?", logical), [(logical + ":http:0",)])
-        ctx.equal("the reserved v63 request's turn goes on under a frozen contract-41 manifest",
+        ctx.equal("the reserved v63 request's turn goes on under a frozen contract-42 manifest",
                   [json.loads(b)["contract"] for (b,) in carried.rows(
                       "SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?", execution)],
-                  [41])
+                  [42])
         refused = stores["refused"]
 
         def held():
             return refused.rows("SELECT diagnostic FROM main_turns WHERE execution=? AND diagnostic IS NOT NULL", execution)
         with refused.svc.running():
             refused.until(lambda: held() or not model.wires.empty())
-            ctx.equal("a reserved v63 request whose body cannot take contract 41's tools is refused before it is sent",
+            ctx.equal("a reserved v63 request whose body cannot take contract 42's tools is refused before it is sent",
                       (held(), model.wires.empty()), ([("v63_request_not_carried",)], True))
         ctx.equal("the refused v63 request is never dispatched",
                   refused.rows("SELECT count(*) FROM model_attempts WHERE logical=?", logical), [(0,)])
@@ -1168,12 +1181,13 @@ PUBLIC_COMPACT, PRIVATE_COMPACT = "[Host 会话上下文压缩要求]", "[Host �
 
 def v63_compacted_turn(ctx):
     """A turn v63 paid for, whose first step after the upgrade is a compaction, offers only
-    contract 41's tools on that compaction and on every request after it."""
+    contract 42's tools on that compaction and on every request after it."""
     owner = Owner(ctx, "v63-compacted", 63)
-    contract41 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-41.json").read_text(encoding="utf-8"))["tools"]}
+    contract42 = {t["name"]: t for t in json.loads((ctx.root / "src/tools/contract-42.json").read_text(encoding="utf-8"))["tools"]}
     base = (owner.svc.data / "yuki.toml").read_text(encoding="utf-8")
     with Recorder() as model:
-        owner.config(model, "compact_soft_tokens=23000\n", binding=False)
+        # Leave room for all 29 declarations before the deliberately long call.
+        owner.config(model, "compact_soft_tokens=30000\n", binding=False)
         configured = (owner.svc.data / "yuki.toml").read_text(encoding="utf-8")
         with owner.svc.running():
             seed = owner.human("升级前的一段公开记录")
@@ -1189,7 +1203,11 @@ def v63_compacted_turn(ctx):
         with ThreadPoolExecutor(max_workers=1) as pool:
             death = pool.submit(kill_writer, ctx, owner.svc.data, "compact_crash_child",
                                 "paired-before-normal-observation", {}, sample="v63")
-            _, answer = owner.wire(model)
+            normal, answer = owner.wire(model)
+            prompt = str(normal["messages"][-1]["content"])
+            ctx.check("before the long call the paid request is still a normal tool turn",
+                      PUBLIC_COMPACT not in prompt and PRIVATE_COMPACT not in prompt
+                      and "read_chat" in wire_names(normal))
             reply(answer, calls=[call("v63-long", "read_chat", {"query": "升级前的长查询 " + "长" * 14_000})])
             death.result()
         execution = owner.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
@@ -1219,19 +1237,19 @@ def v63_compacted_turn(ctx):
                                                   "next": names})
             ctx.check("the paid v63 turn's first step after the upgrade is a compaction",
                       bool(compactions) and PUBLIC_COMPACT in str(compactions[0]["messages"][-1]["content"]))
-            ctx.check("a paid v63 turn whose first step after the upgrade is a compaction sends only contract 41's tools on its next request",
-                      bool(names) and set(names) <= set(contract41))
+            ctx.check("a paid v63 turn whose first step after the upgrade is a compaction sends only contract 42's tools on its next request",
+                      bool(names) and set(names) <= set(contract42))
             ctx.equal("the next request after the compaction declares no name only v63 had",
-                      sorted(set(names) & (v63_names - set(contract41))), [])
+                      sorted(set(names) & (v63_names - set(contract42))), [])
             ctx.equal("each compaction of the paid v63 turn declares no name only v63 had",
-                      [sorted(set(wire_names(c)) & (v63_names - set(contract41))) for c in compactions if "tools" in c],
+                      [sorted(set(wire_names(c)) & (v63_names - set(contract42))) for c in compactions if "tools" in c],
                       [[] for c in compactions if "tools" in c])
             reply(answer, "")
             upgraded.finished(event)
-        ctx.equal("the compacted v63 turn goes on under a frozen contract-41 manifest",
+        ctx.equal("the compacted v63 turn goes on under a frozen contract-42 manifest",
                   [json.loads(b)["contract"] for (b,) in upgraded.rows(
                       "SELECT m.body FROM execution_tool_views v JOIN tool_manifests m USING(revision) WHERE v.execution=?", execution)],
-                  [41])
+                  [42])
     return {"compactions": len(compactions), "next_tools": names}
 
 
@@ -1443,13 +1461,13 @@ def final_artifact(ctx, pinned):
 
     def checked(name, value):
         write(name, value)
-        if name != "tool-contract-41.json" or ctx.write is write:
+        if name != "tool-contract-42.json" or ctx.write is write:
             return
         ctx.write = write
         left = json.loads((ctx.output / name).read_bytes())
-        ctx.equal("the artifact the worker leaves holds contract version 41",
+        ctx.equal("the artifact the worker leaves holds contract version 42",
                   (left or {}).get("version"), pinned["version"])
-        ctx.equal("the artifact the worker leaves names the 27 tools",
+        ctx.equal("the artifact the worker leaves names the 29 tools",
                   sorted(t.get("name") for t in (left or {}).get("tools", [])), sorted(t["name"] for t in pinned["tools"]))
     ctx.write = checked
 

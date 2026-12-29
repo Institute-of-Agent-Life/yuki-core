@@ -281,6 +281,12 @@ def run(ctx):
                 [paired(got, k)["state"] for k in ["again", "foreign_parent"]],
                 ["failed", "failed"],
             )
+            answer(child_q, *[call("report-" + str(n), "message_task", text="report-" + str(n))
+                              for n in range(1, 4)])
+            delivered, child_q = wire()
+            ctx.equal("all three worker reports reach the parent",
+                      [paired(delivered, "report-" + str(n))["state"] for n in range(1, 4)],
+                      ["confirmed"] * 3)
             answer(
                 child_q,
                 call(
@@ -302,6 +308,42 @@ def run(ctx):
                 "parent sees question through own private inbox",
                 "which private source?" in question_body["messages"][-1]["content"],
             )
+            detail = paired(question_body, "question-status")["result"]
+            reports = detail["recent_messages"]
+            ctx.equal("child detail shows the last three public messages in reverse order",
+                      [m["text"] for m in reports], ["which private source?", "report-3", "report-2"])
+            ctx.check("the latest question carries its time, id and cursor",
+                      reports[0]["kind"] == "subagent_question" and reports[0]["at"]
+                      and reports[0]["message_id"] and reports[0]["cursor"])
+            answer(parent_q, call("reports-first", "get_tasks", id=child, view="messages", limit=2),
+                   call("reports-more", "get_tasks", **detail["more_messages"]),
+                   call("reports-list", "get_tasks", parent=parent, status="all"))
+            first, parent_q = wire()
+            head = paired(first, "reports-first")["result"]
+            tail = paired(first, "reports-more")["result"]
+            overview = paired(first, "reports-list")["result"]["tasks"]
+            ctx.equal("overview exposes only the newest delivered report",
+                      [(v["id"], v["recent_messages"]) for v in overview], [(child, reports[:1])])
+            ctx.check("directory omits private detail and message continuation",
+                      not {"more_messages", "next_cursor", "context_note", "result", "recent_activity"}
+                      .intersection(overview[0]))
+            ctx.equal("summary continuation skips the three messages already shown",
+                      [m["text"] for m in tail["recent_messages"]], ["report-1"])
+            answer(parent_q, call("reports-next", "get_tasks", id=child, view="messages", limit=2,
+                                  cursor=head["next_cursor"]),
+                   call("reports-invalid", "get_tasks", id=child, view="messages", cursor="0"))
+            next_body, parent_q = wire()
+            page = paired(next_body, "reports-next")["result"]
+            ctx.equal("two pages recover the four reports once, even after mailbox consumption",
+                      [m["text"] for m in head["recent_messages"] + page["recent_messages"]],
+                      ["which private source?", "report-3", "report-2", "report-1"])
+            ctx.equal("an older page still names the latest activity",
+                      page["latest_activity"], detail["latest_activity"])
+            ctx.check("no further page and no private prompt in the reports",
+                      not page.get("next_cursor") and "child-only seed" not in str(overview))
+            ctx.equal("a nonpositive cursor is rejected", paired(next_body, "reports-invalid")["state"], "failed")
+            ctx.write("worker-progress.json", {"detail": detail, "overview": overview,
+                                              "first": head, "next": page, "continuation": tail})
             question_id = rows(
                 "SELECT id FROM work_mail WHERE work=? AND kind='question'", parent
             )[0][0]

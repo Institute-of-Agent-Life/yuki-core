@@ -1,15 +1,15 @@
 """python ci/v4/tool_contract.py extract|check
 
-Tool contract 41: the 27 built-in model tools, read from the upstream source pinned at A1.
+Tool contract 42: the 29 built-in model tools, read from the upstream source pinned at main.
 
-`extract` evaluates the upstream declaration code in baseline/v4/tool-kernel-41/sources and prints
+`extract` evaluates the upstream declaration code in baseline/v4/tool-kernel-42/sources and prints
 the frozen contract: every tool's name, namespace, effect, result_cacheable, description and
 parameters, sorted by name as MainAgentContract.definitions() freezes them. It never imports or runs
 the upstream modules: a small evaluator reads their syntax trees and computes only literals, the
 helper functions that build schemas, and the one pydantic model the work tools derive a schema from.
 Anything else it meets is an error, so a declaration it cannot read exactly is never guessed.
 
-`check` refuses a snapshot whose bytes differ from their pinned blob, and a src/tools/contract-41.json
+`check` refuses a snapshot whose bytes differ from their pinned blob, and a src/tools/contract-42.json
 that differs from what `extract` computes. Upstream assembles the contract with two deployment
 features on, memory mutations and the web catalog; ASSUMED names them, and the output records them.
 """
@@ -21,21 +21,22 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = ROOT / "baseline/v4/tool-kernel-41"
+BASE = ROOT / "baseline/v4/tool-kernel-42"
 LOCK = BASE / "sources.lock.json"
-GOLDEN = ROOT / "src/tools/contract-41.json"
+GOLDEN = ROOT / "src/tools/contract-42.json"
 
-# MainAgentContract.definitions() at A1: the registry's core, artifact and automation providers, then
-# the short note, the Work controls and the subtask tools, frozen sorted by name (version 41).
+# MainAgentContract.definitions() at main: the registry's core, artifact and automation providers, then
+# the short note, the Work controls and the subtask tools, frozen sorted by name (version 42).
 ENTRIES = (
     ("yuki.services.agent_tools", "AgentToolService.definitions"),
     ("yuki.services.chat", "ChatService._build_tool_registry"),
     ("yuki.automation.tools", "AutomationToolService.definitions"),
+    ("yuki.services.management_tool", "MANAGEMENT_TOOL"),
     ("yuki.workspace.short_state", "STATE_TOOL"),
     ("yuki.runtime.work_control", "work_control_tools"),
     ("yuki.runtime.subagent_tools", "subagent_tools"),
 )
-# The conditions upstream declares tools under, each taken as the 27-tool deployment has it.
+# The conditions upstream declares tools under, each taken as the 29-tool deployment has it.
 ASSUMED = {
     "self._memory_mutations is not None": "memory mutations configured: save_memory and edit_memory",
     "self._web_catalog_enabled()": "web catalog enabled: web_search and read_webpage",
@@ -280,6 +281,10 @@ class Evaluator:
                 if isinstance(node.op, ast.Or) == bool(value):
                     return value
             return value
+        if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+                and node.value.id == "Literal" and isinstance(node.slice, ast.Tuple)
+                and all(isinstance(v, ast.Constant) and isinstance(v.value, str) for v in node.slice.elts)):
+            return tuple(v.value for v in node.slice.elts)
         if isinstance(node, ast.Subscript):
             return self.expr(node.value)[self.expr(node.slice)]
         if isinstance(node, ast.Attribute):
@@ -332,7 +337,7 @@ def chat_tool(**fields):
     return tool
 
 
-BUILTINS = {"ChatTool": chat_tool, "sorted": sorted, "list": list, "tuple": tuple, "dict": dict,
+BUILTINS = {"get_args": lambda values: tuple(values), "ChatTool": chat_tool, "sorted": sorted, "list": list, "tuple": tuple, "dict": dict,
             "frozenset": frozenset, "Field": lambda **kw: ("Field", kw)}
 
 
@@ -387,6 +392,8 @@ def pydantic_schema(upstream, module, cls):
 
 
 def extract(sources=BASE / "sources"):
+    if hashlib.sha256(LOCK.read_bytes()).hexdigest() != "1e768af37bfffcd19d55b00082538cc4c22af25caf8bd169e6d7441f01fe9fcc":
+        raise Unreadable("source lock changed")
     upstream = Upstream(sources)
     tools = []
     for module, qualified in ENTRIES:
@@ -394,7 +401,7 @@ def extract(sources=BASE / "sources"):
     names = [tool["name"] for tool in tools]
     if len(names) != len(set(names)):
         raise Unreadable("duplicate Main Agent manifest tool")
-    return {"version": 41, "source": "YuanYeYouTao/Yuki@b4d04bf937150fa0b4e724acd1dfb365338e1faf",
+    return {"version": 42, "source": "YuanYeYouTao/Yuki@704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
             "assumed": sorted(set(upstream.assumed)),
             "tools": sorted(tools, key=lambda tool: tool["name"])}
 
@@ -421,7 +428,7 @@ def main():
     if command == "check":
         problems = verify_sources()
         if not problems and json.loads(GOLDEN.read_text(encoding="utf-8")) != extract():
-            problems.append("src/tools/contract-41.json differs from the pinned upstream declarations")
+            problems.append("src/tools/contract-42.json differs from the pinned upstream declarations")
         print("\n".join(problems) or "ok")
         return 1 if problems else 0
     print(__doc__, file=sys.stderr)
