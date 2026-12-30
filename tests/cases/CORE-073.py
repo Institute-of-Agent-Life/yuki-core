@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
+from tests.peers.personal.snowluma import verify as verify_qq_display
 
 
 def key():
@@ -47,7 +48,7 @@ def run(ctx):
     with Recorder() as model:
         o.config(model, binding=False)
         with manager_peer() as (address, manager), o.svc.running(
-                environment=dict(os.environ, YUKI_ENV_MANAGER_SOCKET=address)):
+                environment=dict(os.environ, YUKI_ENV_MANAGER_SOCKET=address, SNOWLUMA_VNC_HOST="")):
             meta = http("/client/v1/meta")
             ctx.equal("client and connector versions", (meta["api_revision"], meta["connector_protocol"]), (21, 5))
             ctx.check("public identity", bool(meta["character"]["id"]))
@@ -196,6 +197,7 @@ def run(ctx):
             http("/client/v1/me", b["token"], want=401)
             ctx.equal("revocations survive restart",
                       sorted(item["state"] for item in http(grants, visitor["token"])["received"]), states)
+        verify_qq_display(ctx, o, http, token, visitor["token"])
     return {"client_revision": meta["api_revision"], "connector_revision": meta["connector_protocol"]}
 
 

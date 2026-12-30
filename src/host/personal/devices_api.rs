@@ -5,6 +5,7 @@ use super::{
     credentials::{self, Principal, Purpose},
     http, receipts,
     selection::Selection,
+    snowluma_display,
 };
 use crate::{Result, identity::new_id, store::Store};
 use axum::{
@@ -999,7 +1000,7 @@ async fn overview(s: &Store, h: &HeaderMap) -> Result<Value> {
     Ok(
         json!({"environment":match state["ready"].as_bool(){Some(true)=>"running",Some(false)=>"stopped",None=>"unavailable"},
         "display":screen.as_ref().ok().and_then(|v|v["display"].as_str()).unwrap_or("unavailable"),
-        "control":public_control(&control["control"]),"help_requests":help,"snowluma_display":false,
+        "control":public_control(&control["control"]),"help_requests":help,"snowluma_display":snowluma_display::configured(),
         "tabs":tabs,"tabs_available":browser["available"].as_bool().unwrap_or(browser["tabs"].is_array()),
         "resources":state["limits"].as_object().map(|_|fields(&state["limits"],&["cpus","memory_mib"])),
         "snapshots":snapshots,"snapshot_keep":state["snapshot_keep"],"last_restore":public_record(&state["last_restore"]),
@@ -1401,34 +1402,63 @@ async fn content(State(s): State<Store>, h: HeaderMap, Query(q): Query<Files>) -
 struct Ticket {
     device: String,
     expires: i64,
+    // None is the workspace Manager. Some(false) is a read-only QQ screen.
+    qq: Option<bool>,
 }
 static TICKETS: LazyLock<Mutex<BTreeMap<String, Ticket>>> = LazyLock::new(Default::default);
-async fn ticket(State(s): State<Store>, h: HeaderMap) -> Response {
-    http::reply(async{
-        let who=admin(&s,&h).await?;
-        let ticket=credentials::random::<32>()?;
-        let now=credentials::now()?;
-        let expires=now+60;
-        let mut map=TICKETS.lock().unwrap();
-        map.retain(|_,v|v.expires>now);
-        if map.len()>=4096{return Err("plugin_grant_unavailable".into())}
-        map.insert(credentials::hash(&ticket),Ticket{device:who.device,expires});
-        Ok(json!({"ticket":ticket,"expires_at":credentials::stamp(expires)?,"ws_path":"/client/v1/computer/display"}))
-    }.await,true)
-}
-async fn qq_ticket(State(s): State<Store>, h: HeaderMap) -> Response {
-    // SnowLuma uses a separate authenticated transport. Never route it to
-    // the workspace display when that transport isn't installed.
-    http::reply(
-        async {
-            admin(&s, &h).await?;
-            Err("not_found".into())
+
+async fn issue_ticket(s: &Store, h: &HeaderMap, qq: Option<bool>) -> Result<Value> {
+    let who = admin(s, h).await?;
+    if let Some(control) = qq {
+        if !snowluma_display::configured() {
+            return Err("not_found".into());
         }
-        .await,
-        true,
+        if control && snowluma_display::busy() {
+            return Err("precondition_failed".into());
+        }
+    }
+    let ticket = credentials::random::<32>()?;
+    let now = credentials::now()?;
+    let expires = now + 60;
+    let mut map = TICKETS.lock().unwrap();
+    map.retain(|_, v| v.expires > now);
+    if map.len() >= 4096 {
+        return Err("plugin_grant_unavailable".into());
+    }
+    map.insert(
+        credentials::hash(&ticket),
+        Ticket {
+            device: who.device,
+            expires,
+            qq,
+        },
+    );
+    Ok(
+        json!({"ticket":ticket,"expires_at":credentials::stamp(expires)?,"ws_path":"/client/v1/computer/display"}),
     )
 }
-async fn allowed(s: &Store, device: &str) -> Result<()> {
+async fn ticket(State(s): State<Store>, h: HeaderMap) -> Response {
+    http::reply(issue_ticket(&s, &h, None).await, true)
+}
+#[derive(Deserialize)]
+struct SnowQuery {
+    control: Option<String>,
+}
+async fn qq_ticket(State(s): State<Store>, h: HeaderMap, Query(q): Query<SnowQuery>) -> Response {
+    let control = match q
+        .control
+        .as_deref()
+        .unwrap_or("false")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "1" | "true" | "t" | "yes" | "y" | "on" => true,
+        "0" | "false" | "f" | "no" | "n" | "off" => false,
+        _ => return http::reply(Err("validation_error".into()), true),
+    };
+    http::reply(issue_ticket(&s, &h, Some(control)).await, true)
+}
+pub(super) async fn allowed(s: &Store, device: &str) -> Result<()> {
     let who =
         credentials::device(&mut *s.readers().acquire().await?, device, Purpose::Chat).await?;
     if !who.admin {
@@ -1465,6 +1495,9 @@ async fn display(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if let Some(control) = saved.qq {
+        return snowluma_display::upgrade(s, saved.device, control, ws);
+    }
     let Ok((header, stream)) = open("display_stream", json!({}), None).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -1474,7 +1507,7 @@ async fn display(
     ws.protocols(["binary"])
         .max_message_size(1 << 20)
         .on_upgrade(move |ws| async move {
-            let _ = bridge(s, saved.device, stream, ws).await;
+            let _ = bridge(s, saved.device, stream, ws, None).await;
         })
 }
 
@@ -1577,10 +1610,19 @@ impl Rfb {
         Ok(output)
     }
 }
-async fn bridge(s: Store, device: String, stream: Channel, mut ws: WebSocket) -> Result<()> {
+pub(super) async fn bridge(
+    s: Store,
+    device: String,
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    mut ws: WebSocket,
+    qq: Option<bool>,
+) -> Result<()> {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let mut buffer = vec![0u8; 65536];
-    let mut parser = Rfb::default();
+    let mut parser = Rfb {
+        phase: if qq.is_some() { 2 } else { 0 },
+        ..Rfb::default()
+    };
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut shutdown = s.draining_http.subscribe();
     let outcome:Result<()>=async {
@@ -1597,9 +1639,13 @@ async fn bridge(s: Store, device: String, stream: Channel, mut ws: WebSocket) ->
                 match message?{
                     Message::Binary(input)=>{
                         allowed(&s,&device).await?;
-                        let control=read_manager("control_get").await?;
-                        allowed(&s,&device).await?;
-                        let holder=control["control"]["holder"]=="human" && control["control"]["device_id"]==device;
+                        let holder=if let Some(control)=qq {
+                            control
+                        } else {
+                            let control=read_manager("control_get").await?;
+                            allowed(&s,&device).await?;
+                            control["control"]["holder"]=="human" && control["control"]["device_id"]==device
+                        };
                         writer.write_all(&parser.feed(&input,holder)?).await?;
                     }
                     Message::Close(_)=>break,
@@ -1609,7 +1655,7 @@ async fn bridge(s: Store, device: String, stream: Channel, mut ws: WebSocket) ->
             }
             _=tick.tick()=>{
                 allowed(&s,&device).await?;
-                if !parser.keys.is_empty() || parser.pointer.is_some(){
+                if qq.is_none() && (!parser.keys.is_empty() || parser.pointer.is_some()){
                     let v=read_manager("control_get").await?;
                     if v["control"]["holder"]!="human" || v["control"]["device_id"]!=device {
                         writer.write_all(&parser.release()).await?;
