@@ -22,7 +22,7 @@ pub(super) async fn run(
         crate::model::profile_store::runtime::ready(store, &mut profile)?;
     }
     let foreground = super::super::maintenance::reflection_foreground(store);
-    let dispatch = |next| {
+    let dispatch = |next: Option<crate::model::attempt::Hop>| {
         let granted = write(
             store,
             Change::Dispatch {
@@ -31,7 +31,7 @@ pub(super) async fn run(
                 request: request.into(),
                 reflection_budget: store.reflection_budget.clone(),
                 foreground: foreground.clone(),
-                next,
+                next: next.map(Box::new),
             },
         );
         async move {

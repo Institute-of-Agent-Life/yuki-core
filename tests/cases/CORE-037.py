@@ -62,6 +62,17 @@ def character(ctx, results):
             ctx.equal('operator health endpoint is available', code, 200)
             modules = {v['name']:v for v in health['data']}
             ctx.check('health observes actual Main scheduler', modules['work']['running'] and modules['automation']['running'])
+            work = modules['work']
+            ctx.equal('no operational history before first admission',
+                      [work[field] for field in ('active_work_count', 'active_wait_count',
+                                                 'pending_oldest_seconds', 'active_wait_oldest_seconds')]
+                      + [modules['automation']['active_count']], [0] * 5)
+            audit = modules['memory_consistency']
+            ctx.equal('fresh authorized consistency counts',
+                      (audit['active_contested_count'], audit['superseded_without_chain_count']), (0, 0))
+            dream = modules['memory_dream_worker']
+            ctx.equal('fresh authorized Dream detail',
+                      (dream['run_count'], dream['last_run_status'], dream['recent_runs']), (0, None, []))
             reflection = modules['memory_self_reflection']
             ctx.equal('fresh authorized reflection detail has no fabricated work',
                       (reflection['enabled'], reflection['running'], reflection['calls_today'],
@@ -73,6 +84,13 @@ def character(ctx, results):
                       public['memory_self_reflection'], {'enabled': False, 'running': False})
             ctx.check('public probe sees both running workers',
                       public['runtime_work']['running'] and public['automation_worker_running'])
+            ctx.check('public health omits historical and administrative detail',
+                      not {'memory_consistency', 'memory_dream_worker', 'recent_runs', 'active_count'}.intersection(public)
+                      and not {'active_work_count', 'pending_oldest_seconds', 'active_wait_count',
+                               'active_wait_oldest_seconds'}.intersection(public['runtime_work']))
+            ctx.check('public health sees the live wait poll and scheduler flags',
+                      public['runtime_work']['wait_running'] and public['runtime_work']['chat_admission_enabled']
+                      and isinstance(public['runtime_work']['phase_timings'], dict))
             original = owner.human('keep the original identity and SOUL after operator edit')
             before, answer = owner.wire(http)
             change = {'request_id': identity(), 'expected_revision': initial['revision'], 'display_name': '新名稱'}

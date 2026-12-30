@@ -747,7 +747,7 @@ pub(in crate::host) async fn apply(db: &mut SqliteConnection, change: &Change) -
                 request,
                 reflection_budget.as_ref(),
                 foreground.as_ref(),
-                next.as_ref(),
+                next.as_deref(),
             )
             .await
         }

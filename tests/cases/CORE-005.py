@@ -52,7 +52,7 @@ def run(ctx):
                 finally:
                     connection.close()
 
-            health("/livez")
+            ctx.equal("liveness and upstream status", health("/livez"), {"live": True, "status": "alive"})
             ctx.check("ready without QQ", health("/readyz")["ready"])
             before = health("/healthz")
             ctx.equal("public database classification",
@@ -62,7 +62,12 @@ def run(ctx):
                       before["memory_self_reflection"], {"enabled": False, "running": False})
             ctx.equal("no Main means no Work or Automation worker",
                       (before["runtime_work"], before["automation_enabled"], before["automation_worker_running"]),
-                      ({"enabled": False, "running": False}, False, False))
+                      (dict(enabled=False, running=False, chat_admission_enabled=False, active_scopes=0,
+                            wait_running=False, last_error_category=None, wait_error_category=None,
+                            maintenance_error_category=None, phase_timings={}), False, False))
+            ctx.equal("fresh maintenance has no completed run",
+                      (before["memory_maintenance_running"], before["memory_maintenance_last_success_at"]),
+                      (False, None))
             ctx.check("reader and writer reported separately",
                       before["reader_ok"] and before["writer_accepting"])
             database = json.loads(command("operator", "database-info").stdout)

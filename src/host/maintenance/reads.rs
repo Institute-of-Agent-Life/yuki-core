@@ -272,8 +272,9 @@ pub(super) async fn apply_audit(
         .bind(operation)
         .bind(digest)
         .bind(result.to_string())
-        .execute(db)
+        .execute(&mut *db)
         .await?;
+    super::mark_success(db).await?;
     Ok(result)
 }
 

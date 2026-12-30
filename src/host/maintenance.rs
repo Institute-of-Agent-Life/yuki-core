@@ -154,6 +154,19 @@ pub(super) async fn callback(
     }
     Ok(first)
 }
+// Updated only by a new successful apply in its writer transaction. Replays
+// return before this point and rollbacks cannot advance the public timestamp.
+async fn mark_success(db: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO core_meta(key,value)
+         VALUES('memory-maintenance-last-success',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=revision+1",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value> {
     let def = super::grants::schema(&c.method, "plugin_to_host", &c.params)?;
     super::domain::active(
@@ -232,6 +245,38 @@ pub(super) async fn check_reflection_foreground(
         return Err(ReflectionDeferred.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn maintenance_success_follows_the_receipt_transaction() {
+    use sqlx::Connection;
+
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    sqlx::query(
+        "CREATE TABLE core_meta(key TEXT PRIMARY KEY,value TEXT,revision INTEGER DEFAULT 1)",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    mark_success(&mut tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core_meta")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    mark_success(&mut db).await.unwrap();
+    mark_success(&mut db).await.unwrap();
+    let (stamp, revision): (String, i64) = sqlx::query_as(
+        "SELECT value,revision FROM core_meta WHERE key='memory-maintenance-last-success'",
+    )
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(revision, 2);
+    assert!(chrono::DateTime::parse_from_rfc3339(&stamp).is_ok());
 }
 
 pub(crate) use background::{is_background, resolve_origin};

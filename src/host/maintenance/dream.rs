@@ -115,6 +115,9 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change, g: &Granted) ->
             .bind(&run)
             .execute(&mut *db)
             .await?;
+            if desired == "completed" {
+                super::mark_success(db).await?;
+            }
         }
         let (mark,at): (Option<i64>,Option<String>) = sqlx::query_as(
             "SELECT published_state_event_id,published_at FROM maintenance_dream_runs WHERE plugin=? AND run=?")

@@ -2,6 +2,8 @@
 mod bindings;
 mod character;
 mod health;
+#[cfg(test)]
+pub(crate) use health::assert_history_isolation;
 pub(crate) mod http;
 mod identity;
 mod platforms;
