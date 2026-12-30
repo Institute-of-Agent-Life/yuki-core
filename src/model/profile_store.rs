@@ -532,8 +532,7 @@ async fn start(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
 
 async fn view(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     let bundle = files::Bundle::read(&service.root, &service.filename)?;
-    let metadata: Value =
-        serde_json::from_str(include_str!("../../protocol/admin/model-metadata.json"))?;
+    let metadata = catalog::metadata()?;
     let loaded: String =
         sqlx::query_scalar("SELECT value FROM core_meta WHERE key='model-profile-loaded-revision'")
             .fetch_one(&mut *db)

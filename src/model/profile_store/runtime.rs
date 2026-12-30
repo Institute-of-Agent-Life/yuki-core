@@ -115,8 +115,7 @@ fn options(profile: &Value) -> Result<Value> {
 }
 
 pub(super) fn validate_profiles(catalog: &Catalog, keys: &BTreeMap<String, String>) -> Result<()> {
-    let metadata: Value =
-        serde_json::from_str(include_str!("../../../protocol/admin/model-metadata.json"))?;
+    let metadata = super::catalog::metadata()?;
     let validator = jsonschema::validator_for(&metadata["profile_schema"])?;
     for (id, profile) in catalog.public["profiles"]
         .as_object()
@@ -198,10 +197,16 @@ pub(super) fn validate_profiles(catalog: &Catalog, keys: &BTreeMap<String, Strin
         if !jsonschema::validator_for(schema)?.is_valid(connection) {
             return Err("validation_error".into());
         }
+        let has_endpoint = connection["base_url"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+            || (name == "asr"
+                && connection["base_url_env"]
+                    .as_str()
+                    .is_some_and(|v| !v.is_empty()));
         if name != "search"
             && connection["enabled"] != false
-            && (connection["base_url"].as_str().is_none_or(str::is_empty)
-                || connection["model"].as_str().is_none_or(str::is_empty))
+            && (!has_endpoint || connection["model"].as_str().is_none_or(str::is_empty))
         {
             return Err("validation_error".into());
         }

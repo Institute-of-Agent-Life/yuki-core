@@ -13,11 +13,31 @@ pub(super) const TASKS: [&str; 6] = [
 ];
 
 static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
+    let mut api: Value = serde_json::from_str(include_str!(
         "../../../protocol/baseline-v4/admin-openapi.json"
     ))
-    .expect("fixed v4 Admin schema")
+    .expect("fixed v4 Admin schema");
+    // Keep the v4 fixture intact. Yuki 704dd0b domain/audio.py defines the
+    // persisted ASR protocol names independently of chat and runtime support.
+    let fields = &mut api["components"]["schemas"]["ASRConnection"]["properties"];
+    fields["protocol"]["enum"] = json!([
+        "chat_completions",
+        "audio_transcriptions",
+        "deepseek",
+        "minimax",
+        "xai",
+        "gemini"
+    ]);
+    fields["base_url_env"] = json!({"type":["string", "null"], "default":null});
+    api
 });
+
+pub(super) fn metadata() -> Result<Value> {
+    let mut metadata: Value =
+        serde_json::from_str(include_str!("../../../protocol/admin/model-metadata.json"))?;
+    metadata["connection_schemas"]["asr"] = schema("ASRConnection").clone();
+    Ok(metadata)
+}
 
 pub(super) fn schema(name: &str) -> &Value {
     &OPENAPI["components"]["schemas"][name]
@@ -220,6 +240,15 @@ fn replace(original: &mut Item, value: &Value) -> Result<()> {
 fn validate_document(document: &Value) -> Result<()> {
     validate("ModelDocument", document)?;
     if document["schema_version"] != 3 {
+        return Err("validation_error".into());
+    }
+    let asr = &document["asr"];
+    if asr.is_object()
+        && asr["enabled"] != false
+        && (asr["model"].as_str().is_none_or(str::is_empty)
+            || (asr["base_url"].as_str().is_none_or(str::is_empty)
+                && asr["base_url_env"].as_str().is_none_or(str::is_empty)))
+    {
         return Err("validation_error".into());
     }
     for name in ["embedding", "vision", "asr"] {
