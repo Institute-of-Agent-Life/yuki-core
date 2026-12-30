@@ -94,7 +94,7 @@ pub enum Change {
         reflection_budget: Option<super::maintenance::ReflectionBudget>,
         foreground: Option<(crate::runtime::main::activity::Active, u32)>,
         /// The fallback hop after a refusal the provider never accepted.
-        next: Option<crate::model::attempt::Hop>,
+        next: Option<Box<crate::model::attempt::Hop>>,
     },
     Result {
         plugin: String,

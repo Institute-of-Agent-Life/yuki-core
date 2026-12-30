@@ -7,6 +7,7 @@ use tokio::sync::watch;
 pub(crate) struct Active {
     turns: watch::Sender<BTreeMap<String, i64>>,
     foreground: watch::Sender<Foreground>,
+    phases: watch::Sender<BTreeMap<&'static str, Timing>>,
 }
 
 struct Foreground {
@@ -19,6 +20,7 @@ impl Default for Active {
     fn default() -> Self {
         Self {
             turns: watch::channel(BTreeMap::new()).0,
+            phases: watch::channel(BTreeMap::new()).0,
             foreground: watch::channel(Foreground {
                 running: 0,
                 last_activity: Instant::now(),
@@ -28,7 +30,51 @@ impl Default for Active {
         }
     }
 }
+const BOUNDS: [f64; 5] = [0.001, 0.01, 0.1, 1.0, 5.0];
+
+#[derive(Default, serde::Serialize)]
+struct Timing {
+    count: u64,
+    seconds: f64,
+    maximum: f64,
+    buckets: [u64; 6],
+    #[serde(skip)]
+    failed: bool,
+}
+
 impl Active {
+    pub(super) fn record(&self, phase: &'static str, elapsed: Duration, failed: bool) {
+        self.phases.send_modify(|phases| {
+            let timing = phases.entry(phase).or_default();
+            let seconds = elapsed.as_secs_f64();
+            timing.count += 1;
+            timing.seconds += seconds;
+            timing.maximum = timing.maximum.max(seconds);
+            timing.buckets[BOUNDS.partition_point(|bound| *bound < seconds)] += 1;
+            timing.failed = failed;
+        });
+    }
+
+    pub(crate) fn runtime_status(&self, enabled: bool, running: bool) -> serde_json::Value {
+        use serde_json::json;
+
+        let phases = self.phases.borrow();
+        let mut timings = json!({});
+        for (name, timing) in phases.iter() {
+            timings[*name] = json!(timing);
+            timings[*name]["bounds_seconds"] = json!(BOUNDS);
+        }
+        let error = |name: &'static str| phases.get(name).is_some_and(|t| t.failed).then_some(name);
+        // The Rust runner owns selection, the wait poll and schedule settlement.
+        // Only phase names may escape. Errors can contain request material.
+        json!({
+            "enabled":enabled,"chat_admission_enabled":enabled,"running":running,
+            "active_scopes":self.turns.borrow().len(),"wait_running":running,
+            "last_error_category":error("selection"),"wait_error_category":error("resume"),
+            "maintenance_error_category":error("settle_schedules"),"phase_timings":timings
+        })
+    }
+
     pub(crate) fn subscribe(&self) -> watch::Receiver<BTreeMap<String, i64>> {
         self.turns.subscribe()
     }

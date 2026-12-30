@@ -485,8 +485,9 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change, g: &Granted) ->
         .bind(preview)
         .bind(digest)
         .bind(result.to_string())
-        .execute(db)
+        .execute(&mut *db)
         .await?;
+    super::mark_success(db).await?;
     Ok(result)
 }
 

@@ -466,12 +466,41 @@ impl Runner {
                     }
                 },
                 _=timer.tick()=>{
+                    let started = std::time::Instant::now();
                     let failure=self.tick().await.err().map(|err|err.to_string());
+                    self.store.active_turns.record("selection", started.elapsed(), failure.is_some());
                     if failure!=last_error && failure.is_some(){eprintln!("Main admission paused: {}",failure.as_deref().unwrap_or_default());}
                     last_error=failure;
                 }
             }
         }
+    }
+
+    async fn settle_schedules(&self, timestamp: i64) -> Result<()> {
+        for schedule in crate::work::schedule::due::ready(self.store.readers(), timestamp).await? {
+            write(
+                &self.store,
+                &self.cfg,
+                Change::Schedule(schedule, timestamp),
+            )
+            .await?;
+            #[cfg(test)]
+            crate::store::tests::commit_barrier("schedule-admitted").await;
+        }
+        Ok(())
+    }
+
+    async fn resume_waits(&self, timestamp: i64) -> Result<()> {
+        let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
+        for wait in waits {
+            let mut read = self.store.readers().begin().await?;
+            let ready = crate::work::wait::ready(&mut read, &wait, timestamp).await?;
+            drop(read);
+            if ready {
+                let _ = write(&self.store, &self.cfg, Change::Wait(wait, timestamp)).await;
+            }
+        }
+        Ok(())
     }
 
     async fn tick(&mut self) -> Result<()> {
@@ -500,27 +529,20 @@ impl Runner {
                 Err(_) => eprintln!("Watchdog discovery failed"),
             }
         }
-        for schedule in crate::work::schedule::due::ready(self.store.readers(), timestamp).await? {
-            write(
-                &self.store,
-                &self.cfg,
-                Change::Schedule(schedule, timestamp),
-            )
-            .await?;
-            #[cfg(test)]
-            crate::store::tests::commit_barrier("schedule-admitted").await;
-        }
+        let started = std::time::Instant::now();
+        let schedules = self.settle_schedules(timestamp).await;
+        self.store
+            .active_turns
+            .record("settle_schedules", started.elapsed(), schedules.is_err());
+        schedules?;
         // Controls a crash or an offline connector left unwritten go out again under their keys.
         crate::work::delegation::kick(&self.store);
-        let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
-        for wait in waits {
-            let mut read = self.store.readers().begin().await?;
-            let ready = crate::work::wait::ready(&mut read, &wait, timestamp).await?;
-            drop(read);
-            if ready {
-                let _ = write(&self.store, &self.cfg, Change::Wait(wait, timestamp)).await;
-            }
-        }
+        let started = std::time::Instant::now();
+        let waits = self.resume_waits(timestamp).await;
+        self.store
+            .active_turns
+            .record("resume", started.elapsed(), waits.is_err());
+        waits?;
         let events:Vec<i64>=sqlx::query_scalar("SELECT s.event_id FROM accepted_sources s JOIN events e ON e.id=s.event_id JOIN entries d ON d.id=e.entry_id
             JOIN assignments a ON a.id=e.actor_stage AND a.status='active' JOIN assignments b ON b.id=e.bot_stage AND b.status='active'
             JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id)

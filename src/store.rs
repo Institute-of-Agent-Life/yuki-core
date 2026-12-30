@@ -404,6 +404,9 @@ pub struct Store {
     pub main: Option<Arc<crate::runtime::main::Config>>,
     commands: mpsc::Sender<Command>,
     readers: SqlitePool,
+    // A long pair of authorized reports can occupy both ordinary readers.
+    // Public readiness has its own read-only connection to the same WAL.
+    probes: SqlitePool,
     signals: Arc<Signals>,
 }
 
@@ -454,6 +457,10 @@ impl Store {
         // lock until its current transaction and every checked-out reader have closed.
         let owner = owner.clone();
         let pool = readers.clone();
+        let probes = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_lazy_with(options(&owner.data).read_only(true));
+        let probe_pool = probes.clone();
         tokio::spawn(async move {
             let mut shutdown = None;
             while let Some(command) = queue.recv().await {
@@ -505,6 +512,7 @@ impl Store {
             drop(queue);
             let outcome = driver.close().await;
             pool.close().await;
+            probe_pool.close().await;
             drop(owner);
             if let Some(reply) = shutdown {
                 let _ = reply.send(outcome);
@@ -524,6 +532,7 @@ impl Store {
             host: None,
             commands,
             readers,
+            probes,
             signals,
         }
     }
@@ -552,10 +561,13 @@ impl Store {
             None => Value::Null,
         })
     }
+    pub(crate) fn probes(&self) -> &SqlitePool {
+        &self.probes
+    }
     pub async fn health(&self) -> Health {
         Health {
             reader_ok: sqlx::query("SELECT 1")
-                .fetch_one(&self.readers)
+                .fetch_one(&self.probes)
                 .await
                 .is_ok(),
             writer_accepting: self.signals.accepting.load(Ordering::SeqCst),

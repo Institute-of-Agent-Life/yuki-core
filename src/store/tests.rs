@@ -125,10 +125,15 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
     let control = crate::operator::domain::Service::open(&temp.0, None, "test", &[]).unwrap();
     control.worker("memory_vectors", true, Some(&vectors));
     store.control = Some(control);
-    // Only the probe's reader sees an empty database. SELECT 1 works; the
+    // The probe sees only the singleton operational metadata table. The
     // detailed vector, Work, Automation and Dream tables are all absent.
     let mut probe = store.clone();
     probe.readers = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    probe.probes = probe.readers.clone();
+    sqlx::query("CREATE TABLE core_meta(key TEXT PRIMARY KEY, value TEXT)")
+        .execute(probe.probes())
+        .await
+        .unwrap();
     assert!(crate::memory::embedding::status(&probe).await.is_err());
     let public = crate::health(State(probe.clone())).await.0;
     assert_eq!(public["status"], "ok");
@@ -148,6 +153,43 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
     assert_eq!(stopped["database"], "ok");
     assert_eq!(stopped["status"], "degraded");
     assert_eq!(stopped["memory"]["degraded"], true);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn public_probes_finish_while_both_history_readers_are_blocked() {
+    let (temp, mut driver, pool) = fixture().await;
+    let owner = crate::config::Owner::acquire(&temp.0).unwrap();
+    seed_history_event(driver.connection()).await;
+    sqlx::raw_sql(
+        "INSERT INTO accepted_sources VALUES(1);
+         INSERT INTO executions(id,source,original_actor,state)
+           VALUES('run',1,'00000000-0000-4000-8000-000000000088','running');
+         INSERT INTO root_budgets(root,max_requests,max_units) VALUES('run',1,10);
+         INSERT INTO budget_members VALUES('run','run');
+         INSERT INTO activations VALUES('activation','run','{}');
+         INSERT INTO model_requests(id,activation,ordinal,root,estimated_input,max_output,
+            retry_unbilled,native_tools,request_json)
+           VALUES('logical','activation',0,'run',1,1,0,0,'{}');
+         INSERT INTO work_nodes(id,root,owner_execution,principal,entry,budget,profile,status,updated)
+           VALUES('job','job','run','person','private','run','{}','active',1),
+                 ('queue','queue','run','person','private','run','{}','queued',1),
+                 ('old','old','run','person','private','run','{}','completed',1);
+         INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,state)
+           VALUES('wait','job','run','logical','operation','any',1,1,1,'armed');
+         INSERT INTO schedules(owner,creator_execution,entry,status)
+           VALUES('person','run','private','active'),('person','run','private','paused');
+         INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status)
+           VALUES('fact','person','00000000-0000-4000-8000-000000000088','subject','sample','run','active');
+         INSERT INTO memory_conflict_flags VALUES('fact','original');
+         INSERT INTO memory_dream_runs(id,snapshot,floor,mark,status,started_at,completed_at)
+           VALUES('private-dream',0,0,0,'completed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);",
+    )
+    .execute(driver.connection())
+    .await
+    .unwrap();
+    let store = Store::start(driver, pool, &owner);
+    crate::operator::domain::assert_history_isolation(&store).await;
     store.shutdown().await.unwrap();
 }
 

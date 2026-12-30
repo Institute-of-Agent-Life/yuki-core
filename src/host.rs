@@ -104,38 +104,52 @@ pub enum Action {
 
 /// Current registration and connection flags only. Do not wait on a plugin
 /// session lock (which can be held for the duration of a process handshake).
-pub(crate) async fn reflection_state(store: &Store) -> Result<Value> {
-    let mut enabled = false;
+pub(crate) async fn maintenance_state(store: &Store) -> Result<Value> {
+    let mut reflection = (false, false);
+    let mut dream = (false, false);
     let mut running = false;
+    let mut count = 0;
     if let Some(hub) = &store.host {
-        let owners: std::collections::BTreeSet<_> = hub
-            .installed()
-            .into_iter()
-            .filter(|(_, slot)| {
-                slot.spec.maintenance.as_ref().is_some_and(|policy| {
-                    policy
-                        .scopes
-                        .values()
-                        .any(|scope| scope.purposes.contains("reflect"))
-                })
-            })
-            .map(|(id, _)| id)
-            .collect();
-        if !owners.is_empty() {
+        let slots: std::collections::BTreeMap<_, _> = hub.installed().into_iter().collect();
+        if !slots.is_empty() {
             for (plugin, online) in sqlx::query_as::<_, (String, bool)>(
                 "SELECT plugin,online FROM host_installations WHERE enabled",
             )
-            .fetch_all(store.readers())
+            .fetch_all(store.probes())
             .await?
             {
-                if owners.contains(&plugin) {
-                    enabled = true;
+                let Some(slot) = slots.get(&plugin) else {
+                    continue;
+                };
+                count += usize::from(online);
+                if let Some(policy) = &slot.spec.maintenance {
                     running |= online;
+                    for scope in policy.scopes.values() {
+                        if scope.purposes.contains("reflect") {
+                            reflection.0 = true;
+                            reflection.1 |= online;
+                        }
+                        if scope.methods.contains("maintenance.dream.begin")
+                            && scope.methods.contains("maintenance.dream.publish")
+                        {
+                            dream.0 = true;
+                            dream.1 |= online;
+                        }
+                    }
                 }
             }
         }
     }
-    Ok(json!({"enabled":enabled,"running":running}))
+    let last: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM core_meta WHERE key='memory-maintenance-last-success'",
+    )
+    .fetch_optional(store.probes())
+    .await?;
+    Ok(json!({
+        "reflection":{"enabled":reflection.0,"running":reflection.1},
+        "dream":{"enabled":dream.0,"running":dream.1},
+        "running":running,"last_success_at":last,"plugin_count":count
+    }))
 }
 
 impl Hub {

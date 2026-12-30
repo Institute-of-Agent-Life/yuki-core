@@ -119,7 +119,15 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
     let (work, work_running) = worker("work");
     let (automation, automation_running) = worker("automation");
     let (_, vector_running) = worker("memory_vectors");
-    health["runtime_work"] = json!({"enabled":work,"running":work_running});
+    health["runtime_work"] = store.active_turns.runtime_status(work, work_running);
+    health["plugin_system_enabled"] = json!(store.host.is_some());
+    health["web_configured"] = json!(
+        store
+            .main
+            .as_ref()
+            .is_some_and(|cfg| cfg.native_web_search || cfg.gemini_mixed_tools)
+    );
+    health["vision_configured"] = json!(store.main.as_ref().is_some_and(|cfg| cfg.vision_input));
     health["automation_enabled"] = json!(automation);
     health["automation_worker_running"] = json!(automation_running);
     health["memory_embedding_enabled"] = json!(vectors);
@@ -128,11 +136,15 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
         "mode":if vectors { "hybrid" } else { "lexical-only" },
         "degraded":vectors && !vector_running
     });
-    health["memory_self_reflection"] = if database.reader_ok {
-        host::reflection_state(&store).await.unwrap_or(Value::Null)
+    let maintenance = if database.reader_ok {
+        host::maintenance_state(&store).await.unwrap_or(Value::Null)
     } else {
         Value::Null
     };
+    health["memory_self_reflection"] = maintenance["reflection"].clone();
+    health["memory_maintenance_running"] = maintenance["running"].clone();
+    health["memory_maintenance_last_success_at"] = maintenance["last_success_at"].clone();
+    health["plugin_running_count"] = maintenance["plugin_count"].clone();
     if store
         .profile_files
         .as_ref()
@@ -301,7 +313,10 @@ async fn execute(args: Args) -> Result<()> {
                 "operator":operator::endpoint(&owner.data)})
             );
             let router = Router::new()
-                .route("/livez", get(|| async { Json(json!({"live":true})) }))
+                .route(
+                    "/livez",
+                    get(|| async { Json(json!({"live":true,"status":"alive"})) }),
+                )
                 .route("/readyz", get(ready))
                 .route("/healthz", get(health))
                 .with_state(store.clone())
