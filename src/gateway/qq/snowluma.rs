@@ -198,7 +198,7 @@ impl Monitor {
         let quiet = activity.last.map_or(86400.0, |t| t.elapsed().as_secs_f64());
         json!({"connected":connected,"online":online,"good":good,
                "in_flight_count":activity.in_flight+pending,
-               "quiet_seconds":(quiet*100.0).round()/100.0,"display_active":false})
+               "quiet_seconds":(quiet*100.0).round()/100.0,"display_active":crate::host::personal::snowluma_display::active()})
     }
 }
 

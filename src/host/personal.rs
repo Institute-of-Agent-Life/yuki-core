@@ -12,6 +12,7 @@ mod profile_api;
 mod receipts;
 mod selection;
 mod sharing_api;
+pub(crate) mod snowluma_display;
 mod stream;
 mod updates;
 mod upload_body;
