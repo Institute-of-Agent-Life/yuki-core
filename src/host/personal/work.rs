@@ -176,8 +176,14 @@ pub async fn receipt(conn: &mut SqliteConnection, who: &Principal, op: &str) -> 
             .fetch_optional(conn)
             .await?
             .ok_or("not_found")?;
+    // The command has committed, even when the resulting Work is still queued.
+    let kind = r.get::<&str, _>("class");
+    let status = match kind {
+        "client.work_cancel" | "client.work_input" => "succeeded",
+        _ => "accepted",
+    };
     Ok(
-        json!({"found":true,"status":"accepted","operation_kind":r.get::<&str,_>("class"),"payload_hash":r.get::<&str,_>("digest"),"event_id":r.get::<i64,_>("event"),"result":result,"conversation_id":conversation,"target":r.get::<Option<String>,_>("target")}),
+        json!({"found":true,"status":status,"operation_kind":kind,"payload_hash":r.get::<&str,_>("digest"),"event_id":r.get::<i64,_>("event"),"result":result,"conversation_id":conversation,"target":r.get::<Option<String>,_>("target")}),
     )
 }
 pub async fn project(conn: &mut SqliteConnection, who: &Principal, id: &str) -> Result<Value> {

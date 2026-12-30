@@ -788,9 +788,14 @@ def write_out_unknown(ctx, s):
             c.answer(first, journal("not_found"))
             s.until("not_found leaves the control unknown", o, lambda: o.rows(
                 "SELECT 1 FROM work_native_controls WHERE key=? AND state='unknown'", key(prompt)))
-            status, answer = http(o, "POST", f"/client/v1/works/{record}/inputs", phone(o),
-                                  {"request_id": str(uuid.uuid4()), "text": "顺便把日志也看一下"})
+            user_token, input_key = phone(o), str(uuid.uuid4())
+            status, answer = http(o, "POST", f"/client/v1/works/{record}/inputs", user_token,
+                                  {"request_id": input_key, "text": "顺便把日志也看一下"})
             s.equal("the Client's input to the record is queued", status, 200)
+            saved = http_json(o, "/client/v1/requests/" + input_key, user_token)
+            s.equal("accepted Work input has a completed command receipt",
+                    (saved["operation_kind"], saved["status"], saved["target"]),
+                    ("client.work_input", "succeeded", record))
             later = s.until("a later control of the same record is written out", o,
                             lambda: [f for f in c.frames() if intent(f) == "queue"])[0]
             s.equal("an unknown control does not hold back the record's later controls",
@@ -2334,8 +2339,13 @@ def observation_stopped(ctx, s):
             revision = http_json(o, "/client/v1/works/" + first, token_c).get("revision")
             _, detail = http(o, "GET", "/admin/v1/works/" + second, token)
             s.behaviour()
+            cancel_key = str(uuid.uuid4())
             status, client = http(o, "POST", f"/client/v1/works/{first}/cancel", token_c,
-                                  {"request_id": str(uuid.uuid4()), "expected_revision": revision})
+                                  {"request_id": cancel_key, "expected_revision": revision})
+            saved = http_json(o, "/client/v1/requests/" + cancel_key, token_c)
+            s.equal("completed cancel can settle the desktop outbox after a lost response",
+                    (saved["operation_kind"], saved["status"], saved["target"]),
+                    ("client.work_cancel", "succeeded", first))
             status2, admin = http(o, "POST", f"/admin/v1/works/{second}/cancel", token,
                                   {"request_id": str(uuid.uuid4()), "expected_revision": detail.get("data", detail).get("revision")})
             s.equal("both stops are accepted", (status, status2), (200, 200))
