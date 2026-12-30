@@ -441,3 +441,92 @@ async fn retire(db: &mut SqliteConnection, plan: &Journal) -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::blob::Snapshot;
+    use crate::model::profile_store::{catalog, runtime};
+
+    #[test]
+    fn asr_configuration_rejects_unknown_protocols_and_incomplete_connections() -> Result<()> {
+        let mut doc = Catalog::parse(catalog::ORIGINAL)?.public;
+        for protocol in [json!(""), json!("unknown"), json!("Gemini"), json!(1)] {
+            doc["asr"] = json!({"enabled":false, "protocol":protocol});
+            assert!(Catalog::parse(catalog::ORIGINAL)?.patch(&doc).is_err());
+        }
+        let invalid = format!(
+            "{}\n[asr]\nenabled=false\nprotocol='unknown'",
+            catalog::ORIGINAL
+        );
+        assert!(Catalog::parse(&invalid).is_err());
+        doc["asr"] = json!({"protocol":"gemini", "enabled":true, "model":"local"});
+        assert!(Catalog::parse(catalog::ORIGINAL)?.patch(&doc).is_err());
+        doc["asr"]["base_url_env"] = json!("LOCAL_ASR_ENDPOINT");
+        let text = Catalog::parse(catalog::ORIGINAL)?.patch(&doc)?;
+        assert_eq!(Catalog::parse(&text)?.public["asr"], doc["asr"]);
+        doc["asr"]["model"] = json!("");
+        assert!(Catalog::parse(catalog::ORIGINAL)?.patch(&doc).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn asr_overrides_round_trip_through_the_import_and_admin_schemas() -> Result<()> {
+        let input = catalog::ORIGINAL.as_bytes();
+        let original = Catalog::parse(catalog::ORIGINAL)?;
+        let bundle = files::Bundle {
+            configuration: Some(Snapshot::new(input.to_vec())?),
+            secrets: None,
+            keys: BTreeMap::from([("MODEL_TEST_KEY".into(), "local-only".into())]),
+            revision: files::revision(Some(input), None),
+        };
+        let protocols = [
+            "chat_completions",
+            "audio_transcriptions",
+            "deepseek",
+            "minimax",
+            "xai",
+            "gemini",
+        ];
+        let metadata = catalog::metadata()?;
+        let advertised = &metadata["connection_schemas"]["asr"]["properties"]["protocol"];
+        assert_eq!(advertised["enum"], json!(protocols));
+        for protocol in protocols {
+            let row = RowValue {
+                fact: Fact {
+                    id: 1,
+                    version: 1,
+                    key: "asr.protocol".into(),
+                    scope: "global".into(),
+                    mode: "restart_required".into(),
+                    person: None,
+                    space: None,
+                    value_sha256: digest(json!(protocol).to_string().as_bytes()),
+                },
+                value: json!(protocol),
+            };
+            let mut imported = transform::convert(
+                &original,
+                &bundle.keys,
+                &[row],
+                br#"{"ASR_ENABLED":false,"ASR_PROTOCOL":"xai"}"#,
+                None,
+            )?;
+            imported.document["profiles"] = original.public["profiles"].clone();
+            let request = json!({
+                "request_id": "00000000-0000-4000-8000-000000000057",
+                "expected_revision": bundle.revision,
+                "document": imported.document,
+                "api_keys": imported.keys,
+            });
+            let prepared = bundle.prepare(&request)?;
+            let saved = Catalog::parse(std::str::from_utf8(&prepared.configuration)?)?;
+            transform::verify_saved(&saved.raw, &imported)?;
+            runtime::validate_profiles(&saved, &bundle.keys)?;
+            assert_eq!(saved.public["asr"]["protocol"], protocol);
+            assert_eq!(saved.public["asr"]["enabled"], false);
+            assert_eq!(saved.public["profiles"], original.public["profiles"]);
+        }
+        Ok(())
+    }
+}
