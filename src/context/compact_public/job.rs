@@ -318,6 +318,20 @@ pub async fn consider(
     .fetch_one(&mut *conn)
     .await?;
     if !same_window {
+        // A Work, a schedule or a turn of Yuki's own goes on through a reset of its conversation, with what it read.
+        let asked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM executions WHERE id=?1 AND source IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM notification_publications WHERE agent_execution=?1)",
+        )
+        .bind(exec)
+        .fetch_one(&mut *conn)
+        .await?;
+        if manual.is_none() && !asked {
+            if limit.is_some_and(|l| wire::estimate(shape, body) > l) {
+                return Err("model_request_capacity".into());
+            }
+            return Ok(None);
+        }
         if manual.is_some() {
             finish_manual(conn, exec, "window_reset").await?;
         } else {

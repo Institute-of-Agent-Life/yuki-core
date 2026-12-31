@@ -277,20 +277,24 @@ pub async fn prepare(
     zone: &str,
 ) -> Result<Vec<Value>> {
     effects::authorize(conn, exec, actor, true).await?;
-    let row=sqlx::query("SELECT t.conversation,t.window,x.source FROM main_turns t JOIN executions x ON x.id=t.execution WHERE t.execution=?").bind(exec).fetch_one(&mut *conn).await?;
+    let row=sqlx::query("SELECT t.conversation,t.window,x.source,o.kind FROM main_turns t JOIN executions x ON x.id=t.execution LEFT JOIN main_origins o ON o.ref=x.origin WHERE t.execution=?").bind(exec).fetch_one(&mut *conn).await?;
     let entry: String = row.try_get("conversation")?;
     let generation: i64 = row.try_get("window")?;
-    // A plugin's notice asks about its conversation, so Main reads that as for a message there
-    // (upstream `ContextAssembler._assemble_external`). Any other registered source has only the
-    // material granted at registration.
+    // Whatever turn of Yuki's it is, a message's, a notice's, a resumed Work's or her own, Main reads the conversation it
+    // is in (upstream `ContextAssembler.assemble`). A child of a Work and a plugin's run have only what they were given.
     let notice: Option<i64> =
         sqlx::query_scalar("SELECT event FROM notification_publications WHERE agent_execution=?")
             .bind(exec)
             .fetch_optional(&mut *conn)
             .await?;
-    let Some(asked) = row.try_get::<Option<i64>, _>("source")?.or(notice) else {
+    let asked = row.try_get::<Option<i64>, _>("source")?.or(notice);
+    let own = matches!(
+        row.try_get::<Option<&str>, _>("kind")?,
+        Some("self" | "schedule" | "work")
+    );
+    if asked.is_none() && !own {
         return crate::work::questions::resume_history(conn, exec).await;
-    };
+    }
     let saved: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM compact_views WHERE execution=?)")
             .bind(exec)
@@ -312,7 +316,7 @@ pub async fn prepare(
             sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,d.event FROM compact_jobs j JOIN main_dependencies d ON d.execution=j.execution WHERE j.id=?").bind(exec).bind(prior).execute(&mut *conn).await?;
         }
         let ceiling: i64 = sqlx::query_scalar(
-            "SELECT coalesce((SELECT id FROM history_items WHERE source_event=?),0)",
+            "SELECT CASE WHEN ?1 IS NULL THEN 9223372036854775807 ELSE coalesce((SELECT id FROM history_items WHERE source_event=?1),0) END",
         )
         .bind(asked)
         .fetch_one(&mut *conn)
@@ -369,7 +373,12 @@ pub async fn prepare(
             }
         }
     }
-    messages(conn, exec).await
+    let mut read = messages(conn, exec).await?;
+    if asked.is_none() {
+        // What a Work asked elsewhere, or before the window it wakes in.
+        read.extend(crate::work::questions::resume_history(conn, exec).await?);
+    }
+    Ok(read)
 }
 pub(super) async fn messages(conn: &mut SqliteConnection, exec: &str) -> Result<Vec<Value>> {
     let prior: Option<String> =
