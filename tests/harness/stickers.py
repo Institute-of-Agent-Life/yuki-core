@@ -105,10 +105,16 @@ def pictured(params):
 
 
 class Chat(queue.Queue):
-    """A chat model's requests without those to describe a sticker, each of which is refused at once."""
+    """A chat model's requests without those to describe a sticker, each of which is kept in `described` and refused at
+    once. The scene says how many there may be."""
+
+    def __init__(self):
+        super().__init__()
+        self.described = []
 
     def put(self, item, *args, **kwargs):
         if "为共享表情图片建立检索资料".encode() in item[1]:
+            self.described.append(json.loads(item[1]))
             return item[2].put(({"error": {"message": "not here"}}, 0, 400))
         super().put(item, *args, **kwargs)
 
@@ -259,8 +265,10 @@ class Stage:
                            "AND p.operation_id=i.delivery JOIN social_part_receipts r ON r.namespace=p.namespace "
                            "AND r.child=p.child WHERE i.namespace=?", execution)
 
-    def paid(self):
-        return self.o.rows("SELECT count(*) FROM model_attempts")[0][0]
+    def paid(self, vision=None):
+        """All paid requests, or only those to describe a picture, or only the others."""
+        only = "" if vision is None else f" WHERE (coalesce(r.route_task,'')='vision')={int(vision)}"
+        return self.o.rows("SELECT count(*) FROM model_attempts t JOIN model_requests r ON r.id=t.logical" + only)[0][0]
 
 
 def sticker(name, **marks):

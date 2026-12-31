@@ -972,6 +972,64 @@ mod tests {
         assert_eq!(run_id("e", "o"), "6ccf1ac1-af55-5c6a-bcfd-02241e876715");
     }
 
+    #[tokio::test]
+    async fn every_way_of_forgetting_reaches_the_drawing_and_who_was_told_of_it() {
+        use sqlx::Connection;
+        for (table, forget) in [
+            ("source", "INSERT INTO invalidated_sources VALUES(1,'p',1)"),
+            (
+                "mention",
+                "INSERT INTO participation_mention_redactions VALUES('a',1)",
+            ),
+            (
+                "session",
+                "INSERT INTO plugin_session_redactions VALUES('a','r')",
+            ),
+            ("memory", "INSERT INTO memory_read_redactions VALUES('a')"),
+        ] {
+            let data =
+                std::env::temp_dir().join(format!("yuki-drawn-{table}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&data);
+            std::fs::create_dir_all(&data).unwrap();
+            crate::store::bootstrap(&data).await.unwrap();
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(data.join("core.sqlite"))
+                .foreign_keys(false);
+            let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO executions(id,source,original_actor,state) VALUES('a',1,'p','completed'),('b',2,'p','completed');
+                 INSERT INTO operations(namespace,operation_id,action,target,payload,state,result) VALUES
+                  ('a','draw','external','t','{}','failed','{}'),('b','draw','external','t','{}','failed','{}'),
+                  ('b','read','external','t','{}','confirmed','{\"url\":1}');
+                 INSERT INTO drawings(id,execution,operation,logical,state,result) VALUES
+                  ('ra','a','draw','la','failed','{\"url\":1}'),('rb','b','draw','lb','failed','{\"url\":1}');
+                 INSERT INTO drawing_files(run,name,digest) VALUES('ra','n','d'),('rb','m','d');
+                 INSERT INTO drawing_views VALUES('b','read','ra');",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            sqlx::raw_sql(forget).execute(&mut conn).await.unwrap();
+            let left: Vec<(String, bool, bool)> = sqlx::query_as(
+                "SELECT d.id,d.result LIKE '%url%',f.doomed FROM drawings d JOIN drawing_files f ON f.run=d.id ORDER BY d.id",
+            )
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+            assert_eq!(
+                left,
+                [("ra".into(), false, true), ("rb".into(), true, false)],
+                "{table}"
+            );
+            let told: String =
+                sqlx::query_scalar("SELECT result FROM operations WHERE operation_id='read'")
+                    .fetch_one(&mut conn)
+                    .await
+                    .unwrap();
+            assert_eq!(told, r#"{"erased":true}"#, "{table}");
+        }
+    }
+
     #[test]
     fn an_address_is_repeated_unless_it_carries_what_the_deployment_sends() {
         let secrets = ["key-0123".to_owned(), "a/b+c=dd".into(), "eu1".into()];

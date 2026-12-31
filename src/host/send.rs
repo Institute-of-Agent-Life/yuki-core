@@ -198,6 +198,7 @@ impl Hub {
             (&place.stage, &place.entry, place.window),
             place.recipient.as_deref(),
             &place.native,
+            None,
         )
         .await?;
         let selected = if let Some(id) = call.artifact().map(String::as_str) {

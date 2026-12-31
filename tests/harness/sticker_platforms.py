@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from tests.harness import sticker_previews
 from tests.harness.compact import call, reply
-from tests.harness.drawing import BLUE, GREEN, RED, answer_of, picture
+from tests.harness.drawing import BLUE, GREEN, RED, answer_of, inline, picture
 from tests.harness.sticker_recovery import quiet
 from tests.harness.stickers import PLATFORMS, QUIET, RECOVERY, SOCIAL, Chat, Stage, sticker, wire
 from tests.peers.chat.recorder import Recorder
@@ -358,6 +358,7 @@ def absent(ctx, stage, telegram):
     o.until(lambda: state()[0] != "queued")
     ctx.equal("a sticker waits for the gateway it came through, and is collected when that is back",
               (away, state()), (("queued", None), ("collected", None)))
+    o.until(lambda: o.rows("SELECT 1 FROM sticker_descriptions WHERE digest=? AND state='failed'", digest(data)))
 
 
 def scenes(ctx):
@@ -386,5 +387,9 @@ def scenes(ctx):
             sticker_previews.located(ctx, stage, telegram)
             execution, tools, before = waiting(ctx, stage, telegram)
         resumed(ctx, stage, telegram, execution, tools, before)
+        # Three QQ stickers and one of Telegram's that are pictures, and two animations with a still picture.
+        described = [inline(body)[0] for body in http.wires.described]
+        ctx.equal("a model that sees is asked once about each new sticker with a picture, and about nothing else",
+                  (len(described), len(set(described)), stage.paid(vision=True)), (6, 6, 6))
         return {"telegram": "stand-in for the installed gateway", "sent": telegram.sent(), "images":
                 stage.o.rows("SELECT state,error,count(*) FROM social_images GROUP BY state,error ORDER BY 1,2")}

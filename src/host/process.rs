@@ -29,6 +29,29 @@ struct Pending {
     mentions_sha256: Option<String>,
     reply: oneshot::Sender<Result<Value>>,
 }
+/// Why a call has no answer although nobody can say anything was wrong with it. The words are for the log.
+#[derive(Debug)]
+pub(crate) enum Unanswered {
+    /// There is no room for it here or in the plugin, which did nothing with it.
+    Busy,
+    /// It never left.
+    Unsent,
+    /// The session ended while it was open.
+    Lost,
+}
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "plugin busy",
+            Self::Unsent => "plugin outbound queue unavailable",
+            Self::Lost => "plugin session ended before the original reply",
+        })
+    }
+}
+impl std::error::Error for Unanswered {}
+/// The code of a plugin's error that says it has no room and did nothing.
+const BUSY: i64 = -32005;
+
 #[derive(Clone)]
 pub struct Session {
     pub generation: String,
@@ -165,7 +188,7 @@ impl Session {
                     )
                     .await?;
                 }
-                return Err("plugin busy".into());
+                return Err(Unanswered::Busy.into());
             }
             pending.insert(
                 id.clone(),
@@ -199,7 +222,7 @@ impl Session {
                 )
                 .await?;
             }
-            return Err("plugin outbound queue unavailable".into());
+            return Err(Unanswered::Unsent.into());
         }
         let timeout = if let Some(handle) = &handle {
             sqlx::query_scalar::<_,f64>("SELECT json_extract(contract,'$.request_timeout_seconds') FROM code_parents WHERE handle=?").bind(handle).fetch_optional(store.readers()).await?.unwrap_or(patience)
@@ -210,7 +233,11 @@ impl Session {
         };
         match tokio::time::timeout(Duration::from_secs_f64(timeout), rx).await {
             Ok(Ok(reply)) => reply,
-            _ => {
+            Ok(Err(_)) => {
+                self.stop();
+                Err(Unanswered::Lost.into())
+            }
+            Err(_) => {
                 self.stop();
                 Err("plugin did not complete the original request".into())
             }
@@ -226,10 +253,12 @@ fn patience(method: &str, params: &Value) -> f64 {
         // An index of a large collection is built inside one call.
         return 300.0;
     }
-    // A gateway gives one file to or from its platform up to fifty seconds, and says so itself when that is over.
-    if method == "gateway.media"
-        || method == "gateway.dispatch_part" && !params["arguments"]["media"].is_null()
-    {
+    // A gateway gives a file, a part or a recall up to fifty seconds, its wait for a turn and the platform together, and
+    // says itself what came of it when that is over.
+    if matches!(
+        method,
+        "gateway.media" | "gateway.dispatch_part" | "gateway.recall"
+    ) {
         return 60.0;
     }
     let tool = params["name"]
@@ -449,7 +478,6 @@ pub async fn launch(
         let mut peer = Peer::new(binding).expect("validated binding");
         let mut input = BufReader::new(stdout);
         let mut ready = Some(ready);
-        let mut rejected_offer = false;
         let mut callbacks = tokio::task::JoinSet::new();
         loop {
             let mut bytes = Vec::new();
@@ -496,7 +524,6 @@ pub async fn launch(
                         break;
                     }
                     if !accepted {
-                        rejected_offer = true;
                         break;
                     }
                     if let Some(tx) = ready.take() {
@@ -577,6 +604,8 @@ pub async fn launch(
                         }),
                     )
                     .await
+                } else if error && msg["error"]["code"] == BUSY {
+                    Err(Unanswered::Busy.into())
                 } else if error {
                     Err("plugin rejected request".into())
                 } else {
@@ -590,12 +619,11 @@ pub async fn launch(
         writer.abort();
         let _ = writer.await;
         callbacks.abort_all();
-        // Closing stdin lets a rejected peer consume the flushed reason and exit.
-        // A peer that ignores EOF cannot hold up the owner indefinitely.
-        if !rejected_offer
-            || tokio::time::timeout(Duration::from_secs(1), child.wait())
-                .await
-                .is_err()
+        // Closing stdin lets a plugin end what it started itself, such as an upload in a process of its own, and a
+        // rejected one consume the flushed reason. One that ignores EOF cannot hold up the owner indefinitely.
+        if tokio::time::timeout(Duration::from_secs(1), child.wait())
+            .await
+            .is_err()
         {
             let _ = child.kill().await;
             let _ = child.wait().await;

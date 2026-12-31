@@ -194,7 +194,7 @@ def described(ctx, gallery, telegram, seen):
     for name, text, node in (("shared", None, "test_cache_inspection_and_optional_caption_share_real_preview"
                                               "[attachment_tools0]"),
                              ("captioned", "贴纸图注", "test_captioned_sticker_cache_and_collection_share_parent_preview")):
-        change(stage, "UPDATE sticker_descriptions SET at=at-120000")  # the sender's minute is over
+        change(stage, "UPDATE sticker_description_limits SET at=at-120000")  # the sender's minute is over
         still = picture((30, len(name), 160))
         event, data = give(telegram, name, still, text)
         _, body, answer = gallery.asked()
@@ -214,7 +214,7 @@ def described(ctx, gallery, telegram, seen):
         else:
             ctx.witness(PREVIEWS + node, once, original)
 
-    change(stage, "UPDATE sticker_descriptions SET at=at-120000")
+    change(stage, "UPDATE sticker_description_limits SET at=at-120000")
     event, data = give(telegram, "stillborn")
     alone = "an animated sticker whose still picture cannot be fetched is collected, and no vision model is asked"
     ctx.equal(alone, (gallery.collected(event), gallery.ended(event), kept(stage, data), gallery.silent()),

@@ -51,6 +51,9 @@ const MESSAGE: usize = 60 * 1024;
 /// How long a picture waits for a plugin or a receiver that is not connected.
 const PATIENCE: Duration = Duration::from_secs(120);
 const TRIES: u8 = 3;
+/// How often one original is handed over from its beginning again, and what the plugin calls a part it cannot place.
+const RESTARTS: u8 = 3;
+const TRANSFER: &str = "sticker_transfer_failed";
 /// What the plugin and the Host both call an environment whose Manager does not answer.
 const ENVIRONMENT: &str = "sandbox_unavailable";
 
@@ -199,11 +202,24 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
         }
         Change::Open(exec, child) => open(conn, exec, child).await,
         Change::Settled(exec, child, state, error) => {
+            // Its own send may have ended since this was decided. That is the outcome then.
+            let told: Option<String> = sqlx::query_scalar(
+                "SELECT o.state FROM social_images i JOIN operations o ON o.namespace=i.namespace AND o.operation_id=i.delivery
+                 WHERE i.namespace=? AND i.child=?",
+            )
+            .bind(exec)
+            .bind(child)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let (state, error) = match told.as_deref().and_then(finished) {
+                Some(told) if told != *state => (told, None),
+                _ => (*state, error.as_deref()),
+            };
             let row: Option<(Option<String>,)> = sqlx::query_as(
                 "UPDATE social_images SET state=?,error=? WHERE namespace=? AND child=?
                  AND state IN('pending','chosen','sending') RETURNING delivery",
             )
-            .bind(*state)
+            .bind(state)
             .bind(error)
             .bind(exec)
             .bind(child)
@@ -229,7 +245,7 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
             sqlx::query(
                 "UPDATE operations SET state=?,result=? WHERE namespace=? AND operation_id=? AND state='intent'",
             )
-            .bind(*state)
+            .bind(state)
             .bind(receipt)
             .bind(exec)
             .bind(child)
@@ -783,13 +799,15 @@ impl Hub {
         }))
     }
 
-    /// Hands one original to the plugin, unless the collection already has it. Says what was new.
+    /// Hands one original to the plugin, unless the collection already has it. Says what was new. `unheard` are those
+    /// whose last part left and whose answer never came.
     async fn hand_in(
         &self,
         store: &Store,
         qq: &qq::Hub,
         plugin: &str,
         (event, slot, platform, summary): &Waiting,
+        unheard: &mut HashSet<(i64, i64)>,
     ) -> Result<Kept> {
         let data = crate::media::stickers::original(store, qq, *event, *slot)
             .await
@@ -810,11 +828,22 @@ impl Hub {
             )
             .await?;
         let digest = data.digest.clone();
+        let new = describe::New {
+            digest: digest.clone(),
+            mime: crate::media::mime(&data),
+            size: data.data.len(),
+            seen: describe::seen(store).await,
+        };
+        let unheard_of = unheard.remove(&(*event, *slot));
         if known["known"] == true {
-            return Ok(Kept { digest, new: None });
+            return Ok(Kept {
+                digest,
+                new: unheard_of.then_some(new),
+            });
         }
-        let mut offset = 0;
-        for part in data.data.chunks(PART) {
+        let (mut offset, mut restarts) = (0, 0);
+        while offset < data.data.len() {
+            let part = &data.data[offset..data.data.len().min(offset + PART)];
             // The message may be forgotten or edited while its picture is on the way.
             let wanted: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM sticker_sources WHERE event=? AND slot=? AND state='queued')",
@@ -824,6 +853,10 @@ impl Hub {
             .fetch_one(store.readers())
             .await?;
             if !wanted {
+                // What the collection has already stays. If this is not heard, the next picture takes its place.
+                let _ = self
+                    .ask_stickers(plugin, store, &key, json!({"action":"abandon"}))
+                    .await;
                 return Ok(Kept { digest, new: None });
             }
             let answer = self
@@ -834,18 +867,29 @@ impl Hub {
                     json!({"action":"collect","platform":platform,"sha256":data.digest,"size":data.data.len(),
                         "offset":offset,"bytes":STANDARD.encode(part),"summary":summary}),
                 )
-                .await?;
+                .await;
+            let answer = match answer {
+                Ok(answer) => answer,
+                // A plugin that was started anew, or let everything on its way go with a forgotten message, has no
+                // beginning of this one.
+                Err(error)
+                    if error.to_string() == TRANSFER && offset > 0 && restarts < RESTARTS =>
+                {
+                    (offset, restarts) = (0, restarts + 1);
+                    continue;
+                }
+                Err(error) => {
+                    if error.is::<Away>() && offset + part.len() == data.data.len() {
+                        unheard.insert((*event, *slot));
+                    }
+                    return Err(error);
+                }
+            };
             offset += part.len();
             if answer["received"] != offset {
-                return Err("sticker_transfer_failed".into());
+                return Err(TRANSFER.into());
             }
         }
-        let new = describe::New {
-            digest: digest.clone(),
-            mime: crate::media::mime(&data),
-            size: data.data.len(),
-            seen: describe::seen(store).await,
-        };
         Ok(Kept {
             digest,
             new: Some(new),
@@ -873,9 +917,12 @@ impl std::fmt::Display for Later {
 }
 impl std::error::Error for Later {}
 
-/// Whether reading an original failed because its receiver is away, which says nothing about the original.
+/// Whether reading an original failed because its receiver is away or has no room, which says nothing about the
+/// original.
 fn absent(error: &Failure) -> bool {
-    error.is::<qq::NotEnqueued>() || error.is::<super::gateway_media::Away>()
+    error.is::<qq::NotEnqueued>()
+        || error.is::<super::gateway_media::Away>()
+        || error.is::<super::process::Unanswered>()
 }
 
 fn finished(state: &str) -> Option<&'static str> {
@@ -890,6 +937,10 @@ fn finished(state: &str) -> Option<&'static str> {
 async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Receiver<bool>) {
     let mut interval = tokio::time::interval(Duration::from_millis(500));
     let mut tried: HashMap<(i64, i64), (u8, Instant)> = HashMap::new();
+    let mut unheard = HashSet::new();
+    // The last one that had its turn: the round goes on after it, so that however many wait for their receiver, each
+    // of the others is reached.
+    let mut last = (0, 0);
     loop {
         tokio::select! {_=end.changed()=>break,_=interval.tick()=>{}}
         tried.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
@@ -901,9 +952,12 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
             .collect();
         let Ok(rows) = sqlx::query_as::<_, Waiting>(
             "SELECT event,slot,platform,summary FROM sticker_sources WHERE state='queued'
-             AND event||':'||slot NOT IN(SELECT value FROM json_each(?)) ORDER BY event,slot LIMIT 32",
+             AND event||':'||slot NOT IN(SELECT value FROM json_each(?1))
+             ORDER BY (event,slot)<=(?2,?3),event,slot LIMIT 32",
         )
         .bind(json!(resting).to_string())
+        .bind(last.0)
+        .bind(last.1)
         .fetch_all(store.readers())
         .await
         else {
@@ -918,8 +972,9 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
         };
         for row in rows {
             let (event, slot, ..) = row;
+            last = (event, slot);
             let before = tried.get(&(event, slot)).copied();
-            let outcome = match hub.hand_in(&store, &qq, &plugin, &row).await {
+            let outcome = match hub.hand_in(&store, &qq, &plugin, &row, &mut unheard).await {
                 Ok(kept) => Ok(kept),
                 // The plugin or the environment behind it is not up: all of them wait.
                 Err(error) if error.is::<Away>() || error.to_string() == ENVIRONMENT => {
@@ -952,5 +1007,77 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
             let change = Change::Collected(event, slot, outcome);
             let _ = write(&store, super::Change::Sticker(change)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    /// A send `send` with its picture `pic`, whose own send `pic:send` has this state.
+    async fn asked(name: &str, sent: &str) -> SqliteConnection {
+        let data = std::env::temp_dir().join(format!("yuki-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        crate::store::bootstrap(&data).await.unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(data.join("core.sqlite"))
+            .foreign_keys(false);
+        let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO executions(id,source,original_actor,state) VALUES('x',1,'p','completed');
+             INSERT INTO operations(namespace,operation_id,action,target,payload,state,result) VALUES('x','send','external','send','{}','confirmed','{}');
+             INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state,result) VALUES
+              ('x','pic','external','sticker','{}','send',1,'intent',NULL),('x','pic:send','external','send','{}','pic',0,'dispatched','{}');
+             INSERT INTO social_plans VALUES('x','send','p','entry','stage',NULL,'820','group',1,7);
+             INSERT INTO social_images(namespace,operation_id,child,goal,emotion,actor,stage,entry,window,owner,digest,state,delivery)
+              VALUES('x','send','pic','g','','p','stage','entry',1,'stickers','d','sending','pic:send');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE operations SET state=? WHERE operation_id='pic:send'")
+            .bind(sent)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn
+    }
+
+    #[tokio::test]
+    async fn a_receipt_that_came_meanwhile_is_the_outcome() {
+        for (sent, outcome) in [("confirmed", "confirmed"), ("unknown", "unknown")] {
+            let mut conn = asked(&format!("sticker-settled-{sent}"), sent).await;
+            let read_before = Change::Settled("x".into(), "pic".into(), "unknown", None);
+            apply(&mut conn, &read_before).await.unwrap();
+            let settled: (String, String) = sqlx::query_as(
+                "SELECT i.state,o.state FROM social_images i JOIN operations o ON o.operation_id=i.child",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+            assert_eq!(settled, (outcome.to_owned(), outcome.to_owned()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sticker_follows_only_the_same_revision_of_its_route() {
+        let mut conn = asked("sticker-route", "dispatched").await;
+        for (revision, same) in [(Some(7), true), (Some(8), false), (None, false)] {
+            let at = ("stage", "entry", 1);
+            let follows =
+                crate::social::send::follows(&mut conn, "x", "pic:send", at, None, "820", revision);
+            assert_eq!(follows.await.is_ok(), same, "{revision:?}");
+        }
+    }
+
+    #[test]
+    fn one_that_is_away_or_has_no_room_uses_up_no_try() {
+        use crate::host::process::Unanswered;
+        for error in [Unanswered::Busy, Unanswered::Unsent, Unanswered::Lost] {
+            assert!(absent(&error.into()));
+        }
+        assert!(!absent(&"sticker_original_expired".into()));
     }
 }

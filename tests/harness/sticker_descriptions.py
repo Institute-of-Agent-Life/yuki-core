@@ -140,7 +140,9 @@ def limited(ctx, gallery):
     ctx.equal("the plugin is given the description and the text in the picture",
               (noted["description"], noted["ocr_text"]), ("一只猫在笑", "加油"))
     ctx.equal("a description says nothing in the chat and asks no chat model",
-              (gallery.stage.gateway.sent, gallery.stage.paid(), gallery.stage.http.wires.empty()), ([], 0, True))
+              (gallery.stage.gateway.sent, gallery.stage.paid(vision=False), gallery.stage.http.wires.empty()),
+              ([], 0, True))
+    ctx.equal("two descriptions are two paid requests", gallery.stage.paid(vision=True), 2)
     return events
 
 
@@ -205,7 +207,77 @@ def failing(ctx, gallery):
     answer.put(({"error": {"message": "gateway timeout"}}, 0, 504))
     ctx.equal("a description whose gateway stopped waiting may be paid for: it is unknown and not asked for again",
               (gallery.ended(slow), gallery.silent()), (("unknown", None), True))
+    torn = gallery.give("torn", noise(23, 8), 220)
+    _, _, answer = gallery.asked()
+    body, _ = seen(["矛盾"])
+    answer.put(({"choices": body["choices"], "error": {"message": "overloaded"}}, 0, 503))
+    ctx.equal("a failure that comes with an answer is no plain refusal: it is unknown and not asked for again",
+              (gallery.ended(torn), gallery.silent(), gallery.tags(gallery.digest(torn))),
+              (("unknown", None), True, ["[原来的]"]))
     return lost
+
+
+def interrupted(ctx, gallery):
+    """The plugin ends while an original is on its way, and once after it stored one without saying so."""
+    folder, long, short = gallery.stage.folder, noise(60, 128), noise(61, 8)
+    (folder / "quit-part").touch()
+    first = gallery.give("cut-short", long, 221)
+    states = gallery.collected(first)
+    whole, = (gallery.stage.studio.workspace / "stickers/qq/files").glob(gallery.digest(first) + ".*")
+    ctx.equal("an original whose plugin ended between two parts is handed over whole from its beginning",
+              ((folder / "quit-part").exists(), states, whole.read_bytes() == long), (False, ["collected"], True))
+    (folder / "quit-last").touch()
+    second = gallery.give("unheard", short, 222)
+    _, _, answer = gallery.asked()
+    answer.put(seen(["还在"]))
+    ctx.equal("a sticker stored by a plugin that ended before it said so is still described, once",
+              ((folder / "quit-last").exists(), gallery.ended(second), gallery.silent(),
+               gallery.tags(gallery.digest(second))), (False, ("described", None), True, ["还在", "庆祝"]))
+
+
+def crowded(ctx, gallery, telegram):
+    """A gateway without room has done nothing: it is asked again, for the original and for its still picture."""
+    folder, still = telegram.folder, picture((31, 4, 160))
+    for name in ("full-crowded", "full-still-crowded"):
+        (folder / name).touch()
+    event, _ = sticker_previews.give(telegram, "crowded", still)
+    time.sleep(1.5)
+    before = gallery.o.rows("SELECT state FROM sticker_sources WHERE event=?", event)
+    (folder / "full-crowded").unlink()
+    states = gallery.collected(event)
+    waits = gallery.silent(), gallery.bought(event)
+    (folder / "full-still-crowded").unlink()
+    _, _, answer = gallery.asked()
+    answer.put(seen(["拥挤"]))
+    ctx.equal("a sticker and its still picture wait for a gateway that has no room, and nothing is given up",
+              (before, states, waits, gallery.ended(event)),
+              ([("queued",)], ["collected"], (True, ("queued", None)), ("described", None)))
+
+
+def elsewhere(ctx, gallery, telegram):
+    """The last message with a picture is forgotten while its request is out, and the picture comes from elsewhere."""
+    o = gallery.o
+    first = gallery.give("elsewhere", noise(43, 8), 219)
+    gallery.collected(first)
+    digest = gallery.digest(first)
+    _, _, answer = gallery.asked()
+    logical, = o.rows("SELECT logical FROM sticker_descriptions WHERE digest=?", digest)[0]
+    gallery.forget(first)
+    (telegram.folder / "originals" / "elsewhere-too").write_bytes(noise(43, 8))
+    states = gallery.collected(telegram.say([{"type": "media", "kind": "image", "reference": "elsewhere-too",
+                                              "sticker": {"summary": "😂"}}]))
+    answer.put(seen(["太迟"]))
+    ctx.equal("an answer for a forgotten message is not given to the next one with the same picture",
+              (states, gallery.ended(first), gallery.silent(), gallery.kept("telegram", digest)),
+              (["collected"], ("skipped", "sticker_source_removed"), True, ["😂"]))
+    ctx.equal("a description that is over leads to no message and no conversation",
+              o.rows("SELECT m.conversation,x.source,(SELECT count(*) FROM main_dependencies WHERE execution=x.id) "
+                     "FROM executions x JOIN main_origins m ON m.ref=x.origin WHERE m.ref=?", logical), [(None, None, 0)])
+    second, third = (gallery.give(f"after-{seed}", noise(seed, 8), 219) for seed in (44, 45))
+    _, _, answer = gallery.asked()
+    answer.put(seen(["又一张"]))
+    ctx.equal("forgetting a message does not give its sender another description",
+              (gallery.ended(second), gallery.ended(third)), (("described", None), ("skipped", "rate_limited")))
 
 
 def forgotten(ctx, gallery, telegram):
@@ -350,7 +422,10 @@ def scenes(ctx):
             lost = failing(ctx, gallery)
             animated(ctx, gallery, telegram)
             across(ctx, gallery, telegram)
+            interrupted(ctx, gallery)
+            crowded(ctx, gallery, telegram)
             stills = sticker_previews.described(ctx, gallery, telegram, seen)
+            elsewhere(ctx, gallery, telegram)
             forgotten(ctx, gallery, telegram)
             cut = gallery.give("cut", picture(GREEN), 208)
             gallery.asked()

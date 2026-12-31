@@ -1,7 +1,8 @@
 """A stand-in for the sticker plugin: the bundled one's private tool, on plain files instead of the Manager.
 
 It logs every question to observed.jsonl. While `hold-select` exists in its folder a choice is not answered:
-any choice, or once the file has words only one whose goal has such a word."""
+any choice, or once the file has words only one whose goal has such a word. With `quit-part` it ends once after it
+answered a part of a longer original, with `quit-last` once after it stored one and before it says so."""
 
 import base64
 import hashlib
@@ -45,8 +46,8 @@ def collect(args):
     key = args["platform"] + ":" + args["sha256"]
     if args["offset"] == 0:
         arriving[key] = b""
-    held = arriving[key]
-    if len(held) != args["offset"]:
+    held = arriving.get(key)
+    if held is None or len(held) != args["offset"]:
         raise ValueError("sticker_transfer_failed")
     held += base64.b64decode(args["bytes"])
     arriving[key] = held
@@ -61,7 +62,16 @@ def collect(args):
         known[key] = {"id": "sticker-" + args["sha256"][:12], "path": "/workspace/" + relative,
                       "sha256": args["sha256"], "mime": mime, "tags": [args["summary"]] if args["summary"] else []}
         keep(known)
+        quits("quit-last")
     return {"received": len(held)}
+
+
+def quits(name):
+    try:
+        (folder / name).unlink()
+    except FileNotFoundError:
+        return
+    os._exit(9)
 
 
 def keep(known):
@@ -95,6 +105,9 @@ def answer(args):
         return {"known": args["platform"] + ":" + args["sha256"] in stored()}
     if action == "collect":
         return collect(args)
+    if action == "abandon":
+        arriving.clear()
+        return {}
     if action == "select":
         return select(args)
     if action == "annotate":
@@ -122,6 +135,8 @@ def serve(identity, args):
         body = {"ok": False, "error": str(error)}
     log(kind="answered", **said)
     send({"jsonrpc": "2.0", "id": identity, "result": body})
+    if args["action"] == "collect" and args["offset"] == 0 and len(args["bytes"]) < args["size"]:
+        quits("quit-part")
 
 
 binding = Binding.from_json(json.loads(os.environ["YUKI_PLUGIN_BINDING"]))
