@@ -347,7 +347,7 @@ impl Cited {
             .into_iter()
             .collect();
         let mut facts = HashMap::new();
-        let current = layers::chains(conn, layers::DEFAULT_ZONE, &listed, &mut facts).await?;
+        let current = layers::chains(conn, layers::DEFAULT_ZONE, &listed, &mut facts, false).await?;
         let evidence = layers::origins(conn, current.values().map(|(n, _, _)| *n)).await?;
         let walked: BTreeSet<i64> = listed
             .iter()
@@ -432,10 +432,14 @@ impl Cited {
         out
     }
     /// Never render an unpublished successor using the wording of its
-    /// predecessor. Dream cleanup records remapped IDs in a new revision.
+    /// predecessor, nor a fact corrected since the last publication using the
+    /// wording it had. Dream cleanup records remapped IDs in a new revision.
     fn published(&self, content: &Content, root: &str, aud: Audience) -> Content {
         let mut visible = content.clone();
-        let unchanged = |id: &i64| self.current.get(id).is_some_and(|(next, _, _)| next == id);
+        let unchanged = |id: &i64| {
+            self.current.get(id).is_some_and(|(next, _, _)| next == id)
+                && self.facts.get(id).is_some_and(|f| f.published)
+        };
         visible
             .entries
             .retain(|entry| entry.ids().iter().all(unchanged));
