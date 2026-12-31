@@ -7,8 +7,9 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import closing
-from tests.harness.compact import Owner
+from tests.harness.compact import Owner, call, reply
 from tests.harness.memory_recall import Embeddings, World, group, names, space_id, vectors
 from tests.peers.chat.recorder import Recorder
 
@@ -83,6 +84,7 @@ def run(ctx):
     orders = semantic(ctx)
     lexical(ctx)
     documents(ctx)
+    retries(ctx)
     return {"source": pin["source_commit"], "phrase": after, "numbers": numbers, "graph": graph, "ranking": orders}
 
 
@@ -93,6 +95,7 @@ LONG_QUERY = "tests/integration/test_memory_long_query_e2e.py::test_long_query_a
 CLAIMS = "tests/unit/test_embedding_claim_boundaries.py::"
 QUERY_VECTOR = (1.0, 0.0, 0.0, 0.0)
 NAME = "北川"
+OLD_GROUP_NAME, GROUP_NAME = "旧茶社", "咖啡同好群"
 TAILS = ["壶口瀑布", "tournier", "北川", "水壶"]
 
 
@@ -362,8 +365,8 @@ def lexical(ctx):
             events = {"group": w.say("me", "早上好", home), "private": w.say("me", "私聊"),
                       "away": w.say("other", "别的群", away), "other_private": w.say("other", "另一个私聊")}
             w.say("other", "早上好", home)
-            w.say("fan", "数学", mathclub)
-            w.say("twin", "数学", elsewhere)
+            renamed = [w.say("fan", "数学", mathclub) for _ in range(2)]
+            namesake = w.say("twin", "数学", elsewhere)
             source = w.claim("me")
             for label in ("fan", "dated", "student", *("asks%d" % i for i in range(len(TAILS)))):
                 execution[label] = w.claim(label)
@@ -394,7 +397,9 @@ def lexical(ctx):
                                ("end", "2026-09-09T16:00:00Z"), ("unknown", None))},
             **{who + str(i): {**both, "person": w.id(who + str(i)), "body": "武夷山" if tail == NAME else tail, "key": key}
                for i, tail in enumerate(TAILS) for who, key in (("asks", "travel"), ("same", "another"))}})
-        w.write(("INSERT INTO person_names VALUES(?,?)", (w.id("asks%d" % TAILS.index(NAME)), NAME)))
+        w.write(("INSERT INTO person_names VALUES(?,?)", (w.id("asks%d" % TAILS.index(NAME)), NAME)),
+                *[("UPDATE events SET envelope=json_set(envelope,'$.group_name',?) WHERE id=?", (name, event))
+                  for name, event in ((OLD_GROUP_NAME, renamed[0]), (GROUP_NAME, renamed[1]), (GROUP_NAME, namesake))])
         with o.svc.running():
             retrieval(ctx, w, model, facts, execution, home)
             long_queries(ctx, w, model, facts, execution)
@@ -422,6 +427,11 @@ def retrieval(ctx, w, model, facts, execution, home):
               sorted(names(found, facts)), ["first_group", "member", "zhang"])
     ctx.witness(RETRIEVAL + "test_lexical_search_hard_filters_people_groups_and_person_groups",
                 "a search finds the person's, their group's and their in-group facts, never another person's or group's")
+
+    ctx.equal("a group's current name finds that group's facts, not its members' facts there nor a group of the same name"
+              " the reader is not in",
+              [names(w.retrieve(execution["fan"], "fan", name), facts) for name in (GROUP_NAME, OLD_GROUP_NAME)],
+              [["first_group"], []])
 
     ctx.equal("a two-character query stays inside the subject", names(w.retrieve(execution["fan"], "fan", "杭州"), facts), ["city"])
     ctx.equal("query syntax in the text is only text, and stays inside the subject",
@@ -467,6 +477,48 @@ def retrieval(ctx, w, model, facts, execution, home):
     ctx.witness(RETRIEVAL + "test_superseded_fact_is_physically_indexed_but_not_retrieved",
                 "a fact is found before it is corrected", "a corrected fact is no longer found by its old text",
                 "a corrected fact is found by its new text")
+    grounded(ctx, w, model, ex)
+
+
+def grounded(ctx, w, model, ex):
+    """A memory read by its number: the row a search shows, with the evidence this chat may see."""
+    o, who = w.o, w.id("student")
+    content = ("observatory history " * 45).strip()
+    event = w.say("student", content)
+    fact = o.op("memory", "edit", ex, who, "observatory", json.dumps({
+        "action": "add", "subject": {"kind": "person", "person": who}, "fact_key": "history:observatory", "body": content,
+        "evidence": [{"kind": "event", "id": event, "quote": "observatory history"}]}))["fact"]
+    ((number,),) = o.rows("SELECT number FROM memory_facts WHERE id=?", fact)
+    calls = {"search": {"query": "observatory"}, "single": {"fact_id": number}, "mixed": {"fact_id": number, "query": "x"}}
+    turn = w.say("student", "observatory", accept=True)
+    first, q = o.wire(model)
+    reply(q, calls=[call(key, "search_memory", args) for key, args in calls.items()])
+    second, q = o.wire(model)
+    r = {m["tool_call_id"]: json.loads(m["content"]) for m in second["messages"] if m.get("tool_call_id") in calls}
+    reply(q, "")
+    o.finished(turn)
+    ctx.write("grounded-read.json", {"event": event, "replies": r})
+    (memory,) = r["search"]["memories"]
+    ctx.equal("a searched memory keeps its whole content and its number", (memory["content"], memory["fact_id"]), (content, number))
+    ctx.check("a searched memory holds no alias, internal or null field, nor a rule about how to read it",
+              not {"ok", "memory_ref", "evidence_state", "memory_grounding_policy", "proof", "revision"} & {*r["search"], *memory}
+              and None not in memory.values())
+    ctx.equal("a memory read by its number is the row a search shows, with the evidence this chat may see", r["single"],
+              {"memories": [{**memory, "evidence": [{"event_id": event, "excerpt": "observatory history"}]}]})
+    ctx.equal("a number given with a query is refused as invalid arguments", r["mixed"].get("error"), "invalid_arguments")
+    rule = (ctx.root / "src/context/memory-program.txt").read_text(encoding="utf-8").strip()
+    system = "\n".join(m["content"] for m in first["messages"] if m["role"] == "system")
+    ctx.equal("the rule for reading memories stands once, in the system prompt", system.count(rule), 1)
+    ctx.witness("tests/unit/test_memory_result_grounding.py::test_memory_read_result_keeps_complete_fact_and_evidence_without_policy",
+                "a searched memory keeps its whole content and its number",
+                "a searched memory holds no alias, internal or null field, nor a rule about how to read it",
+                "a memory read by its number is the row a search shows, with the evidence this chat may see",
+                "a number given with a query is refused as invalid arguments",
+                "the rule for reading memories stands once, in the system prompt")
+
+    w.withdraw(ex, "student", fact)
+    r = w.searches(model, w.say("student", "还记得吗", accept=True), {"gone": {"fact_id": number}})
+    ctx.equal("a withdrawn memory is not readable by its number", r["gone"].get("error"), "memory_not_found")
 
 
 def long_queries(ctx, w, model, facts, execution):
@@ -586,3 +638,94 @@ def documents(ctx):
     ctx.witness(CLAIMS + "test_ordinary_reconcile_preserves_failed_claim_and_content_change_requeues",
                 "a permanently refused document is not sent again", "new content is embedded afresh with one attempt",
                 "an answer for content replaced in flight is not stored, and the new content is embedded")
+
+
+def retries(ctx):
+    """A document refused with 429 or 5xx is asked again by the worker once upstream's thirty seconds have
+    passed, alone; one the provider worked on, or refused for good, is not. The case moves the refusal's time
+    back instead of waiting."""
+    w = World(ctx, "recall-retries")
+    o = w.o
+    count, partial = 21, "tests/unit/test_embedding_partial_results.py::"
+
+    def good(inputs):
+        return vectors([(1.0, 0.0)] * len(inputs))
+    with Recorder("/v1/embeddings") as peer, Embeddings(peer, good) as provider:
+        with o.svc.running():
+            source = w.claim("me")
+        w.facts(source, {"retry%d" % i: {"person": o.actor, "body": "document %d" % i, "category": "profile"} for i in range(count)})
+
+        def begin(model, batch, answer):
+            """The case's own model, so every document is due; the profile once `answer` settled them all."""
+            provider.requests.clear()
+            provider.answer = answer
+            w.hybrid(peer, 2, batch=batch, model=model)
+
+        def settled(profile):
+            return lambda: o.rows("SELECT count(*) FROM embedding_items i JOIN embedding_requests r ON r.logical=i.logical"
+                                  " WHERE r.profile=? AND i.state IN('stored','missing')", profile) == [(count,)]
+
+        def held(fn, seconds=10):
+            deadline = time.monotonic() + seconds
+            while not fn() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            return fn()
+
+        def sent():
+            return Counter(text for _, inputs in provider.requests for text in inputs)
+        overdue = ("UPDATE model_attempts SET received_at=datetime('now','-31 seconds') WHERE state='rejected'", ())
+        for batch, parameter in ((1, 1), (20, 100)):
+            failed = []
+
+            def once(inputs):
+                if len(inputs) == 1 and not failed:
+                    failed.append(inputs[0])
+                    return b"", 0, 503
+                return good(inputs)
+            begin("retry-%d" % batch, batch, once)
+            with o.svc.running():
+                profile = o.op("memory", "vector-status")["profile"]
+                o.until(settled(profile))
+                time.sleep(1.5)  # five polls
+                early = sent()
+                states = o.rows(
+                    "SELECT i.state,count(*),sum((SELECT count(*) FROM model_attempts a WHERE a.logical=i.logical)),"
+                    "sum(EXISTS(SELECT 1 FROM fact_vectors v WHERE v.fact=i.fact AND v.profile=r.profile AND v.content_hash=i.content_hash))"
+                    " FROM embedding_items i JOIN embedding_requests r ON r.logical=i.logical WHERE r.profile=? GROUP BY i.state ORDER BY i.state", profile)
+            kept = "in batches of %d, a refused document leaves the other vectors stored, each after one attempt" % batch
+            ctx.equal(kept, states, [("missing", 1, 1, 0), ("stored", count - 1, count - 1, count - 1)])
+            waits = "in batches of %d, a refused document is not sent again before its delay has passed" % batch
+            ctx.equal(waits, (len(failed), len(early), set(early.values())), (1, count, {1}))
+            w.write(overdue)
+            with o.svc.running():
+                stored = held(lambda: o.rows("SELECT count(*) FROM fact_vectors WHERE profile=?", profile) == [(count,)])
+                time.sleep(1)
+                paid = sent()
+            again = "in batches of %d, the worker sends only the refused document again, and every vector is stored" % batch
+            ctx.equal(again, (stored, paid.pop(failed[0]), len(paid), set(paid.values())), (True, 2, count - 1, {1}))
+            ctx.witness(partial + "test_retry_only_reissues_failed_documents[%d]" % parameter, waits, again)
+            if batch == 20:
+                ctx.witness(partial + "test_successful_http_batch_survives_other_batch_failure", kept)
+
+        error = {"error": {"type": "server_error"}}
+        answers = [("limited", (error, 0, 429)), ("worked", ({**error, "usage": {"prompt_tokens": 5}}, 0, 503)),
+                   ("gateway", (error, 0, 504)), ("invalid", (error, 0, 400))]
+        refused = {}
+
+        def refuse(inputs):
+            if len(refused) < len(answers):
+                label, answer = answers[len(refused)]
+                refused[label] = inputs[0]
+                return answer
+            return good(inputs)
+        begin("retry-kinds", 1, refuse)
+        with o.svc.running():
+            profile = o.op("memory", "vector-status")["profile"]
+            o.until(settled(profile))
+        w.write(overdue)
+        provider.requests.clear()
+        with o.svc.running():
+            stored = held(lambda: o.rows("SELECT count(*) FROM fact_vectors WHERE profile=?", profile) == [(count - 3,)])
+            time.sleep(1.5)
+        ctx.equal("a rate limit is asked again; a refusal that reported usage, a gateway timeout and an invalid request are not",
+                  (stored, sent()), (True, Counter([refused["limited"]])))

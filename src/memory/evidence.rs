@@ -56,6 +56,17 @@ pub async fn event_proof(conn: &mut SqliteConnection, id: i64, quote: &str) -> R
     if quote.trim().is_empty() {
         return Err("empty event quote".into());
     }
+    find_quote(conn, id, quote)
+        .await?
+        .ok_or_else(|| "quote is absent from original event text or transcript".into())
+}
+/// The proof of a nonempty quote, or None when the event does not hold those words: neither as it is
+/// stored, nor as the model reads its mentions, nor in its transcript.
+pub(crate) async fn find_quote(
+    conn: &mut SqliteConnection,
+    id: i64,
+    quote: &str,
+) -> Result<Option<Proof>> {
     let row=sqlx::query("SELECT e.entry_id,e.raw_actor,e.envelope FROM events e WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(id).fetch_one(&mut *conn).await?;
     let raw: Value = serde_json::from_str(row.try_get("envelope")?)?;
     let texts: Vec<&str> = raw["segments"]
@@ -87,11 +98,11 @@ pub async fn event_proof(conn: &mut SqliteConnection, id: i64, quote: &str) -> R
             .collect::<Vec<_>>()
             .join("\n");
         if speech.is_empty() || !combined.contains(quote) {
-            return Err("quote is absent from original event text or transcript".into());
+            return Ok(None);
         }
         json!([raw, speech])
     };
-    Ok(Proof {
+    Ok(Some(Proof {
         kind: "event",
         key: id.to_string(),
         version: scope::hash(&source),
@@ -100,7 +111,7 @@ pub async fn event_proof(conn: &mut SqliteConnection, id: i64, quote: &str) -> R
         event: Some(id),
         execution: None,
         quote: quote.into(),
-    })
+    }))
 }
 /// Read retained receipts under a separately installed maintenance scope. Action dispatch
 /// continues to use effects::authorize and the live original route.

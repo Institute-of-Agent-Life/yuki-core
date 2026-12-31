@@ -79,10 +79,10 @@ async fn fact(conn: &mut SqliteConnection, number: i64) -> Result<String> {
             .await?,
     )
 }
-/// The fact a read names, if this reader may read it. One that does not exist and one out of reach are
-/// refused alike, by upstream's code.
+/// The fact a read names, if it is current and this reader may read it. One that does not exist, was
+/// withdrawn, has expired or is out of reach is refused alike, by upstream's code.
 async fn readable(conn: &mut SqliteConnection, r: &Reader, number: i64) -> Result<String> {
-    let id: Option<String> = sqlx::query_scalar("SELECT id FROM memory_facts WHERE number=?")
+    let id: Option<String> = sqlx::query_scalar("SELECT id FROM retrieval_documents WHERE number=? AND (valid_until IS NULL OR julianday(valid_until)>julianday('now'))")
         .bind(number)
         .fetch_optional(&mut *conn)
         .await?;
@@ -388,20 +388,18 @@ async fn act(
         Request::Read(number) => {
             let id = readable(conn, r, *number).await?;
             let value = facts::read(conn, r, Some(&id), "", 1, false, false).await?;
-            let mut row = value["items"][0].clone();
+            let row = &value["items"][0];
             sqlx::query("INSERT INTO memory_paid_reads VALUES(?,?,?,?) ON CONFLICT(execution,fact) DO UPDATE SET revision=excluded.revision,proof=excluded.proof").bind(exec).bind(&id).bind(row["revision"].as_i64()).bind(row["proof"].as_str()).execute(&mut *conn).await?;
             bind_sources(conn, exec, &id).await?;
-            // The proof stays with the paid read; the model sees the excerpts this chat may show and a count
-            // of the rest, never a row's ID, author or text beyond that (#692).
-            let fields = row.as_object_mut().ok_or("fact read without a row")?;
-            fields.remove("proof");
-            fields.remove("readable_evidence");
+            // The proof stays with the paid read; the model sees the row a search shows, with the excerpts
+            // this chat may show and a count of the rest, never a row's ID, author or text beyond that (#692).
+            let mut memory = super::search_tool::memory(conn, &id).await?;
             let (shown, hidden) = shown_evidence(conn, r, &id).await?;
-            row["evidence"] = json!(shown);
+            memory["evidence"] = json!(shown);
             if hidden > 0 {
-                row["evidence_hidden"] = json!(hidden);
+                memory["evidence_hidden"] = json!(hidden);
             }
-            return Ok(row);
+            return Ok(json!({"memories":[memory]}));
         }
         Request::Save(s) => return save(conn, r, exec, op, s).await,
         Request::Correct { fact, .. } | Request::Invalidate { fact } => (*fact, change),

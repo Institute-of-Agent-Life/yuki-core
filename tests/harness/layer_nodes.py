@@ -1544,10 +1544,10 @@ def owner_scene(ctx, lab):
     for who, group in (("own-A", None), ("own-B", code)):
         t = lab.turn(who, "读一下记忆", group)
         lines = {marks(line)[0]: line for line in t.resident.split("\n") if marks(line)}
-        read = [t.tools(call("read-%s-%d" % (who, n), "search_memory", {"fact_id": n}))[0] for n in marks(t.resident)]
+        read = [t.tools(call("read-%s-%d" % (who, n), "search_memory", {"fact_id": n}))[0]["memories"][0] for n in marks(t.resident)]
         ctx.equal("F13: every rendered fact reads back by its number with the same text in the %s chat"
                   % ("group" if group else "private"),
-                  [marks(t.resident), ["- %s（fact:%s）" % (" ".join(str(r.get("body")).split()), r.get("fact_id"))
+                  [marks(t.resident), ["- %s（fact:%s）" % (" ".join(str(r.get("content")).split()), r.get("fact_id"))
                                        for r in read], lab.resident_matches(t)],
                   [expected[who], [lines[n] for n in expected[who]], True])
         t.done()

@@ -242,7 +242,7 @@ pub(crate) async fn confirm(
     Ok(out)
 }
 /// One memory as search_memory shows it.
-async fn memory(db: &mut SqliteConnection, fact: &str) -> Result<Value> {
+pub(super) async fn memory(db: &mut SqliteConnection, fact: &str) -> Result<Value> {
     let row = sqlx::query(
         "SELECT d.number,d.scope_type,d.kind,d.content,d.importance,d.confidence,s.status,s.conflict_state,
          strftime('%Y-%m-%dT%H:%M:%S+00:00',d.created_at) AS confirmed,coalesce(p.current_root,p.id) AS person,

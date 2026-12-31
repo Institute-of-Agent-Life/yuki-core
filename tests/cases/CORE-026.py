@@ -520,8 +520,11 @@ def paid_memory(ctx):
             wire, q = receive()
             ctx.equal(
                 "paid read binds original numeric ID and revision",
-                paired(wire, "read")["revision"],
-                1,
+                (
+                    [m["fact_id"] for m in paired(wire, "read")["memories"]],
+                    rows("SELECT revision FROM memory_paid_reads WHERE fact=?", fid),
+                ),
+                ([n], [(1,)]),
             )
             answer(
                 q,
