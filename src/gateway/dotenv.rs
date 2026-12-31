@@ -395,7 +395,7 @@ impl Document {
                 if let Some(name) = &entry.key
                     && !updates.iter().any(|(updated, _)| updated == name)
                 {
-                    found.insert(name, entry.value.clone());
+                    found.insert(name.clone(), entry.value.clone());
                 }
             }
             found
