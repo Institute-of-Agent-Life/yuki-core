@@ -238,6 +238,8 @@ def scenes(ctx):
     with crowded.running():
         early = [crowded.packet("said before the Bot said who it is") for _ in range(1024)]
         early.append(crowded.packet("one more than is kept", 700, at="100"))
+        for packet in early:
+            packet["time"] -= 60
         with closing(crowded.connect()) as peer:
             for packet in early:
                 peer.send(packet)
@@ -248,17 +250,33 @@ def scenes(ctx):
         ctx.equal("nothing an unproven connection said is stored", crowded.rows("SELECT * FROM events"), [])
         with closing(crowded.connect()) as peer:
             prove(peer, "100")
-            asked = {}
-            for action, target, said in (("get_friend_msg_history", "user_id", early[-2]),
-                                         ("get_group_msg_history", "group_id", early[-1])):
-                frame = expect(peer, action)
-                asked[action] = (frame["params"][target], frame["params"]["count"])
-                ack(peer, frame, {"messages": [said]})
+            # The person nobody knows speaks before what they said earlier is fetched.
+            live = crowded.packet("said when the Bot was back")
+            peer.send(live)
+            asked, pages = {}, 0
+            peer.socket.settimeout(90)
+            for action, target, said in (("get_friend_msg_history", "user_id", early[:-1] + [live]),
+                                         ("get_group_msg_history", "group_id", early[-1:])):
+                left = {packet["message_id"] for packet in said} - {live["message_id"]}
+                while left:
+                    frame = expect(peer, action)
+                    params = frame["params"]
+                    asked.setdefault(action, (params[target], params["count"]))
+                    upto = int(params.get("message_seq", live["message_id"]))
+                    page = [packet for packet in said if packet["message_id"] <= upto][-params["count"]:]
+                    left -= {packet["message_id"] for packet in page}
+                    pages += 1
+                    ack(peer, frame, {"messages": page})
             ctx.equal("the next proven connection asks where something was missed", asked,
                       {"get_friend_msg_history": (200, 200), "get_group_msg_history": (700, 21)})
             crowded.until(lambda: crowded.event(early[-1]))
             ctx.equal("what was missed is accepted as if it had just come",
                       [crowded.event(packet)[0][1] for packet in early[-2:]], [1, 1])
+            ctx.equal("every missed message is fetched, page by page, accepted once and in its order",
+                      (crowded.rows("SELECT e.source_key FROM events e JOIN accepted_sources s ON s.event_id=e.id "
+                                    "WHERE e.source_key<>? ORDER BY e.id", str(live["message_id"])),
+                       len(crowded.event(live)), pages > 5),
+                      ([(str(packet["message_id"]),) for packet in early], 1, True))
         crowded.until(lambda: not crowded.state()[1]["connected"])
         with closing(crowded.connect()) as peer:
             prove(peer, "100")

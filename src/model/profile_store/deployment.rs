@@ -12,6 +12,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use toml_edit::{DocumentMut, Item};
 
@@ -49,6 +50,12 @@ pub(crate) struct Converted {
 }
 
 impl Converted {
+    /// What says whether two conversions are one: the source with its keys, and both files as they are written.
+    pub(crate) fn mark(&self) -> Value {
+        json!({"revision":self.revision,"configuration":digest(&self.configuration),
+            "secrets":self.secrets.as_deref().map(digest)})
+    }
+
     /// Whether it may be installed in `directory`: the source is what was converted, no model file is
     /// there yet, and secrets that are there are the ones an interrupted run left. Any others would
     /// count for the converted file, or be lost to it.
@@ -81,6 +88,10 @@ impl Converted {
             )))
         }
     }
+}
+
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Whether a model file is one of 4.2.1's: it routes the Agent, but not every task this Host adds.

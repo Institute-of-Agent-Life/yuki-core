@@ -44,6 +44,16 @@ pub(crate) async fn taken_over(
     sqlx::query("DELETE FROM memory_distill_unread WHERE fact IN(SELECT h.fact FROM upgrade_vector_holds h JOIN memory_facts f ON f.id=h.fact AND f.revision=h.revision)")
         .execute(&mut *db)
         .await?;
+    reached(db, dream_slots, reflection_slots, now).await
+}
+
+/// The nights and hours the earlier installation used up, and the ones reached by `now`, count as run.
+pub(crate) async fn reached(
+    db: &mut SqliteConnection,
+    dream_slots: &[String],
+    reflection_slots: &[String],
+    now: i64,
+) -> Result<()> {
     let settings = settings::get();
     let now: DateTime<Utc> = DateTime::from_timestamp_millis(now).ok_or("time outside calendar")?;
     let night = slot(now, &settings.dream.zone, &[settings.dream.hour])?;

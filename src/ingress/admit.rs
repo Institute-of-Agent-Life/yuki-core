@@ -493,7 +493,8 @@ async fn stored(
 
 /// A message the previous image had received or sent already, whichever Bot brings it again and whichever key the
 /// group has now: it is the one that was taken over, or one that stayed behind, and is not answered. A platform
-/// can give one number to two messages, so the time must agree too.
+/// can give one number to two messages, so the place, the direction and the sender must agree too, and the time where
+/// both have one. Upstream looks at no time: a message without one is the one that was there.
 async fn taken_over(conn: &mut SqliteConnection, f: &Frame) -> Result<Option<Value>> {
     let Some(native) = f
         .native_id
@@ -502,15 +503,21 @@ async fn taken_over(conn: &mut SqliteConnection, f: &Frame) -> Result<Option<Val
     else {
         return Ok(None);
     };
-    let found: Option<(i64, bool, bool, bool)> = sqlx::query_as(
+    let found: Option<(i64, bool, bool, bool)> = sqlx::query_as(&format!(
         "SELECT k.event,EXISTS(SELECT 1 FROM accepted_sources WHERE event_id=k.event),
           EXISTS(SELECT 1 FROM events WHERE id=k.event),EXISTS(SELECT 1 FROM invalidated_sources WHERE source=k.event)
-         FROM upgrade_keys k WHERE k.receiver=?1 AND k.native=?2
-         AND (k.occurred IS NULL OR ?3 IS NULL OR k.occurred/1000=?3/1000) ORDER BY k.event DESC LIMIT 1",
-    )
+         FROM upgrade_keys k WHERE (k.receiver=?1 OR k.receiver IN({EARLIER_RECEIVERS})) AND k.native=?2
+         AND (k.occurred IS NULL OR ?3 IS NULL OR k.occurred/1000=?3/1000)
+         AND k.sent=?4 AND k.room IS ?5 AND k.topic IS ?6 AND (k.sender IS NULL OR k.sender=?7
+          OR k.sender IN(SELECT account FROM qq_account_spellings WHERE stands_for=?7)) ORDER BY k.event DESC LIMIT 1"
+    ))
     .bind(&f.bot_stage)
     .bind(native)
     .bind(f.occurred)
+    .bind(matches!(f.kind, Kind::Echo))
+    .bind(f.space.as_deref().map(crate::upgrade::room))
+    .bind(&f.topic)
+    .bind(&f.account)
     .fetch_optional(conn)
     .await?;
     Ok(found.map(|(event, accepted, here, erased)| {
@@ -524,49 +531,75 @@ async fn taken_over(conn: &mut SqliteConnection, f: &Frame) -> Result<Option<Val
     }))
 }
 
-/// The keys a private message had when its sender's number was one person's under two spellings: the
-/// account that now answers for the number has other stages than the one that sent it then.
-async fn earlier_scopes(conn: &mut SqliteConnection, f: &Frame) -> Result<Vec<String>> {
-    let earlier: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT s.account,a.id FROM qq_account_spellings s LEFT JOIN assignments a ON a.account_id=s.account
-         WHERE s.stands_for=? AND s.one",
-    )
-    .bind(&f.account)
-    .fetch_all(conn)
-    .await?;
+/// SQL: the assignments the receiving Bot had under other spellings of its number.
+const EARLIER_RECEIVERS: &str = "SELECT a.id FROM assignments now
+     JOIN qq_account_spellings s ON s.stands_for=now.account_id
+     JOIN assignments a ON a.account_id=s.account AND a.kind='self' WHERE now.id=?1";
+
+/// The keys a private message could have been stored with under another spelling of its sender's number or of
+/// the Bot's. An earlier assignment counts only when it was this person's, whoever else had the number.
+async fn earlier_scopes(
+    conn: &mut SqliteConnection,
+    f: &Frame,
+    sender: &Facts,
+    receivers: &[String],
+) -> Result<Vec<String>> {
+    let mut senders = vec![(f.account.clone(), sender.stage.clone())];
+    senders.extend(
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "WITH held AS(SELECT s.account,a.id AS stage,coalesce(p.current_root,p.id) AS person
+               FROM qq_account_spellings s LEFT JOIN assignments a ON a.account_id=s.account
+               LEFT JOIN persons p ON p.id=a.original_person WHERE s.stands_for=?1),
+             own AS(SELECT coalesce(current_root,id) AS person FROM persons WHERE id=?2)
+             SELECT account,stage FROM held WHERE person=(SELECT person FROM own)
+             UNION ALL SELECT DISTINCT account,NULL FROM held h WHERE NOT EXISTS(
+               SELECT 1 FROM held o WHERE o.account=h.account AND o.stage IS NOT NULL
+                AND o.person IS NOT (SELECT person FROM own))",
+        )
+        .bind(&f.account)
+        .bind(&sender.actor)
+        .fetch_all(conn)
+        .await?,
+    );
     let mut scopes = Vec::new();
-    for (account, stage) in earlier {
-        let before = Frame {
-            account,
-            ..f.clone()
-        };
-        for stage in [stage.as_deref(), None] {
-            let scope = before.source_scope(stage)?;
-            if !scopes.contains(&scope) {
-                scopes.push(scope);
-            }
+    for receiver in std::iter::once(&f.bot_stage).chain(receivers) {
+        for (account, stage) in &senders {
+            let before = Frame {
+                account: account.clone(),
+                bot_stage: receiver.clone(),
+                ..f.clone()
+            };
+            scopes.push(before.source_scope(stage.as_deref())?);
         }
     }
+    // The first is the key it has now.
+    scopes.remove(0);
     Ok(scopes)
 }
 
 /// A stored frame with every account it names as the one that answers for that number now.
 async fn spell_accounts(conn: &mut SqliteConnection, frame: &mut Frame) -> Result<()> {
+    let sender = (&mut frame.account, None);
     let mentioned = frame.segments.iter_mut().filter_map(|s| match s {
         Segment::Mention {
             account: Some(account),
+            native,
             ..
-        } => Some(account),
+        } => Some((account, native.as_mut())),
         _ => None,
     });
-    for account in std::iter::once(&mut frame.account).chain(mentioned) {
-        let now: Option<String> =
-            sqlx::query_scalar("SELECT stands_for FROM qq_account_spellings WHERE account=?")
-                .bind(account.clone())
-                .fetch_optional(&mut *conn)
-                .await?;
-        if let Some(now) = now {
+    for (account, native) in std::iter::once(sender).chain(mentioned) {
+        let now: Option<(String, String)> = sqlx::query_as(
+            "SELECT a.id,a.native FROM qq_account_spellings s JOIN accounts a ON a.id=s.stands_for WHERE s.account=?",
+        )
+        .bind(account.clone())
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some((now, number)) = now {
             *account = now;
+            if let Some(native) = native {
+                *native = number;
+            }
         }
     }
     Ok(())
@@ -578,7 +611,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
     if let Some(known) = taken_over(conn, f).await? {
         return Ok((known, false));
     }
-    let scope_of = |space: &Option<String>| -> Result<String> {
+    let scope_of = |space: &Option<String>, receiver: &str| -> Result<String> {
         if let Some(image) = &request.shared_image {
             Ok(serde_json::to_string(&(
                 "verified_group",
@@ -589,12 +622,13 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         } else {
             Frame {
                 space: space.clone(),
+                bot_stage: receiver.to_owned(),
                 ..f.clone()
             }
             .source_scope(verified.stage.as_deref())
         }
     };
-    let scope = scope_of(&f.space)?;
+    let scope = scope_of(&f.space, &f.bot_stage)?;
     let mut existing = stored(conn, &scope, &f.source).await?;
     // Rows stored before admission kept one spelling per group may name the group otherwise: the
     // same native message is found under them, and so is the group's entry.
@@ -605,14 +639,27 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         },
         _ => Vec::new(),
     };
-    for space in &older {
-        if existing.is_some() {
-            break;
+    // So it is under another spelling of the Bot's number or, in private, of the sender's.
+    let receivers: Vec<String> = if existing.is_none() && request.shared_image.is_none() {
+        sqlx::query_scalar(EARLIER_RECEIVERS)
+            .bind(&f.bot_stage)
+            .fetch_all(&mut *conn)
+            .await?
+    } else {
+        Vec::new()
+    };
+    if existing.is_none() {
+        let mut scopes = Vec::new();
+        if let Some(space) = &f.space {
+            for receiver in std::iter::once(&f.bot_stage).chain(&receivers) {
+                for space in std::iter::once(space).chain(&older) {
+                    scopes.push(scope_of(&Some(space.clone()), receiver)?);
+                }
+            }
+        } else {
+            scopes = earlier_scopes(conn, f, &verified, &receivers).await?;
         }
-        existing = stored(conn, &scope_of(&Some(space.clone()))?, &f.source).await?;
-    }
-    if existing.is_none() && f.space.is_none() {
-        for scope in earlier_scopes(conn, f).await? {
+        for scope in scopes {
             existing = stored(conn, &scope, &f.source).await?;
             if existing.is_some() {
                 break;
@@ -633,6 +680,11 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         original.space =
             group_recovery::canonical(conn, original.space.as_deref(), &original.bot_stage).await?;
         spell_accounts(conn, &mut original).await?;
+        // Taken in by the Bot under its other spelling, whose assignment is closed: it is not accepted now.
+        let elsewhere = receivers.contains(&original.bot_stage);
+        if elsewhere {
+            original.bot_stage.clone_from(&f.bot_stage);
+        }
         // A person it mentions may have been forgotten since; the stored copy no longer names them.
         let mut again = f.clone();
         let unmarked = again.unmark_stickers(&original);
@@ -662,7 +714,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         }
         (
             row.try_get("id")?,
-            same_actor && row.try_get::<bool, _>("open_entry")?,
+            same_actor && !elsewhere && row.try_get::<bool, _>("open_entry")?,
             false,
         )
     } else {
@@ -785,7 +837,9 @@ async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -
         return Ok(false);
     }
     let reading = reading::read(conn, event, frame).await?;
-    if !super::limits::admit(conn, event, &reading).await? {
+    reading.keep(conn, event).await?;
+    // Upstream runs an agreed deletion before its rate check.
+    if !reading.agreed_deletion() && !super::limits::admit(conn, event, &reading).await? {
         return Ok(true);
     }
     if let Some(work) = &frame.answer_work_id {
@@ -798,7 +852,10 @@ async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -
         Ask::Forget(request) => {
             crate::privacy::confirmation::route(conn, event, request).await?;
         }
-        Ask::Confirm(number) => crate::commands::confirm(conn, event, *number).await?,
+        // Of somebody else's number it says only that nothing waits.
+        Ask::Confirm(number) | Ask::Other(number) => {
+            crate::commands::confirm(conn, event, *number).await?;
+        }
         Ask::Command => {
             if !crate::memory::route(conn, event, &reading.text).await? {
                 crate::commands::route(conn, event, &reading.text).await?;

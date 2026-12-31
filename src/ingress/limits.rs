@@ -1,7 +1,11 @@
 //! Upstream's limits on what people ask: how often within a minute, commands and chat apart, and how
 //! long a message is. They come before the message is a command, a compaction, an answer to a Work or a
 //! turn. A refused message uses up nothing, and its sender is told once.
-use super::{admit, group_recovery::Source, reading::Reading};
+use super::{
+    admit,
+    group_recovery::{Source, canonical},
+    reading::Reading,
+};
 use crate::Result;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -27,7 +31,7 @@ pub(super) async fn admit(
     } else if let Some(most) = crate::settings::get()
         .limits
         .input_characters
-        .filter(|most| !command && length(&reading.text) > *most)
+        .filter(|most| !command && length(&reading.content) > *most)
     {
         format!("消息过长，请控制在 {most} 个字符以内。")
     } else {
@@ -102,13 +106,39 @@ pub(crate) async fn switch_within(
     use sha2::{Digest, Sha256};
     let key = json!([s.namespace, s.group, s.sender, s.occurred, enable]).to_string();
     let key = format!("{:x}", Sha256::digest(key.as_bytes()));
-    sqlx::query("DELETE FROM limited_switches WHERE at<=?")
-        .bind(now.saturating_sub(DAY_MS))
-        .execute(&mut *conn)
-        .await?;
+    for old in [
+        "DELETE FROM limited_switches WHERE at<=?",
+        "DELETE FROM limited_switch_messages WHERE at<=?",
+    ] {
+        sqlx::query(old)
+            .bind(now.saturating_sub(DAY_MS))
+            .execute(&mut *conn)
+            .await?;
+    }
+    // The first of these messages a Bot hears is the first any other Bot heard, and so on.
+    sqlx::query(
+        "INSERT INTO limited_switch_messages(source,bot,native,place,at)
+         SELECT ?1,?2,?3,count(*),?4 FROM limited_switch_messages WHERE source=?1 AND bot=?2
+         ON CONFLICT(source,bot,native) DO NOTHING",
+    )
+    .bind(&key)
+    .bind(&s.bot)
+    .bind(&s.native)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
+    let place: i64 = sqlx::query_scalar(
+        "SELECT place FROM limited_switch_messages WHERE source=? AND bot=? AND native=?",
+    )
+    .bind(&key)
+    .bind(&s.bot)
+    .bind(&s.native)
+    .fetch_one(&mut *conn)
+    .await?;
     let before: Option<bool> =
-        sqlx::query_scalar("SELECT allowed FROM limited_switches WHERE source=?")
+        sqlx::query_scalar("SELECT allowed FROM limited_switches WHERE source=? AND place=?")
             .bind(&key)
+            .bind(place)
             .fetch_optional(&mut *conn)
             .await?;
     if let Some(allowed) = before {
@@ -127,8 +157,9 @@ pub(crate) async fn switch_within(
     let person = person.unwrap_or_else(|| json!(["qq", s.namespace, s.sender]).to_string());
     let space = json!(["qq", s.namespace, s.group]).to_string();
     let allowed = count(conn, None, &person, Some(&space), true, now, rates).await?;
-    sqlx::query("INSERT INTO limited_switches(source,allowed,at) VALUES(?,?,?)")
+    sqlx::query("INSERT INTO limited_switches(source,place,allowed,at) VALUES(?,?,?,?)")
         .bind(key)
+        .bind(place)
         .bind(allowed)
         .bind(now)
         .execute(conn)
@@ -149,14 +180,16 @@ pub(crate) async fn within(
         return Ok(true);
     }
     let row = sqlx::query(
-        "SELECT coalesce(p.current_root,p.id,e.account_id) AS person,CASE WHEN d.scope='group' THEN d.space END AS space
+        "SELECT coalesce(p.current_root,p.id,e.account_id) AS person,CASE WHEN d.scope='group' THEN d.space END AS space,e.bot_stage
          FROM events e LEFT JOIN persons p ON p.id=e.raw_actor LEFT JOIN entries d ON d.id=e.entry_id WHERE e.id=?",
     )
     .bind(event)
     .fetch_one(&mut *conn)
     .await?;
     let person: String = row.try_get("person")?;
+    // An older entry can spell its group otherwise, and a switch is counted by the one spelling.
     let space: Option<String> = row.try_get("space")?;
+    let space = canonical(conn, space.as_deref(), row.try_get("bot_stage")?).await?;
     count(
         conn,
         Some(event),
@@ -227,25 +260,8 @@ fn now() -> Result<i64> {
     )?)
 }
 
-/// The characters upstream counts: what follows a leading mention of the Bot and the word that calls
-/// it, without control characters and trailing blanks.
-fn length(text: &str) -> usize {
-    let mut asked = text.trim();
-    while let Some(rest) = asked.strip_prefix("[提及Agent]") {
-        asked = rest.trim_start();
-    }
-    let prefix = crate::settings::get().conversation.prefix();
-    let content = ["/ai"]
-        .into_iter()
-        .chain(prefix)
-        .find_map(|word| {
-            let head = asked.get(..word.len())?;
-            let called = head == word || word == "/ai" && head.eq_ignore_ascii_case(word);
-            asked[word.len()..].strip_prefix(' ').filter(|_| called)
-        })
-        .map(str::trim)
-        .filter(|content| !content.is_empty())
-        .unwrap_or(text);
+/// The characters upstream counts, without control characters and trailing blanks.
+fn length(content: &str) -> usize {
     let lines: Vec<String> = content
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -263,20 +279,21 @@ fn length(text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::length;
+    use super::{super::reading::content, length};
 
     #[test]
     fn a_message_is_as_long_as_what_it_asks() {
         for (text, characters) in [
             ("你好", 2),
             ("  你好  \r\n嗎\u{7}  ", 4),
-            ("[提及Agent] /ai 你好", 2),
+            // Words that look like a mention are none: upstream skips `for mention in message.mentions` only.
+            ("[提及Agent] /ai 你好", 16),
             ("/AI  你好", 2),
             ("/air 你好", 7),
             // Without a word that calls the Bot upstream counts the mention as well.
             ("[提及Agent] 你好", 12),
         ] {
-            assert_eq!(length(text), characters, "{text}");
+            assert_eq!(length(content(text)), characters, "{text}");
         }
     }
 }

@@ -54,16 +54,13 @@ impl Settings {
     pub(crate) fn prefix(&self) -> Option<&str> {
         self.prefix.as_deref()
     }
-    /// Whether this text, after any leading mention of the Bot, starts with AI_PREFIX.
+    /// Whether this text starts with AI_PREFIX. What a mention of the Bot in front hides, its reader takes off first.
     pub(crate) fn calls(&self, text: &str) -> bool {
         let Some(prefix) = &self.prefix else {
             return false;
         };
-        let mut text = text.trim();
-        while let Some(rest) = text.strip_prefix("[提及Agent]") {
-            text = rest.trim_start();
-        }
-        text.strip_prefix(prefix.as_str())
+        text.trim()
+            .strip_prefix(prefix.as_str())
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     }
     /// Whether IGNORED_BOT_USERS names this account number.
@@ -157,10 +154,18 @@ mod tests {
     #[test]
     fn a_prefix_calls_only_at_the_start_and_as_a_word() {
         let set = given(&[("AI_PREFIX", "!ai")]).unwrap().conversation;
-        for text in ["!ai", " !ai hello", "[提及Agent] !ai hello"] {
+        for text in ["!ai", " !ai hello"] {
             assert!(set.calls(text));
         }
-        for text in ["!aim", "hello !ai", "!AI hello", ""] {
+        // Upstream: `stripped == ai_prefix or stripped.startswith(f"{ai_prefix} ")`. A mention in front is taken
+        // off before, and only a native one: words that look like it hide the prefix.
+        for text in [
+            "!aim",
+            "hello !ai",
+            "!AI hello",
+            "",
+            "[提及Agent] !ai hello",
+        ] {
             assert!(!set.calls(text));
         }
         assert!(!given(&[]).unwrap().conversation.calls("!ai hello"));

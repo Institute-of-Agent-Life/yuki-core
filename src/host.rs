@@ -825,7 +825,7 @@ async fn maintain(store: Store, install: Install, session: process::Session) {
                 let f = serde_json::from_str::<admit_frame::Frame>(&raw);
                 if let (Ok(frame), Some(hub)) = (f, &store.host) {
                     // The words the command was found in.
-                    let Ok(text) = said(&store, &frame).await else {
+                    let Ok(text) = said(&store, event, &frame).await else {
                         continue;
                     };
                     let args = json!({"text":text});
@@ -861,7 +861,7 @@ async fn maintain(store: Store, install: Install, session: process::Session) {
     }
 }
 use crate::ingress::admit as admit_frame;
-async fn said(store: &Store, frame: &admit_frame::Frame) -> Result<String> {
+async fn said(store: &Store, event: i64, frame: &admit_frame::Frame) -> Result<String> {
     let mut reader = store.readers().acquire().await?;
-    crate::ingress::reading::words(&mut reader, frame).await
+    crate::ingress::reading::text(&mut reader, event, frame).await
 }

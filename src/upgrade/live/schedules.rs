@@ -1,5 +1,5 @@
 //! Reminders and recurring tasks people set.
-use super::{Import, Row};
+use super::{Import, Row, may_stay};
 use crate::{Result, work::schedule::Trigger};
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -121,8 +121,9 @@ fn standing(row: &Row, trigger: &Trigger, begun: &Begun, zone: &str, clock: i64)
 
 impl Import {
     /// Whether the version that runs still says where and for whom, as it was allowed then. The previous image
-    /// refused to run one that did not, and the message that asked for it proves less than that.
-    fn authorized(&self, row: &Row, version: &Row, owner: &str, place: u32) -> bool {
+    /// refused to run one that did not, and neither the task's own row nor the message that asked for it is that
+    /// proof. `asked` is the Bot that message came through.
+    fn authorized(&self, row: &Row, version: &Row, owner: &str, place: u32, asked: &str) -> bool {
         let Some(scene) = version
             .json("authority_snapshot_json")
             .filter(Value::is_object)
@@ -142,19 +143,29 @@ impl Import {
             Value::String(value) => wanted(value),
             _ => false,
         };
-        let conversation = scene["canonical_conversation_id"]
-            .as_str()
-            .or(row.text("canonical_conversation_id"));
-        conversation.is_some_and(|id| self.conversations.get(id) == Some(&place))
+        let conversation = scene["canonical_conversation_id"].as_str();
+        // A group's number has to be there, and be this group's. A private conversation has none.
+        let group = match (&here.group, &scene["current_group_id"]) {
+            (None, Value::Null) => true,
+            (Some(group), Value::String(number)) => serde_json::from_str::<[String; 3]>(group)
+                .is_ok_and(|[platform, _, own]| crate::identity::native(&platform, number) == own),
+            _ => false,
+        };
+        group
+            && conversation.is_some_and(|id| self.conversations.get(id) == Some(&place))
             && row
                 .text("canonical_conversation_id")
                 .is_none_or(|id| Some(id) == conversation)
             && bot.is_some_and(|bot| {
                 account(bot).is_some_and(|bot_account| {
-                    [row.text("canonical_presence_id"), here.bot.as_deref()]
-                        .into_iter()
-                        .flatten()
-                        .all(|other| account(other) == Some(bot_account))
+                    [
+                        row.text("canonical_presence_id"),
+                        here.bot.as_deref(),
+                        Some(asked),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .all(|other| account(other) == Some(bot_account))
                         && agrees("canonical_presence_id", &|id| {
                             account(id) == Some(bot_account)
                         })
@@ -274,10 +285,33 @@ impl Import {
                 &zone,
                 clock,
             );
-            if matches!(now.status, "active" | "paused")
-                && !version
-                    .first()
-                    .is_some_and(|version| self.authorized(&row, version, &owner, said.place))
+            let asked_of: String = sqlx::query_scalar("SELECT bot_stage FROM events WHERE id=?")
+                .bind(event)
+                .fetch_one(&mut *db)
+                .await?;
+            let name = script["name"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty());
+            let sources: Vec<_> = [Some(event), said.cause, said.answered]
+                .into_iter()
+                .flatten()
+                .collect();
+            let names = self.names(&sources);
+            // A task that names somebody who was forgotten keeps its number and no word.
+            let tells = [Some(goal), name]
+                .into_iter()
+                .flatten()
+                .all(|words| may_stay(&names, words));
+            if !tells {
+                if matches!(now.status, "active" | "paused") {
+                    now.status = "blocked";
+                    now.due = None;
+                }
+                now.note = Some("also_named_somebody_who_was_forgotten");
+            } else if matches!(now.status, "active" | "paused")
+                && !version.first().is_some_and(|version| {
+                    self.authorized(&row, version, &owner, said.place, &asked_of)
+                })
             {
                 now.status = "blocked";
                 now.due = None;
@@ -316,8 +350,8 @@ impl Import {
             .await?;
             sqlx::query("INSERT INTO schedule_versions(schedule,version,goal,name,trigger_json,zone) SELECT id,version,?2,?3,?4,?5 FROM schedules WHERE id=?1")
                 .bind(id)
-                .bind(goal)
-                .bind(script["name"].as_str().filter(|name| !name.trim().is_empty()))
+                .bind(tells.then_some(goal))
+                .bind(name.filter(|_| tells))
                 .bind(serde_json::to_string(&trigger)?)
                 .bind(&zone)
                 .execute(&mut *db)
