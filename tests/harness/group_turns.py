@@ -40,14 +40,15 @@ def scenes(results, texts):
         def wire(self, what):
             return self.s.wire(f"{self.tag}: {what}", self.o, self.model)
 
-        def says(self, text, *extra, other=False, native=None):
+        def says(self, text, *extra, other=False, native=None, accept=True):
             self.o.seq += 1
             seq, user = self.o.seq, self.bob if other else self.o.user
             frame = {"source": "G-%d" % seq, "native_id": native, "account": user["account"], "space": GROUP,
                      "bot_stage": self.o.bot["assignment"], "reply_bot": "100", "occurred": 100 * seq, "observed": 100 * seq,
                      "kind": "message", "sender": {"nickname": "Bob" if other else "Alice"},
                      "segments": [*extra, {"type": "text", "text": text}]}
-            return self.o.op("ingress", "record", json.dumps(frame, ensure_ascii=False), "--accept")["event"]
+            # What nobody said to Yuki is stored and starts nothing: an ingress that does not accept it.
+            return self.o.op("ingress", "record", json.dumps(frame, ensure_ascii=False), *(["--accept"] if accept else []))["event"]
 
         def turn(self, event):
             """The execution that has the message as its input."""
@@ -98,6 +99,131 @@ def scenes(results, texts):
         """Whether a user line of the request is this message."""
         return any(m["role"] == "user" and text in str(m["content"]) and f"#{event}" in str(m["content"])
                    for m in body["messages"])
+
+    def lines(body, *marks):
+        """The role and mark of each of these texts, in the order the request has them."""
+        found = [(m["role"], str(m["content"]).find(mark), n, mark) for n, m in enumerate(body["messages"]) for mark in marks
+                 if mark in str(m.get("content")) and "<runtime_context>" not in str(m["content"])]
+        return [(role, mark) for role, _, _, mark in sorted(found, key=lambda one: (one[2], one[1]))]
+
+    def overheard(g):
+        """What nobody said to Yuki, while a turn runs: main_agent_turns.py:282-345 reads the whole scope."""
+        g.begin("not said to Yuki")
+        works = g.works()
+        a, _, q = g.opens()
+        quiet = g.says("旁边人的闲聊", other=True, accept=False)
+        body, q = g.read(q)
+        g.equal("the next request shows it once, and it is nobody's request",
+                (lines(body, "旁边人的闲聊"), shown(body, quiet, "旁边人的闲聊"), g.turn(quiet), g.claimed(quiet),
+                 g.o.rows("SELECT 1 FROM main_dependencies WHERE event=?", quiet)),
+                ([("user", "旁边人的闲聊")], True, None, 0, []))
+        body, q = g.read(q)
+        g.equal("a later request of the turn does not show it again", lines(body, "旁边人的闲聊"), [("user", "旁边人的闲聊")])
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        g.equal("three requests answered the turn, without a task", (g.requests(a), g.works() - works), (3, 0))
+        g.o.op("privacy", "erase", "group-overheard", g.person, json.dumps([quiet]))
+        g.equal("its erasure cleans every request that showed it", (
+            g.o.rows("SELECT count(*) FROM model_requests WHERE activation='main:'||? AND request_json!='{}'", g.turn(a)),
+            g.o.rows("SELECT message FROM exec_public_tails WHERE first_event=?", quiet)), ([(0,)], [(None,)]))
+
+    def exposed(g):
+        """The turn waits behind another while B and C are said, so its first request is made after them."""
+        g.begin("said before the first request")
+        works, before = g.works(), len(g.sends())
+        _, _, hold = g.opens("前面的一轮")
+        a, b, c = (g.waits(g.says(text)) for text in (A, B, C))
+        reply(hold, "NO_REPLY")
+        body, q = g.wire("the model is asked for the first message")
+        g.equal("the first request shows what was said since, and asks about its own message",
+                        (lines(body, B, C), A in str(body["messages"][-1]["content"]), g.turn(b) == g.turn(a),
+                         g.turn(c) == g.turn(a)), ([("user", B), ("user", C)], True, False, False))
+        reply(q, "NO_REPLY")
+        for event, text in ((b, B), (c, C)):
+            body, q = g.wire("the model is asked for a message it has shown")
+            g.equal("a message already shown still opens its own turn: " + text[:1], (shown(body, event, text), g.claimed(event)), (True, 1))
+            reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        g.equal("each message had one request, and nothing was sent", (
+            [g.requests(event) for event in (a, b, c)], g.works() - works, len(g.sends()) - before), ([1, 1, 1], 0, 0))
+
+    def task(g, goal, seconds):
+        """A Work of the group that waits so long, and its message."""
+        event, _, q = g.opens(goal)
+        reply(q, calls=[call("start-" + goal, "manage_task", {"action": "start", "goal": "处理那件事"})])
+        _, q = g.wire("the model is asked in its task")
+        reply(q, calls=[call("wait-" + goal, "wait", {"for": [{"seconds": seconds}]})])
+        return event
+
+    def sends(g, q, text):
+        reply(q, calls=[call("say-" + text, "send", {"text": text})])
+        return g.wire("the task is asked after " + text)
+
+    def between(compact):
+        def scene(g):
+            form, marks = "compacted" if compact else "plain", [w + ("-c" if compact else "-p") for w in ("SEND_b0", "USER_mid", "SEND_b1")]
+            b0, mid_text, b1 = marks
+            g.begin("between a task's lines, " + form)
+            if compact:
+                g.o.op("person", "set-admin", g.o.actor, "true")
+                command = g.says("/ai compact")
+                _, q = g.wire("the model is asked for the summary")
+                reply(q, "之前的群聊摘要")
+                g.until("the history is compacted", lambda: g.state(command) == [("completed",)])
+            task(g, "PROJECT_B " + form, 1)
+            _, q = g.wire("the woken task is asked")
+            _, q = sends(g, q, b0)
+            mid = g.waits(g.says("Yuki，" + mid_text, other=True))
+            guest, gq = g.wire("the model is asked for the message")
+            seen, q = g.read(q)
+            shows = g.equal("the task's next request shows the message once, and not the task's own line as said to it",
+                            (shown(seen, mid, mid_text), lines(seen, mid_text), ("user", b0) in lines(seen, b0)),
+                            (True, [("user", mid_text)], False))
+            _, q = sends(g, q, b1)
+            reply(q, calls=[call("rest-" + form, "wait", {"for": [{"seconds": 3600}]})])
+            reply(gq, "NO_REPLY")
+            g.quiet("the message is answered")
+            g.waits(g.says("Yuki，USER_chat"))
+            later, q = g.wire("the model is asked for a later message")
+            order = g.equal("each later request has every line once, in the order they were said, and Yuki's as hers",
+                            (lines(guest, b0, b1), lines(later, *marks), "之前的群聊摘要" in texts(later)),
+                            ([("assistant", b0)], [("assistant", b0), ("user", mid_text), ("assistant", b1)], compact))
+            upto = next(n for n, m in enumerate(guest["messages"]) if b0 in str(m.get("content"))) + 1
+            kept = g.equal("the later request begins with the history the message's own turn read",
+                           later["messages"][:upto] == guest["messages"][:upto], True)
+            reply(q, "NO_REPLY")
+            g.ctx.witness("tests/integration/test_queued_trigger_order_e2e.py::"
+                          f"test_message_observed_between_work_lines_keeps_event_order[{form}]", shows, order, kept)
+        return scene
+
+    def interrupted(g):
+        """Another member is answered between two posts of a woken task."""
+        g.begin("answered between a task's lines")
+        start = task(g, "跟进 B", 1)
+        work, = g.o.rows("SELECT id FROM work_nodes WHERE owner_execution=?", g.turn(start))[0]
+        _, q = g.wire("the woken task is asked")
+        _, q = sends(g, q, "SEND_i0")
+        asked = g.waits(g.says("Yuki，在吗", other=True))
+        guest, gq = g.wire("the model is asked for the guest's message")
+        reply(gq, calls=[call("greet", "send", {"text": "在的呀"})])
+        _, gq = g.wire("the model is asked after its answer")
+        reply(gq, "NO_REPLY")
+        g.until("the guest is answered", lambda: g.state(asked) == [("completed",)])
+        _, q = sends(g, q, "SEND_i1")
+        reply(q, "done")
+        g.until("the task is complete", lambda: g.o.rows("SELECT status FROM work_nodes WHERE id=?", work) == [("completed",)])
+        g.waits(g.says("Yuki，看看记录"))
+        later, q = g.wire("the model is asked for a later message")
+        reply(q, "NO_REPLY")
+        marks = ("跟进 B", "SEND_i0", "在吗", "在的呀", "SEND_i1")
+        view = g.equal("the guest's turn has the task's first line before the guest's message",
+                       lines(guest, *marks), [("user", "跟进 B"), ("assistant", "SEND_i0"), ("user", "在吗")])
+        order = g.equal("a later turn has the guest between the task's two lines, each once", lines(later, *marks),
+                        [("user", "跟进 B"), ("assistant", "SEND_i0"), ("user", "在吗"), ("assistant", "在的呀"), ("assistant", "SEND_i1")])
+        senders = g.o.rows("SELECT x.work_id IS ? FROM operations o JOIN executions x ON x.id=o.namespace "
+                           "WHERE o.target='send' AND o.state='confirmed' ORDER BY o.rowid DESC LIMIT 3", work)[::-1]
+        once = g.equal("the task sent its two lines and the guest's turn the one between", senders, [(1,), (0,), (1,)])
+        g.ctx.witness("tests/integration/test_work_interrupted_send_order_e2e.py::test_interrupted_send_order[wake]", view, order, once)
 
     def joined(final, name):
         def scene(g):
@@ -302,4 +428,5 @@ def scenes(results, texts):
     return [("group-joins", staged("group-a", joined("NO_REPLY", "NO_REPLY"), joined("普通 final", r"\u666e\u901a final"),
                                    answered_once, said_again, attachments, ended(False), ended(True))),
             ("group-rights", staged("group-b", authority(False), authority(True), beside_task(False), beside_task(True), said_later,
-                                    addressed))]
+                                    addressed)),
+            ("group-overheard", staged("group-c", overheard, exposed, interrupted, between(False), between(True)))]

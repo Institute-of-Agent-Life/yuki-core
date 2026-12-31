@@ -114,9 +114,10 @@ pub(super) async fn read(
         "SELECT e.id FROM main_turns t JOIN executions x ON x.id=t.execution
          JOIN entries d ON d.id=t.conversation AND d.scope='group'
          JOIN main_windows w ON w.conversation=t.conversation AND w.generation=t.window
-         JOIN events e ON e.entry_id=t.conversation AND e.id>x.source
+         LEFT JOIN work_talk k ON k.execution=x.id
+         JOIN events e ON e.entry_id=t.conversation AND e.id>coalesce(x.source,k.after_event)
          JOIN history_items h ON h.source_event=e.id AND h.visible
-         WHERE x.id=?1 AND x.origin IS NULL AND json_extract(e.envelope,'$.kind')='message'
+         WHERE x.id=?1 AND (x.origin IS NULL OR k.execution IS NOT NULL) AND json_extract(e.envelope,'$.kind')='message'
           AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE execution=x.id AND event=e.id)
           AND NOT EXISTS(SELECT 1 FROM exec_public_tails WHERE execution=x.id AND first_event=e.id AND last_event=e.id)
           AND NOT EXISTS(SELECT 1 FROM compact_view_items v WHERE v.execution=x.id AND v.item=h.id)
@@ -134,6 +135,20 @@ pub(super) async fn read(
         said.push((event, crate::context::event::line(conn, event, zone).await?));
     }
     Ok(said)
+}
+
+/// A Work wakes in a group: what is said there after its first request is new to it. A worker reads no chat.
+pub(super) async fn woken(conn: &mut SqliteConnection, exec: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO work_talk SELECT x.id,coalesce((SELECT max(id) FROM events),0) FROM executions x
+         JOIN work_runs r ON r.execution=x.id AND r.kind='resume' JOIN work_nodes w ON w.id=r.work AND w.parent IS NULL
+         JOIN main_turns t ON t.execution=x.id JOIN entries d ON d.id=t.conversation AND d.scope='group'
+         WHERE x.id=? AND x.source IS NULL",
+    )
+    .bind(exec)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// The request that carries these lines is reserved in this transaction.
