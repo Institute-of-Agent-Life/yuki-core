@@ -82,6 +82,20 @@ def decided_plugins(ctx, owner, clean):
         with closing(sqlite3.connect(f"file:{owner.data / 'core.sqlite'}?mode=ro", uri=True)) as db:
             kept = db.execute("SELECT enabled FROM host_installations WHERE plugin='added'").fetchall()
         ctx.equal("the start keeps the decision", kept, [(0,)])
+        ctx.equal("a Host that runs added plugins says so", fetch(owner.address, "/healthz")[1]["plugin_system_enabled"], True)
+
+    def enabled(switch):
+        """Whether the next start with this switch has the plugin on, and what the Host says of the switch."""
+        with owner.running(environment={**clean, **switch}):
+            with closing(sqlite3.connect(f"file:{owner.data / 'core.sqlite'}?mode=ro", uri=True)) as db:
+                row, = db.execute("SELECT enabled FROM host_installations WHERE plugin='added'").fetchone()
+            return row, fetch(owner.address, "/healthz")[1]["plugin_system_enabled"]
+
+    clean = {name: value for name, value in clean.items() if name != "PLUGIN_SYSTEM_ENABLED"}
+    code, done = decide(enabled=True)
+    ctx.equal("a plugin is found and approved while the switch is off", (code, done.get("changed")), (0, 1))
+    ctx.equal("it does not run while nothing switches added plugins on", enabled({}), (0, False))
+    ctx.equal("the start with the switch on runs it", enabled({"PLUGIN_SYSTEM_ENABLED": "true"}), (1, True))
     file.write_text(original, encoding="utf-8")
 
 
