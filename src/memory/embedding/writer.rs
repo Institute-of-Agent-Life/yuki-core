@@ -271,6 +271,33 @@ pub async fn dispatch(conn: &mut SqliteConnection, p: &Profile, id: &str) -> Res
     .await?;
     Ok(res)
 }
+/// A request whose execution an erasure fenced can neither be sent nor stored. End it, so the worker goes on:
+/// documents it never sent are free for a new request, and those it sent stay unknown and are not sent again,
+/// because they may have been paid for.
+pub(super) async fn withdraw(conn: &mut SqliteConnection) -> Result<()> {
+    const FENCED: &str = "SELECT r.logical FROM embedding_requests r JOIN executions x ON x.id=r.execution
+      WHERE (r.state='prepared' OR EXISTS(SELECT 1 FROM embedding_items i WHERE i.logical=r.logical AND i.state='pending'))
+      AND (EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=x.source
+          OR i.source IN(SELECT event FROM main_dependencies WHERE execution=x.id))
+        OR EXISTS(SELECT 1 FROM plugin_session_redactions WHERE execution=x.id)
+        OR EXISTS(SELECT 1 FROM participation_mention_redactions WHERE execution=x.id)
+        OR EXISTS(SELECT 1 FROM memory_read_redactions WHERE execution=x.id))";
+    let fenced: Vec<String> = sqlx::query_scalar(FENCED).fetch_all(&mut *conn).await?;
+    if fenced.is_empty() {
+        return Ok(());
+    }
+    let list = serde_json::to_string(&fenced)?;
+    for statement in [
+        "UPDATE embedding_items SET state=CASE WHEN EXISTS(SELECT 1 FROM model_attempts a WHERE a.logical=embedding_items.logical)
+           THEN 'unknown' ELSE 'released' END WHERE state='pending' AND logical IN(SELECT value FROM json_each(?))",
+        "UPDATE embedding_requests SET state='erased' WHERE logical IN(SELECT value FROM json_each(?))",
+        "UPDATE executions SET state='held' WHERE id IN(
+           SELECT execution FROM embedding_requests WHERE logical IN(SELECT value FROM json_each(?)))",
+    ] {
+        sqlx::query(statement).bind(&list).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
 /// The usage an embedding answer reports, success or refusal: its input count, or null when it
 /// reports none. A reported zero stays.
 fn usage(response: &Value) -> String {
@@ -346,6 +373,18 @@ pub async fn settle(
         }
     };
     if row.get::<&str, _>("state") == "erased" {
+        // The outcome is known now. What never left may go again by itself, what was refused or answered
+        // when an operator asks.
+        let next = match http {
+            Outcome::NotSent => "released",
+            Outcome::Unknown => "unknown",
+            Outcome::Ok(_) | Outcome::Rejected(..) => "missing",
+        };
+        sqlx::query("UPDATE embedding_items SET state=? WHERE logical=? AND state='unknown'")
+            .bind(next)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
         return Ok(json!({"state":"erased"}));
     }
     let mut stored = 0;
@@ -442,6 +481,7 @@ pub async fn init(conn: &mut SqliteConnection) -> Result<Value> {
     ] {
         sqlx::query(sql).execute(&mut *conn).await?;
     }
+    withdraw(conn).await?;
     Ok(Value::Null)
 }
 
