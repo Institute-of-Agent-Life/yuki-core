@@ -59,7 +59,7 @@ fn connection(
         .as_ref()
         .is_some_and(|credentials| credentials.key.is_some());
     // A plan login is no permission to draw: OpenAI refuses pictures for a ChatGPT account.
-    if own(raw, "oauth_account", &[])?.is_some() || !routed && !(auto && keyed) {
+    if own(raw, "oauth_account", &[])?.is_some() || !(routed || auto && keyed) {
         return Ok(None);
     }
     let base_url = profile["base_url"]

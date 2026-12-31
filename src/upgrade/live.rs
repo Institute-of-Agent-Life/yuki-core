@@ -657,8 +657,8 @@ fn may_stay(names: &Names, words: &str) -> bool {
         name.is_empty()
             || !words.char_indices().any(|(at, _)| {
                 words[at..].strip_prefix(name.as_str()).is_some_and(|rest| {
-                    !(name.starts_with(letter) && words[..at].ends_with(letter))
-                        && !(name.ends_with(letter) && rest.starts_with(letter))
+                    !(name.starts_with(letter) && words[..at].ends_with(letter)
+                        || name.ends_with(letter) && rest.starts_with(letter))
                 })
             })
     })

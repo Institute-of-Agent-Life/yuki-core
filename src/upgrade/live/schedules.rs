@@ -336,7 +336,7 @@ impl Import {
                 }
             };
             sqlx::query(
-                "INSERT INTO schedules(id,owner,creator_execution,entry,status,next_due,run_count,max_runs) VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO schedules(id,owner,creator_execution,entry,status,next_due,run_count,max_runs,created) VALUES(?,?,?,?,?,?,?,?,?)",
             )
             .bind(id)
             .bind(&owner)
@@ -346,6 +346,7 @@ impl Import {
             .bind(now.due)
             .bind(now.runs)
             .bind(row.number("max_runs"))
+            .bind(row.time("created_at"))
             .execute(&mut *db)
             .await?;
             sqlx::query("INSERT INTO schedule_versions(schedule,version,goal,name,trigger_json,zone) SELECT id,version,?2,?3,?4,?5 FROM schedules WHERE id=?1")

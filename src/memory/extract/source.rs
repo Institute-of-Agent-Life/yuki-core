@@ -26,7 +26,7 @@ impl Event {
     }
     /// The message as a request was shown it: with the names of that time, if each still means the same person.
     /// One that became clear since, because somebody else who used it was forgotten, does not join them.
-    pub(super) fn as_sent(
+    pub(super) fn shown_then(
         mut self,
         aliases: BTreeMap<String, String>,
         version: &str,

@@ -902,6 +902,6 @@ fn usage(line: &str) -> Failure {
 }
 
 /// What follows this many words, for a value that keeps its spaces.
-fn after<'a>(text: &'a str, words: usize) -> &'a str {
+fn after(text: &str, words: usize) -> &str {
     (0..words).fold(text, |rest, _| word(rest).1)
 }

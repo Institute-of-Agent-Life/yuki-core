@@ -586,7 +586,8 @@ pub(super) fn plan(file: &File, action: &str, words: &[&str]) -> Result<Plan> {
             "add <新配置名> <已有配置名> <模型ID> [image_generation]",
         )),
         ("delete", [name, reviewed]) => {
-            if *reviewed != file.view["revision"].to_string() {
+            let revision = file.view["revision"].to_string();
+            if *reviewed != revision {
                 return Err("version_conflict".into());
             }
             deletable(file, name)?;

@@ -124,7 +124,7 @@ fn typed(text: &str) -> Value {
 pub(super) async fn status(store: &Store) -> String {
     let health = store.health().await;
     format!(
-        "Yuki {} 运行中。\n数据库：{}；主 Agent：{}",
+        "Yuki 版本 {} 运行中。\n数据库：{}；主 Agent：{}",
         crate::VERSION,
         if health.reader_ok && health.writer_accepting {
             "正常"
