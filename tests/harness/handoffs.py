@@ -10,6 +10,8 @@ NODE = "tests/integration/test_work_explicit_handoff_e2e.py::test_"
 AMENDMENT = "继续 A，改用 Documents-RED 目录。"
 GROUP = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
 WHERE = {"private": None, "group": GROUP}
+# In a group the Host registers a task, and a busy task hears its person, only when the Bot is spoken to.
+CALLS = {"private": "", "group": "Yuki，"}
 
 
 def scenes(Bench, results, texts, armed):
@@ -113,10 +115,10 @@ def scenes(Bench, results, texts, armed):
         def scene(t):
             tag, group = f"whole {path} {state} {where}", WHERE[where]
             target, _ = t.park(tag, "A", state, group)
-            before = t.requests(target)
-            event = t.says(AMENDMENT, group)
+            before, words = t.requests(target), CALLS[where] + AMENDMENT
+            event = t.says(words, group)
             t.o.seq -= 1
-            same = t.equal(tag, "the same message delivered twice is one input", t.says(AMENDMENT, group, joins=True), event)
+            same = t.equal(tag, "the same message delivered twice is one input", t.says(words, group, joins=True), event)
             _, q = t.wire(tag, "the model is asked for the instruction")
             look = (call("look", "get_tasks", {"id": target}) if path.startswith("get") else call("look", "read_chat", {"limit": 1}))
             seen = {}
@@ -127,7 +129,7 @@ def scenes(Bench, results, texts, armed):
             seen, said = {**seen, **now}, now["transfer"]
             given = t.equal(tag, "the receipt names the one input, which is the whole message",
                             (said.get("status"), said.get("event_id"), t.mail(target)),
-                            ("queued", event, [(said.get("input_id"), AMENDMENT, event)]))
+                            ("queued", event, [(said.get("input_id"), words, event)]))
             shown = t.equal(tag, "the task's request shows the instruction, and nothing holds the task any more",
                             ("Documents-RED" in texts(body), t.waits(target)), (True, False))
             hosts = t.o.rows("SELECT a.work<>?,a.admission FROM work_accept_sources a WHERE a.event=?", target, event)
@@ -145,7 +147,7 @@ def scenes(Bench, results, texts, armed):
         def scene(t):
             tag, group = f"wake {state} {query} {where}", WHERE[where]
             target, _ = t.park(tag, "A", state, group)
-            event = t.says("只唤醒 A。另一个任务用 BLUE 目录。", group)
+            event = t.says(CALLS[where] + "只唤醒 A。另一个任务用 BLUE 目录。", group)
             _, q = t.wire(tag, "the model is asked for the wake")
             if query == "current":
                 _, q, _ = t.b.ask(q, call("read", "read_chat", {"limit": 1}))
@@ -194,9 +196,9 @@ def scenes(Bench, results, texts, armed):
         _, q, seen = t.b.ask(q, call("open", "manage_task", {"action": "start", "goal": "C " + tag}))
         return seen["open"]["work_id"], q
 
-    def interjects(t, tag, q, text):
+    def interjects(t, tag, q, text, group=None):
         """A message that joins the busy task's turn: its event and the request that shows it."""
-        event = t.says(text, joins=True)
+        event = t.says(text, group, joins=True)
         t.s.until(f"{tag}: the message joins the turn", t.o, lambda: t.o.rows("SELECT 1 FROM main_inputs WHERE event=?", event))
         body, q, _ = t.b.ask(q, call("inspect", "get_tasks", {}))
         t.s.check(f"{tag}: the turn's next request shows the message", text in texts(body))
@@ -224,31 +226,31 @@ def scenes(Bench, results, texts, armed):
             t.witness(f"distinct_private_fragments_share_source[{case}]", given)
         return scene
 
-    def interjection(case):
+    def interjection(case, where):
         def scene(t):
-            tag = "interjection " + case
-            target, _ = t.park(tag, "A", "timer")
-            host, q = busy(t, tag)
-            text = "今天开会吗？" if case == "aside" else AMENDMENT
-            event, q = interjects(t, tag, q, text)
+            tag, group = f"interjection {case} {where}", WHERE[where]
+            target, _ = t.park(tag, "A", "timer", group)
+            host, q = busy(t, tag, group)
+            text = CALLS[where] + ("今天开会吗？" if case == "aside" else AMENDMENT)
+            event, q = interjects(t, tag, q, text, group)
             if case == "aside":
                 reply(q, "好的")
                 t.ends(tag, host)
                 kept = t.equal(tag, "a message that is not handed over stays with the busy task",
                                (t.mail(target), t.waits(target), t.goal(host)), ([], True, "C " + tag))
-                t.witness(f"interjection_while_busy[{case}-private]", kept)
+                t.witness(f"interjection_while_busy[{case}-{where}]", kept)
                 return
             reply(q, calls=[hands("transfer", target, event), hands("repeat", target, event)])
             _, q, said, ((body, tq),) = t.split(tag, {"transfer", "repeat"}, 1)
             given = t.equal(tag, "the message itself goes over once, however often it is handed over",
                             (t.mail(target), said["repeat"].get("input_id"), AMENDMENT in texts(body)),
-                            ([(said["transfer"].get("input_id"), AMENDMENT, event)], said["transfer"].get("input_id"), True))
+                            ([(said["transfer"].get("input_id"), text, event)], said["transfer"].get("input_id"), True))
             reply(q, "好的")
             reply(tq, "done")
             t.ends(tag, target)
             t.ends(tag, host)
             kept = t.equal(tag, "the busy task keeps its goal", t.goal(host), "C " + tag)
-            t.witness(f"interjection_while_busy[{case}-private]", given, kept)
+            t.witness(f"interjection_while_busy[{case}-{where}]", given, kept)
         return scene
 
     def woken(source, where):
@@ -393,16 +395,14 @@ def scenes(Bench, results, texts, armed):
 
     # A wait on a delivered question needs a chat connection of its own, which this bench has none of.
     STATES = ("fail", "timer")
-    # The Host registers a task for what a private turn reads, never for a group's: those paths are private here.
     direct = [whole(path, state, where) for where in WHERE for state in STATES
               for path in ("direct", "get_same", "get_next")]
-    read = [whole(path, state, "private") for state in STATES for path in ("read_same", "read_next")]
-    wake = [wake_only(query, state, where) for state in STATES
-            for query, where in (("neutral", "private"), ("current", "private"), ("neutral", "group"))]
+    read = [whole(path, state, where) for where in WHERE for state in STATES for path in ("read_same", "read_next")]
+    wake = [wake_only(query, state, where) for state in STATES for query in ("neutral", "current") for where in WHERE]
     return [("handoff-whole", staged("hand-a", *direct)),
             ("handoff-read", staged("hand-b", *read, *wake)),
             ("handoff-parts", staged("hand-c", partial("neutral"), partial("current"), fragments("direct"), fragments("interjection"),
-                                     interjection("aside"), interjection("explicit"), reset)),
+                                     *(interjection(case, where) for case in ("aside", "explicit") for where in WHERE), reset)),
             ("handoff-refused", staged("hand-d", *(rejected(case) for case in (
                 "member", "member_wake", "private", "group", "fragment", "old", "finish", "cancel")),
                 *(woken(source, where) for source in ("timer", "assigned", "timer_fragment", "assigned_fragment") for where in WHERE))),

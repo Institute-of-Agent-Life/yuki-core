@@ -23,7 +23,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
-from tests.harness import CaseFailure, delegation_owners, delegation_results, handoffs, worker_questions
+from tests.harness import CaseFailure, delegation_owners, delegation_results, group_turns, handoffs, worker_questions
 from tests.harness.cargo_target import cargo_binary
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
@@ -2636,6 +2636,7 @@ UNREAD = delegation_results.scenes(Bench, http, http_json, phone, key, results, 
 OWNERS = delegation_owners.scenes(Bench, key, request, results, texts, ARMED)
 WORKERS = worker_questions.scenes(Bench, results, texts, ARMED)
 HANDOFFS = handoffs.scenes(Bench, results, texts, ARMED)
+GROUPS = group_turns.scenes(results, texts)
 
 
 def client_delegation_routes(ctx, s):
@@ -2834,9 +2835,8 @@ def acp_batch_cancel(ctx, s):
 
 def run(ctx):
     found, outcomes, kept = {}, {}, {}
-    for name, scenario in [("review", review), ("contract", contract)] + K00 + REVIEWED + ROUND2 + ROUND3 + ROUND_E + [
-            ("client-delegations", client_delegation_routes), ("client-acp-cancel", acp_cancel_route),
-            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)] + UNREAD + OWNERS + WORKERS + HANDOFFS:
+
+    def play(name, scenario):
         s = Scenario(ctx, name)
         try:
             found[name] = scenario(ctx, s)
@@ -2846,6 +2846,15 @@ def run(ctx):
             first = str(error) if isinstance(error, CaseFailure) else f"{type(error).__name__}: {error}"
             outcomes[name] = {"passed": False, "phase": s.phase, "first_failure": first}
         kept[name] = {"checkpoints": s.checkpoints, "broken": s.broken}
+
+    # The crash children share their barrier files, so these run one after another. Each of the later ones has an owner,
+    # a store and a model of its own and kills nothing: four of them run side by side.
+    for name, scenario in [("review", review), ("contract", contract)] + K00 + REVIEWED + ROUND2 + ROUND3 + ROUND_E + [
+            ("client-delegations", client_delegation_routes), ("client-acp-cancel", acp_cancel_route),
+            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)]:
+        play(name, scenario)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda scene: play(*scene), UNREAD + OWNERS + WORKERS + HANDOFFS + GROUPS))
     ctx.write("scenarios.json", outcomes)
     ctx.write("invariants.json", kept)
     failed = [name for name, outcome in outcomes.items() if not outcome["passed"]]
