@@ -171,6 +171,11 @@ def taken_over(ctx, database):
     code, calls, errors = python.start(**ACCEPT)
     ctx.equal("the start finishes an interrupted upgrade and reaches the Host", (code, calls[-1], errors),
               (0, "yuki-core --data ROOT/app/data run", ""))
+    ctx.equal("the start gives the Host what it writes, and nothing the previous image reads",
+              ([name for name in python.given if name.startswith("yuki.db")],
+               {"yuki.toml", "handoff.sqlite"} <= set(python.given),
+               [line for line in calls if line.startswith("chown") and "webui-config" in line]),
+              ([], True, ["chown -R 10001:10001 ROOT/app/webui-config/yuki-core"]))
     ctx.equal("the database, its WAL, the model file, its keys and the persona are byte for byte what they were",
               originals(), kept)
     ctx.equal("no copy of the database stays behind", (python.data / ".python-upgrade").exists(), False)
@@ -280,8 +285,30 @@ def never_started(ctx, database):
               (code, "Two personas differ" in errors, python.files()), (0, True, before))
 
 
+def decided(ctx, database):
+    """The core reads the model file as TOML to tell whose form it has; no spelling of a key hides it."""
+    python = Deployment(ctx, "upgrade-quoted-routes", database)
+    python.database.unlink()
+    python.lock.unlink()
+    python.models.write_text(MODELS.replace("\nchat_agent =", '\n"chat_agent" ='), encoding="utf-8")
+    code, _, errors = python.start()
+    ctx.equal("a model file with a quoted route name is converted too", (code, errors, python.converted.is_file()),
+              (0, "", True))
+    # Secrets left beside the place of the converted file belong to nobody known.
+    python.converted.unlink()
+    secrets = python.converted.with_name("model_profiles.secrets.json")
+    secrets.write_text(SECRETS.replace("synthetic-saved-key", "synthetic-older-key"), encoding="utf-8")
+    before = python.files()
+    code, _, errors = python.upgrade()
+    ctx.equal("other secrets beside the converted file stop the upgrade by name",
+              (code, secrets.name in errors, "synthetic-" in errors, json.loads(errors)["public"]),
+              (1, True, False, True))
+    ctx.equal("they are kept and nothing is written", python.files(), before)
+
+
 def scenes(ctx, database):
     refusals(ctx, database)
     taken_over(ctx, database)
     guarded(ctx, database)
     never_started(ctx, database)
+    decided(ctx, database)

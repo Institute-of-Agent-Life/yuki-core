@@ -43,6 +43,7 @@ pub(super) async fn run(
             Ok(permit)
         }
     };
+    let place = &chain::place().await;
     let permit = dispatch(None).await?;
     if permit["dispatch_now"] != true {
         return Ok(());
@@ -58,11 +59,13 @@ pub(super) async fn run(
         None if permit["transcript"] == true => crate::settings::get().audio.timeout,
         None => None,
     };
+    // Upkeep reads and writes far more than a plugin's question does, and nobody waits for it.
+    let patience = if permit["upkeep"] == true { 180 } else { 30 };
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(chain::CONNECT_TIMEOUT)
-        .timeout(timeout.unwrap_or(std::time::Duration::from_secs(30)))
+        .timeout(timeout.unwrap_or(std::time::Duration::from_secs(patience)))
         .build()?;
     let jev = route.jev.is_some();
     let walked = chain::walk(
@@ -81,7 +84,7 @@ pub(super) async fn run(
                 .clone()
                 .zip(permit["foreground_generation"].as_u64());
             async move {
-                let physical = chain::send(client, &hop, &raw);
+                let physical = chain::send_in(place, client, &hop, &raw);
                 match preempted {
                     Some(((active, _), generation)) => tokio::select! {
                         biased;

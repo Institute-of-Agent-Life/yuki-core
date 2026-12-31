@@ -456,7 +456,9 @@ impl Import {
         row: &Row,
         used: &mut HashSet<i64>,
     ) -> Result<()> {
-        let id = row.number("id").ok_or("chat_events.id cannot be read")?;
+        let id = row
+            .number("id")
+            .ok_or_else(|| crate::refused("chat_events.id cannot be read"))?;
         let conversation = row.string("canonical_conversation_id");
         let yuki = row.string("author_kind") == "yuki";
         let caused = row.number("caused_by_event_id");
@@ -560,7 +562,7 @@ impl Import {
         let observed = row
             .time("observed_at")
             .or(occurred)
-            .ok_or("chat_events.observed_at cannot be read")?;
+            .ok_or_else(|| crate::refused("chat_events.observed_at cannot be read"))?;
         let source = match (&native, yuki) {
             (Some(native), false) => native.clone(),
             (Some(native), true) => format!("echo:{native}"),
@@ -715,7 +717,7 @@ impl Import {
             return self.stages.values().find(|stage| stage.id == *bot).cloned();
         }
         let platform = serde_json::from_str::<Value>(place.group.as_deref()?).ok()?;
-        let number = row.text("bot_user_id")?;
+        let number = crate::identity::native(platform[0].as_str()?, row.text("bot_user_id")?);
         let mut bots = self.stages.values().filter(|stage| {
             stage.person.is_none()
                 && platform[0] == stage.platform.as_str()
@@ -742,7 +744,7 @@ impl Import {
             return Some(stage.clone());
         }
         let person = self.persons.get(person)?;
-        let number = row.text("sender_user_id")?;
+        let number = crate::identity::native(platform, row.text("sender_user_id")?);
         let mut same: Vec<_> = self
             .stages
             .values()
@@ -918,7 +920,9 @@ impl Import {
                         text: any(&["text"]).unwrap_or_default(),
                     },
                     "mention" | "at" => {
-                        let number = text(&data["source"]["data"]["qq"]).or(any(&["qq"]));
+                        let number = text(&data["source"]["data"]["qq"])
+                            .or(any(&["qq"]))
+                            .map(|number| crate::identity::native("qq", &number).to_owned());
                         let whole =
                             |name: &str| data[name].as_u64().and_then(|n| usize::try_from(n).ok());
                         Segment::Mention {

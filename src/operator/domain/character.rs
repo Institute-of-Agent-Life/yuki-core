@@ -40,7 +40,18 @@ pub(super) async fn start(db: &mut SqliteConnection, service: &Service) -> Resul
         value["display_name"] = json!(service.name);
         put(db, "character-profile", &value).await?;
     }
-    Ok(())
+    put(db, "character-aliases", &json!(service.aliases)).await
+}
+/// What people call the character: its current name, and BOT_ALIASES as of this start.
+pub(crate) async fn names(db: &mut SqliteConnection) -> Result<Vec<String>> {
+    let mut names: Vec<String> = match get(db, "character-aliases").await? {
+        Some(aliases) => serde_json::from_value(aliases)?,
+        None => Vec::new(),
+    };
+    if let Some(profile) = get(db, "character-profile").await? {
+        names.extend(profile["display_name"].as_str().map(str::to_owned));
+    }
+    Ok(names)
 }
 pub(super) async fn read(db: &mut SqliteConnection) -> Result<Value> {
     get(db, "character-profile")

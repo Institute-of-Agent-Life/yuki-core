@@ -228,7 +228,7 @@ pub(super) async fn prepare(db: &mut SqliteConnection, c: &Change, g: &Granted) 
     let extraction_format = c.params["format"] == "extraction";
     if extraction_format {
         let contract: Value =
-            serde_json::from_str(include_str!("../../../fixtures/extract/v4-batch.json"))?;
+            serde_json::from_str(include_str!("../../memory/extract/contract.json"))?;
         jsonschema::validator_for(&contract["schema"])?
             .validate(&receipt["result"])
             .map_err(|error| error.to_string())?;

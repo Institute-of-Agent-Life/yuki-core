@@ -284,7 +284,10 @@ impl Import {
             let account = Account {
                 native: one
                     .and_then(|person| self.persons.get(person).cloned())
-                    .unwrap_or_else(|| row.string("external_account_id")),
+                    .unwrap_or_else(|| {
+                        crate::identity::native(&platform, &row.string("external_account_id"))
+                            .to_owned()
+                    }),
                 platform,
             };
             let target = self.account(db, &id, &account).await?;
@@ -360,7 +363,7 @@ impl Import {
         let seen = row
             .time("first_seen_at")
             .or(row.time("created_at"))
-            .ok_or("account_assignments.first_seen_at cannot be read")?;
+            .ok_or_else(|| crate::refused("account_assignments.first_seen_at cannot be read"))?;
         // The Host opens an app's account without a proven start, and finds it again only that way.
         let started = row
             .time("started_at")

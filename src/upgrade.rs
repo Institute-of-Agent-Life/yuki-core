@@ -70,7 +70,7 @@ fn state(source: &Path) -> Result<Value> {
                 let modified = meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
                 json!({"bytes":meta.len(),"modified":modified.to_string()})
             }
-            Ok(_) => return Err("data/yuki.db is not a regular file".into()),
+            Ok(_) => return Err(crate::refused("data/yuki.db is not a regular file")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Null,
             Err(error) => return Err(error.into()),
         });
@@ -84,9 +84,11 @@ fn state(source: &Path) -> Result<Value> {
 
 fn receipt(data: &Path) -> Result<Option<Value>> {
     match fs::read(data.join(RECEIPT)) {
-        Ok(bytes) => Ok(Some(
-            serde_json::from_slice(&bytes).map_err(|_| "data/.python-upgrade.json is damaged")?,
-        )),
+        Ok(bytes) => {
+            Ok(Some(serde_json::from_slice(&bytes).map_err(|_| {
+                crate::refused("data/.python-upgrade.json is damaged")
+            })?))
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -103,7 +105,11 @@ fn stopped(source: &Path) -> Result<Option<File>> {
     let path = sidecar(source, ".application.lock");
     let file = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => File::open(path)?,
-        Ok(_) => return Err("data/yuki.db.application.lock is not a regular file".into()),
+        Ok(_) => {
+            return Err(crate::refused(
+                "data/yuki.db.application.lock is not a regular file",
+            ));
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => File::open(source)?,
         Err(error) => return Err(error.into()),
     };
@@ -132,7 +138,7 @@ impl Operation {
         let id = note["operation"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .ok_or("data/.python-upgrade.begun is damaged")?;
+            .ok_or_else(|| crate::refused("data/.python-upgrade.begun is damaged"))?;
         Ok(Some(Self {
             data: data.to_owned(),
             id: id.to_owned(),
@@ -164,7 +170,11 @@ impl Operation {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
             Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err("data/.python-upgrade is not this upgrade's; move it away".into()),
+            Ok(_) => {
+                return Err(crate::refused(
+                    "data/.python-upgrade is not this upgrade's; move it away",
+                ));
+            }
         }
         if self.owns() {
             // The marker goes last, so that an interrupted removal can still be finished.
@@ -181,7 +191,7 @@ impl Operation {
             return Ok(());
         }
         fs::remove_dir(&directory)
-            .map_err(|_| "data/.python-upgrade is not this upgrade's; move it away".into())
+            .map_err(|_| crate::refused("data/.python-upgrade is not this upgrade's; move it away"))
     }
     fn owns(&self) -> bool {
         fs::read(self.data.join(WORK).join(MARKER)).is_ok_and(|id| id == self.id.as_bytes())
@@ -196,7 +206,9 @@ struct Snapshot<'a>(&'a Operation);
 impl<'a> Snapshot<'a> {
     fn take(operation: &'a Operation, source: &Path) -> Result<Self> {
         if sidecar(source, "-journal").try_exists()? {
-            return Err("data/yuki.db has an unfinished transaction (yuki.db-journal); start and stop the previous image once".into());
+            return Err(crate::refused(
+                "data/yuki.db has an unfinished transaction (yuki.db-journal); start and stop the previous image once",
+            ));
         }
         operation.clean()?;
         let directory = operation.data.join(WORK);
@@ -249,7 +261,7 @@ async fn settle(copy: &Path) -> Result<()> {
             .fetch_all(&mut db)
             .await?;
         if busy != 0 || mode != "delete" || integrity != ["ok"] {
-            return Err("data/yuki.db fails its integrity check".into());
+            return Err(crate::refused("data/yuki.db fails its integrity check"));
         }
         Ok(())
     }
@@ -290,7 +302,7 @@ async fn read(db: &mut SqliteConnection) -> Result<Contents> {
     .await?;
     let present: BTreeSet<&str> = tables.iter().map(|(name, _)| name.as_str()).collect();
     if !present.contains("alembic_version") || !present.contains("chat_events") {
-        return Err("data/yuki.db is not a Python Yuki database".into());
+        return Err(crate::refused("data/yuki.db is not a Python Yuki database"));
     }
     let is_virtual = |sql: &str| sql.to_ascii_uppercase().starts_with("CREATE VIRTUAL TABLE");
     let indexes: Vec<String> = tables
@@ -399,11 +411,10 @@ fn stale(earlier: &Value, found: &Contents) -> bool {
 }
 
 fn refusal(refused: &[String]) -> Box<dyn std::error::Error + Send + Sync> {
-    format!(
+    crate::refused(format!(
         "the Python deployment has not been taken over; its files are unchanged and the previous image still runs it: {}",
         refused.join("; ")
-    )
-    .into()
+    ))
 }
 
 /// Write private files of this module's own, whole and in the given order.
@@ -440,15 +451,20 @@ impl Models {
     }
     fn converted(&self) -> Result<Option<deployment::Converted>> {
         if self.target().try_exists()? {
-            deployment::verify(&self.target())
-                .map_err(|error| self.unnamed(&format!("{MODELS}/{MODEL_FILE}: {error}")))?;
+            deployment::verify(&self.target()).map_err(|error| {
+                crate::refused(
+                    self.unnamed(&format!("{MODELS}/{MODEL_FILE}: {}", crate::said(&*error))),
+                )
+            })?;
             return Ok(None);
         }
         let converted = deployment::convert(&self.source).map_err(|error| {
-            self.unnamed(&format!(
-                "the model file MODEL_PROFILES_FILE names: {error}"
-            ))
+            crate::refused(self.unnamed(&format!(
+                "the model file MODEL_PROFILES_FILE names: {}",
+                crate::said(&*error)
+            )))
         })?;
+        converted.fits(&self.source, &self.directory)?;
         Ok(Some(converted))
     }
     /// An error without the value of the setting: a path can say who runs this.
@@ -464,6 +480,7 @@ impl Models {
     }
     fn install(&self, converted: &deployment::Converted) -> Result<()> {
         fs::create_dir_all(&self.directory)?;
+        converted.fits(&self.source, &self.directory)?;
         let mut files = Vec::new();
         if let Some(secrets) = &converted.secrets {
             files.push((deployment::SECRETS, secrets.as_slice()));
@@ -486,7 +503,9 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
         }
         // Python Yuki was set up here and never started: only its model file needs a new form.
         let mut left_out = Vec::new();
-        if let Some(converted) = models.converted()? {
+        if deployment::needed(&models.source)
+            && let Some(converted) = models.converted()?
+        {
             models.install(&converted)?;
             left_out = converted.left_out;
         }
@@ -521,7 +540,7 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let accepted = accepted_now || earlier.is_some();
     let mut refused = Vec::new();
     let converted = models.converted().unwrap_or_else(|error| {
-        refused.push(error.to_string());
+        refused.push(crate::said(&*error));
         None
     });
     let left_out = converted
@@ -585,7 +604,9 @@ impl Taking<'_> {
     /// Asked right before each store commits what was read.
     fn unchanged(&self) -> Result<()> {
         if state(self.source)? != *self.before {
-            return Err("data/yuki.db changed while it was read; stop whatever writes it".into());
+            return Err(crate::refused(
+                "data/yuki.db changed while it was read; stop whatever writes it",
+            ));
         }
         Ok(())
     }
@@ -604,7 +625,7 @@ impl Taking<'_> {
         let (found, missing) = match read {
             Ok(read) => read,
             Err(error) => {
-                refused.push(error.to_string());
+                refused.push(crate::said(&*error));
                 return Err(refusal(&refused));
             }
         };
@@ -669,7 +690,9 @@ impl Taking<'_> {
                 self.accepted_now,
                 &unchanged,
             );
-            taken.await.map_err(|error| refusal(&[error.to_string()]))?
+            taken
+                .await
+                .map_err(|error| refusal(&[crate::said(&*error)]))?
         } else {
             (Value::Null, Vec::new())
         };

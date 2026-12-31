@@ -35,6 +35,12 @@ pub struct Engine {
     client: reqwest::Client,
     query_locks: [tokio::sync::Mutex<()>; 32],
 }
+impl Engine {
+    /// The profile the stored vectors belong to.
+    pub(crate) fn identity(&self) -> String {
+        self.profile.identity()
+    }
+}
 pub enum Outcome {
     Ok(String),
     /// A refusal with its whole body, read up to REFUSAL_BYTES.
@@ -134,7 +140,14 @@ async fn transport(
     client: &reqwest::Client,
     id: &str,
 ) -> Result<Value> {
-    // Waiting comes before the dispatch is recorded: a request given up here was never sent.
+    // A missing key and a wait come before the dispatch is recorded: a request given up here was never sent.
+    let key = if let Some(key) = &p.credential {
+        Some(key.as_str().to_owned())
+    } else if p.credential_hash.is_some() {
+        return Err("original_embedding_credentials_unavailable".into());
+    } else {
+        p.key_env.as_ref().map(std::env::var).transpose()?
+    };
     let _permit = match REQUESTS.as_ref() {
         Some(requests) => Some(requests.acquire().await?),
         None => None,
@@ -152,12 +165,8 @@ async fn transport(
                 .ok_or("missing original embedding request")?
                 .to_owned(),
         );
-    if let Some(key) = &p.credential {
-        req = req.bearer_auth(key.as_str());
-    } else if p.credential_hash.is_some() {
-        return Err("original_embedding_credentials_unavailable".into());
-    } else if let Some(key) = &p.key_env {
-        req = req.bearer_auth(std::env::var(key)?);
+    if let Some(key) = key {
+        req = req.bearer_auth(key);
     }
     let outcome = match req.send().await {
         Ok(mut r) if r.status().is_success() => {

@@ -134,6 +134,8 @@ pub enum Mutation {
     Privacy(crate::privacy::Action),
     /// These people have no command secrets left.
     SecretsErased(Vec<String>),
+    SecretPlace(String),
+    SecretPlaceGone(String),
     Search(Box<crate::model::search::Change>),
     Drawing(Box<crate::model::drawing::Change>),
     Model(Box<crate::model::attempt::Action>),
@@ -336,6 +338,7 @@ impl Driver for SqliteDriver {
                 return crate::ingress::admit::claim(self.connection(), *event).await;
             }
             Mutation::ObserveQqAccount(namespace, native) => {
+                let native = crate::identity::native("qq", native);
                 let conn = self.connection();
                 let id = crate::identity::new_id(conn).await?;
                 sqlx::query(
@@ -365,6 +368,23 @@ impl Driver for SqliteDriver {
             Mutation::SecretsErased(people) => {
                 sqlx::query("DELETE FROM pending_secret_erasures WHERE person IN(SELECT value FROM json_each(?))")
                     .bind(serde_json::to_string(people)?)
+                    .execute(self.connection())
+                    .await?;
+                return Ok(Value::Null);
+            }
+            Mutation::SecretPlace(path) => {
+                sqlx::query("INSERT OR IGNORE INTO command_secret_places VALUES(?)")
+                    .bind(path)
+                    .execute(self.connection())
+                    .await?;
+                sqlx::query("INSERT OR IGNORE INTO pending_secret_erasures SELECT person FROM forgotten_people")
+                    .execute(self.connection())
+                    .await?;
+                return Ok(Value::Null);
+            }
+            Mutation::SecretPlaceGone(path) => {
+                sqlx::query("DELETE FROM command_secret_places WHERE path=?")
+                    .bind(path)
                     .execute(self.connection())
                     .await?;
                 return Ok(Value::Null);
@@ -470,6 +490,8 @@ pub struct Store {
     pub main: Option<Arc<crate::runtime::main::Config>>,
     /// The people's command credentials: a file the `yuki` command and the sandbox Manager write.
     pub(crate) command_secrets: Option<Arc<Path>>,
+    /// The data directory.
+    pub(crate) data: Option<Arc<Path>>,
     commands: mpsc::Sender<Command>,
     readers: SqlitePool,
     // A long pair of authorized reports can occupy both ordinary readers.
@@ -614,6 +636,7 @@ impl Store {
             search: None,
             main: None,
             command_secrets: None,
+            data: None,
             host: None,
             commands,
             readers,

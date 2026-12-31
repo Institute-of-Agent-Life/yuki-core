@@ -15,7 +15,7 @@ use sqlx::SqliteConnection;
 use std::sync::{Arc, LazyLock};
 
 static GOLD: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../fixtures/extract/v4-batch.json"))
+    serde_json::from_str(include_str!("extract/contract.json"))
         .expect("fixed v4 extraction contract")
 });
 #[derive(Clone, Serialize, Deserialize)]
@@ -162,6 +162,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
     let mut profile: Profile = serde_json::from_value(job["profile"].clone())?;
     crate::model::profile_store::runtime::ready(store, &mut profile)?;
     let task: Task = serde_json::from_value(job["task"].clone())?;
+    let place = &chain::place().await;
     let permit = attempt::invoke(
         store,
         attempt::Action::Dispatch {
@@ -193,7 +194,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
                 },
             )
         },
-        |hop, raw, _| async move { Some(chain::send(client, &hop, &raw).await) },
+        |hop, raw, _| async move { Some(chain::send_in(place, client, &hop, &raw).await) },
         |hop, body| hop.protocol.usage(body),
     )
     .await?;

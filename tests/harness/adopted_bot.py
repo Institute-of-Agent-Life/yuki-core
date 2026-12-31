@@ -14,6 +14,7 @@ from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 KEY = "adopted-bot-synthetic-key"
+CLOSED = "00000000-0000-4000-8000-000000000723"
 PATH = "/onebot/v11/snowluma/ws"
 MAIN = """
 [main]
@@ -64,13 +65,20 @@ class Deployment:
     def connect(self, bot="100", key=KEY):
         return Peer(self.svc.address, bot, key, path=PATH)
 
-    def refused(self, name, reason, *, bot="100", key=KEY, signed_in=None):
-        """A connection that is closed for this reason, after it says which account it is signed in to."""
-        with closing(self.connect(bot, key)) as peer:
+    def refused(self, name, reason, *, bot="100", key=KEY, signed_in=None, path=PATH, early=None):
+        """A connection that is closed for this reason, after it says which account it is signed in to. Nothing
+        else is ever asked of it, and what it sends before its answer is `early`."""
+        with closing(Peer(self.svc.address, bot, key, path=path)) as peer:
+            if early is not None:
+                peer.send(early)
             if signed_in is not None:
-                prove(peer, signed_in)
+                ask = peer.receive()
+                self.ctx.equal(name + ": it is first asked who it is", ask["action"], "get_login_info")
+                ack(peer, ask, {"user_id": int(signed_in), "nickname": "Bot"})
             frame = peer.receive()
             while frame is not None:
+                if frame.get("action") != "get_login_info":
+                    raise AssertionError(f"a refused connection was asked for {frame.get('action')}")
                 frame = peer.receive()
             self.ctx.equal(name, peer.closure, (1008, reason))
 
@@ -136,9 +144,14 @@ def scenes(ctx):
             d.refused("a connection that does not say who it is is not adopted", "identity_unverified")
             ctx.equal("no refused connection leaves a Bot or an account", (d.bots(), d.rows("SELECT * FROM accounts")),
                       ([], []))
-            with closing(d.connect()) as peer:
+            with closing(d.connect()) as peer, closing(d.connect()) as queued:
                 prove(peer, "100")
                 d.until(lambda: d.state()[1]["online"])
+                prove(queued, "101")
+                while queued.receive() is not None:
+                    pass
+                ctx.equal("a connection that waited while the Bot was adopted proves its own account",
+                          queued.closure, (1008, "identity_mismatch"))
                 ctx.equal("the first proven connection is the deployment's Bot", d.bots(), [("qq", "qq", "100", "active")])
                 d.refused("a second Bot with the token is not adopted", "unavailable", bot="101")
                 ctx.equal("the deployment still has its one Bot", [row[2] for row in d.bots()], ["100"])
@@ -152,6 +165,28 @@ def scenes(ctx):
                 ctx.equal("the stranger became a person under the name they use",
                           d.rows("SELECT p.name,p.admin FROM persons p JOIN assignments s ON s.original_person=p.id "
                                  "JOIN accounts a ON a.id=s.account_id WHERE a.native='200'"), [("Alice", 0)])
+                again = d.packet("the same account in another spelling", 700)
+                again["user_id"] = "00200"
+                peer.send(again)
+                d.until(lambda: d.event(again))
+                ctx.equal("an account number has one spelling, however the gateway writes it",
+                          d.rows("SELECT a.native,count(DISTINCT e.raw_actor) FROM events e JOIN accounts a "
+                                 "ON a.id=e.account_id WHERE a.native LIKE '%200' GROUP BY a.native"), [("200", 1)])
+                d.svc.command("operator", "person", "create", CLOSED, name="an operator names a person")
+                named = d.svc.command("operator", "account", "open", "qq", "qq", "0300", "1", "--person", CLOSED,
+                                      "--start", "1", name="an operator opens an account")["assignment"]
+                d.svc.command("operator", "account", "enabled", named, "false", "2",
+                              name="an operator closes an account")
+                closed = d.packet("the closed account speaks")
+                closed["user_id"] = 300
+                peer.send(closed)
+                after = d.packet("after the closed account", 700)
+                peer.send(after)
+                d.until(lambda: d.event(after))
+                ctx.equal("an account closed under another spelling stays closed",
+                          (d.rows("SELECT a.native,s.status FROM accounts a JOIN assignments s ON s.account_id=a.id "
+                                  "WHERE a.native LIKE '%300'"), any(row[1] for row in d.event(closed))),
+                          ([("300", "disabled")], False))
                 text = "一二三四五六七八九十"
                 reply(answer, calls=[call("out", "send", {"text": text})])
                 parts = []
@@ -174,7 +209,21 @@ def scenes(ctx):
                 ctx.check("an enabled group answers when the Bot is mentioned", "the Bot was asked" in raw)
                 reply(answer)
                 ctx.equal("the answered message is accepted", d.event(asked)[0][1], 1)
+        with d.running(OBSERVE_ENABLED_GROUPS="false"):
+            for name, path in (("SnowLuma's", PATH), ("the older", "/onebot/100")):
+                stray = d.packet("said to another account", 700, at="100")
+                d.refused(f"after a restart {name} endpoint refuses another account", "identity_mismatch",
+                          signed_in="101", path=path, early=stray)
+                ctx.equal(f"nothing another account sent to {name} endpoint is stored", d.event(stray), [])
+            d.refused("after a restart a connection that does not say who it is is refused", "identity_unverified")
+            with closing(d.connect()) as peer:
+                early = d.packet("said while the Bot is asked who it is", 700, at="100")
+                peer.send(early)
+                prove(peer, "100")
+                reply(model.receive(timeout=12)[1])
+                ctx.equal("what a proven Bot heard before its answer is kept", d.event(early)[0][1], 1)
         with d.running(OBSERVE_ENABLED_GROUPS="false"), closing(d.connect()) as peer:
+            prove(peer, "100")
             d.until(lambda: d.state()[1]["online"])
             ctx.equal("a restart uses the adopted Bot", d.bots(), [("qq", "qq", "100", "active")])
             plain, asked = d.packet("not kept", 700), d.packet("asked again", 700, at="100")
@@ -198,11 +247,104 @@ def scenes(ctx):
     return {"bot": d.bots(), "refused": ["wrong token", "mismatch", "unverified", "second Bot", "two Bots", "example"]}
 
 
+def called(ctx):
+    """Upstream's rule for a group that asks to be mentioned: a reply to the Bot and a call by its name count too.
+    The inputs are those of its test_name_call_e2e.py, in the configuration that names: no automatic replies."""
+    d = Deployment(ctx, "called-by-name", ENABLED_GROUPS="700", CONVERSATION_AUTO_REPLY_ENABLED="false")
+    sent = []
+
+    def answered(peer, packet):
+        """The model answers this message, and one reply is delivered. Returns the reply's message id."""
+        peer.send(packet)
+        raw, answer = model.receive(timeout=12)
+        ctx.check("the model is asked about: " + plain_text(packet["message"]), plain_text(packet["message"]) in raw)
+        reply(answer, calls=[call("answer" + str(d.mid), "send", {"text": "在"})])
+        frame = expect(peer, "send_group_msg")
+        sent.append(94000 + len(sent))
+        ack(peer, frame, {"message_id": sent[-1]})
+        reply(model.receive(timeout=12)[1])
+        return sent[-1]
+
+    def silent():
+        try:
+            model.receive(timeout=0.5)
+        except queue.Empty:
+            return True
+        return False
+
+    def quoting(text, target):
+        packet = d.packet(text, 700)
+        packet["message"].insert(0, {"type": "reply", "data": {"id": str(target)}})
+        return packet
+
+    with Recorder() as model:
+        file = d.svc.data / "yuki.toml"
+        with file.open("a", encoding="utf-8") as config:
+            config.write(MAIN % json.dumps(model.url))
+        with d.running(), closing(d.connect()) as peer:
+            prove(peer, "100")
+            d.until(lambda: d.state()[1]["online"])
+            first = d.packet("Yuki 今天在吗", 700)
+            own = answered(peer, first)
+            peer.send(first)
+            for text in ("问问yuki吧", "YUKI，看这个"):
+                answered(peer, d.packet(text, 700))
+            ctx.check("a repeated delivery of a call is not answered again", len(sent) == 3 and silent())
+            answered(peer, d.packet("在吗", 700, at="100"))
+            answered(peer, quoting("那明天呢", own))
+
+            member = d.packet("在吗", 700, at="777")
+            member["message"][0]["data"]["name"] = "Yuki"
+            robot = d.packet("Yuki 在吗", 700)
+            robot["user_id"], robot["sender"] = 4242, {"nickname": "B", "is_bot": True}
+            person = d.packet("Yuki 说得对吗，另一个人问", 700)
+            person["user_id"], person["sender"] = 4243, {"nickname": "C", "is_bot": True}
+            ignored = [d.packet("Yukiko 你好", 700), d.packet("ayuki 和 yukihira", 700), member, robot, person,
+                       quoting("同意", person["message_id"])]
+            for packet in ignored:
+                peer.send(packet)
+            d.until(lambda: d.event(ignored[-1]))
+            ctx.equal("another word, another member's mention, a bot and a quoted name call nobody",
+                      [d.event(packet)[0][1] for packet in ignored], [0] * len(ignored))
+            ctx.check("the model is asked about none of them", silent())
+
+            echo = {**d.packet("我在别的设备上说的", 700), "post_type": "message_sent", "user_id": 100}
+            peer.send(echo)
+            d.until(lambda: d.rows("SELECT 1 FROM event_locators WHERE native_id=?", str(echo["message_id"])))
+            answered(peer, quoting("你刚才说的", echo["message_id"]))
+            ctx.check("a reply to what the Bot said on another device is answered", True)
+        named = file.read_text(encoding="utf-8")
+        file.write_text(named.replace('name="Yuki"', 'name="Aria"'), encoding="utf-8")
+        with d.running(BOT_ALIASES="小雪", OBSERVE_ENABLED_GROUPS="false"), closing(d.connect()) as peer:
+            prove(peer, "100")
+            d.until(lambda: d.state()[1]["online"])
+            old = d.packet("Yuki 在吗", 700)
+            peer.send(old)
+            answered(peer, d.packet("Aria 在吗", 700))
+            ctx.equal("a name the Bot no longer has calls nobody, and is not stored without observation",
+                      d.event(old), [])
+            answered(peer, d.packet("小雪在吗", 700))
+            ctx.equal("each call was answered once", d.rows("SELECT count(*) FROM social_outbound"), [(len(sent),)])
+    ctx.witness("tests/integration/test_name_call_e2e.py::test_role_name_is_an_explicit_group_call[semantic_off]",
+                *(f"the model is asked about: {text}" for text in ("Yuki 今天在吗", "问问yuki吧", "YUKI，看这个",
+                                                                   "Aria 在吗", "小雪在吗")),
+                "a repeated delivery of a call is not answered again",
+                "another word, another member's mention, a bot and a quoted name call nobody",
+                "the model is asked about none of them",
+                "a name the Bot no longer has calls nobody, and is not stored without observation",
+                "each call was answered once")
+    return {"answered": len(sent)}
+
+
 def limits(ctx):
     """Upstream's small limits on a deployment that sets them: who is told what, and what the model never sees."""
     d = Deployment(ctx, "limited-deployment", ENABLED_GROUPS="700", MAX_INPUT_CHARACTERS="20",
-                   PER_USER_REQUESTS_PER_MINUTE="2", GLOBAL_LLM_CONCURRENCY="1", AUTOMATION_ENABLED="false",
+                   PER_USER_REQUESTS_PER_MINUTE="3", GLOBAL_LLM_CONCURRENCY="1", AUTOMATION_ENABLED="false",
                    EXECUTION_TRACE_RETENTION_DAYS="14")
+    # Requests on record as sent, and requests that are ready and were never sent.
+    calls = ("SELECT (SELECT count(*) FROM model_attempts WHERE state='dispatched'),(SELECT count(*) FROM "
+             "model_requests r WHERE NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=r.id))")
+    late = "请求过于频繁，请稍后再试。"
     kept = "SELECT DISTINCT expires-created FROM control_trace_entries"
 
     def told(peer):
@@ -228,11 +370,13 @@ def limits(ctx):
             ctx.equal("a message over MAX_INPUT_CHARACTERS is answered by the Host", told(peer),
                       "消息过长，请控制在 20 个字符以内。")
             nothing_asked("the model never sees the overlong message")
+            # As upstream counts, the overlong message was one of the sender's three.
             peer.send(d.packet("每天提醒我"))
             raw, private = model.receive(timeout=12)
             ctx.check("a message within the limit reaches the model", "每天提醒我" in raw)
             peer.send(d.packet("group question", 700, at="100"))
             nothing_asked("GLOBAL_LLM_CONCURRENCY holds a second call back")
+            ctx.equal("a call that waits for its place is not recorded as sent", d.rows(calls), [(1, 1)])
             reply(private, calls=[call("plan", "manage_schedule", {
                 "action": "create", "goal": "提醒", "name": "提醒", "trigger": {"type": "after", "seconds": 1}})])
             seen = []
@@ -248,13 +392,43 @@ def limits(ctx):
                       and "automation_disabled" in json.dumps(results))
             ctx.equal("a refused task is not stored", d.rows("SELECT count(*) FROM schedules"), [(0,)])
             peer.send(d.packet("third question"))
-            ctx.equal("a third message within the minute is answered by the Host", told(peer), "请求过于频繁，请稍后再试。")
+            ctx.equal("a third message within the minute is answered by the Host", told(peer), late)
             nothing_asked("the model never sees the message over the rate")
             d.until(lambda: d.rows("SELECT count(*) FROM limited_inputs WHERE reply_state='confirmed'") == [(2,)])
             ctx.equal("each refused message is answered once",
                       d.rows("SELECT count(*) FROM limited_inputs l JOIN executions x ON x.id=l.execution "
                              "WHERE x.state='completed'"), [(2,)])
+            asked = [d.packet(text) for text in ("/ai memory list", "/ai memory show " + "9" * 30, "/ai memory list")]
+            said = []
+            for packet in asked:
+                peer.send(packet)
+                said.append(told(peer))
+            ctx.check("commands have a minute of their own and no length", late not in said
+                      and not any("消息过长" in text for text in said))
+            for name, text in (("a memory command", "/ai memory list"), ("a compaction", "/ai compact")):
+                peer.send(d.packet(text))
+                ctx.equal(f"{name} over the rate is answered by the Host", told(peer), late)
+            ctx.equal("a command over the rate does nothing",
+                      d.rows("SELECT (SELECT count(*) FROM memory_command_events),(SELECT count(*) FROM compact_manual)"),
+                      [(3, 0)])
             ctx.equal("trace entries are kept for EXECUTION_TRACE_RETENTION_DAYS", d.rows(kept), [(14 * 86400,)])
         with d.running(EXECUTION_TRACE_RETENTION_DAYS="30"):
             ctx.equal("entries already kept follow a changed retention", d.rows(kept), [(30 * 86400,)])
+        ample = {"PER_USER_REQUESTS_PER_MINUTE": "100"}
+        with d.running(**ample), closing(d.connect()) as peer:
+            prove(peer, "100")
+            d.until(lambda: d.state()[1]["online"])
+            peer.send(d.packet("this one is sent"))
+            sent = model.receive(timeout=12)[1]
+            waiting = d.packet("this one waits", 700, at="100")
+            peer.send(waiting)
+            d.until(lambda: d.rows(calls) == [(1, 1)])
+        sent.put(None)
+        with d.running(**ample):
+            raw, answer = model.receive(timeout=12)
+            ctx.check("a call that was waiting when the Host stopped goes out after the restart",
+                      "this one waits" in raw)
+            reply(answer)
+            ctx.equal("only the call that was sent is unknown",
+                      d.rows("SELECT count(*) FROM model_attempts WHERE ever_unknown"), [(1,)])
     return {"limited": d.rows("SELECT notice,reply_state FROM limited_inputs ORDER BY event")}

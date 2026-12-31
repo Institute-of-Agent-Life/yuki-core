@@ -27,13 +27,10 @@ for name in sorted(set(os.environ) - known):
 fi
 
 # The Host never opens upstream's database, and an empty one beside it would look like lost memory.
-# `upgrade` takes the directory over, or names what it cannot carry over and changes nothing. A model
-# file that Python Yuki wrote and never used needs its new form too.
+# `upgrade` takes the directory over, or names what it cannot carry over and changes nothing. It also
+# decides whether a model file Python Yuki never used needs its new form.
 models=${MODEL_PROFILES_FILE:-webui-config/model_profiles.toml}
-if [ -e "$data/yuki.db" ] || {
-    [ -f "$models" ] && grep -q '^[[:space:]]*chat_agent[[:space:]]*=' "$models" \
-        && ! grep -q '^[[:space:]]*memory_extraction[[:space:]]*=' "$models"
-}; then
+if [ -e "$data/yuki.db" ] || [ -f "$models" ]; then
     taken=$(yuki-core --data "$data" upgrade --deployment-root "$app")
     printf '%s\n' "$taken"
     # Going on would give this directory a new, empty Host that every later upgrade leaves alone.
@@ -110,13 +107,39 @@ elif [ ! -e "$data/SOUL.md" ]; then
     cp "$soul" "$data/.SOUL.md.new"
     mv "$data/.SOUL.md.new" "$data/SOUL.md"
 fi
+# What the Host writes becomes its own. What only the previous image reads keeps its owner: the files an
+# upgrade left as they were, and upstream's databases.
 chown -R "$yuki_uid:$yuki_gid" "$app/character"
 # The admin API writes model settings here; the installer created them as its own user.
-chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"
+if [ -d "$app/webui-config/yuki-core" ]; then
+    chown -R "$yuki_uid:$yuki_gid" "$app/webui-config/yuki-core"
+else
+    chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"
+fi
 chmod 750 "$app/character"
 chown "$yuki_uid:$yuki_gid" "$app/workspace" "$app/social-transfer"
 chmod 755 "$app/social-transfer"
-chown -R "$yuki_uid:$yuki_gid" "$data"
+# The memory plugin keeps its job files here and refuses a directory anyone else can read.
+if [ -n "${YUKI_MEMORY_WORKFLOW_JOBS:-}" ]; then
+    mkdir -p "$YUKI_MEMORY_WORKFLOW_JOBS"
+    chmod 700 "$YUKI_MEMORY_WORKFLOW_JOBS"
+fi
+chown "$yuki_uid:$yuki_gid" "$data"
+own_data() {
+    set --
+    for item in "$data"/* "$data"/.[!.]*; do
+        case "${item##*/}" in
+            yuki.db|yuki.db[-.]*|web-search-bridge.sqlite3*|participation.sqlite3*) continue ;;
+        esac
+        if [ -e "$item" ]; then
+            set -- "$@" "$item"
+        fi
+    done
+    if [ "$#" -gt 0 ]; then
+        chown -R "$yuki_uid:$yuki_gid" "$@"
+    fi
+}
+own_data
 
 if [ -d "$gateway_scripts" ]; then
     yuki-core render-snowluma-runtime --output "$gateway_scripts"

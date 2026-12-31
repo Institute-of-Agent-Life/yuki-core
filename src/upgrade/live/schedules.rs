@@ -28,7 +28,9 @@ impl Import {
             .collect();
         let clock = super::now();
         for row in self.rows("automations", "ORDER BY id").await? {
-            let id = row.number("id").ok_or("automations.id cannot be read")?;
+            let id = row
+                .number("id")
+                .ok_or_else(|| crate::refused("automations.id cannot be read"))?;
             if row.string("creator_kind") == "self" {
                 // The Host lets Yuki plan for herself only in a conversation an operator registered.
                 self.leave("automations", "left_out_yuki_set_it_herself", id);

@@ -2,7 +2,7 @@
 mod bindings;
 mod character;
 mod health;
-pub(crate) use character::name_character;
+pub(crate) use character::{name_character, names};
 #[cfg(test)]
 pub(crate) use health::assert_history_isolation;
 pub(crate) mod http;
