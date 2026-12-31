@@ -2643,7 +2643,7 @@ OWNERS = delegation_owners.scenes(Bench, key, request, results, texts, ARMED)
 WORKERS = worker_questions.scenes(Bench, results, texts, ARMED)
 HANDOFFS = handoffs.scenes(Bench, results, texts, ARMED)
 GROUPS = group_turns.scenes(results, texts)
-PAUSES = pauses.scenes(Bench, key, request, results, texts, delegated)
+PAUSES = pauses.scenes(Bench, key, request, results, texts, delegated, http, http_json, phone)
 
 
 def client_delegation_routes(ctx, s):

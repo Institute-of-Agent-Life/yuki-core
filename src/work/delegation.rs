@@ -1656,7 +1656,7 @@ async fn holds(conn: &mut SqliteConnection, work: &str) -> Result<bool> {
         WHERE d.relationship!='observe' AND d.state NOT IN('completed','failed','cancelled','released'))
         OR EXISTS(SELECT 1 FROM below b JOIN work_runs r ON r.work=b.id JOIN executions x ON x.id=r.execution
         JOIN work_nodes w ON w.id=b.id
-        WHERE w.status='active' AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=b.id)
+        WHERE w.status='active' AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=b.id)
         AND (x.state='running' OR (x.state='pending' AND substr(r.occurrence,1,9)='resettle:')))")
         .bind(work).fetch_one(conn).await?)
 }
@@ -2619,6 +2619,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
             sqlx::raw_sql(include_str!("../../migrations/0073_work_continuity.sql"))
+                .execute(&mut db)
+                .await
+                .unwrap();
+            sqlx::raw_sql(include_str!("../../migrations/0222_held_work.sql"))
                 .execute(&mut db)
                 .await
                 .unwrap();

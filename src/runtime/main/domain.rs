@@ -38,7 +38,8 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
                 return Err("Work and child bindings require an original parent".into());
             }
             if let Some(parent) = parent {
-                execution::eligible(conn, parent).await?;
+                // A worker under a paused Work is still told things; its run waits for the resume.
+                crate::runtime::effects::authorize_resume(conn, parent).await?;
                 let original: String =
                     sqlx::query_scalar("SELECT conversation FROM main_turns WHERE execution=?")
                         .bind(parent)
@@ -108,7 +109,7 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
             sqlx::query("INSERT INTO main_turns(execution,conversation,window,origin,occurrence,material,ready_after) VALUES(?,?,?,?,?,?,0)")
                 .bind(&exec).bind(entry).bind(generation).bind(id).bind(key).bind(canonical).execute(&mut *conn).await?;
             if let Some(parent) = row.try_get::<Option<String>, _>("parent")? {
-                execution::eligible(conn, &parent).await?;
+                crate::runtime::effects::authorize_resume(conn, &parent).await?;
                 sqlx::query("INSERT INTO budget_members(execution,root) SELECT ?,root FROM budget_members WHERE execution=?")
                     .bind(&exec).bind(&parent).execute(&mut *conn).await?;
                 sqlx::query("INSERT INTO main_dependencies(execution,event) SELECT ?,event FROM main_dependencies WHERE execution=?")
@@ -285,7 +286,7 @@ pub async fn admit_human(
     let previous = format!("SELECT x.id,x.state,x.work_id,t.ready_after,{} AS crossed
       FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.original_actor=? AND t.conversation=? AND t.window=?
         AND x.state IN ('pending','running') AND NOT x.cancelled
-        AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=x.work_id) ORDER BY t.rowid DESC LIMIT 1", quiet::CROSSED);
+        AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) ORDER BY t.rowid DESC LIMIT 1", quiet::CROSSED);
     let previous = sqlx::query(&previous)
         .bind(&actor)
         .bind(&entry)
