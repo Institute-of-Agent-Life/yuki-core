@@ -271,11 +271,13 @@ def boundaries(ctx):
                     changed = {**missed, "sub_type": "other", "message": [{"type": "text", "data": {"text": "altered"}}]}
                     peer.send(changed)
                     time.sleep(1)
+                    still = "a message after it comes in on the same connection"
+                    ctx.equal(still, g.deliver(peer, g.packet(None, "after the other content"))[1], "after the other content")
                     kept = "another message under a known number does not replace the first"
                     ctx.equal(kept, [row[1] for row in g.stored(missed)], ["missed in private"])
                 ctx.witness(NODE + "reconnect_catchup_dedup_privacy_and_boundaries_e2e", places, only, again, late,
                             *(f"a message delivered while it is read back is one message with one turn: {kind}"
-                              for kind in ("friend", "other")), scope, closed, kept)
+                              for kind in ("friend", "other")), scope, closed, kept, still)
         finally:
             over.set()
             answering.join()
