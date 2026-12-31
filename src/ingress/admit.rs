@@ -493,7 +493,8 @@ async fn stored(
 
 /// A message the previous image had received or sent already, whichever Bot brings it again and whichever key the
 /// group has now: it is the one that was taken over, or one that stayed behind, and is not answered. A platform
-/// can give one number to two messages, so the time must agree too.
+/// can give one number to two messages, so the place, the direction, the sender and the time must agree too. What
+/// is not proven to be old is new: to miss a message is worse than to answer one twice.
 async fn taken_over(conn: &mut SqliteConnection, f: &Frame) -> Result<Option<Value>> {
     let Some(native) = f
         .native_id
@@ -502,25 +503,30 @@ async fn taken_over(conn: &mut SqliteConnection, f: &Frame) -> Result<Option<Val
     else {
         return Ok(None);
     };
-    let found: Option<(i64, bool, bool, bool)> = sqlx::query_as(
+    let found: Vec<(i64, bool, bool, bool)> = sqlx::query_as(
         "SELECT k.event,EXISTS(SELECT 1 FROM accepted_sources WHERE event_id=k.event),
           EXISTS(SELECT 1 FROM events WHERE id=k.event),EXISTS(SELECT 1 FROM invalidated_sources WHERE source=k.event)
-         FROM upgrade_keys k WHERE k.receiver=?1 AND k.native=?2
-         AND (k.occurred IS NULL OR ?3 IS NULL OR k.occurred/1000=?3/1000) ORDER BY k.event DESC LIMIT 1",
+         FROM upgrade_keys k WHERE k.receiver=?1 AND k.native=?2 AND k.occurred/1000=?3/1000
+         AND k.sent=?4 AND k.room IS ?5 AND k.topic IS ?6 AND (k.sender IS NULL OR k.sender=?7) LIMIT 2",
     )
     .bind(&f.bot_stage)
     .bind(native)
     .bind(f.occurred)
-    .fetch_optional(conn)
+    .bind(matches!(f.kind, Kind::Echo))
+    .bind(f.space.as_deref().map(crate::upgrade::room))
+    .bind(&f.topic)
+    .bind(&f.account)
+    .fetch_all(conn)
     .await?;
-    Ok(found.map(|(event, accepted, here, erased)| {
-        if !here {
-            json!({"event":event,"accepted":false,"erased":true,"stayed_behind":true})
-        } else if erased {
-            json!({"event":event,"accepted":false,"erased":true})
-        } else {
-            json!({"event":event,"accepted":accepted})
-        }
+    let &[(event, accepted, here, erased)] = found.as_slice() else {
+        return Ok(None);
+    };
+    Ok(Some(if !here {
+        json!({"event":event,"accepted":false,"erased":true,"stayed_behind":true})
+    } else if erased {
+        json!({"event":event,"accepted":false,"erased":true})
+    } else {
+        json!({"event":event,"accepted":accepted})
     }))
 }
 

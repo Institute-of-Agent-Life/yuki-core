@@ -12,13 +12,15 @@ mod schedules;
 mod skills;
 mod tables;
 
+pub(crate) use chats::room;
 pub(crate) use recalls::taken_back;
 pub(super) use schedules::overdue;
 
-use crate::Result;
+use crate::{Result, history::normalize::fold};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use futures_util::TryStreamExt;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -125,7 +127,7 @@ fn stamp(milliseconds: i64) -> Option<String> {
     DateTime::<Utc>::from_timestamp_millis(milliseconds)
         .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
-pub(super) fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     DateTime::<Utc>::from(std::time::SystemTime::now()).timestamp_millis()
 }
 
@@ -167,12 +169,16 @@ struct Said {
     place: u32,
     /// Who said it; none for Yuki.
     person: Option<u32>,
-    /// The message that made Yuki say it, and the one she answered.
+    /// The message that made Yuki say it, and the one she answered, as they are here.
     cause: Option<i64>,
     answered: Option<i64>,
 }
+/// What people went by in the messages they were taken out of, as it was written there.
+type Names = BTreeSet<String>;
 struct Fact {
     id: String,
+    /// Who was taken out of the messages it was made from.
+    names: Names,
     /// False when it was withdrawn: then nothing that repeats it may come either.
     words: bool,
 }
@@ -193,6 +199,8 @@ struct Import {
     stages: HashMap<String, Stage>,
     numbers: HashMap<(String, String), Vec<String>>,
     periods: HashMap<String, Vec<String>>,
+    /// The number of each account.
+    natives: HashMap<String, String>,
     groups: HashMap<String, String>,
     /// The addresses of each space.
     spaces: HashMap<String, Vec<String>>,
@@ -203,8 +211,11 @@ struct Import {
     barred: HashSet<i64>,
     /// The numbers of messages that stayed behind, by conversation.
     barred_numbers: HashSet<(u32, String)>,
-    /// Messages somebody was taken out of, here or before, and the names that were still in them.
-    withheld: HashMap<i64, Vec<String>>,
+    /// Messages somebody was taken out of, here or before.
+    cut: HashSet<i64>,
+    /// The names that were still in them, and in what they answer. Whatever was written from a message carries
+    /// them, and `may_stay` decides about it.
+    withheld: HashMap<i64, Names>,
     /// Numbers of accounts that belong to nobody any more.
     abandoned: HashSet<(String, String)>,
     facts: HashMap<i64, Fact>,
@@ -237,6 +248,61 @@ pub(super) async fn missing(copy: &Path) -> Result<Vec<String>> {
         );
     }
     Ok(missing)
+}
+
+/// The columns of the tables that are taken over, and a digest of their rows. `columns` are those of an earlier
+/// look: the previous image can have added some since. When something was last seen or worked on is not content.
+pub(super) async fn taken(copy: &Path, earlier: Option<&Value>) -> Result<Value> {
+    const PASSING: [&str; 6] = [
+        "updated_at",
+        "last_seen_at",
+        "last_confirmed_at",
+        "claimed_by",
+        "claimed_at",
+        "revision",
+    ];
+    let mut source = open(copy).await?;
+    let read: Result<_> = async {
+        let present = columns(&mut source).await?;
+        let mut chosen = BTreeMap::<String, Vec<String>>::new();
+        match earlier {
+            Some(earlier) => chosen = serde_json::from_value(earlier.clone())?,
+            None => {
+                for (table, names) in &present {
+                    if reads(table) {
+                        let mut names: Vec<_> = names.iter().cloned().collect();
+                        names.retain(|name| !PASSING.contains(&name.as_str()));
+                        chosen.insert(table.clone(), names);
+                    }
+                }
+            }
+        }
+        let mut digest = Sha256::new();
+        for (table, names) in &chosen {
+            digest.update(json!([table, names]).to_string());
+            let whole = present
+                .get(table)
+                .is_some_and(|known| names.iter().all(|name| known.contains(name)));
+            if !whole || names.is_empty() {
+                continue;
+            }
+            let values = names
+                .iter()
+                .map(|name| format!("quote(\"{}\")", name.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join("||','||");
+            let statement = format!("SELECT {values} FROM \"{table}\" ORDER BY 1");
+            let mut rows = sqlx::query_scalar::<_, String>(&statement).fetch(&mut source);
+            while let Some(row) = rows.try_next().await? {
+                digest.update(row);
+                digest.update("\n");
+            }
+        }
+        Ok(json!({"columns":chosen,"sha256":format!("{:x}", digest.finalize())}))
+    }
+    .await;
+    source.close().await?;
+    read
 }
 
 async fn open(copy: &Path) -> Result<SqliteConnection> {
@@ -313,6 +379,7 @@ impl Import {
             stages: HashMap::new(),
             numbers: HashMap::new(),
             periods: HashMap::new(),
+            natives: HashMap::new(),
             groups: HashMap::new(),
             spaces: HashMap::new(),
             places: Vec::new(),
@@ -320,6 +387,7 @@ impl Import {
             said: HashMap::new(),
             barred: HashSet::new(),
             barred_numbers: HashSet::new(),
+            cut: HashSet::new(),
             withheld: HashMap::new(),
             abandoned: HashSet::new(),
             facts: HashMap::new(),
@@ -396,10 +464,14 @@ impl Import {
                     statements.push(format!(
                         "SELECT coalesce(max(CAST(\"{column}\" AS INTEGER)),0) FROM \"{table}\""
                     ));
-                } else if column == "fact_ids_json" || column.ends_with("_fact_ids_json") {
+                } else if table.starts_with("memory_") && column.ends_with("_json") {
+                    // In a document it is a field that names one, or stands in a list of them, however deep.
+                    let list = column.ends_with("fact_ids_json") || column == "prompt_before_json";
                     statements.push(format!(
-                        "SELECT coalesce(max(CAST(j.value AS INTEGER)),0) FROM \"{table}\" t
-                         JOIN json_each(CASE WHEN json_valid(t.\"{column}\") THEN t.\"{column}\" ELSE '[]' END) j WHERE j.type='integer'"
+                        "SELECT coalesce(max(j.value),0) FROM \"{table}\" t
+                         JOIN json_tree(CASE WHEN json_valid(t.\"{column}\") THEN t.\"{column}\" ELSE '[]' END) j
+                         WHERE j.type='integer' AND (j.key='fact_id' OR j.key GLOB '*_fact_id' OR rtrim(j.path,'\"') GLOB '*fact_ids'
+                          OR j.path GLOB '*.window' OR ({list} AND j.path='$' AND typeof(j.key)='integer'))"
                     ));
                 }
             }
@@ -458,6 +530,16 @@ impl Import {
     /// not be named, was recalled or is not proven has no message here.
     fn sources(&self, events: &[i64]) -> bool {
         !events.is_empty() && events.iter().all(|event| self.said.contains_key(event))
+    }
+
+    /// Who was taken out of these messages.
+    fn names(&self, events: &[i64]) -> Names {
+        events
+            .iter()
+            .filter_map(|event| self.withheld.get(event))
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     fn has(&self, table: &str, column: &str) -> bool {
@@ -566,6 +648,27 @@ impl Import {
     }
 }
 
+/// Whether words written from messages may stay: they name nobody who was taken out of one of them. This is
+/// the one rule for every such text. A name inside a longer word or number is not one.
+fn may_stay(names: &Names, words: &str) -> bool {
+    let letter = |c: char| c.is_ascii_alphanumeric();
+    let words = fold(words);
+    names.iter().map(|name| fold(name)).all(|name| {
+        name.is_empty()
+            || !words.char_indices().any(|(at, _)| {
+                words[at..].strip_prefix(name.as_str()).is_some_and(|rest| {
+                    !(name.starts_with(letter) && words[..at].ends_with(letter))
+                        && !(name.ends_with(letter) && rest.starts_with(letter))
+                })
+            })
+    })
+}
+/// The same words with those names taken out, or None when one of them still stands.
+fn without(names: &Names, words: &str) -> Option<String> {
+    let words = crate::privacy::mentions::withheld(words, names);
+    may_stay(names, &words).then_some(words)
+}
+
 /// The trace says when something ran here. What was taken over did not.
 async fn untraced(db: &mut SqliteConnection, execution: &str) -> Result<()> {
     sqlx::query("DELETE FROM control_trace_entries WHERE execution=?")
@@ -573,4 +676,25 @@ async fn untraced(db: &mut SqliteConnection, execution: &str) -> Result<()> {
         .execute(db)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_stay_unless_they_name_somebody_who_was_taken_out() {
+        let names = Names::from(["Al".to_owned(), "小林".to_owned()]);
+        for (words, stays, left) in [
+            ("also at the mall", true, Some("also at the mall")),
+            ("ask Al, then go", false, Some("ask [已删除用户], then go")),
+            ("和小林去看海", false, Some("和[已删除用户]去看海")),
+            // Written in another case it is still the name, and cannot be taken out word by word.
+            ("ask AL", false, None),
+        ] {
+            assert_eq!(may_stay(&names, words), stays, "{words}");
+            assert_eq!(without(&names, words).as_deref(), left, "{words}");
+        }
+        assert!(may_stay(&Names::new(), "Al"));
+    }
 }

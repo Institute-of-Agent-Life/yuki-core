@@ -326,6 +326,8 @@ pub(crate) async fn delegate(
 }
 
 pub enum Change {
+    /// Tasks and night work of a store an upgrade filled run from now on.
+    Opened,
     Operator(Action),
     Human(i64, i64),
     Defer(i64, i64),
@@ -341,6 +343,10 @@ pub enum Change {
 }
 pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -> Result<Value> {
     match action {
+        Change::Opened => {
+            crate::upgrade::opened(conn).await?;
+            Ok(Value::Null)
+        }
         Change::Wait(id, now) => Ok(serde_json::json!(
             crate::work::wait::reconcile(conn, id, *now).await?
         )),
@@ -427,6 +433,7 @@ pub fn start(
         client,
         data,
         active: HashMap::new(),
+        opened: false,
         tasks: tokio::task::JoinSet::new(),
         schedules_last: None,
         watchdog_last: None,
@@ -449,6 +456,7 @@ struct Runner {
     client: reqwest::Client,
     data: PathBuf,
     active: HashMap<String, Job>,
+    opened: bool,
     tasks: tokio::task::JoinSet<String>,
     schedules_last: Option<std::time::Instant>,
     watchdog_last: Option<std::time::Instant>,
@@ -543,6 +551,15 @@ impl Runner {
             .await?
             .ok_or("Main not configured")?;
         let timestamp = now()?;
+        if !self.opened {
+            let first: bool = sqlx::query_scalar(crate::upgrade::UNOPENED)
+                .fetch_one(self.store.readers())
+                .await?;
+            if first {
+                write(&self.store, &self.cfg, Change::Opened).await?;
+            }
+            self.opened = true;
+        }
         let watch = crate::settings::get().work.watchdog_interval;
         if !watch.is_zero()
             && self

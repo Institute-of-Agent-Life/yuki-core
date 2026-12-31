@@ -6,16 +6,25 @@ CREATE TABLE upgrade_imports(
  revision TEXT NOT NULL,
  last_event INTEGER NOT NULL,
  at INTEGER NOT NULL,
- -- When the Host first opened this store. Until then nothing in it has run, and whatever fell due is over.
+ -- When tasks and night work of this store first ran. Until then every start counts what fell due as over.
  opened INTEGER);
 -- Every number under which a Bot of the previous image had received or sent a message, by the period of its account.
 -- `event` need not be in this store: a message that stayed behind is not answered when it arrives again either.
+-- A platform gives one number to several messages, so the row says where, by whom and when: `room` is the group's own
+-- number and `sender` the account, both empty where there is none, and `sent` says that Yuki wrote it.
 CREATE TABLE upgrade_keys(
  receiver TEXT NOT NULL,
  native TEXT NOT NULL,
  event INTEGER NOT NULL,
  occurred INTEGER,
+ room TEXT,
+ topic TEXT,
+ sent INTEGER NOT NULL,
+ sender TEXT,
  PRIMARY KEY(receiver,native,event)) WITHOUT ROWID;
+CREATE TRIGGER forget_upgrade_sender AFTER INSERT ON forgotten_people BEGIN
+ UPDATE upgrade_keys SET sender=NULL WHERE sender IN(SELECT account_id FROM assignments WHERE original_person=NEW.person);
+END;
 -- Who shared which group when it was taken over. A message somebody once wrote there does not say so.
 CREATE TABLE upgrade_members(
  person TEXT NOT NULL,
