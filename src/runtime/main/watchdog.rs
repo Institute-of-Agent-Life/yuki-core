@@ -171,7 +171,6 @@ pub(super) async fn refusal(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[test]
     fn interval_is_independent_of_self() {
         let interval = |value: Option<&str>| {
