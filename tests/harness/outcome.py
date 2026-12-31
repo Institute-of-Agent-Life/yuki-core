@@ -115,7 +115,9 @@ def payload(receipt):
     out = {"ok": False, "error": error, "message": message}
     if unknown:
         out["status"] = "unknown"
+    if fields.get("invalid_call") is True:
+        out["executed"] = False
     for key, value in fields.items():
-        if value is not None and key not in ("error", "message", "executed", "dispatched") and key not in out:
+        if value is not None and key not in ("error", "message", "executed", "dispatched", "invalid_call") and key not in out:
             out[key] = value
     return out

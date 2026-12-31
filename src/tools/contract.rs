@@ -420,11 +420,25 @@ fn present(tool: &str, data: &mut Value) {
     if commands(builtin) {
         command_view(map);
     }
-    if builtin == Some(Builtin::ReadResult)
-        && let Some(offset) = map.remove("next_offset")
-        && let Some(n) = offset.as_u64()
-    {
-        map.insert("next_cursor".into(), json!(n.to_string()));
+    if builtin == Some(Builtin::ReadResult) {
+        let next = map.get("next_offset").and_then(Value::as_u64);
+        // The model reads pages by cursor; where the archive keeps them is not its concern.
+        map.retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "provider_id"
+                    | "tool_name"
+                    | "logical_root"
+                    | "offset"
+                    | "offset_unit"
+                    | "next_offset"
+                    | "available_operations"
+                    | "mode"
+            )
+        });
+        if let Some(n) = next {
+            map.insert("next_cursor".into(), json!(n.to_string()));
+        }
     }
     if let Some(cursor) = map.get_mut("next_cursor")
         && let Some(n) = cursor.as_i64()
@@ -500,12 +514,15 @@ fn failure(result: &Value, unknown: bool) -> Value {
     if unknown {
         out["status"] = json!("unknown");
     }
+    if result["invalid_call"] == true {
+        out["executed"] = json!(false);
+    }
     if let Some(map) = result.as_object() {
         for (key, value) in map {
             if !value.is_null()
                 && !matches!(
                     key.as_str(),
-                    "error" | "message" | "executed" | "dispatched"
+                    "error" | "message" | "executed" | "dispatched" | "invalid_call"
                 )
                 && out.get(key).is_none()
             {
