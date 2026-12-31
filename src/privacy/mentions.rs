@@ -6,6 +6,7 @@
 //! person's and which of their accounts' numbers left the text. A redelivery is compared by that row, never
 //! by who holds the number by then, and what was made from the message is cleaned by the same numbers.
 mod derived;
+mod due;
 mod holders;
 mod memories;
 mod text;
@@ -16,12 +17,12 @@ use crate::{
     ingress::admit::{Frame, Segment},
     memory::{evidence, extract},
 };
-use derived::json_keys;
+pub(super) use due::{Due, due};
 use holders::{Held, held, stages};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use std::collections::{BTreeMap, BTreeSet};
-use text::{Names, annotate, clean, redact, redact_sent};
+use text::{MARKER, Names, annotate, clean, redact, redact_sent};
 
 /// The mentions of one message, with the time and the platform account space they are read in.
 struct Mentions {
@@ -39,9 +40,15 @@ struct Cleanup {
     stages: Vec<String>,
 }
 impl Cleanup {
+    /// A forget can meet a message again, after an upgrade brought more of them: what it took then stays recorded.
     async fn note(&self, db: &mut SqliteConnection, event: i64) -> Result<()> {
         sqlx::query(
-            "INSERT INTO mention_cleanups(event,watermark,mentions,stages) VALUES(?,?,?,?)",
+            "INSERT INTO mention_cleanups(event,watermark,mentions,stages) VALUES(?,?,?,?)
+             ON CONFLICT(event,watermark) DO UPDATE SET
+              mentions=(SELECT json_group_array(value) FROM (SELECT value FROM json_each(mention_cleanups.mentions)
+               UNION SELECT value FROM json_each(excluded.mentions))),
+              stages=(SELECT json_group_array(value) FROM (SELECT value FROM json_each(mention_cleanups.stages)
+               UNION SELECT value FROM json_each(excluded.stages)))",
         )
         .bind(event)
         .bind(self.watermark)
@@ -80,7 +87,9 @@ impl Mentions {
                 if let Some(original) = row["original"].as_str() {
                     return people.iter().any(|person| person == original);
                 }
+                // One already cleaned names nobody, even when an account is called what the marker says.
                 row["assignment"].is_null()
+                    && row["native"] != MARKER
                     && held.iter().any(|h| match row["account"].as_str() {
                         Some(account) => account == h.account,
                         None => row["native"].as_str() == Some(h.native.as_str()),
@@ -114,9 +123,10 @@ impl Mentions {
         let named = |h: &Held| {
             h.platform == self.platform
                 && h.namespace == self.namespace
-                && hits
-                    .iter()
-                    .any(|n| self.rows[*n]["native"].as_str() == Some(h.native.as_str()))
+                && hits.iter().any(|n| {
+                    self.rows[*n]["native"] == h.native.as_str()
+                        || self.rows[*n]["account"] == h.account.as_str()
+                })
         };
         let theirs: Vec<&Held> = held
             .iter()
@@ -198,7 +208,21 @@ async fn rewrite(
         .execute(&mut *db)
         .await?;
     for (position, segment) in frame.segments.iter().enumerate() {
-        if let Segment::Media { reference, .. } = segment {
+        if let Segment::Media {
+            reference, sticker, ..
+        } = segment
+        {
+            if let Some(sticker) = sticker {
+                sqlx::query(
+                    "UPDATE sticker_sources SET summary=? WHERE event=? AND summary!=''
+                     AND slot=(SELECT slot FROM media_sources WHERE event=sticker_sources.event AND segment=?)",
+                )
+                .bind(&sticker.summary)
+                .bind(event)
+                .bind(i64::try_from(position)?)
+                .execute(&mut *db)
+                .await?;
+            }
             sqlx::query("UPDATE media_sources SET origin=? WHERE event=? AND segment=? AND origin IS NOT NULL AND origin!=?")
                 .bind(reference)
                 .bind(event)
@@ -222,36 +246,66 @@ async fn rewrite(
             .await?;
     }
     for (id, quote, version) in quotes {
-        let quote = clean(&quote, &names);
-        let version = if current.contains(&id) {
-            evidence::event_proof(db, event, &quote)
-                .await
-                .map_or(version, |proof| proof.version)
-        } else {
-            version
-        };
-        sqlx::query("UPDATE OR REPLACE memory_evidence SET quote=?,source_version=? WHERE id=?")
-            .bind(quote)
-            .bind(version)
-            .bind(id)
-            .execute(&mut *db)
-            .await?;
+        requote(
+            db,
+            event,
+            id,
+            &clean(&quote, &names),
+            version,
+            current.contains(&id),
+        )
+        .await?;
     }
     Ok(Some(names))
 }
 
-type Sent = (i64, String, String, String, Option<i64>, String, String);
+/// Store a cleaned quote. One that `belongs` to the message is bound to the message as it is now.
+async fn requote(
+    db: &mut SqliteConnection,
+    event: i64,
+    id: i64,
+    quote: &str,
+    version: String,
+    belongs: bool,
+) -> Result<()> {
+    let version = if belongs {
+        evidence::event_proof(db, event, quote)
+            .await
+            .map_or(version, |proof| proof.version)
+    } else {
+        version
+    };
+    sqlx::query("UPDATE OR REPLACE memory_evidence SET quote=?,source_version=? WHERE id=?")
+        .bind(quote)
+        .bind(version)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+type Sent = (
+    i64,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    String,
+    String,
+);
 
 /// Yuki's own messages that mention the person: the retained delivery and its planned part. A number in one is
-/// whoever held it when the message was composed; an older part does not say when, so its receipt stands in.
-/// Returns the deliveries, and apart from them the executions whose message has no receipt.
+/// whoever held it when the message was composed; an older part does not say when, so its receipt stands in. One
+/// whose event was just cleaned is cleaned by the same names. Returns the deliveries, and apart from them the
+/// executions whose message has no receipt.
 async fn rewrite_sent(
     db: &mut SqliteConnection,
-    people: &[String],
     held: &[Held],
     watermark: i64,
-) -> Result<(BTreeMap<i64, Names>, BTreeMap<String, Names>)> {
-    let numbers = holders::numbers(held)?;
+    due: &Due,
+    events: &BTreeMap<i64, Names>,
+) -> Result<(BTreeSet<i64>, BTreeSet<String>)> {
     let theirs = |platform: &str, namespace: &str, at| -> Vec<&Held> {
         held.iter()
             .filter(|h| h.at(platform, namespace, at))
@@ -259,20 +313,22 @@ async fn rewrite_sent(
     };
     let natives = |theirs: &[&Held]| -> Names { theirs.iter().map(|h| h.native.clone()).collect() };
     let rows: Vec<Sent> = sqlx::query_as(
-        "SELECT o.id,o.namespace,o.child,o.body,coalesce(p.planned_at,o.observed_at),a.platform,a.namespace
+        "SELECT o.id,o.namespace,o.child,o.body,o.echo_event,coalesce(p.planned_at,o.observed_at),a.platform,a.namespace
          FROM social_outbound o JOIN assignments b ON b.id=o.stage JOIN accounts a ON a.id=b.account_id
          LEFT JOIN social_parts p ON p.namespace=o.namespace AND p.child=o.child
-         WHERE EXISTS(SELECT 1 FROM json_each(?) n WHERE instr(o.body,n.value)>0) ORDER BY o.id",
+         WHERE o.id IN(SELECT value FROM json_each(?)) ORDER BY o.id",
     )
-    .bind(&numbers)
+    .bind(serde_json::to_string(&due.sent)?)
     .fetch_all(&mut *db)
     .await?;
-    let mut changed = BTreeMap::new();
-    for (id, execution, child, body, at, platform, namespace) in rows {
+    let mut changed = BTreeSet::new();
+    for (id, execution, child, body, echo, at, platform, namespace) in rows {
         let mut body: Value = serde_json::from_str(&body)?;
         let theirs = theirs(&platform, &namespace, at);
         let mut names = natives(&theirs);
-        if !redact_sent(&mut body, &names) {
+        let echoed = echo.and_then(|event| events.get(&event));
+        names.extend(echoed.into_iter().flatten().cloned());
+        if !redact_sent(&mut body, &names, echoed.is_some()) {
             continue;
         }
         let body = body.to_string();
@@ -299,35 +355,33 @@ async fn rewrite_sent(
         .bind(id)
         .execute(&mut *db)
         .await?;
-        names.extend(people.iter().cloned());
-        changed.insert(id, names);
+        changed.insert(id);
     }
     let rows: Vec<(String, String, Option<i64>, String, String)> = sqlx::query_as(
         "SELECT p.namespace,p.params,p.planned_at,a.platform,a.namespace FROM social_parts p
          JOIN social_plans l ON l.namespace=p.namespace AND l.operation_id=p.operation_id
          JOIN assignments b ON b.id=l.stage JOIN accounts a ON a.id=b.account_id
          WHERE NOT EXISTS(SELECT 1 FROM social_outbound o WHERE o.namespace=p.namespace AND o.child=p.child)
-         AND EXISTS(SELECT 1 FROM json_each(?) n WHERE instr(p.params,n.value)>0)",
+         AND p.rowid IN(SELECT value FROM json_each(?))",
     )
-    .bind(&numbers)
+    .bind(serde_json::to_string(&due.parts)?)
     .fetch_all(&mut *db)
     .await?;
-    let mut unconfirmed: BTreeMap<String, Names> = BTreeMap::new();
+    let mut unconfirmed = BTreeSet::new();
     for (execution, params, at, platform, namespace) in rows {
         let names = natives(&theirs(&platform, &namespace, at));
-        if redact_sent(&mut serde_json::from_str(&params)?, &names) {
-            let shown = unconfirmed.entry(execution).or_default();
-            shown.extend(names);
-            shown.extend(people.iter().cloned());
+        if redact_sent(&mut serde_json::from_str(&params)?, &names, false) {
+            unconfirmed.insert(execution);
         }
     }
     Ok((changed, unconfirmed))
 }
 
 /// An extraction keeps the names each member of the group went by, which its request never carried. Take the
-/// person out of them and keep the batch bound to the same messages, so that one already paid for is saved and
-/// one waiting to be sent does not stop the group.
-async fn rebind_extractions(db: &mut SqliteConnection, family: &str) -> Result<()> {
+/// person out of them, and nothing else: a name that is another member's alone from now on was not when the
+/// request was made. The batch stays bound to the same messages, so that one already paid for is saved and one
+/// waiting to be sent does not stop the group.
+async fn rebind_extractions(db: &mut SqliteConnection, people: &[String]) -> Result<()> {
     let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
         "SELECT s.batch,s.event,s.version,s.subjects FROM extraction_sources s JOIN extraction_batches b ON b.id=s.batch
          WHERE b.state='prepared' AND s.subjects IS NOT NULL ORDER BY s.batch,s.event",
@@ -335,15 +389,21 @@ async fn rebind_extractions(db: &mut SqliteConnection, family: &str) -> Result<(
     .fetch_all(&mut *db)
     .await?;
     for (batch, event, version, aliases) in rows {
+        let aliases: BTreeMap<String, String> = serde_json::from_str(&aliases)?;
+        let mut kept = aliases.clone();
+        kept.retain(|_, person| !people.contains(person));
+        if kept.len() == aliases.len() {
+            continue;
+        }
         let Some(now) = extract::source::load(db, event, "UTC").await? else {
             continue;
         };
-        if now.version == version || now.version_with(&serde_json::from_str(&aliases)?) != version {
+        if now.version_with(&aliases) != version {
             continue;
         }
         sqlx::query("UPDATE extraction_sources SET version=?,subjects=? WHERE batch=? AND event=?")
-            .bind(&now.version)
-            .bind(serde_json::to_string(&now.aliases)?)
+            .bind(now.version_with(&kept))
+            .bind(serde_json::to_string(&kept)?)
             .bind(batch)
             .bind(event)
             .execute(&mut *db)
@@ -353,52 +413,98 @@ async fn rebind_extractions(db: &mut SqliteConnection, family: &str) -> Result<(
         "UPDATE extraction_sources SET subjects=NULL WHERE EXISTS(SELECT 1 FROM json_each(extraction_sources.subjects) s
           JOIN json_each(?) p ON p.value=s.value)",
     )
-    .bind(family)
+    .bind(serde_json::to_string(people)?)
     .execute(db)
     .await?;
     Ok(())
 }
 
-/// Called once per forget, inside its transaction and after the person's own sources are erased. The rows it
-/// leaves in `mention_cleanups` say which messages it cleaned.
-pub(super) async fn scrub(db: &mut SqliteConnection, family: &str, watermark: i64) -> Result<()> {
-    let people: Vec<String> = serde_json::from_str(family)?;
-    let held = held(db, family).await?;
-    let candidates: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT e.id FROM events e JOIN json_each(e.mentions) m
-         WHERE json_extract(m.value,'$.original') IN(SELECT value FROM json_each(?1))
-         OR (json_extract(m.value,'$.original') IS NULL AND json_extract(m.value,'$.assignment') IS NULL
-          AND EXISTS(SELECT 1 FROM assignments s JOIN accounts a ON a.id=s.account_id
-           WHERE s.original_person IN(SELECT value FROM json_each(?1))
-           AND (a.id=json_extract(m.value,'$.account') OR a.native=json_extract(m.value,'$.native'))))
-         ORDER BY e.id",
+/// An upgrade can bring a quote of a message this forget had already cleaned, in the words it had before.
+async fn requote_earlier(db: &mut SqliteConnection, earlier: &BTreeSet<i64>) -> Result<()> {
+    let quotes: Vec<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT event,id,quote,source_version FROM memory_evidence WHERE quote IS NOT NULL
+         AND event IN(SELECT value FROM json_each(?)) ORDER BY id",
     )
-    .bind(family)
+    .bind(serde_json::to_string(earlier)?)
     .fetch_all(&mut *db)
     .await?;
-    let mut events = BTreeMap::new();
-    for event in candidates {
-        if let Some(names) = rewrite(db, event, &people, &held, watermark).await? {
-            events.insert(event, names);
+    for (event, id, quote, version) in quotes {
+        let kept = clean(&quote, &names_taken(db, event).await?);
+        if kept != quote {
+            requote(db, event, id, &kept, version, true).await?;
         }
     }
-    let (sent, unconfirmed) = rewrite_sent(db, &people, &held, watermark).await?;
+    Ok(())
+}
+
+/// Called once per forget, inside its transaction and after the person's own sources are erased, and again after
+/// an upgrade took over more messages. The rows it leaves in `mention_cleanups` say which messages it cleaned.
+/// What it finds already clean stays as it is, and so does whoever read it since.
+pub(super) async fn scrub(
+    db: &mut SqliteConnection,
+    family: &str,
+    watermark: i64,
+    due: &Due,
+) -> Result<()> {
+    let people: Vec<String> = serde_json::from_str(family)?;
+    let held = held(db, family).await?;
+    let cleaned: Vec<i64> =
+        sqlx::query_scalar("SELECT event FROM mention_cleanups WHERE watermark=?")
+            .bind(watermark)
+            .fetch_all(&mut *db)
+            .await?;
+    let earlier: BTreeSet<i64> = cleaned.into_iter().collect();
+    let mut names: Names = held
+        .iter()
+        .map(|h| h.native.clone())
+        .chain(people.iter().cloned())
+        .collect();
+    let mut events = BTreeMap::new();
+    for &event in &due.events {
+        if let Some(taken) = rewrite(db, event, &people, &held, watermark).await? {
+            names.extend(taken.iter().cloned());
+            events.insert(event, taken);
+        }
+    }
+    let (sent, unconfirmed) = rewrite_sent(db, &held, watermark, due, &events).await?;
     let others = holders::others(db, &held).await?;
     holders::scrub_receipts(db, &held, &others).await?;
-    rebind_extractions(db, family).await?;
-    if events.is_empty() && sent.is_empty() && unconfirmed.is_empty() {
+    rebind_extractions(db, &people).await?;
+    if earlier.is_empty() && events.is_empty() && sent.is_empty() && unconfirmed.is_empty() {
         return Ok(());
     }
-    let messages = json_keys(&events)?;
-    derived::reindex(db, &messages, &json_keys(&sent)?).await?;
-    let mut shown = derived::readers(db, &events, &sent).await?;
-    for (execution, names) in unconfirmed {
-        shown.entry(execution).or_default().extend(names);
-    }
-    memories::scrub_memories(db, &events, &mut shown, &others).await?;
+    requote_earlier(db, &earlier).await?;
+    let recorded: Vec<String> = sqlx::query_scalar(
+        "SELECT execution FROM participation_mention_redactions WHERE watermark=?",
+    )
+    .bind(watermark)
+    .fetch_all(&mut *db)
+    .await?;
+    let messages = serde_json::to_string(&events.keys().collect::<Vec<_>>())?;
+    let sent = serde_json::to_string(&sent)?;
+    derived::reindex(db, &messages, &sent).await?;
+    let mut shown = derived::readers(db, &messages, &sent).await?;
+    shown.extend(unconfirmed);
+    let reach = memories::Reach {
+        messages: serde_json::to_string(
+            &earlier.iter().chain(events.keys()).collect::<BTreeSet<_>>(),
+        )?,
+        recorded: recorded.into_iter().collect(),
+        again: !earlier.is_empty(),
+        names: &names,
+    };
+    memories::scrub_memories(db, &reach, &mut shown).await?;
     // Requests, results and working notes made from the old text cannot be rewritten in place: they are
-    // hashed, signed by a provider or still in flight. They go, as they do for an erased source.
-    let list = json_keys(&shown)?;
+    // hashed, signed by a provider or still in flight. They go, as they do for an erased source. The rows an
+    // upgrade made to stand for a turn of Python Yuki never held any.
+    let live: Vec<String> = sqlx::query_scalar(
+        "SELECT x.id FROM json_each(?) s JOIN executions x ON x.id=s.value
+         WHERE coalesce(x.origin,'') NOT GLOB 'python-upgrade:*'",
+    )
+    .bind(serde_json::to_string(&shown)?)
+    .fetch_all(&mut *db)
+    .await?;
+    let list = serde_json::to_string(&live)?;
     sqlx::query(
         "INSERT OR IGNORE INTO participation_mention_redactions SELECT value,?2 FROM json_each(?1)",
     )
@@ -409,16 +515,16 @@ pub(super) async fn scrub(db: &mut SqliteConnection, family: &str, watermark: i6
     source::redact_executions(db, &list).await?;
     derived::scrub_copies(db, &list, &messages).await?;
     // Quotes taken from what those executions read, not from the message itself.
-    let quotes: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT id,quote,origin_execution FROM memory_evidence WHERE event IS NULL AND quote IS NOT NULL
+    let quotes: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id,quote FROM memory_evidence WHERE event IS NULL AND quote IS NOT NULL
          AND origin_execution IN(SELECT value FROM json_each(?)) ORDER BY id",
     )
     .bind(&list)
     .fetch_all(&mut *db)
     .await?;
-    for (id, quote, execution) in quotes {
+    for (id, quote) in quotes {
         sqlx::query("UPDATE OR REPLACE memory_evidence SET quote=? WHERE id=?")
-            .bind(clean(&quote, &shown[&execution]))
+            .bind(clean(&quote, &names))
             .bind(id)
             .execute(&mut *db)
             .await?;
@@ -485,8 +591,37 @@ pub(crate) async fn arrive(
     }))
 }
 
-/// What each forget took out of one stored message: which of its mentions, and the names.
-async fn taken(db: &mut SqliteConnection, event: i64) -> Result<Vec<(BTreeSet<usize>, Names)>> {
+/// What one forget took out of one stored message: which of its mentions, the accounts they stood on, and the names.
+struct Taken {
+    hits: BTreeSet<usize>,
+    stages: Vec<Held>,
+    names: Names,
+}
+impl Taken {
+    /// Whether this message still names the person where the stored one did.
+    fn named_in(&self, frame: &Frame) -> bool {
+        let mentions: Vec<_> = frame
+            .segments
+            .iter()
+            .filter_map(|segment| match segment {
+                Segment::Mention {
+                    account, native, ..
+                } => Some((account.as_ref(), native.as_ref())),
+                _ => None,
+            })
+            .collect();
+        self.hits.iter().all(|n| {
+            mentions.get(*n).is_some_and(|(account, native)| {
+                self.stages.iter().any(|h| match account {
+                    Some(account) => **account == h.account,
+                    None => native.is_some_and(|native| *native == h.native),
+                })
+            })
+        })
+    }
+}
+
+async fn taken(db: &mut SqliteConnection, event: i64) -> Result<Vec<Taken>> {
     let cleanups: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT c.mentions,c.stages,p.members FROM mention_cleanups c JOIN person_forgets p USING(watermark)
          WHERE c.event=? ORDER BY c.watermark",
@@ -497,30 +632,44 @@ async fn taken(db: &mut SqliteConnection, event: i64) -> Result<Vec<(BTreeSet<us
     let mut taken = Vec::new();
     for (hits, stage, members) in cleanups {
         let mut names: Names = serde_json::from_str(&members)?;
-        names.extend(
-            stages(db, "s.id", &stage)
-                .await?
-                .into_iter()
-                .map(|h| h.native),
-        );
-        taken.push((serde_json::from_str(&hits)?, names));
+        let stages = stages(db, "s.id", &stage).await?;
+        names.extend(stages.iter().map(|h| h.native.clone()));
+        taken.push(Taken {
+            hits: serde_json::from_str(&hits)?,
+            stages,
+            names,
+        });
     }
     Ok(taken)
 }
 
+async fn names_taken(db: &mut SqliteConnection, event: i64) -> Result<Names> {
+    Ok(taken(db, event)
+        .await?
+        .into_iter()
+        .flat_map(|taken| taken.names)
+        .collect())
+}
+
 /// The platform can deliver the same message again after the forget. Repeat on the arriving copy what was
-/// done to the stored one, so that it still compares equal.
+/// done to the stored one, so that it still compares equal. One that names somebody else there is another
+/// message: it is left as it came, and the comparison refuses it.
 pub(crate) async fn replay(
     db: &mut SqliteConnection,
     event: i64,
     frame: &mut Frame,
 ) -> Result<bool> {
     let taken = taken(db, event).await?;
-    let any = !taken.is_empty();
-    for (hits, mut names) in taken {
+    if taken.is_empty() || !taken.iter().all(|taken| taken.named_in(frame)) {
+        return Ok(false);
+    }
+    for Taken {
+        hits, mut names, ..
+    } in taken
+    {
         redact(frame, &hits, &mut names);
     }
-    Ok(any)
+    Ok(true)
 }
 
 /// A transcript of a message's speech, written after the message was cleaned, without the same names.
@@ -529,10 +678,8 @@ pub(crate) async fn transcript(
     event: i64,
     text: &str,
 ) -> Result<String> {
-    let names: Names = taken(db, event)
-        .await?
-        .into_iter()
-        .flat_map(|(_, names)| names)
-        .collect();
-    Ok(clean(text, &names))
+    Ok(clean(text, &names_taken(db, event).await?))
 }
+
+#[cfg(test)]
+mod tests;

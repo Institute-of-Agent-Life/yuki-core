@@ -139,22 +139,35 @@ async fn owe(
     Ok(())
 }
 
-/// A participation reader can have a copy of a message somebody else wrote about the person, or of what Yuki
-/// answered to one.
-pub(super) async fn owe_mentions(conn: &mut SqliteConnection, watermark: i64) -> Result<()> {
-    let copies: Vec<(String, i64)> = sqlx::query_as(
-        "WITH named(event) AS (SELECT event FROM participation_erased_mentions WHERE watermark=?1)
-         SELECT h.owner,h.source FROM participation_held_sources h JOIN named m ON m.event=h.source
+/// The messages a forget cleaned, as a JSON list, with what Yuki answered to one, which can repeat it.
+pub(super) async fn reached(conn: &mut SqliteConnection, watermark: i64) -> Result<String> {
+    let events: Vec<i64> = sqlx::query_scalar(
+        "WITH named(event) AS (SELECT event FROM mention_cleanups WHERE watermark=?1)
+         SELECT event FROM named
          UNION
-         SELECT h.owner,h.source FROM participation_held_sources h
-         JOIN personal_deliveries d ON d.event=h.source JOIN social_outbound o ON o.id=d.outbound
-         JOIN main_dependencies dep ON dep.execution=o.namespace JOIN named m ON m.event=dep.event
+         SELECT d.event FROM named m JOIN main_dependencies dep ON dep.event=m.event
+         JOIN social_outbound o ON o.namespace=dep.execution JOIN personal_deliveries d ON d.outbound=o.id
          UNION
-         SELECT h.owner,h.source FROM participation_held_sources h
-         JOIN personal_deliveries d ON d.event=h.source JOIN social_outbound o ON o.id=d.outbound
-         JOIN executions x ON x.id=o.namespace JOIN named m ON m.event=x.source",
+         SELECT d.event FROM named m JOIN executions x ON x.source=m.event
+         JOIN social_outbound o ON o.namespace=x.id JOIN personal_deliveries d ON d.outbound=o.id",
     )
     .bind(watermark)
+    .fetch_all(conn)
+    .await?;
+    Ok(serde_json::to_string(&events)?)
+}
+
+/// Whoever holds one of these messages, for whatever purpose, can have a copy of it.
+pub(super) async fn owe_mentions(
+    conn: &mut SqliteConnection,
+    watermark: i64,
+    reached: &str,
+) -> Result<()> {
+    let copies: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT owner,source FROM source_holds WHERE source IN(SELECT value FROM json_each(?1))
+         UNION SELECT owner,source FROM maintenance_quality_dependencies WHERE source IN(SELECT value FROM json_each(?1))",
+    )
+    .bind(reached)
     .fetch_all(&mut *conn)
     .await?;
     let mut obligations: BTreeMap<String, Vec<i64>> = BTreeMap::new();

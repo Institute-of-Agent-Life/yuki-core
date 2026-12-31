@@ -12,12 +12,17 @@ fn word(c: char) -> bool {
 }
 
 /// Byte ranges where a whole name stands, the longest name first. A name inside a longer number or
-/// word is not one.
+/// word is not one, and neither is any part of a marker already there: an account may be called what it says.
 pub(super) fn find(text: &str, names: &BTreeSet<String>) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut before = None;
     let mut at = 0;
     while let Some(next) = text[at..].chars().next() {
+        if text[at..].starts_with(MARKER) {
+            before = MARKER.chars().next_back();
+            at += MARKER.len();
+            continue;
+        }
         let hit = names
             .iter()
             .filter(|name| !name.is_empty() && !before.is_some_and(word))
@@ -300,7 +305,14 @@ pub(super) fn redact(frame: &mut Frame, hits: &BTreeSet<usize>, names: &mut BTre
                 }
                 mention += 1;
             }
-            Segment::Media { reference, .. } => *reference = clean(reference, names),
+            Segment::Media {
+                reference, sticker, ..
+            } => {
+                *reference = clean(reference, names);
+                if let Some(sticker) = sticker {
+                    sticker.summary = clean(&sticker.summary, names);
+                }
+            }
             Segment::Reply {
                 snapshot: Some(snapshot),
                 ..
@@ -444,13 +456,13 @@ pub(super) fn redact_field(
     }
 }
 
-fn redact_json(value: &mut Value, names: &Names) {
+pub(super) fn redact_json(value: &mut Value, names: &Names) {
     redact_field("", value, Place::default(), &|_| names.clone());
 }
 
-/// Whether this OneBot message mentions one of the names; if it does, they are out of its segments. The
-/// address it was sent to is not part of the message.
-pub(super) fn redact_sent(body: &mut Value, names: &BTreeSet<String>) -> bool {
+/// Whether this OneBot message mentions one of the names, or is `known` to by its event; if so, they are out of
+/// its segments. The address it was sent to is not part of the message.
+pub(super) fn redact_sent(body: &mut Value, names: &BTreeSet<String>, known: bool) -> bool {
     let Some(parts) = body["message"].as_array_mut() else {
         return false;
     };
@@ -461,9 +473,9 @@ pub(super) fn redact_sent(body: &mut Value, names: &BTreeSet<String>) -> bool {
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| target.as_u64().map(|n| n.to_string()))
-                .is_some_and(|n| names.contains(&n))
+                .is_some_and(|n| n != MARKER && names.contains(&n))
     };
-    if !parts.iter().any(named) {
+    if !known && !parts.iter().any(named) {
         return false;
     }
     let mut run: Vec<&mut String> = Vec::new();
@@ -520,6 +532,26 @@ mod tests {
         );
         assert_eq!(clean("", &n), "");
         assert_eq!(clean("1001", &names(&[""])), "1001");
+    }
+
+    #[test]
+    fn a_marker_is_never_matched_again() {
+        let n = names(&["已删除用户", MARKER, "1001"]);
+        let once = clean("问 已删除用户 和1001", &n);
+        assert_eq!(once, format!("问 {MARKER} 和{MARKER}"));
+        assert_eq!(clean(&once, &n), once);
+        let mut sent = json!({"message":[{"type":"at","data":{"qq":MARKER}},{"type":"text","data":{"text":once}}]});
+        assert!(!redact_sent(&mut sent, &n, false));
+    }
+
+    #[test]
+    fn a_message_known_by_its_event_loses_the_number_without_a_mention() {
+        let mut sent = json!({"message":[{"type":"text","data":{"text":"好的 1001"}}]});
+        assert!(redact_sent(&mut sent, &names(&["1001"]), true));
+        assert_eq!(
+            sent,
+            json!({"message":[{"type":"text","data":{"text":format!("好的 {MARKER}")}}]})
+        );
     }
 
     #[test]
@@ -657,7 +689,7 @@ mod tests {
         assert_eq!(spans, [format!("[提及{MARKER}]"), "[提及Agent]".into()]);
         let mut sent = json!({"message":[{"type":"at","data":{"qq":"1001"}},{"type":"text","data":{"text":"10"}},
             {"type":"text","data":{"text":"01 1001"}},{"type":"text","data":{"text":"2"}},{"type":"face","data":{"id":"1001"}}]});
-        assert!(redact_sent(&mut sent, &names(&["1001"])));
+        assert!(redact_sent(&mut sent, &names(&["1001"]), false));
         assert_eq!(
             sent["message"],
             json!([{"type":"at","data":{"qq":MARKER}},{"type":"text","data":{"text":MARKER}},
@@ -681,11 +713,11 @@ mod tests {
         let n = names(&["1001"]);
         let mut plain = json!({"group_id":1001,"message":[{"type":"text","data":{"text":"1001"}}]});
         let before = plain.clone();
-        assert!(!redact_sent(&mut plain, &n));
+        assert!(!redact_sent(&mut plain, &n, false));
         assert_eq!(plain, before);
         let mut named = json!({"group_id":1001,"message":[{"type":"at","data":{"qq":"1001"}},
             {"type":"at","data":{"qq":"10012"}},{"type":"text","data":{"text":" 1001 好"}}]});
-        assert!(redact_sent(&mut named, &n));
+        assert!(redact_sent(&mut named, &n, false));
         assert_eq!(
             named,
             json!({"group_id":1001,"message":[{"type":"at","data":{"qq":MARKER}},
