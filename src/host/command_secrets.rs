@@ -70,9 +70,11 @@ async fn perform(
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     let wanted: Vec<String> = names.into_iter().collect();
-    let values =
-        tokio::task::spawn_blocking(move || secrets::resolve(&path, &owners, &wanted, &now))
-            .await?;
+    let removed = secrets::removed(store).await?;
+    let values = tokio::task::spawn_blocking(move || {
+        secrets::resolve(&path, &owners, &wanted, &now, &removed)
+    })
+    .await?;
     let values = match values {
         Ok(values) => Value::Object(values),
         Err(refusal) => return Ok(Outcome::Refused(refusal.error, refusal.message)),
