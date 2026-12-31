@@ -3,6 +3,7 @@ handles it, as of when the signal is read. A command the observer waits for besi
 that each scene says when it reads. Commands go to the stand-in Manager of turn_commands."""
 import json
 import os
+import re
 import time
 import uuid
 
@@ -23,7 +24,7 @@ class Room:
 
     def __init__(self, ctx, owner, model, peer, jobs):
         self.ctx, self.o, self.model, self.peer, self.jobs = ctx, owner, model, peer, jobs
-        self.group, self.held, self.handles, self.count, self.rounds = None, [], {}, 0, []
+        self.group, self.held, self.handles, self.count, self.rounds, self.woken = None, [], {}, 0, [], None
 
     def ask(self, work):
         """The next request of this Work, or of a turn without one; another's is kept for later."""
@@ -112,6 +113,7 @@ class Room:
         """The observer reads its signal and waits again."""
         self.end(f"gate-{work}")
         body, answer = self.ask(work)
+        self.woken = body
         self.waits(answer, work, {"message": True})
         self.rounds.append([("for" in json.loads(item["arguments"]), bool(item["effect_key"]), bool(item["result"]))
                             for item in facts(body).get("unobserved_tool_round", {}).get("calls", [])])
@@ -142,6 +144,12 @@ def about(signal, event):
     return found
 
 
+def beside(body):
+    """What the request says outside its runtime context, where the signal is."""
+    text = "\n".join(str(m["content"]) for m in body["messages"])
+    return re.sub(r"<runtime_context>.*?</runtime_context>", "", text, flags=re.S)
+
+
 def running(ctx, r):
     work, = r.observers("running")
     event = r.request(work)
@@ -150,19 +158,22 @@ def running(ctx, r):
     told = about(signal, event)
     shown, = told["handling"]
     step, = [step for step in shown["recent_steps"] if step["tool"] == "run_command"]
-    ctx.equal("a woken Work is told the Work that handles the message, and the command it has running",
-              (shown["work_id"], shown["state"], step.get("pending"), step.get("run_id")),
+    named = "a woken Work is told the Work that handles the message, and the command it has running"
+    ctx.equal(named, (shown["work_id"], shown["state"], step.get("pending"), step.get("run_id")),
               (handler, "waiting_external", True, "own-running"))
-    # Upstream shows the words in the conversation of the wake, which here has none (src/context/compact_public).
-    ctx.check("the wake carries the words it waited for, and may be the one they are meant for",
-              REQUEST in told["text"] and "正是你在等的内容" in signal["observation"])
+    words = "the wake reads the words in its conversation and not in the signal, and may be the one they are meant for"
+    ctx.equal(words, (REQUEST in beside(r.woken), "text" in told, "正是你在等的内容" in signal["observation"]),
+              (True, False, True))
+    once = "the command of the message was started once, by its own turn"
+    ctx.equal(once, (r.started(handler), r.started(work)), (1, 0))
     r.end("own-running")
     r.finish(r.ask(handler)[1], handler)
     later = r.o.human("Yuki，另一件事")
     body, answer = r.ask(work)
-    beside = [str(m["content"]) for m in body["messages"] if "wait_signal" not in str(m["content"])]
-    ctx.equal("a later wake is about its own message, and nothing beside its signal tells of a handler",
-              (about(r.signal(body), later)["event_id"], any("handling" in text for text in beside)), (later, False))
+    own = "a later wake is about its own message, and nothing beside its signal tells of a handler"
+    ctx.equal(own, (about(r.signal(body), later)["event_id"], "handling" in beside(body)),
+              (later, False))
+    ctx.witness(FILE + "test_running_handler_is_named", named, words, once, own)
     r.waits(answer, work, {"message": True})
     r.tell(r.ask(None)[1])
     r.o.finished(later)
