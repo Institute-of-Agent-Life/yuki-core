@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import closing
 from tests.harness.compact import Owner
 from tests.harness.memory_recall import Embeddings, World, group, names, space_id, vectors
@@ -83,6 +84,7 @@ def run(ctx):
     orders = semantic(ctx)
     lexical(ctx)
     documents(ctx)
+    retries(ctx)
     return {"source": pin["source_commit"], "phrase": after, "numbers": numbers, "graph": graph, "ranking": orders}
 
 
@@ -586,3 +588,92 @@ def documents(ctx):
     ctx.witness(CLAIMS + "test_ordinary_reconcile_preserves_failed_claim_and_content_change_requeues",
                 "a permanently refused document is not sent again", "new content is embedded afresh with one attempt",
                 "an answer for content replaced in flight is not stored, and the new content is embedded")
+
+
+def retries(ctx):
+    """A document refused with 429 or 5xx is asked again by the worker once upstream's thirty seconds have
+    passed, alone; one the provider worked on, or refused for good, is not. The case moves the refusal's time
+    back instead of waiting."""
+    w = World(ctx, "recall-retries")
+    o = w.o
+    count, partial = 21, "tests/unit/test_embedding_partial_results.py::"
+    good = lambda inputs: vectors([(1.0, 0.0)] * len(inputs))
+    with Recorder("/v1/embeddings") as peer, Embeddings(peer, good) as provider:
+        with o.svc.running():
+            source = w.claim("me")
+        w.facts(source, {"retry%d" % i: {"person": o.actor, "body": "document %d" % i, "category": "profile"} for i in range(count)})
+
+        def begin(model, batch, answer):
+            """The case's own model, so every document is due; the profile once `answer` settled them all."""
+            provider.requests.clear()
+            provider.answer = answer
+            w.hybrid(peer, 2, batch=batch, model=model)
+
+        def settled(profile):
+            return lambda: o.rows("SELECT count(*) FROM embedding_items i JOIN embedding_requests r ON r.logical=i.logical"
+                                  " WHERE r.profile=? AND i.state IN('stored','missing')", profile) == [(count,)]
+
+        def held(fn, seconds=10):
+            deadline = time.monotonic() + seconds
+            while not fn() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            return fn()
+
+        def sent():
+            return Counter(text for _, inputs in provider.requests for text in inputs)
+        overdue = ("UPDATE model_attempts SET received_at=datetime('now','-31 seconds') WHERE state='rejected'", ())
+        for batch, parameter in ((1, 1), (20, 100)):
+            failed = []
+
+            def once(inputs):
+                if len(inputs) == 1 and not failed:
+                    failed.append(inputs[0])
+                    return b"", 0, 503
+                return good(inputs)
+            begin("retry-%d" % batch, batch, once)
+            with o.svc.running():
+                profile = o.op("memory", "vector-status")["profile"]
+                o.until(settled(profile))
+                time.sleep(1.5)  # five polls
+                early = sent()
+                states = o.rows(
+                    "SELECT i.state,count(*),sum((SELECT count(*) FROM model_attempts a WHERE a.logical=i.logical)),"
+                    "sum(EXISTS(SELECT 1 FROM fact_vectors v WHERE v.fact=i.fact AND v.profile=r.profile AND v.content_hash=i.content_hash))"
+                    " FROM embedding_items i JOIN embedding_requests r ON r.logical=i.logical WHERE r.profile=? GROUP BY i.state ORDER BY i.state", profile)
+            kept = "in batches of %d, a refused document leaves the other vectors stored, each after one attempt" % batch
+            ctx.equal(kept, states, [("missing", 1, 1, 0), ("stored", count - 1, count - 1, count - 1)])
+            waits = "in batches of %d, a refused document is not sent again before its delay has passed" % batch
+            ctx.equal(waits, (len(failed), len(early), set(early.values())), (1, count, {1}))
+            w.write(overdue)
+            with o.svc.running():
+                stored = held(lambda: o.rows("SELECT count(*) FROM fact_vectors WHERE profile=?", profile) == [(count,)])
+                time.sleep(1)
+                paid = sent()
+            again = "in batches of %d, the worker sends only the refused document again, and every vector is stored" % batch
+            ctx.equal(again, (stored, paid.pop(failed[0]), len(paid), set(paid.values())), (True, 2, count - 1, {1}))
+            ctx.witness(partial + "test_retry_only_reissues_failed_documents[%d]" % parameter, waits, again)
+            if batch == 20:
+                ctx.witness(partial + "test_successful_http_batch_survives_other_batch_failure", kept)
+
+        error = {"error": {"type": "server_error"}}
+        answers = [("limited", (error, 0, 429)), ("worked", ({**error, "usage": {"prompt_tokens": 5}}, 0, 503)),
+                   ("gateway", (error, 0, 504)), ("invalid", (error, 0, 400))]
+        refused = {}
+
+        def refuse(inputs):
+            if len(refused) < len(answers):
+                label, answer = answers[len(refused)]
+                refused[label] = inputs[0]
+                return answer
+            return good(inputs)
+        begin("retry-kinds", 1, refuse)
+        with o.svc.running():
+            profile = o.op("memory", "vector-status")["profile"]
+            o.until(settled(profile))
+        w.write(overdue)
+        provider.requests.clear()
+        with o.svc.running():
+            stored = held(lambda: o.rows("SELECT count(*) FROM fact_vectors WHERE profile=?", profile) == [(count - 3,)])
+            time.sleep(1.5)
+        ctx.equal("a rate limit is asked again; a refusal that reported usage, a gateway timeout and an invalid request are not",
+                  (stored, sent()), (True, Counter([refused["limited"]])))
