@@ -316,6 +316,9 @@ async fn save(
         matches!(s.about, About::Person(_)) && requested(conn, r, exec, s.user_requested).await?;
     commit(conn, r, exec, op, &edit, explicit).await
 }
+fn worded(source: &Source) -> bool {
+    matches!(source, Source::Event { quote, .. } if !quote.trim().is_empty())
+}
 async fn commit(
     conn: &mut SqliteConnection,
     r: &Reader,
@@ -324,6 +327,9 @@ async fn commit(
     edit: &Edit,
     explicit: bool,
 ) -> Result<Value> {
+    let last: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM memory_evidence")
+        .fetch_one(&mut *conn)
+        .await?;
     let mut receipt = facts::edit(conn, r, exec, &r.actor, op, edit, false).await?;
     let id = receipt["fact"].as_str().ok_or("fact receipt missing")?;
     // A correction changes the current basis without rewriting the author's past evidence.
@@ -335,12 +341,11 @@ async fn commit(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-        if matches!(edit, Edit::Add { .. }) {
-            sqlx::query("UPDATE memory_evidence SET attribution='explicit' WHERE fact=?")
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
-        }
+        sqlx::query("UPDATE memory_evidence SET attribution='explicit' WHERE fact=? AND id>?")
+            .bind(id)
+            .bind(last)
+            .execute(&mut *conn)
+            .await?;
     } else if matches!(edit, Edit::Correct { .. }) {
         sqlx::query("DELETE FROM memory_attributions WHERE fact=? AND authority='explicit' AND supersedes IS NULL")
             .bind(id)
@@ -385,14 +390,26 @@ async fn act(
         Request::Correct { fact, .. } | Request::Invalidate { fact } => (*fact, change),
     };
     let id = fact(conn, number).await?;
-    let (revision, proof) = sqlx::query_as::<_, (i64, String)>(
+    let paid: Option<(i64, String)> = sqlx::query_as(
         "SELECT revision,proof FROM memory_paid_reads WHERE execution=? AND fact=?",
     )
     .bind(exec)
     .bind(&id)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(|_| "read the original fact before changing it")?;
+    .fetch_optional(&mut *conn)
+    .await?;
+    // An edit is held to the version this turn read. Without a read it names the fact as it stands,
+    // which must still be one the reader may see and change.
+    let (revision, proof) = match paid {
+        Some(read) => read,
+        None => {
+            let now = facts::read(conn, r, Some(&id), "", 1, false, false).await?;
+            let row = &now["items"][0];
+            (
+                row["revision"].as_i64().ok_or("missing revision")?,
+                row["proof"].as_str().ok_or("missing proof")?.to_owned(),
+            )
+        }
+    };
     let edit = match edit {
         Request::Correct {
             content, evidence, ..
@@ -403,10 +420,12 @@ async fn act(
             body: content.clone(),
             confidence: None,
             metadata: Some(super::metadata::Patch::default()),
-            evidence: if evidence.given() {
-                vec![original_event(conn, exec, op, evidence).await?]
-            } else {
-                vec![]
+            // Omitted evidence is the current message, as for a new memory; a turn with no message
+            // of its own, or one without words, corrects without adding any.
+            evidence: match original_event(conn, exec, op, evidence).await {
+                Ok(source) if evidence.given() || worded(&source) => vec![source],
+                Err(e) if evidence.given() => return Err(e),
+                _ => vec![],
             },
         },
         _ => Edit::Retract {

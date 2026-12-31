@@ -123,18 +123,7 @@ async fn line_with_audio(
         .iter()
         .any(|s| matches!(s, Segment::Mention { .. }))
     {
-        // Use the Assignment admitted with the original event. The live QQ bot list can change.
-        let owned: HashSet<(i64, String)> = sqlx::query_as(
-            "SELECT json_extract(m.value,'$.position'), a.id FROM events e, json_each(e.mentions) m
-             JOIN assignments s ON s.id=json_extract(m.value,'$.assignment') AND s.kind='self'
-             JOIN accounts a ON a.id=s.account_id AND a.id=json_extract(m.value,'$.account')
-               AND a.native=json_extract(m.value,'$.native') WHERE e.id=?",
-        )
-        .bind(id)
-        .fetch_all(&mut *conn)
-        .await?
-        .into_iter()
-        .collect();
+        let owned = own_mentions(conn, id).await?;
         let mut replacements = Vec::new();
         for (position, part) in frame.segments.iter().enumerate() {
             let Segment::Mention {
@@ -230,6 +219,54 @@ async fn line_with_audio(
         rendered.push_str(&format!("\n语音转写（原附件内容） {content}"));
     }
     Ok(rendered)
+}
+/// The mentions in an event that name Yuki herself, by segment and account.
+async fn own_mentions(conn: &mut SqliteConnection, id: i64) -> Result<HashSet<(i64, String)>> {
+    // Use the Assignment admitted with the original event. The live QQ bot list can change.
+    Ok(sqlx::query_as(
+        "SELECT json_extract(m.value,'$.position'), a.id FROM events e, json_each(e.mentions) m
+         JOIN assignments s ON s.id=json_extract(m.value,'$.assignment') AND s.kind='self'
+         JOIN accounts a ON a.id=s.account_id AND a.id=json_extract(m.value,'$.account')
+           AND a.native=json_extract(m.value,'$.native') WHERE e.id=?",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect())
+}
+/// A message's text as the model reads it, with the mentions of Yuki herself renamed. A quote may
+/// be taken from here as well as from the stored text.
+pub(crate) async fn shown_text(
+    conn: &mut SqliteConnection,
+    id: i64,
+    envelope: &str,
+) -> Result<String> {
+    let frame: Frame = serde_json::from_str(envelope)?;
+    let owned = own_mentions(conn, id).await?;
+    let spans: Vec<_> = frame
+        .segments
+        .iter()
+        .enumerate()
+        .filter_map(|(position, part)| match part {
+            Segment::Mention {
+                account,
+                span: Some(span),
+                ..
+            } if span.segment == position => Some((
+                span.start,
+                span.end,
+                account
+                    .as_ref()
+                    .is_some_and(|a| owned.contains(&(position as i64, a.clone()))),
+            )),
+            _ => None,
+        })
+        .collect();
+    Ok(render_agent_spans(
+        &crate::runtime::main::event_text(envelope)?,
+        &spans,
+    ))
 }
 // Span offsets refer to the sanitized source in Unicode scalars, never to labels
 // or to a textual search for a marker (which may also occur in literal user text).
