@@ -17,7 +17,7 @@ pub async fn prepare(
     cfg: &Config,
     exec: &str,
     soul: &str,
-    audio: Option<&std::collections::BTreeSet<i64>>,
+    audio: Option<&super::audio::Unheard>,
     changed: &std::collections::HashMap<String, String>,
 ) -> Result<Value> {
     crate::model::profile_store::runtime::pin(conn, exec, cfg).await?;
@@ -37,7 +37,7 @@ pub async fn prepare(
             .bind(exec)
             .fetch_all(&mut *conn)
             .await?;
-        if missing.iter().any(|id| !prepared.contains(id)) {
+        if missing.iter().any(|id| !prepared.contains_key(id)) {
             return Ok(json!({"audio_input_changed":true}));
         }
     }
