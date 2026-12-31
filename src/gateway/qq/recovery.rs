@@ -92,7 +92,7 @@ pub(super) async fn eligible(inner: &Inner, online: &Topology) -> Result<Topolog
     .await?;
     Ok(online
         .iter()
-        .filter(|(b, _)| rows.contains(&inner.bots[*b].stage))
+        .filter(|(b, _)| rows.contains(&inner.stage(b)))
         .map(|(b, s)| (b.clone(), *s))
         .collect())
 }
@@ -173,13 +173,7 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
     let pin = before
         .as_ref()
         .and_then(|(stage, _, _)| stage.as_ref())
-        .and_then(|stage| {
-            inner
-                .bots
-                .iter()
-                .find(|(_, e)| e.stage == *stage)
-                .map(|(id, _)| id.as_str())
-        })
+        .and_then(|stage| inner.bot_of(stage))
         .or_else(|| {
             inner
                 .groups
@@ -235,11 +229,7 @@ pub(super) fn owner<'a>(
     route: &Option<domain::Route>,
 ) -> Option<&'a str> {
     match route.as_ref().and_then(|(stage, _, _)| stage.as_ref()) {
-        Some(stage) => inner
-            .bots
-            .iter()
-            .find(|(_, b)| b.stage == *stage)
-            .map(|(id, _)| id.as_str()),
+        Some(stage) => inner.bot_of(stage),
         None => inner
             .groups
             .contains_key(group)
@@ -312,7 +302,7 @@ fn source(inner: &Inner, bot: &str, session: u64, packet: &Value) -> Option<Sour
         namespace: inner.namespace.clone(),
         group: domain::number(&packet["group_id"])?,
         bot: bot.to_owned(),
-        stage: inner.bots[bot].stage.clone(),
+        stage: inner.stage(bot),
         sender,
         native: id(&packet["message_id"])?,
         occurred: packet["time"].as_i64()?.checked_mul(1000)?,

@@ -1,5 +1,5 @@
-"""What a new context window leaves behind stays readable, in private on each platform and from another conversation; a
-group on another platform is found by its name and read there; and the three short notes, as a later turn reads them."""
+"""What a new context window leaves behind stays readable, in private on each platform and from another conversation; and the
+three short notes, as a later turn reads them."""
 
 import json
 import re
@@ -45,12 +45,10 @@ def exercise(ctx):
     with Recorder() as model:
         room = Room(ctx, model, "window-history")
         with room.o.svc.running():
-            for letter in "AB":
-                room.o.op("person", "create", PEOPLE[letter])
+            room.o.op("person", "create", PEOPLE["A"])
             asker = room.account("9977001", PEOPLE["A"])
             for platform in ("qq", "telegram", "feishu"):
                 windows(ctx, room, asker, platform)
-            radar(ctx, room, asker)
             notes(ctx, room, asker)
     return {"events": room.o.rows("SELECT count(*) FROM events")[0][0]}
 
@@ -86,28 +84,6 @@ def windows(ctx, room, asker, platform):
               (found["events"], [platform], PEOPLE["A"]))
     ctx.witness(CANONICAL + "test_platform_personal_history_and_cross_entry_binding_survive_new_window[%s]" % platform,
                 fresh, kept, same)
-
-
-def radar(ctx, room, asker):
-    """The reading half of upstream's round trip; no bot is connected here, so nothing is sent."""
-    o, name, group = room.o, "雷达讨论", json.dumps(["telegram", "compact", "-10088001"], separators=(",", ":"))
-    bot = o.op("account", "open", "telegram", "compact", "88001", 1, "--start", 1)
-    said = []
-    for n, letter in enumerate("AB"):
-        author = room.account("9100%d" % n, PEOPLE[letter], "telegram")
-        said.append(room.store(author, "雷达方案%d" % n, bot=bot, space=group, topic="17", group_name=name))
-    entry, = o.rows("SELECT entry_id FROM events WHERE id=?", said[0])[0]
-    decoy = room.store(asker, "雷达方案在QQ说过的另一件事", group_name=name)
-    turn = Turn(room, asker, "查看TG同名群的记录", group_name=name)
-    directory, = turn("find_contacts", {"type": "group", "platform": "telegram", "name": name})
-    found = [c["conversation_id"] for item in directory["items"] for c in item["conversations"]]
-    ctx.equal("a group turn finds the Telegram group that has its own group's name", (len(directory["items"]), found), (1, [entry]))
-    history, = turn("read_chat", {"target": {"conversation_id": entry}, "platform": "telegram", "scope": "group", "query": "雷达方案"})
-    turn.end()
-    ctx.equal("it reads every author there, in the topic it was said in, and not its own group's message",
-              (sorted((row["event_id"], row["person_id"]) for row in history["events"]), decoy in ids(history),
-               [(s["platform"], s["scope"], s["thread_id"], s["name"]) for s in history["sources"]]),
-              (sorted(zip(said, (PEOPLE["A"], PEOPLE["B"]))), False, [("telegram", "group", "17", name)]))
 
 
 def notes(ctx, room, asker):

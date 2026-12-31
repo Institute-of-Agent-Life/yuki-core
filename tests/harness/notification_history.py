@@ -2,6 +2,7 @@
 read afterwards."""
 
 import json
+import uuid
 import os
 import re
 
@@ -74,6 +75,21 @@ def wakeup(wire):
     return [m for m in materials if "state_scope" not in m], lead, json.loads(body)
 
 
+def elsewhere(told):
+    """A plugin's notice speaks only to the person it was published to (upstream `require_notification_recipient`)."""
+    ctx, o = told.ctx, told.o
+    other = str(uuid.uuid4())
+    o.op("person", "create", other)
+    account = o.op("account", "open", "qq", "compact", "2888", 1, "--person", other, "--start", 1)
+    o.op("ingress", "record", json.dumps({"source": "notice-other", "account": account["account"], "bot_stage": o.bot["assignment"],
+                                          "kind": "message", "occurred": 10, "observed": 10,
+                                          "segments": [{"type": "text", "text": "known to her"}]}))
+    reply(told.q, calls=[call("notice-other", "send", {"text": "not for them", "target": {"person_id": other}})])
+    wire, told.q = o.wire(told.http)
+    result = next(json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id") == "notice-other")
+    ctx.equal("a notice's turn may not write to another person", (result.get("ok"), result.get("error")), (False, "permission_denied"))
+
+
 def scene(told, entry):
     ctx, o = told.ctx, told.o
     hello = o.human("hello")
@@ -94,6 +110,7 @@ def scene(told, entry):
         "kind": "external_event_wakeup", "source": told.params["external_source"], "event_type": told.params["event_type"],
         "occurred_at": told.params["occurred_at"], "summary": "first source", "agent_intent": "comment briefly"}))
     reads(told, entry, q)
+    elsewhere(told)
     parts = told.send(told.q, "first proactive part", "second proactive part")
     told.ended(execution)
 

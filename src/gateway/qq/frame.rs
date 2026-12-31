@@ -254,7 +254,13 @@ pub(super) fn ignored(packet: &Value) -> bool {
 }
 
 /// The receipt of admission, or None for what this gateway leaves out.
-pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<Option<Value>> {
+/// `live`: it has just arrived, and was not fetched from the history of a conversation.
+pub(super) async fn receive(
+    inner: &Inner,
+    bot: &str,
+    packet: &Value,
+    live: bool,
+) -> Result<Option<Value>> {
     if packet["post_type"] == "notice"
         && packet["notice_type"] == "notify"
         && packet["sub_type"] == "group_name"
@@ -276,6 +282,13 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     if kind != Kind::Echo && ignored(packet) {
         return Ok(None);
     }
+    // A Bot whose account is paused or no longer Yuki's hears nothing, and stays connected.
+    if kind == Kind::Message {
+        let mut reader = inner.store.readers().acquire().await?;
+        if !crate::ingress::group_recovery::receives(&mut reader, &inner.stage(bot)).await? {
+            return Ok(None);
+        }
+    }
     // The group is keyed by its number in one spelling from here on: route, policy and frame.
     let group_id = if group {
         Some(number(&packet["group_id"]).ok_or("missing native group")?)
@@ -291,7 +304,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     if let Some(g) = &group_id {
         if let Some((pin, _, enabled)) = &recovered {
             let routed = match pin {
-                Some(stage) => *stage == inner.bots[bot].stage,
+                Some(stage) => *stage == inner.stage(bot),
                 None => inner.groups.contains_key(g),
             };
             let mut reader = inner.store.readers().acquire().await?;
@@ -386,7 +399,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         source,
         native_id: Some(native),
         account: actor,
-        bot_stage: inner.bots[bot].stage.clone(),
+        bot_stage: inner.stage(bot),
         space: group_id
             .as_ref()
             .map(|id| json!(["qq", inner.namespace, id]).to_string()),
@@ -425,6 +438,10 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         return Ok(None);
     }
     if message && admit::paused(&mut *inner.store.readers().acquire().await?, &frame).await? {
+        // It is not recorded, so a history would show it again and again.
+        if live && !group && packet["sender"]["is_bot"] != true {
+            super::joining::paused(inner, bot, &frame).await?;
+        }
         return Ok(None);
     }
     if inner.adopted && message {
