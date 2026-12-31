@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 
 from tests.harness import notification_history
@@ -372,11 +373,16 @@ def administrator_grants(ctx, sdk, aux):
             peer.call("notification.grant_target", {**grant,"target":second_target}, False)
             second = peer.call("notification.grant_target", {**grant,"key":"other-topic","target":second_target})
             pending = peer.call("notification.publish", params)
-            owner.until(lambda:owner.rows("SELECT state FROM notification_deliveries WHERE publication=?",pending["notification_id"])==[("failed",)])
-            ctx.equal("offline receiver is a settled predispatch refusal",owner.rows("SELECT error_category FROM notification_outbox_control WHERE publication=?",pending["notification_id"]),[("bot_unavailable",)])
+            # Upstream refuses nothing here: it waits for the Bot, and that is no attempt
+            # (plugin_host/notification_delivery.py:368-405, tests/unit/test_notification_preparation_sources.py:87-103).
+            time.sleep(1.5)
+            ctx.equal("offline receiver is a settled predispatch refusal",owner.rows("SELECT d.state,c.attempts,c.error_category FROM notification_outbox_control c JOIN notification_deliveries d USING(publication,ordinal) WHERE publication=?",pending["notification_id"]),[("pending",0,None)])
             ctx.equal("offline refusal has not created a physical social attempt",owner.rows("SELECT count(*) FROM social_plans"),[(0,)])
             revoke = {"handle":handle,"key":"revoke-original","target":target}
             ctx.equal("real administrator revokes the original target", peer.call("notification.revoke_target", revoke), True)
+            owner.until(lambda:owner.rows("SELECT state FROM notification_deliveries WHERE publication=?",pending["notification_id"])==[("failed",)])
+            ctx.equal("a waiting notification whose target is revoked ends with why, and without an attempt",
+                      owner.rows("SELECT attempts,error_category FROM notification_outbox_control WHERE publication=?",pending["notification_id"]),[(0,"target_grant_revoked")])
             peer.call("notification.read", {"notification_id":pending["notification_id"]}, False)
             peer.call("notification.publish", params, False)
             ctx.equal("old grant acknowledgement remains historical", peer.call("notification.grant_target", grant), first)
@@ -426,6 +432,7 @@ def administrator_grants(ctx, sdk, aux):
 
 def commit_recovery(ctx, sdk, aux):
     from concurrent.futures import ThreadPoolExecutor
+    from tests.harness.control_outbox import left_failed
     from tests.harness.crash import kill_writer
     owner, folder, _, _, params = private_owner(ctx, sdk, "cut-news")
     peer = aux.Peer(owner, folder)
@@ -439,9 +446,13 @@ def commit_recovery(ctx, sdk, aux):
     before = owner.rows("SELECT id,event,delivery_execution FROM notification_publications")
     ctx.equal("publication and delivery intent survive missing plugin acknowledgement", len(before), 1)
     with owner.svc.running(environment=environment):
-        # Recovery starts before the receiver reconnects. Make the predispatch
-        # refusal deterministic, then explicitly resume the same original intent.
-        owner.until(lambda: owner.rows("SELECT state FROM notification_deliveries") == [("failed",)])
+        time.sleep(1.5)
+        ctx.equal("a recovered notification waits for its Bot, without an attempt",
+                  owner.rows("SELECT d.state,c.attempts,c.error_category FROM notification_outbox_control c JOIN notification_deliveries d USING(publication,ordinal)"),
+                  [("pending",0,None)])
+    # What an earlier version settled as refused is still resumed by an operator, as the same original intent.
+    left_failed(owner, (before[0][0], 1))
+    with owner.svc.running(environment=environment):
         ctx.equal("cold recovery has no physical attempt while receiver is offline",
                   owner.rows("SELECT count(*) FROM social_outbound"), [(0,)])
         outbox_id = owner.rows("SELECT id FROM notification_outbox_control")[0][0]
@@ -458,6 +469,7 @@ def commit_recovery(ctx, sdk, aux):
                 "id":str(outbox_id), "request_id":str(uuid.uuid4()),
                 "expected_revision":refused["revision"],
             }))
+            qq.idle(15)
             actual = receive(ctx, qq, "send_private_msg", 5810)
             owner.until(lambda: owner.rows("SELECT publication FROM notification_deliveries WHERE state='confirmed'"))
             replay = peer.call("notification.publish", params)

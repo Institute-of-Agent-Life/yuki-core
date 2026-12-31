@@ -2,12 +2,27 @@
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from tests.harness.compact import Owner
 from tests.harness.control_config import wait
 from tests.peers.onebot.peer import Peer as QQ
+
+
+def left_failed(owner, *notices):
+    """Yuki is stopped, and each of these (publication, attempts) is as an earlier version left a notification whose Bot was
+    away: failed, and up to an operator. Now such a one stays pending (upstream `plugin_host/notification_delivery.py:368-405`)."""
+    with closing(sqlite3.connect(owner.svc.data / 'core.sqlite', timeout=10)) as db, db:
+        for publication, attempts in notices:
+            db.execute("UPDATE notification_deliveries SET state='failed' WHERE publication=?", (publication,))
+            db.execute("UPDATE notification_outbox_control SET attempts=?,error_category='bot_unavailable' WHERE publication=?",
+                       (attempts, publication))
+            db.execute("UPDATE executions SET state='held' WHERE id=(SELECT delivery_execution FROM notification_publications WHERE id=?)",
+                       (publication,))
 
 
 def run(ctx, wire):
@@ -61,7 +76,14 @@ agent=false
     with owner.svc.running(environment=environment):
         wait((folder/'ready.json').exists)
         original=publish('safe-offline')
-        wait(lambda:row(original['notification_id'])[2]=='failed')
+        exhausted=[publish('exhausted-%d'%attempt) for attempt in range(1,6)]
+        revoked=publish('revoked')
+        time.sleep(1.5)
+        ctx.equal('a notification whose Bot is away stays pending, without an attempt',
+                  [row(notice['notification_id'])[2:] for notice in (original,*exhausted,revoked)],[('pending',0)]*7)
+    left_failed(owner,(original['notification_id'],1),(revoked['notification_id'],1),
+                *((notice['notification_id'],attempt) for attempt,notice in enumerate(exhausted,1)))
+    with owner.svc.running(environment=environment):
         item=row(original['notification_id'])
         ctx.equal('actual offline preflight leaves original effect undispatched',owner.rows('SELECT state FROM operations WHERE namespace=(SELECT delivery_execution FROM notification_publications WHERE id=?)',original['notification_id']),[('intent',)])
         ids=owner.rows('SELECT event,delivery_execution,origin FROM notification_publications WHERE id=?',original['notification_id'])
@@ -78,6 +100,8 @@ agent=false
             ctx.equal('concurrent CAS requeues only one original delivery',sorted(result[0] for result in results),[200,409])
             accepted=requests[next(i for i,v in enumerate(results) if v[0]==200)]
             success=results[next(i for i,v in enumerate(results) if v[0]==200)]
+            # A retry waits as long as the attempts before it say (upstream `plugin_host/notification_repository.py:904`).
+            qq.idle(15)
             sent=receive(qq)
             wait(lambda:row(original['notification_id'])[2]=='confirmed')
             ctx.check('receiver gets original failed body','original safe-offline' in json.dumps(sent))
@@ -91,14 +115,10 @@ agent=false
         finally: qq.close()
         wait(lambda:row(unknown['notification_id'])[2]=='unknown')
         ctx.equal('lost physical acknowledgement cannot be manually retried',retry(row(unknown['notification_id']))[0][0],409)
-        exhausted=publish('exhausted')
-        for attempt in range(1,6):
-            wait(lambda:row(exhausted['notification_id'])[2]=='failed')
-            current=row(exhausted['notification_id'])
+        for attempt,notice in enumerate(exhausted,1):
+            current=row(notice['notification_id'])
             ctx.equal('each safe failed dispatch boundary is counted',current[3],attempt)
             ctx.equal('retry count is bounded',retry(current)[0][0],200 if attempt<5 else 409)
-        revoked=publish('revoked')
-        wait(lambda:row(revoked['notification_id'])[2]=='failed')
         revoked_row=row(revoked['notification_id'])
         owner.op('person','set-enabled',owner.actor,'false')
         denied=retry(revoked_row)[0]
