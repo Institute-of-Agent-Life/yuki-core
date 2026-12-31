@@ -254,6 +254,10 @@ pub(super) fn compile(
                 .search_profile = Some(Box::new(
                 original.get(name).ok_or("validation_error")?.clone(),
             ));
+        } else if service.own_search && own_search(cfg).is_none() {
+            // Its vendor offers no search, so the Agent is not told of one.
+            cfg.bridge_search = false;
+            cfg.bridge_search_limit = None;
         }
     }
     let mut routes = BTreeMap::new();
@@ -606,6 +610,10 @@ fn own_search(main: &Config) -> Option<Config> {
         return None;
     }
     let mut address = reqwest::Url::parse(binding.profile["base_url"].as_str()?).ok()?;
+    // Nothing of an address that carries credentials is used for a second connection.
+    if !address.username().is_empty() || address.password().is_some() || address.query().is_some() {
+        return None;
+    }
     let path = address.path().trim_end_matches('/').to_owned();
     let place = match vendor.as_str() {
         "deepseek" if matches!(path.as_str(), "" | "/v1") => {
@@ -828,6 +836,42 @@ mod tests {
         assert!(address(&missing).is_err());
     }
 
+    // Upstream: test_native_setup_commits_provider_search_without_tavily, for what the setup's model file runs with.
+    #[test]
+    fn a_search_is_offered_only_where_the_vendor_has_one() {
+        let work = tempfile::tempdir().unwrap();
+        let mut baseline = profile("base", "before", 9, 0.4);
+        baseline.bridge_search = true;
+        baseline.bridge_search_limit = Some(5);
+        baseline.profile_binding = None;
+        let mut service = Service::open(
+            work.path(),
+            std::path::Path::new("models.toml"),
+            None,
+            baseline,
+        )
+        .unwrap();
+        for own in [true, false] {
+            Arc::get_mut(&mut service).unwrap().own_search = own;
+            for (vendor, offered) in [
+                ("openai_compatible", true),
+                ("groq", false),
+                ("deepseek", true),
+                ("zhipu", false),
+            ] {
+                let text = super::super::catalog::ORIGINAL
+                    .replace("provider = 'fixture'", &format!("provider = '{vendor}'"));
+                let catalog = Catalog::parse(&text).unwrap();
+                let keys = BTreeMap::from([("MODEL_TEST_KEY".to_owned(), "secret".to_owned())]);
+                let main = &compile(&service, &catalog, &keys).unwrap()["chat_agent"];
+                // A policy with a connection of its own does not ask the vendor.
+                let wanted = offered || !own;
+                assert_eq!(main.bridge_search, wanted, "{vendor}");
+                assert_eq!(main.bridge_search_limit, wanted.then_some(5), "{vendor}");
+            }
+        }
+    }
+
     #[test]
     fn a_main_model_searches_at_its_vendors_own_address() {
         let main = |protocol: Protocol, vendor: &str, base: &str| {
@@ -882,6 +926,13 @@ mod tests {
             .is_none()
         );
         assert!(found(&main(Protocol::Chat, "groq", "https://g.example/v1")).is_none());
+        for address in [
+            "https://me:word@a.example/v1",
+            "https://me@a.example/v1",
+            "https://a.example/v1?key=word",
+        ] {
+            assert!(found(&main(Protocol::Chat, "agm", address)).is_none());
+        }
         let same = main(Protocol::Gemini, "gemini", "https://g.example/v1beta");
         let own = found(&same).unwrap();
         assert_eq!((own.0, own.1.as_str()), (same.endpoint, "main"));

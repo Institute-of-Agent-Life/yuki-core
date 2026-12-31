@@ -4,7 +4,7 @@ import hashlib
 import json
 import runpy
 
-from tests.harness import compact_nodes
+from tests.harness import compact_nodes, wake_facts
 from tests.harness.compact import Owner, approx, call, reply, sha
 from tests.peers.chat.recorder import Recorder
 
@@ -106,4 +106,5 @@ def run(ctx):
     ctx.write("capacity-estimator.json", measured)
     ctx.write("next-main-prefix.json", media_window(ctx))
     ctx.write("compact-round-scenes.json", compact_nodes.scenes(ctx))
+    wake_facts.scenes(ctx, runpy.run_path(str(ctx.root / "tests/cases/CORE-063.py"))["Manager"])
     ctx.write("compact-p-first.json", measured)

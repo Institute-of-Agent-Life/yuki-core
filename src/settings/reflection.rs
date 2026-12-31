@@ -11,7 +11,7 @@ pub(crate) struct Settings {
     pub(crate) self_memory: bool,
     /// Off, no model is asked to reflect.
     pub(crate) enabled: bool,
-    /// For one reflection request. Unset, what every auxiliary request has.
+    /// For one reflection request.
     pub(crate) timeout: Option<Duration>,
     pub(crate) max_output: Option<i64>,
     /// The hours of the day a cycle starts at.
@@ -109,11 +109,14 @@ impl Family for Settings {
                     "above 0 and at most 86400",
                     |seconds| seconds > 0.0 && seconds <= 86400.0,
                 )?
-                .map(Duration::from_secs_f64),
-            max_output: env.integer(
-                "MEMORY_SELF_REFLECTION_MAX_OUTPUT_TOKENS",
-                1..=i64::from(u32::MAX),
-            )?,
+                .map(Duration::from_secs_f64)
+                .or(Some(Duration::from_secs(180))),
+            max_output: env
+                .integer(
+                    "MEMORY_SELF_REFLECTION_MAX_OUTPUT_TOKENS",
+                    1..=i64::from(u32::MAX),
+                )?
+                .or(Some(32768)),
         })
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {

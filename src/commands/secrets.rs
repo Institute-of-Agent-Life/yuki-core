@@ -3,6 +3,9 @@
 //! A typed value is taken out of the message before admission, so no event, prompt, log or answer ever
 //! holds it. It waits in this process's memory for the worker that runs the command; a stop loses it, and
 //! the sender is asked to send it again.
+//!
+//! A code of `/ai link` is kept out the same way: of one that is typed only the digest it is checked by stays, and
+//! what is kept of the answer that gives one has none.
 use super::{Caller, Change, catalog::word, said, unavailable};
 use crate::{
     Result,
@@ -25,6 +28,10 @@ use unicode_normalization::UnicodeNormalization;
 
 const HIDDEN: &str = "/ai secret [内容已隐藏]";
 const REMINDER: &str = "请撤回平台上的原消息。";
+const GONE: &str = "[内容已隐藏]";
+const DIGEST: &str = "sha256:";
+const CODE: &str = "绑定码：";
+const LIVES: &str = "（10 分钟内有效，使用一次后失效）。";
 const KEPT: Duration = Duration::from_secs(600);
 const MOST: usize = 64;
 
@@ -122,6 +129,57 @@ fn input(text: &str) -> Option<&str> {
     (!harmless).then_some(if typed { given } else { "" })
 }
 
+/// What follows `/ai link`, where something does.
+fn linking(text: &str) -> Option<&str> {
+    let (ai, rest) = read(addressed(text));
+    let (first, given) = read(rest);
+    ((ai == "/ai" || ai.starts_with("/ai@")) && first == "link" && !given.is_empty())
+        .then_some(given)
+}
+/// The digest of a code as `/ai link` finds it in the stored line; None for what can be none.
+pub(super) fn digest(rest: &str) -> Option<&str> {
+    rest.trim().strip_prefix(DIGEST)
+}
+/// The answer that gives a code.
+pub(super) fn issued(code: &str) -> String {
+    format!("{CODE}{code}{LIVES}")
+}
+/// The same words without the code, where they give one.
+fn uncoded(text: &str) -> Option<String> {
+    let (before, rest) = text.split_once(CODE)?;
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))?;
+    let (code, after) = rest.split_at(end);
+    (!code.is_empty() && after.starts_with(LIVES)).then(|| format!("{before}{CODE}{GONE}{after}"))
+}
+/// What is stored and shown instead of words that hold a value or a code.
+fn covered(text: &str) -> Option<String> {
+    if input(text).is_some() {
+        return Some(HIDDEN.into());
+    }
+    if let Some(given) = linking(text) {
+        return Some(if given.split_whitespace().count() == 1 {
+            let digest = crate::host::personal::credentials::hash(given);
+            format!("/ai link {DIGEST}{digest}")
+        } else {
+            format!("/ai link {GONE}")
+        });
+    }
+    uncoded(text)
+}
+/// What is kept of a message Yuki sent gives no code.
+pub(crate) fn kept(body: &mut Value) {
+    match body {
+        Value::String(text) => {
+            if let Some(safe) = uncoded(text) {
+                *text = safe;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(kept),
+        Value::Object(fields) => fields.values_mut().for_each(kept),
+        _ => {}
+    }
+}
+
 /// Take the value out of a message before anything stores the message. What the platform quotes from such a
 /// message is hidden too. Returns a value its sender may save; an edit, or an echo of one, has none.
 pub(crate) fn mask(frame: &mut Frame) -> Option<String> {
@@ -130,9 +188,9 @@ pub(crate) fn mask(frame: &mut Frame) -> Option<String> {
             snapshot: Some(quoted),
             ..
         } = segment
-            && (input(&quoted.text).is_some() || input(&quoted.segments.concat()).is_some())
+            && let Some(safe) = covered(&quoted.text).or_else(|| covered(&quoted.segments.concat()))
         {
-            quoted.text = HIDDEN.into();
+            quoted.text = safe;
             quoted.segments.clear();
             quoted.attachments.clear();
         }
@@ -148,14 +206,14 @@ pub(crate) fn mask(frame: &mut Frame) -> Option<String> {
         .collect();
     // The rendered text also names the attachments, which are no part of a value.
     let given = input(&words)
-        .or_else(|| frame.text.as_deref().and_then(input))?
-        .to_owned();
-    frame.segments = vec![Segment::Text {
-        text: HIDDEN.into(),
-    }];
+        .or_else(|| frame.text.as_deref().and_then(input))
+        .map(str::to_owned);
+    let safe = covered(&words).or_else(|| frame.text.as_deref().and_then(covered))?;
+    frame.segments = vec![Segment::Text { text: safe.clone() }];
     if frame.text.is_some() {
-        frame.text = Some(HIDDEN.into());
+        frame.text = Some(safe);
     }
+    let given = given?;
     (frame.kind == Kind::Message && !given.is_empty() && frame.space.is_none()).then_some(given)
 }
 
@@ -174,14 +232,18 @@ pub(crate) fn admitted(committed: bool) {
 /// Hide what a message fetched from the platform typed, wherever its answer repeats the words.
 pub(crate) fn scrub(value: &mut Value) {
     match value {
-        Value::String(text) if input(text).is_some() => *text = HIDDEN.into(),
+        Value::String(text) => {
+            if let Some(safe) = covered(text) {
+                *text = safe;
+            }
+        }
         Value::Array(items) => {
             let words: String = items
                 .iter()
                 .filter_map(|item| item["data"]["text"].as_str())
                 .collect();
-            if input(&words).is_some() {
-                *items = vec![json!({"type":"text","data":{"text":HIDDEN}})];
+            if let Some(safe) = covered(&words) {
+                *items = vec![json!({"type":"text","data":{"text":safe}})];
             } else {
                 items.iter_mut().for_each(scrub);
             }
@@ -192,8 +254,8 @@ pub(crate) fn scrub(value: &mut Value) {
 }
 
 /// The text a message is compared by when its sender's client sends it again.
-pub(crate) fn hidden(text: &str) -> &str {
-    if input(text).is_some() { HIDDEN } else { text }
+pub(crate) fn hidden(text: &str) -> String {
+    covered(text).unwrap_or_else(|| text.to_owned())
 }
 
 /// Note one request in its durable record: that it began, or what came of it. Returns what was known.
@@ -659,6 +721,47 @@ mod tests {
         );
         mask(&mut quoting);
         assert!(!serde_json::to_string(&quoting).unwrap().contains(canary));
+        assert_eq!(quoting.text.as_deref(), Some("see above"));
+    }
+
+    #[test]
+    fn a_code_that_binds_an_account_is_nowhere_to_be_read() {
+        let code = "aB3_-fixture-code-0123456789";
+        let digest = crate::host::personal::credentials::hash(code);
+        let line = format!("/ai link sha256:{digest}");
+        let mut sent = frame("code", &format!("@yuki ／AI Link  {code} "));
+        assert_eq!(mask(&mut sent), None);
+        assert_eq!(sent.text.as_deref(), Some(line.as_str()));
+        assert!(!serde_json::to_string(&sent).unwrap().contains(code));
+        assert_eq!(
+            super::digest(line.strip_prefix("/ai link").unwrap()),
+            Some(digest.as_str())
+        );
+        // The digest is no code: typed again, it is digested as any other word.
+        assert_ne!(hidden(&line), line);
+        assert_eq!(hidden("/ai link one two"), "/ai link [内容已隐藏]");
+        for plain in ["/ai link", "ask /ai link x", "绑定码：是什么（问一下）"] {
+            assert_eq!(hidden(plain), plain);
+        }
+        let answer = issued(code);
+        let safe = "绑定码：[内容已隐藏]（10 分钟内有效，使用一次后失效）。";
+        assert_eq!(hidden(&answer), safe);
+        // Yuki's own message, as it is kept, as its echo comes back and as somebody quotes it.
+        let mut body = json!({"message":[{"type":"text","data":{"text":answer}}]});
+        kept(&mut body);
+        assert_eq!(body["message"][0]["data"]["text"], safe);
+        let mut usage = json!("/ai secret set NAME value");
+        kept(&mut usage);
+        assert_eq!(usage, "/ai secret set NAME value");
+        let mut quoting = frame("quoted", "see above");
+        quoting.segments.insert(
+            0,
+            serde_json::from_value(json!({"type":"reply","native_id":"9",
+                "snapshot":{"text":answer,"segments":[answer],"attachments":[]}}))
+            .unwrap(),
+        );
+        mask(&mut quoting);
+        assert!(!serde_json::to_string(&quoting).unwrap().contains(code));
         assert_eq!(quoting.text.as_deref(), Some("see above"));
     }
 

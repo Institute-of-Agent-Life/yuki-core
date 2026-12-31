@@ -56,20 +56,13 @@ impl Dispatch {
             actor,
             hub,
         } = self;
-        if !read && interrupted(&store, &exec, &t).await? {
-            // Upstream NEW_INPUT_REFUSAL.
-            let refusal = crate::tools::contract::Refusal::new(
-                "new_input_before_execution",
-                "有新消息到了，这次没有执行；先处理新消息，仍然需要时再调用。",
-            );
-            return crate::tools::refuse(&store, &exec, &actor, &t.operation_id, &refusal).await;
-        }
         let id = t.operation_id;
         if store
             .write(crate::store::Mutation::ToolBudget(
                 exec.clone(),
                 actor.clone(),
                 id.clone(),
+                read,
             ))
             .await?
             != true
@@ -605,27 +598,6 @@ impl Effect {
         }
         Ok(())
     }
-}
-/// Whether the person of a Work said something after the model decided this call, and it has not begun. The
-/// message is read first (upstream `admit_dispatch`). What only manages Works goes on, and a wait is settled where
-/// its Work next asks the model.
-async fn interrupted(store: &Store, exec: &str, t: &Intent) -> Result<bool> {
-    if matches!(
-        t.name(),
-        "get_tasks" | "manage_task" | "start_subtask" | "message_task" | "wait"
-    ) {
-        return Ok(false);
-    }
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM operations o JOIN work_runs r ON r.execution=o.namespace
-          JOIN main_inputs i ON i.execution=o.namespace AND NOT i.consumed
-          JOIN events e ON e.id=i.event JOIN entries d ON d.id=e.entry_id AND d.scope='private'
-          WHERE o.namespace=? AND o.operation_id=? AND o.state='intent')",
-    )
-    .bind(exec)
-    .bind(&t.operation_id)
-    .fetch_one(store.readers())
-    .await?)
 }
 async fn pair(
     store: &Store,

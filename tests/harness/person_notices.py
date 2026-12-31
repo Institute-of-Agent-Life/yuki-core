@@ -202,6 +202,29 @@ def ended(ctx, n, peer):
         ctx.witness(SOURCES + "test_unprepared_notification_closes_only_its_real_unusable_source[%s]" % node, closed)
 
 
+def offline(ctx, n):
+    """While QQ is away a notification waits, and that is no attempt."""
+    who, _, entry = n.known["Joining"]
+    publication = n.ask("notification.publish", **n.notice(who, entry, text="said while QQ was away"))["notification_id"]
+    time.sleep(1.5)
+    waits = "a notification waits for the Bot, with no attempt, no reason and nothing prepared"
+    ctx.equal(waits, (n.states(publication), n.refusals(publication), n.o.rows(
+        "SELECT count(*) FROM social_plans p JOIN notification_deliveries d ON d.execution=p.namespace WHERE d.publication=?", publication)),
+              (["pending"], [(None, 0)], [(0,)]))
+    ctx.witness(SOURCES + "test_offline_original_notification_stays_pending_without_a_physical_claim", waits)
+    return publication
+
+
+def back(ctx, n, peer, publication):
+    """Once the Bot is there it is said, once."""
+    first = sent(peer)
+    peer.send(dict(echo=first["echo"], status="ok", retcode=0, data=dict(message_id="9001")))
+    n.o.until(lambda: n.states(publication) == ["confirmed"])
+    ctx.equal("what waited for the Bot is said when it is back, and only once",
+              (first["params"]["message"], [frame for frame in ([] if peer.idle(1.5) else peer.held) if frame["action"] == "send_private_msg"], n.o.rows(SAID, publication), n.refusals(publication)),
+              ([dict(type="text", data=dict(text="said while QQ was away"))], [], [(1,)], [(None, 1)]))
+
+
 def forgotten(ctx, n, peer):
     """Somebody is forgotten while an answer to them is on its way: that it was sent, or may have been, is all that is left."""
     app, o, text = n.app, n.o, "private content of an answer"
@@ -244,8 +267,12 @@ def run(ctx, make):
                  % (json.dumps(str(o.svc.data / "media-transfer")), o.bot["assignment"]), binding=False)
         with o.svc.running(environment={**os.environ, **environment}):
             n = Notices(ctx, make(ctx, o, model), media.png(b"\xff\x00\x00"))
+        with o.svc.running(environment={**os.environ, **environment}):
+            n.ready()
+            publication = offline(ctx, n)
         with o.svc.running(environment={**os.environ, **environment}), closing(Peer(o.svc.address, "100", SECRET)) as peer:
             n.ready()
+            back(ctx, n, peer, publication)
             picture = n.drawn(lambda: n.app.says(n.device, "draw me something")[1]["event_id"])
             told(ctx, n, picture)
             letters(ctx, n)

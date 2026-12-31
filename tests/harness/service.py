@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 from contextlib import contextmanager
+from tests.harness import unpaced  # noqa: F401  sets what every owner started here inherits
 from tests.harness.cargo_target import cargo_binary
 
 WINDOWS = os.name == "nt"

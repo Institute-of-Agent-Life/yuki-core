@@ -410,13 +410,14 @@ def run(ctx):
                 management, parent_q, child_body, child_q = a, qa, b, qb
             else:
                 management, parent_q, child_body, child_q = b, qb, a, qa
+            # A note's reference is its writer's own pointer (upstream work_context_note.py:41, :83): it is kept as given.
             ctx.equal(
                 "reply and note check exact original references",
                 [
                     paired(management, k)["state"]
                     for k in ["bad-reply", "answer", "bad-note", "note"]
                 ],
-                ["failed", "confirmed", "failed", "confirmed"],
+                ["failed", "confirmed", "confirmed", "confirmed"],
             )
             ctx.check(
                 "child resumes with original private reply",

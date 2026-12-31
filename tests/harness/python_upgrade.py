@@ -388,6 +388,10 @@ def never_started(ctx, database):
     ctx.equal("that file has the names, is private, and the start gives it to the Host",
               (len(listed), "video_input" in listed[0], stat.S_IMODE(names.stat().st_mode), names.name in python.given),
               (1, True, 0o600, True))
+    code, _, errors = python.start()
+    ctx.equal("the next start says the same of them, though it converts nothing",
+              (code, errors, json.loads(python.output.splitlines()[0])),
+              (0, "", {"status": "no_python_database", "left_out": 1, "left_out_in": "data/" + names.name}))
     ctx.equal("the persona the deployment names is the only one", (python.data / "SOUL.md").exists(), False)
     (python.data / "SOUL.md").write_text("Another persona.\n")
     before = python.files()
