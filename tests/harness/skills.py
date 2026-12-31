@@ -827,6 +827,31 @@ def sessions(ctx, c):
               [True, [("stop", "done")], [("completed", 0)]])
     ctx.witness(OPS + "session_compact_can_finish_outside_the_running_turn[True]", compacted, stop)
 
+    # Something new was said since, so there is history to compact. What came back for it was no summary.
+    t = c.turn("owner", "再压缩一次")
+    names = ["session-again-1", "session-again-2"]
+    reply(t.q, calls=[call(names[0], "yuki", {"command": "session compact 先留时间"})])
+    bought, q = c.o.wire(c.model)
+    reply(q, calls=[call("compact-forbidden", "send", {"text": "不该发送"})])
+    _, t.q = c.o.wire(c.model)
+    reply(t.q, calls=[call(names[1], "yuki", {"command": "session compact 再留地点"})])
+    following, t.q = c.o.wire(c.model)
+    t.done()
+    ctx.equal("commands: one stretch of history is bought once in a turn, whatever came back and whatever is kept",
+              ["整理重点：先留时间" in bought["messages"][-1]["content"],
+               [m["tool_call_id"] for m in following["messages"] if m.get("tool_call_id") in names],
+               c.o.rows("SELECT state,focus FROM compact_jobs WHERE execution=?", t.execution)],
+              [True, names, [("rejected", "先留时间")]])
+
+    t = c.turn("member", "慢慢想")
+    c.typed("member", "/ai new")
+    reply(t.q, calls=[call("session-late", "send", {"text": "上一个会话的回答"})])
+    c.said("member", "新的话题")
+    ctx.equal("commands: a typed new session ends the turn that was running, and what it still answers is not sent",
+              [c.o.rows("SELECT state,cancelled FROM executions WHERE id=?", t.execution),
+               c.o.rows("SELECT count(*) FROM operations WHERE namespace=? AND target='send'", t.execution)],
+              [[("held", 1)], [(0,)]])
+
     group = c.group()
     refused = c.yuki("member", "改群", ["session new", "session compact"], group=group)
     ctx.equal("commands: a member does not reset or compact a group's session from the tool",
