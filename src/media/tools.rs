@@ -23,6 +23,18 @@ pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Val
         json!({"state":"unread","reason":if content_type.starts_with("image/"){"profile_has_no_vision"}else{"codec_unavailable"}})
     }
 }
+/// An animation is told by what it is, and by its still picture or that there is none.
+fn animated(out: &mut Value, facts: Value) {
+    out["format"] = facts["format"].clone();
+    if out["shown"] == "static_preview" {
+        out["preview"] = json!("platform_static_thumbnail");
+    } else {
+        out["mode"] = json!("sticker_metadata");
+        out["status"] = json!("preview_unavailable");
+        out["width"] = facts["width"].clone();
+        out["height"] = facts["height"].clone();
+    }
+}
 /// The one file view_file reads.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
@@ -95,6 +107,7 @@ async fn inspect(
             .ok_or("missing media type")?
             .to_owned();
         let mut out = material(&data, &kind, cfg.vision_input);
+        let animation = super::stickers::lottie(&data.data);
         // An animated sticker is no picture a model reads: the platform's still one is shown, and said to be one.
         if cfg.vision_input && out["reason"] == "codec_unavailable" {
             let source = proof["source"].as_i64().zip(proof["slot"].as_i64());
@@ -111,6 +124,16 @@ async fn inspect(
                 out = json!({"state":"native_image","shown":"static_preview"});
                 proof["shown"] = json!({"digest":still.digest,"mime":super::mime(&still)});
             }
+        }
+        if let Some(facts) = animation {
+            let summary: Option<String> =
+                sqlx::query_scalar("SELECT summary FROM sticker_sources WHERE event=? AND slot=?")
+                    .bind(proof["source"].as_i64())
+                    .bind(proof["slot"].as_i64())
+                    .fetch_optional(store.readers())
+                    .await?;
+            animated(&mut out, facts);
+            out["summary"] = json!(summary);
         }
         out["event_id"] = json!(event);
         out["attachment_index"] = json!(slot);
@@ -161,6 +184,9 @@ async fn inspect(
     let row=sqlx::query("SELECT v.digest,v.mime,v.filename,b.bytes FROM media_versions v JOIN media_objects b ON b.digest=v.digest JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=?").bind(&id).bind(exec).fetch_one(store.readers()).await?;
     let data = Snapshot::new(row.get("bytes"))?;
     let mut out = material(&data, row.get("mime"), cfg.vision_input);
+    if let Some(facts) = super::stickers::lottie(&data.data) {
+        animated(&mut out, facts);
+    }
     out["artifact_id"] = json!(id);
     out["sha256"] = json!(data.digest);
     out["mime"] = json!(row.get::<String, _>("mime"));

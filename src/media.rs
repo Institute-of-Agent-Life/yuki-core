@@ -551,6 +551,26 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     }
 }
 
+type Turns = std::collections::HashMap<(i64, i64), std::sync::Weak<tokio::sync::Mutex<()>>>;
+static TURNS: std::sync::LazyLock<std::sync::Mutex<Turns>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
+/// The turn to fetch one original. Who waited for it finds what the one before has fetched, so that several who want
+/// the same original at once cost one download.
+pub(crate) async fn fetching(source: i64, slot: i64) -> tokio::sync::OwnedMutexGuard<()> {
+    let turn = {
+        let mut turns = TURNS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        let turn = turns
+            .get(&(source, slot))
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap_or_default();
+        turns.insert((source, slot), Arc::downgrade(&turn));
+        turn
+    };
+    turn.lock_owned().await
+}
 pub(crate) async fn acquire(
     store: &Store,
     hub: &Hub,
@@ -583,6 +603,24 @@ pub(crate) async fn acquire(
     let source = proof["source"]
         .as_i64()
         .ok_or("missing attachment source")?;
+    let _turn = fetching(source, proof["slot"].as_i64().ok_or("missing slot")?).await;
+    proof = handles::original(
+        &mut *store.readers().acquire().await?,
+        exec,
+        actor,
+        event,
+        slot,
+    )
+    .await?;
+    if proof["source"] != source {
+        return Err("attachment changed while it was fetched".into());
+    }
+    if proof["state"] == "expired" {
+        return Err("media expired; metadata retained".into());
+    }
+    if proof["state"] == "cached" {
+        return Ok(proof);
+    }
     let hosted =
         crate::host::gateway_media::hosted(&mut *store.readers().acquire().await?, source).await?;
     let snapshot = if hosted {
