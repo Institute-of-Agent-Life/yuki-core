@@ -168,7 +168,8 @@ pub async fn wake(
         crate::runtime::main::delegate(conn, &cfg, registration, occurrence, r.try_get("goal")?)
             .await?;
     if let Some(told) = super::schedule::due::resumed(conn, work, tick()?).await? {
-        sqlx::query("UPDATE main_turns SET material=json_set(material,'$.context',json_array(json(?))) WHERE execution=?")
+        // The Work's own context says its goal as it is now, so what the run is asked does not repeat it.
+        sqlx::query("UPDATE main_turns SET material=json_set(material,'$.context',json_array(json(?)),'$.text','继续原 Work。') WHERE execution=?")
             .bind(told.to_string())
             .bind(&exec)
             .execute(&mut *conn)
