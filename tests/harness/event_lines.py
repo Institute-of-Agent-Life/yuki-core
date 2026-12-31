@@ -251,7 +251,7 @@ def tools(ctx, room, asker):
     def names(ask, entry):
         target = {"target": {"conversation_id": entry}}
         (found,), (history,) = ask("find_contacts", target), ask("read_chat", target)
-        return ([(item["conversation_id"], item["display_name"]) for item in found["items"]],
+        return ([(row["conversation_id"], row["name"]) for item in found["items"] for row in item["conversations"]],
                 [source["name"] for source in history["sources"]])
 
     entry, = o.rows("SELECT entry_id FROM events WHERE id=?", group[0])[0]

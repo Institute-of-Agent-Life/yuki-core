@@ -28,7 +28,6 @@ pub enum Request {
     ShortNote(transient::Note),
     Chat(original::Request),
     Contacts(contacts::Contacts),
-    Conversations(contacts::Conversations),
     Members(members::Request),
     ReadResult(results::Read),
     SearchMemory(search_tool::Request),
@@ -255,54 +254,34 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 platform: Some(platform),
                 scope: None,
             });
-            let display_name = text(args, "name").unwrap_or_default();
-            let limit = args["limit"].as_i64().unwrap_or(contacts::PAGE);
-            let page = text(args, "cursor");
-            let contact = |kind: &str, target_id: Option<String>| {
-                Request::Contacts(contacts::Contacts {
-                    account: text(args, "account"),
-                    kind: kind.into(),
-                    target_id,
-                    subject_ref: None,
-                    display_name: display_name.clone(),
-                    source: source.clone(),
-                    limit,
-                    cursor: page.clone(),
-                })
+            let target = match Target::parse(&args["target"])? {
+                None => None,
+                Some(target) => {
+                    let mut one = contacts::Target::default();
+                    match target {
+                        Target::Conversation(id) => one.conversation_id = Some(id),
+                        Target::Binding(id) => one.binding_id = Some(id),
+                        Target::Space(id) => one.space_id = Some(id),
+                        Target::Person(id) => one.person_id = Some(id),
+                        _ => return Err(invalid("参数 target：不接受该键")),
+                    }
+                    Some(one)
+                }
             };
-            match Target::parse(&args["target"])? {
-                Some(Target::Conversation(id)) => Request::Conversations(contacts::Conversations {
-                    target: Some(contacts::Target {
-                        conversation_id: Some(id),
-                        ..Default::default()
-                    }),
-                    source: source.clone(),
-                    display_name: display_name.clone(),
-                    limit,
-                    cursor: page.clone(),
-                }),
-                Some(Target::Binding(id)) => Request::Conversations(contacts::Conversations {
-                    target: Some(contacts::Target {
-                        binding_id: Some(id),
-                        ..Default::default()
-                    }),
-                    source: source.clone(),
-                    display_name: display_name.clone(),
-                    limit,
-                    cursor: page.clone(),
-                }),
-                Some(Target::Space(id)) => contact("space", Some(id)),
-                Some(Target::Person(id)) => contact("person", Some(id)),
-                Some(_) => return Err(invalid("参数 target：不接受该键")),
-                None => contact(
-                    match args["type"].as_str() {
-                        Some("group") => "space",
-                        Some("person") => "person",
-                        _ => "any",
-                    },
-                    None,
-                ),
-            }
+            Request::Contacts(contacts::Contacts {
+                account: text(args, "account"),
+                kind: match args["type"].as_str() {
+                    Some("group") => "space",
+                    Some("person") => "person",
+                    _ => "any",
+                }
+                .into(),
+                target,
+                display_name: text(args, "name").unwrap_or_default(),
+                source,
+                limit: args["limit"].as_i64().unwrap_or(contacts::PAGE),
+                cursor: text(args, "cursor"),
+            })
         }
         GetMembers => {
             let mut q = members::Request {
