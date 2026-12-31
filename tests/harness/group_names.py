@@ -234,10 +234,36 @@ def notices(ctx):
                     "a peer without this Bot's key gets no connection to send a notice on",
                     "another Bot cannot take this Bot's connection",
                     "the group keeps its name after the refused connections")
+        with closing(g.connect()) as peer:
+            legacy(ctx, g, peer, notice)
         events = [record("telegram" if n % 2 else "qq", "directory-%d" % n if n % 2 else 50000 + n, "同名群")
                   for n in range(48)]
     expected = sorted(outcome.space(o, event) for event in events[1::2])
     return directory(ctx, g, expected)
+
+
+def legacy(ctx, g, peer, notice):
+    """Groups stored by an earlier reader under the bare number say nothing of the account space they were in."""
+    o = g.o
+    home, = o.rows("SELECT a.namespace FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.id=?",
+                   o.bot["assignment"])[0]
+    with closing(sqlite3.connect(g.database, isolation_level=None)) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        for native, spaces in (("40077", ["another"]), ("40078", [home]), ("40079", [home, "another"]), ("40080", [])):
+            db.execute("INSERT INTO entries(id,scope,space) VALUES(?,'group',?)", ("legacy-" + native, native))
+            db.execute("UPDATE contact_spaces SET name='original' WHERE space_key=?", (native,))
+            for namespace in spaces:
+                account = "legacy-%s-%s" % (native, namespace)
+                db.execute("INSERT INTO accounts(id,platform,namespace,native) VALUES(?,'qq',?,?)", (account, namespace, native + "1"))
+                db.execute("INSERT INTO events(source_scope,source_key,entry_id,account_id,bot_stage,observed_at,envelope,mentions)"
+                           " VALUES('legacy',?,?,?,?,10,'{\"kind\":\"data\"}','[]')",
+                           (account, "legacy-" + native, account, o.bot["assignment"]))
+    for native in ("40077", "40078", "40079", "40080"):
+        notice(peer, group_id=int(native), name_new="旧群新名")
+        g.passed(peer)
+    ctx.equal("a rename reaches a group stored by its bare number only when all it received came through this Bot's account space",
+              o.rows("SELECT space_key,name FROM contact_spaces WHERE space_key IN('40077','40078','40079','40080') ORDER BY space_key"),
+              [("40077", "original"), ("40078", "旧群新名"), ("40079", "original"), ("40080", "original")])
 
 
 def directory(ctx, g, expected):

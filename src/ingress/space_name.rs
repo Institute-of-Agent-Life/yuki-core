@@ -1,5 +1,5 @@
 //! The current display name of a group, kept once on its directory row.
-use super::group_recovery::{Group, spellings};
+use super::group_recovery::{Group, received_only_by, spellings};
 use crate::Result;
 use sqlx::SqliteConnection;
 
@@ -31,7 +31,8 @@ pub(super) async fn observe(conn: &mut SqliteConnection, entry: &str, raw: &str)
 }
 
 /// The directory row a rename of `group` changes, or None when the group is unknown or already has
-/// this name. A group stored under several spellings is the one that still has an open entry.
+/// this name. A group stored under several spellings is the one that still has an open entry. A spelling that
+/// names no account space may be another one's group of that number, so it counts only with proof.
 pub async fn stale(
     conn: &mut SqliteConnection,
     group: &Group,
@@ -39,6 +40,9 @@ pub async fn stale(
 ) -> Result<Option<String>> {
     let mut known: Option<(String, String)> = None;
     for space in std::iter::once(group.space()).chain(spellings(conn, group).await?) {
+        if !received_only_by(conn, &space, group).await? {
+            continue;
+        }
         let row: Option<(String, String, bool)> = sqlx::query_as(
             "SELECT id,name,EXISTS(SELECT 1 FROM entries WHERE scope='group' AND space=?1 AND closed_at IS NULL)
              FROM contact_spaces WHERE space_key=?1",
