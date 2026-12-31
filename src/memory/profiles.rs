@@ -1194,6 +1194,13 @@ struct Apply {
     entries: Vec<Entry>,
     topics: Vec<Topic>,
     reason: String,
+    /// A generated plan the owner left as it was: the write keeps the profile's lock state.
+    #[serde(default)]
+    keep_lock: bool,
+    /// The plan was generated without comparing every available fact: the write records no signature, so
+    /// the profile stays due.
+    #[serde(default)]
+    incomplete: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1475,14 +1482,15 @@ pub(crate) async fn write(
                     source: "owner",
                     reason: &a.reason,
                     run: None,
-                    signature: Some(&a.signature),
+                    signature: (!a.incomplete).then_some(a.signature.as_str()),
                     attempted: false,
-                    lock: Some(true),
+                    lock: (!a.keep_lock).then_some(true),
                 },
             )
             .await?;
+            let locked = ensure(conn, &root, a.audience).await?.locked;
             Ok(
-                json!({"person_id":root,"audience":a.audience,"version":version,"written":written,"locked":true}),
+                json!({"person_id":root,"audience":a.audience,"version":version,"written":written,"locked":locked}),
             )
         }
         "memory.profile.rollback" => {

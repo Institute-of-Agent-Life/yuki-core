@@ -584,6 +584,10 @@ pub(crate) fn save(
             Request::Write(authority.clone(), method.clone(), body.clone()),
         )
         .await?;
+        // The same request, sent again, clears again; its operation stays pending until that worked.
+        if method == "person.forget" && crate::privacy::secrets::clear(store).await.is_err() {
+            return Err(crate::privacy::secrets::UNAVAILABLE.into());
+        }
         if matches!(
             method.as_str(),
             "plugin.enable" | "plugin.disable" | "plugin.approve" | "plugin.doctor"

@@ -45,7 +45,10 @@ RUN apt-get update \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY deploy/yuki.requirements.txt /usr/local/share/yuki/requirements.txt
 RUN pip install --no-cache-dir --no-deps --only-binary=:all: --require-hashes -r /usr/local/share/yuki/requirements.txt
-# One `yuki` package from two sources. The client's __init__ goes last: it carries the version.
+# What `yuki plugin validate` and `yuki plugin test` load a plugin with.
+COPY sdk/plugin-api-10/yuki_plugin_sdk/ /usr/local/lib/python3.12/site-packages/yuki_plugin_sdk/
+# One `yuki` package from three sources. The client's __init__ goes last: it carries the version.
+COPY sdk/plugin-api-10/yuki/ /usr/local/lib/python3.12/site-packages/yuki/
 COPY --from=extensions plugins/env/python/src/yuki/ /usr/local/lib/python3.12/site-packages/yuki/
 COPY --from=extensions plugins/client/python/yuki/ /usr/local/lib/python3.12/site-packages/yuki/
 # Files the Manager mounts into the environment, at their repository paths
@@ -67,6 +70,7 @@ RUN printf '#!/bin/sh\nexec python -P -m yuki "$@"\n' > /usr/local/bin/yuki \
 # What Compose, install.sh and deploy/pair.sh import or run by name. An image without one of them does not build.
 RUN python -P -c 'from yuki.config import Settings; from yuki.services.client_link import pairing_link; \
 import yuki.http_environment, yuki.sandbox.manager, yuki.sandbox.persistent; \
+import yuki.plugin_host.loader, yuki_plugin_sdk.testing.contract; \
 assert Settings().client_public_url == ""; pairing_link("https://yuki.example", "code")' \
     && yuki --help > /dev/null && yuki setup provider-presets > /dev/null && yuki-core --version
 ARG YUKI_VERSION=dev

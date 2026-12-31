@@ -19,7 +19,7 @@ pub(super) async fn principal(db: &mut SqliteConnection, actor: &Actor) -> Resul
 pub(super) async fn read(db: &mut SqliteConnection, actor: &Actor, args: &Value) -> Result<Value> {
     let identity = args["request_id"].as_str().ok_or("validation_error")?;
     let parts: Vec<_> = identity.split(':').collect();
-    let saved = if let ["control", principal, id] = parts.as_slice() {
+    let mut saved = if let ["control", principal, id] = parts.as_slice() {
         crate::host::personal::credentials::uuid(principal)?;
         crate::host::personal::credentials::uuid(id)?;
         let raw: String = sqlx::query_scalar("SELECT value FROM core_meta WHERE key LIKE 'control-receipt:%' AND json_extract(value,'$.principal_id')=? AND json_extract(value,'$.request_id')=?")
@@ -45,6 +45,19 @@ pub(super) async fn read(db: &mut SqliteConnection, actor: &Actor, args: &Value)
     } else {
         return Err("validation_error".into());
     };
+    // A forget is not done while the person's command secrets are still on disk.
+    if saved["method"] == "person.forget"
+        && saved["status"] == "succeeded"
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pending_secret_erasures s
+             JOIN forgotten_people f USING(person) JOIN forgotten_people t USING(watermark) WHERE t.person=?)",
+        )
+        .bind(saved["result_resource_id"].as_str())
+        .fetch_one(&mut *db)
+        .await?
+    {
+        saved["status"] = json!("pending");
+    }
     let done = matches!(saved["status"].as_str(), Some("succeeded" | "failed"));
     Ok(
         json!({"operation_id":format!("control:{}:{}", saved["principal_id"].as_str().ok_or("invalid_control_receipt")?, saved["request_id"].as_str().ok_or("invalid_control_receipt")?),

@@ -230,11 +230,8 @@ pub(super) async fn issue_with_scope(
     let id = new_id(conn).await?;
     let raw = random::<24>()?;
     let expires = now()?
-        + if issuer == "operator" && purpose == Purpose::Chat {
-            86_400
-        } else {
-            600
-        };
+        // Only a device's own code carries a scope. An operator's, whoever they are, waits for an installation.
+        + if scope.is_none() { 86_400 } else { 600 };
     sqlx::query("INSERT INTO personal_codes VALUES(?,?,?,?,?,?,?,?,NULL)")
         .bind(&id)
         .bind(issuer)

@@ -13,6 +13,8 @@
 !sdk/
 !sdk/rust/
 !sdk/rust/**
+!sdk/plugin-api-10/
+!sdk/plugin-api-10/**
 !protocol/
 !protocol/plugin/
 !protocol/plugin/gateway/

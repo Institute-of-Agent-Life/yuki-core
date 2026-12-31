@@ -87,7 +87,8 @@ MACHINE = {
                  " lock and revision equal the plan's,"
                  " the row is unlocked and the core's own fields equal what it generates at that snapshot; only the"
                  " selection is the owner's; a kept impression keeps its source and since; an edited plan locks the"
-                 " row; revision+1",
+                 " row; revision+1. An outside plan, naming neither base lock nor pool, is held to the revision, the"
+                 " unlocked row and the facts visible now",
         "dream_begin": "one running run with the fact snapshot; registers every audience with a row and every"
                        " audience with a new episode, shown or hidden only reversibly, found from the read"
                        " watermark; records each one's revision, lock, the watermark its reads use and a digest of"
@@ -258,6 +259,21 @@ def resident_rows(ctx, s):
     s.badminton, s.group_principle = badminton, group_principle
     s.group_episode = s.fact(g, group(s.space), "本群第一次约羽毛球", "episode", "2026-11-03")
     whispered_episode = s.fact(g, group(s.space), "群里传开蓝色鲸鱼", "episode", "2026-11-04")
+    listed = s.mem("conversations")
+    ctx.equal("the owner lists every conversation with its kind and owner", [listed["through"], listed["conversations"]],
+              [0, [{"id": i, "kind": "private" if scope == "private" else "space", "person": who, "space": where}
+                   for i, scope, who, where in o.rows(
+                       "SELECT n.id,n.scope,coalesce(p.current_root,p.id),n.space FROM entries n LEFT JOIN assignments a"
+                       " ON a.id=n.actor_stage LEFT JOIN persons p ON p.id=a.original_person ORDER BY n.id")]])
+    ctx.equal("the owner reads facts' text by number, and no other fact",
+              s.mem("content", "%d,%d,%d" % (badminton, s.group_episode, 10 ** 9)),
+              {"facts": {str(badminton): {"text": "本群周五晚上一起打羽毛球", "title": None},
+                         str(s.group_episode): {"text": "本群第一次约羽毛球", "title": None}}})
+    ctx.equal("a shown set names the facts its group asked to have remembered, and SELF has none",
+              [s.mem("resident", "show", "--space", s.space)["explicit"], s.mem("resident", "show", "--self")["explicit"]],
+              [[n for n, in o.rows("SELECT f.number FROM memory_facts f JOIN memory_attributions a ON a.fact=f.id WHERE"
+                                   " f.space=? AND f.kind='group' AND a.authority='explicit' ORDER BY f.number", s.space)],
+               []])
     members, s.members = [], {}
     for k in range(20):
         pid = "00000000-0000-4000-8000-%012d" % (680 + k)
@@ -809,6 +825,34 @@ def locked_plans(ctx, s, states):
                for m in s.mem("episodes", "show", "--entry", s.private_entry)["memorable"]}, kept)
     ctx.equal("an applied plan cannot apply twice",
               [r["code"] for r in s.mem("episodes", "apply", json.dumps(plan))["rejected"]], ["revision_changed"])
+    # Upstream's plan file: a model's own choice, with neither the base lock nor the pool.
+    core = s.mem("episodes", "generate", "--entry", s.private_entry)["plans"][0]
+    both = core["generated"]
+    row = s.row("private", s.alice)
+
+    def outside(**fields):
+        p = {k: core[k] for k in ("owner", "base_revision", "through", "recent")}
+        done = s.mem("episodes", "apply", json.dumps({"plans": [{**p, "generated": both, "memorable": both, **fields}]}))
+        return done["applied"] or [r["code"] for r in done["rejected"]]
+    ctx.equal("an outside plan of another revision, or listing a fact this chat does not see, is refused",
+              [outside(base_revision=core["base_revision"] - 1), outside(memorable=[10 ** 9]),
+               outside(recent=[10 ** 9]), s.row("private", s.alice)],
+              [["revision_changed"], ["unavailable_fact"], ["unavailable_fact"], row])
+    chosen = outside(through=core["through"] - 1, generated=both[1:], memorable=both[1:])
+    after = s.row("private", s.alice)
+    ctx.equal("a model's own choice applies to the unlocked row it was made for and takes no lock",
+              [[a["edited"], a["locked"], a["revision"]] for a in chosen] + [after["locked"]],
+              [[False, False, core["base_revision"] + 1], False])
+    ctx.equal("an outside plan never moves the watermark back",
+              s.mem("episodes", "show", "--entry", s.private_entry)["through"], core["through"])
+    outside(base_revision=core["base_revision"] + 1)
+    shown = s.mem("episodes", "show", "--entry", s.private_entry)["memorable"]
+    ctx.equal("an impression the model added is marked as Dream's", [[m["fact_id"] for m in shown],
+                                                                 [m["source"] for m in shown if m["fact_id"] == both[0]]],
+              [both, ["dream"]])
+    s.mem("episodes", "lock", "--entry", s.private_entry)
+    ctx.equal("a locked row takes no outside plan either", outside(base_revision=core["base_revision"] + 3), ["locked"])
+    s.mem("episodes", "unlock", "--entry", s.private_entry)
     s.eighteenth = eighteenth
 
 

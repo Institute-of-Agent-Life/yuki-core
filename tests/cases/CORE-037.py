@@ -4,6 +4,7 @@ import json
 import os
 import time
 import uuid
+from datetime import datetime
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from tests.harness.compact import Owner, call, reply
@@ -188,7 +189,13 @@ def admin_routes(ctx):
         api('models/oauth/INVALID/login', method='POST', status=422)
         api('models/oauth/isolated/complete', {}, status=422)
 
-        code = api('persons/' + owner.actor + '/client-pair', request())['code']
+        asked = time.time()
+        issued = {purpose: api('persons/' + owner.actor + '/client-pair', request(purpose=purpose))
+                  for purpose in ('chat', 'connector')}
+        ctx.equal('a code an administrator issues over the Admin API lasts a day, for either purpose',
+                  [purpose for purpose, value in issued.items() if not 86_390
+                   <= datetime.fromisoformat(value['expires_at']).timestamp() - asked <= 86_460], [])
+        code = issued['chat']['code']
         status, device = wire(owner.svc.address, '/client/v1/pair', '', {'code': code, 'device_label': 'temporary'})
         ctx.equal('device paired', status, 200)
         device_id = device['data']['device_id']

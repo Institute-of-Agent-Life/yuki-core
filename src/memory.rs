@@ -75,6 +75,12 @@ pub enum Action {
         #[command(subcommand)]
         command: layers::Episodes,
     },
+    /// Every conversation's ID, kind and owner.
+    Conversations,
+    /// The text and title of facts, by their comma-separated numbers.
+    Content {
+        facts: String,
+    },
     /// Dream run boundaries: the watermark moves only when a run finishes.
     Dream {
         #[command(subcommand)]
@@ -144,6 +150,8 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
         }
         Action::Resident { command } => layers::resident(store, command).await,
         Action::Episodes { command } => layers::episodes(store, command).await,
+        Action::Conversations => layers::conversations(store).await,
+        Action::Content { facts } => layers::fact_content(store, &facts).await,
         Action::Dream { command } => layers::dream(store, command).await,
         Action::Edit {
             execution,
