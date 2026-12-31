@@ -6,16 +6,21 @@
 //! one that goes through the management domain keys its request to the event, so a restart between
 //! the two reads the first result back.
 mod catalog;
+mod changes;
 mod local;
 pub(crate) mod model;
+mod models;
+mod ops;
 mod preferences;
 mod run;
 pub(crate) mod secrets;
+mod settings;
 mod skills;
 
 use crate::{
     Result,
     ingress::admit::{self, Frame, Segment},
+    operator::config::Authority,
     runtime::effects,
     store::{Mutation, Store},
 };
@@ -24,27 +29,49 @@ use serde_json::json;
 use sqlx::{Row, SqliteConnection};
 use std::time::Duration;
 
+const NO_MESSAGE: i64 = i64::MAX;
+
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 const ADMIN: &str = "/ai admin ";
+const PAGE: i64 = 20;
 const SELF: &str = "/ai ";
 pub(crate) const GROUP_SESSION: &str = "权限不足：群聊新会话和公共历史压缩仅限超级管理员。";
 
 pub enum Change {
     /// A command whose whole effect is in this store.
     Perform(i64),
-    Settle(i64, String),
-    /// The reply to an irreversible command that now waits for confirmation.
-    Ask(i64, String),
+    /// The answer to a command that ran outside this store, and what it was when it changed something.
+    Settle(i64, String, Option<Ran>),
+    /// The reply to an irreversible command that now waits for confirmation, and the line to run then
+    /// when it names what was reviewed.
+    Ask(i64, String, Option<String>),
+    /// A model about to be tried for a request, or what came of it.
+    Trial {
+        source: String,
+        profile: String,
+        result: Option<serde_json::Value>,
+    },
     /// What an irreversible skill command showed, kept until its sender confirms it.
     Review(Box<skills::Review>),
     /// Its sender may no longer be answered.
     Abandon(i64),
 }
 
+/// A command that ran, with its own answer.
+pub struct Ran {
+    found: Found,
+    answer: String,
+    /// What `undo` needs beyond the answer.
+    detail: serde_json::Value,
+}
+
 /// The sender of a command, as the store knows them now.
 struct Caller {
+    /// The message that asked. `NO_MESSAGE` for a schedule, which comes after every message.
     event: i64,
+    /// The tool call, when Yuki runs the command for the sender of an ordinary message.
+    call: Option<String>,
     execution: String,
     actor: String,
     root: String,
@@ -54,22 +81,38 @@ struct Caller {
     confirmed: bool,
 }
 impl Caller {
+    fn authority(&self) -> Authority {
+        match &self.call {
+            None => Authority::Chat(self.execution.clone()),
+            Some(call) => Authority::Tool {
+                execution: self.execution.clone(),
+                operation: call.clone(),
+            },
+        }
+    }
     /// One stable request ID for each command, so a repeated run is the same request.
     fn request(&self) -> String {
-        request(self.event)
+        let asked = json!(["chat-command", self.event]);
+        let hash = crate::memory::scope::hash(&match &self.call {
+            None => asked,
+            Some(call) => json!(["chat-command", self.execution, call]),
+        });
+        format!(
+            "{}-{}-4{}-8{}-{}",
+            &hash[..8],
+            &hash[8..12],
+            &hash[13..16],
+            &hash[17..20],
+            &hash[20..32]
+        )
     }
-}
-
-fn request(event: i64) -> String {
-    let hash = crate::memory::scope::hash(&json!(["chat-command", event]));
-    format!(
-        "{}-{}-4{}-8{}-{}",
-        &hash[..8],
-        &hash[8..12],
-        &hash[13..16],
-        &hash[17..20],
-        &hash[20..32]
-    )
+    /// The same request as the store's own records name it.
+    fn source(&self) -> String {
+        match &self.call {
+            None => self.event.to_string(),
+            Some(call) => format!("{}:{call}", self.execution),
+        }
+    }
 }
 
 fn text(frame: &Frame) -> String {
@@ -282,6 +325,7 @@ pub(crate) async fn route(conn: &mut SqliteConnection, event: i64, frame: &Frame
 async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, String)> {
     let row = sqlx::query(
         "SELECT c.execution,c.confirms,e.raw_actor,e.entry_id,d.scope,r.id AS root,r.admin,
+          (SELECT line FROM chat_commands WHERE event=c.confirms) AS line,
           (SELECT envelope FROM events WHERE id=coalesce(c.confirms,c.event)) AS envelope
          FROM chat_commands c JOIN events e ON e.id=c.event JOIN entries d ON d.id=e.entry_id
          JOIN persons p ON p.id=e.raw_actor AND p.enabled
@@ -292,16 +336,22 @@ async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, Stri
     .fetch_optional(&mut *conn)
     .await?
     .ok_or("unauthenticated")?;
-    let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
-    let text = text(&frame);
-    let line = match skills::reviewed(conn, event).await? {
-        // What was shown is what runs, whoever wrote the command: the sender or Yuki for them.
+    // What was shown is what runs, whoever wrote the command: the sender or Yuki for them.
+    let shown = match row.try_get::<Option<String>, _>("line")? {
+        Some(line) => Some(line),
+        None => skills::reviewed(conn, event).await?,
+    };
+    let line = match shown {
         Some(line) => line,
-        None => command(&text).ok_or("state_mismatch")?.to_owned(),
+        None => {
+            let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
+            command(&text(&frame)).ok_or("state_mismatch")?.to_owned()
+        }
     };
     Ok((
         Caller {
             event,
+            call: None,
             execution: row.try_get("execution")?,
             actor: row.try_get("raw_actor")?,
             root: row.try_get("root")?,
@@ -364,7 +414,10 @@ fn plan(line: &str, who: &Caller) -> Plan {
             return Plan::Say(catalog::help(ADMIN, about));
         }
         if name.eq_ignore_ascii_case("search") {
-            return Plan::Say(catalog::search(about));
+            return Plan::Say(find(about));
+        }
+        if name.eq_ignore_ascii_case("manual") {
+            return Plan::Say(ops::manual(about).unwrap_or_else(|e| refusal(e.as_ref())));
         }
         if starts(rest, &["session", "stop"]) {
             return Plan::Own("stop", String::new());
@@ -404,6 +457,13 @@ fn plan(line: &str, who: &Caller) -> Plan {
         }
         None => Plan::Say("未知命令，请使用 /ai help 查看帮助。".into()),
     }
+}
+
+/// Commands and handbook pages for the same words.
+fn find(about: &str) -> String {
+    let mut lines = ops::pages(about);
+    lines.push(catalog::search(about));
+    lines.join("\n")
 }
 
 fn managed(line: &str, who: &Caller, prefix: &'static str) -> Plan {
@@ -508,12 +568,55 @@ async fn close(conn: &mut SqliteConnection, result: Result<String>) -> Result<Re
 
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde_json::Value> {
     match change {
-        Change::Settle(event, text) => {
+        Change::Settle(event, text, ran) => {
             let (who, _) = caller(conn, *event).await?;
+            if let Some(ran) = ran {
+                changes::answered(conn, &who, &ran.found, &ran.answer, &ran.detail).await?;
+            }
             finish(conn, &who, "done", text).await?;
         }
-        Change::Ask(event, text) => {
+        Change::Trial {
+            source,
+            profile,
+            result: Some(result),
+        } => {
+            sqlx::query("UPDATE chat_trials SET result=? WHERE source=? AND profile=?")
+                .bind(result.to_string())
+                .bind(source)
+                .bind(profile)
+                .execute(conn)
+                .await?;
+        }
+        Change::Trial {
+            source,
+            profile,
+            result: None,
+        } => {
+            let new = sqlx::query(
+                "INSERT INTO chat_trials(source,profile) VALUES(?,?) ON CONFLICT DO NOTHING",
+            )
+            .bind(source)
+            .bind(profile)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+            let known: Option<String> =
+                sqlx::query_scalar("SELECT result FROM chat_trials WHERE source=? AND profile=?")
+                    .bind(source)
+                    .bind(profile)
+                    .fetch_one(conn)
+                    .await?;
+            let known: Option<serde_json::Value> =
+                known.map(|text| serde_json::from_str(&text)).transpose()?;
+            return Ok(json!({"new":new == 1,"result":known}));
+        }
+        Change::Ask(event, text, line) => {
             let (who, _) = caller(conn, *event).await?;
+            sqlx::query("UPDATE chat_commands SET line=coalesce(?,line) WHERE event=?")
+                .bind(line)
+                .bind(event)
+                .execute(&mut *conn)
+                .await?;
             finish(conn, &who, "asked", text).await?;
         }
         Change::Review(review) => skills::keep(conn, review).await?,
@@ -555,42 +658,132 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
     Ok(serde_json::Value::Null)
 }
 
+/// Where a command runs: in the writer's own transaction, or here with an answer to store.
+enum Way {
+    Inside,
+    Outside(Result<String>, Option<Ran>),
+}
+
+async fn way(store: &Store, who: &Caller, found: Found, prefix: &'static str) -> Way {
+    if local::holds(&found) {
+        // Yuki's own skill call was screened where it was reviewed.
+        let screened = if who.call.is_none() {
+            skills::typed(store, who, &found).await
+        } else {
+            Ok(())
+        };
+        return match screened {
+            Ok(()) => Way::Inside,
+            Err(error) => Way::Outside(Err(error), None),
+        };
+    }
+    let mut found = found;
+    if found.family.name == "undo" {
+        match undo(store, who, &found.rest, prefix).await {
+            Ok(Undo::Inside) => return Way::Inside,
+            Ok(Undo::Answer(text)) => return Way::Outside(Ok(text), None),
+            Ok(Undo::Run(reverse)) => found = reverse,
+            Err(error) => return Way::Outside(Err(error), None),
+        }
+    }
+    match run::run(store, who, &found, prefix).await {
+        Ok(answer) if found.command.changes => {
+            let text = answer.text.clone();
+            Way::Outside(
+                Ok(text),
+                Some(Ran {
+                    found,
+                    answer: answer.text,
+                    detail: answer.detail,
+                }),
+            )
+        }
+        result => Way::Outside(result.map(|answer| answer.text), None),
+    }
+}
+
+enum Undo {
+    Inside,
+    Answer(String),
+    Run(Found),
+}
+
+/// Find what takes a change back. A repeat of a request that already ran takes nothing more back.
+async fn undo(store: &Store, who: &Caller, asked: &str, prefix: &'static str) -> Result<Undo> {
+    let mut reader = store.readers().acquire().await?;
+    if let Some(text) = changes::done(&mut reader, who).await? {
+        return Ok(Undo::Answer(text));
+    }
+    let ran = crate::operator::domain::settled(&mut reader, &who.actor, &who.request()).await?;
+    if ran.is_some() {
+        return Ok(Undo::Answer("原请求已有成功回执，没有重复执行。".into()));
+    }
+    let reverse = changes::reverse(&mut reader, who, word(asked).0).await?;
+    drop(reader);
+    let found = reversal(&reverse.line, who, prefix)?;
+    if local::holds(&found) {
+        return Ok(Undo::Inside);
+    }
+    run::unchanged(store, who, &reverse).await?;
+    Ok(Undo::Run(found))
+}
+
+/// The command that takes a change back, which its sender must be allowed as any other.
+fn reversal(line: &str, who: &Caller, prefix: &'static str) -> Result<Found> {
+    match managed(line, who, prefix) {
+        Plan::Run(found, _) => Ok(found),
+        Plan::Say(text) => Err(said(text)),
+        _ => Err("state_mismatch".into()),
+    }
+}
+
+/// Settings changed in this store are read again once the change is committed.
+async fn reread(store: &Store, found: &'static str) -> Result<()> {
+    if matches!(found, "config" | "undo") {
+        let mut reader = store.readers().acquire().await?;
+        crate::settings::stored::refresh(&mut reader).await?;
+    }
+    Ok(())
+}
+
 async fn step(store: &Store, event: i64) -> Result<()> {
     let (who, line) = {
         let mut reader = store.readers().acquire().await?;
         caller(&mut reader, event).await?
     };
+    let mut family = "";
     let change = match plan(&line, &who) {
-        Plan::Say(text) => Change::Settle(event, text),
+        Plan::Say(text) => Change::Settle(event, text, None),
         Plan::Ask(found) => match run::impact(store, &who, &found).await {
-            Ok(affects) => Change::Ask(
+            Ok((affects, line)) => Change::Ask(
                 event,
                 format!("{affects}\n请单独回复“确认 {event}”后执行。"),
+                line,
             ),
-            Err(e) => Change::Settle(event, refusal(e.as_ref())),
+            Err(e) => Change::Settle(event, refusal(e.as_ref()), None),
         },
-        Plan::Run(found, _) if local::holds(&found) => {
-            match skills::typed(store, &who, &found).await {
-                Ok(()) => Change::Perform(event),
-                Err(e) => Change::Settle(event, worded(&who, &found.title(), Err(e))),
-            }
-        }
         Plan::Own("secret", rest) => {
             let result = secrets::receive(store, &who, &rest).await;
-            Change::Settle(event, worded(&who, "secret", result))
+            Change::Settle(event, worded(&who, "secret", result), None)
         }
         Plan::Own(name, _) if name != "status" => Change::Perform(event),
         Plan::Run(found, prefix) => {
-            let result = run::run(store, &who, &found, prefix).await;
-            Change::Settle(event, worded(&who, &found.title(), result))
+            family = &found.family.name;
+            let title = found.title();
+            match way(store, &who, found, prefix).await {
+                Way::Inside => Change::Perform(event),
+                Way::Outside(result, ran) => {
+                    Change::Settle(event, worded(&who, &title, result), ran)
+                }
+            }
         }
-        Plan::Own(..) => Change::Settle(event, run::status(store).await),
+        Plan::Own(..) => Change::Settle(event, run::status(store).await, None),
     };
     store.write(Mutation::Command(Box::new(change))).await?;
     if starts(&line, &["secret"]) {
         secrets::settled(store, event).await;
     }
-    Ok(())
+    reread(store, family).await
 }
 
 pub fn start(store: Store) -> tokio::task::JoinHandle<()> {

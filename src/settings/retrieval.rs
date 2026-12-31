@@ -26,6 +26,13 @@ pub(crate) struct Settings {
     pub(crate) selections: i64,
 }
 
+impl Settings {
+    /// Whether a search asks the vector index too, where there is one.
+    pub(crate) fn semantic(&self) -> bool {
+        self.semantic != Some(false)
+    }
+}
+
 fn count(env: &Env, name: &str, most: i64, unset: usize) -> Result<usize> {
     Ok(env
         .integer(name, 1..=most)?

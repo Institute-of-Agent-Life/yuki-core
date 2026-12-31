@@ -44,7 +44,7 @@ fn hours(env: &Env) -> Result<Vec<u32>> {
         .collect();
     hours
         .filter(|hours| !hours.is_empty())
-        .ok_or_else(|| format!("{NAME} must be hours from 0 to 23").into())
+        .ok_or_else(|| crate::refused(format!("{NAME} must be hours from 0 to 23")))
 }
 
 impl Family for Settings {

@@ -16,7 +16,9 @@ impl std::error::Error for NotEnqueued {}
 
 impl Hub {
     pub fn reply_limits(&self) -> crate::social::split::Limits {
-        self.inner().map(|inner| inner.reply).unwrap_or_default()
+        crate::settings::get()
+            .qq
+            .reply(self.inner().map(|inner| inner.reply).unwrap_or_default())
     }
     pub fn session(&self, stage: &str) -> Option<u64> {
         let inner = self.inner()?;

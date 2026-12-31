@@ -28,6 +28,17 @@ pub(crate) fn task_supported(task: &str) -> bool {
     catalog::TASKS.contains(&task)
 }
 
+/// The vendors a new connection may start from.
+pub(crate) fn presets() -> Result<Vec<Value>> {
+    let presets = &catalog::metadata()?["provider_presets"];
+    Ok(presets.as_array().cloned().unwrap_or_default())
+}
+
+/// The wire options a profile sends with, its vendor's own unless it sets them.
+pub(crate) fn options(profile: &Value) -> Result<Value> {
+    runtime::options(profile)
+}
+
 pub(crate) struct Service {
     root: Root,
     filename: String,
@@ -43,7 +54,11 @@ pub(crate) struct Service {
 pub(crate) enum Request {
     Start,
     Read(Authority),
+    /// The view with the whole file, header material left out.
+    Raw(Authority),
     Prepare(Authority, Value),
+    /// Changes at named places of the file, each with the value it replaces.
+    Edit(Authority, Value),
     Secret(Authority, Value),
     Commit(Authority, String),
     Receipt(Authority, String),
@@ -170,18 +185,48 @@ async fn store_record(db: &mut SqliteConnection, key: &str, record: &Record) -> 
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Models,
+    Secret,
+    Edit,
+}
+impl Kind {
+    fn of(request: &Request) -> Self {
+        match request {
+            Request::Secret(..) => Self::Secret,
+            Request::Edit(..) => Self::Edit,
+            _ => Self::Models,
+        }
+    }
+    fn method(self) -> &'static str {
+        if self == Self::Secret {
+            "model.secret"
+        } else {
+            "model.apply"
+        }
+    }
+}
+
 async fn prepare(
     db: &mut SqliteConnection,
     service: &Service,
     actor: &Actor,
     body: &Value,
-    secret: bool,
+    kind: Kind,
 ) -> Result<Value> {
-    catalog::validate(if secret { "SecretBody" } else { "ModelsBody" }, body)?;
+    let secret = kind == Kind::Secret;
+    if kind != Kind::Edit {
+        catalog::validate(if secret { "SecretBody" } else { "ModelsBody" }, body)?;
+    }
     let id = request_id(body)?;
     let mut canonical = body.clone();
     canonical["request_id"] = json!(id);
-    let digest = crate::memory::scope::hash(&json!([secret, canonical]));
+    let digest = crate::memory::scope::hash(&if kind == Kind::Edit {
+        json!(["edit", canonical])
+    } else {
+        json!([secret, canonical])
+    });
     let control_body = canonical.clone();
     let key = key(actor, &id);
     if let Some(original) = read_record(db, &key).await? {
@@ -215,7 +260,11 @@ async fn prepare(
         canonical = json!({"request_id":id,"expected_revision":canonical["expected_revision"],
             "document":document,"api_keys":{name:canonical["value"]}});
     }
-    let plan = bundle.prepare(&canonical)?;
+    let plan = if kind == Kind::Edit {
+        bundle.edit(&canonical)?
+    } else {
+        bundle.prepare(&canonical)?
+    };
     let catalog = catalog::Catalog::parse(std::str::from_utf8(&plan.configuration)?)?;
     let keys = files::keys(plan.secrets.as_deref())?;
     let configurations = runtime::compile(service, &catalog, &keys)?;
@@ -238,11 +287,7 @@ async fn prepare(
     crate::operator::domain::model_prepared(
         db,
         actor,
-        if secret {
-            "model.secret"
-        } else {
-            "model.apply"
-        },
+        kind.method(),
         &control_body,
         &record.receipt,
     )
@@ -408,10 +453,11 @@ async fn commit(
 
 fn permission(request: &Request) -> Option<(&Authority, &'static str)> {
     Some(match request {
-        Request::Read(authority) | Request::Receipt(authority, _) => {
+        Request::Read(authority) | Request::Raw(authority) | Request::Receipt(authority, _) => {
             (authority, config::READ_MODELS)
         }
         Request::Prepare(authority, _)
+        | Request::Edit(authority, _)
         | Request::Secret(authority, _)
         | Request::Commit(authority, _)
         | Request::ProbeAuth(authority) => (authority, config::WRITE_MODELS),
@@ -429,17 +475,10 @@ pub(crate) async fn apply(
     };
     let actor = config::authorize(db, service.operators.as_deref(), authority, capability).await?;
     let command = match request {
-        Request::Prepare(_, body) | Request::Secret(_, body) => {
+        Request::Prepare(_, body) | Request::Edit(_, body) | Request::Secret(_, body) => {
             let mut canonical = body.clone();
             canonical["request_id"] = json!(request_id(body)?);
-            Some((
-                if matches!(request, Request::Secret(..)) {
-                    "model.secret"
-                } else {
-                    "model.apply"
-                },
-                canonical,
-            ))
+            Some((Kind::of(request).method(), canonical))
         }
         _ => None,
     };
@@ -453,8 +492,10 @@ pub(crate) async fn apply(
         match request {
             Request::Read(_) => view(db, service).await,
             Request::ProbeAuth(_) => Ok(json!({"authorized":true})),
-            Request::Prepare(_, body) => prepare(db, service, &actor, body, false).await,
-            Request::Secret(_, body) => prepare(db, service, &actor, body, true).await,
+            Request::Raw(_) => raw(db, service).await,
+            Request::Prepare(_, body) | Request::Edit(_, body) | Request::Secret(_, body) => {
+                prepare(db, service, &actor, body, Kind::of(request)).await
+            }
             Request::Commit(_, id) => commit(db, service, &actor, id).await,
             Request::Receipt(_, id) => {
                 crate::host::personal::credentials::uuid(id)?;
@@ -561,6 +602,31 @@ async fn start(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     )
     .await?;
     Ok(json!({"status":"loaded"}))
+}
+
+async fn raw(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
+    let mut view = view(db, service).await?;
+    if view["valid"] != true {
+        return Err("configuration_unavailable".into());
+    }
+    let bundle = files::Bundle::read(&service.root, &service.filename)?;
+    let snapshot = bundle.configuration.as_ref();
+    let snapshot = snapshot.ok_or("configuration_unavailable")?;
+    if view["revision"] != json!(bundle.revision) {
+        return Err("version_conflict".into());
+    }
+    let mut document = catalog::Catalog::parse(std::str::from_utf8(&snapshot.data)?)?.raw;
+    for profile in document["profiles"]
+        .as_object_mut()
+        .ok_or("validation_error")?
+        .values_mut()
+    {
+        if let Some(fields) = profile.as_object_mut() {
+            fields.remove("headers");
+        }
+    }
+    view["raw"] = document;
+    Ok(view)
 }
 
 async fn view(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
@@ -673,6 +739,16 @@ pub(crate) async fn save(store: &Store, authority: Authority, body: Value) -> Re
     invoke(store, Request::Commit(authority, id)).await
 }
 
+/// Edits of one revision of the file, saved as an Admin save is.
+pub(crate) async fn edit(store: &Store, authority: Authority, body: Value) -> Result<Value> {
+    let prepared = invoke(store, Request::Edit(authority.clone(), body)).await?;
+    let id = prepared["request_id"]
+        .as_str()
+        .ok_or("original_configuration_operation_unavailable")?
+        .to_owned();
+    invoke(store, Request::Commit(authority, id)).await
+}
+
 pub(crate) async fn save_secret(store: &Store, authority: Authority, body: Value) -> Result<Value> {
     let prepared = invoke(store, Request::Secret(authority.clone(), body)).await?;
     let id = prepared["request_id"]
@@ -700,7 +776,7 @@ pub(crate) async fn operator(store: &Store, action: Action) -> Result<Value> {
 /// so this read is where the fact leaves the process. An answer counts for the task its
 /// request served and for the frozen binding it was sent on, so a task whose chain changed
 /// reports only answers sent on its current chain, and two tasks sharing a chain stay apart.
-async fn fallbacks(store: &Store) -> Result<Value> {
+pub(crate) async fn fallbacks(store: &Store) -> Result<Value> {
     let routes: Option<String> =
         sqlx::query_scalar("SELECT value FROM core_meta WHERE key='model-profile-routes'")
             .fetch_optional(store.readers())

@@ -317,11 +317,15 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         })
         .collect();
     // Outside an open group only what is said to the Bot is answered, as upstream decides it.
+    let own = group_id
+        .as_ref()
+        .map(|id| json!(["qq", inner.namespace, id]).to_string());
+    let chat = &crate::settings::stored::of_group(own.as_deref()).conversation;
     let accept = match group_id.as_ref().and_then(|id| inner.groups.get(id)) {
         _ if packet["sender"]["is_bot"] == true => false,
         None if !group => true,
         Some(GroupPolicy::Observe) => false,
-        Some(GroupPolicy::Open) if crate::settings::get().conversation.auto_reply => true,
+        Some(GroupPolicy::Open) if chat.auto_reply => true,
         _ if !targets.is_empty() => true,
         _ => {
             let mut reader = inner.store.readers().acquire().await?;

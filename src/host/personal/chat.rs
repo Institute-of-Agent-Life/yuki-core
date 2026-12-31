@@ -4,7 +4,7 @@
 //! transaction, so none of them needs a device's own receipt.
 use super::{
     credentials::{self, Principal, Purpose},
-    grants, profile_api, sharing_api, updates,
+    devices_api, grants, profile_api, sharing_api, updates,
 };
 use crate::Result;
 use serde_json::{Value, json};
@@ -48,6 +48,70 @@ async fn principal(
         admin: from.admin,
         entry: Some(from.entry.into()),
     })
+}
+
+/// `get_tasks(agents=…)`: the person's own computers with what runs on each, and what others granted them.
+pub(crate) async fn agents(
+    db: &mut SqliteConnection,
+    person: &str,
+    device: Option<&str>,
+) -> Result<Value> {
+    let root: String = sqlx::query_scalar(
+        "SELECT r.id FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id)
+         WHERE p.id=? AND p.enabled AND r.enabled",
+    )
+    .bind(person)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or("forbidden")?;
+    let mut catalog = devices_api::owned(db, &root).await?;
+    for field in ["min_connector_protocol", "connector_protocol"] {
+        catalog
+            .as_object_mut()
+            .ok_or("state_mismatch")?
+            .remove(field);
+    }
+    if let Some(device) = device {
+        for (list, key) in [("devices", "id"), ("instances", "device_id")] {
+            if let Some(items) = catalog[list].as_array_mut() {
+                items.retain(|item| item[key] == device);
+            }
+        }
+        if catalog["devices"].as_array().is_none_or(Vec::is_empty) {
+            return Err("not_found".into());
+        }
+    }
+    let running: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT d.device,d.work,d.agent,d.relationship,d.state FROM work_delegations d
+         JOIN work_nodes w ON w.id=d.work JOIN persons p ON p.id=w.principal
+         WHERE coalesce(p.current_root,p.id)=? AND d.state NOT IN('completed','failed','cancelled','released')
+         ORDER BY d.created,d.work",
+    )
+    .bind(&root)
+    .fetch_all(&mut *db)
+    .await?;
+    for item in catalog["devices"].as_array_mut().into_iter().flatten() {
+        item["records"] = running
+            .iter()
+            .filter(|(on, ..)| item["id"] == *on)
+            .map(|(_, id, agent, relationship, state)| {
+                json!({"id":id,"agent":agent,"relationship":relationship,"state":state})
+            })
+            .collect();
+    }
+    if device.is_none() {
+        let from = Sender {
+            actor: person,
+            root: &root,
+            admin: false,
+            entry: "",
+            request: "",
+        };
+        let who = principal(db, &from, "").await?;
+        catalog["shared"] = sharing_api::overview(db, &who).await?["received"].take();
+        catalog["shared_computers"] = grants::overview(db, &who).await?["received"].take();
+    }
+    Ok(catalog)
 }
 
 /// The first two words and the rest of `<ID> <Person ID> <名称>`.

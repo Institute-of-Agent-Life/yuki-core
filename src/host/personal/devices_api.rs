@@ -389,11 +389,16 @@ async fn link(
 async fn directory(s: &Store, h: &HeaderMap) -> Result<Value> {
     let mut db = s.readers().begin().await?;
     let who = authorize(&mut db, h, Purpose::Chat).await?;
+    owned(&mut db, &who.root).await
+}
+
+/// A person's paired computers and the agents on them.
+pub(super) async fn owned(db: &mut SqliteConnection, root: &str) -> Result<Value> {
     let rows=sqlx::query("SELECT d.id,d.label,l.connection,l.capabilities FROM personal_devices d
         JOIN device_origins o ON o.device_id=d.id JOIN persons p ON p.id=o.original_person AND p.enabled
         LEFT JOIN agent_links l ON l.device=d.id WHERE d.purpose='connector' AND d.revoked IS NULL
         AND coalesce(p.current_root,p.id)=? ORDER BY d.created,d.id")
-        .bind(&who.root).fetch_all(&mut *db).await?;
+        .bind(root).fetch_all(&mut *db).await?;
     let mut devices = vec![];
     let mut instances = vec![];
     for row in rows {
