@@ -168,30 +168,43 @@ def quoted(ctx, shelf, given):
     file = {"type": "file", "data": {**FILE, "file_id": "quoted-file-id"}}
     asks = [("get_group_file_url", {"file_id": "quoted-file-id", "group_id": int(group)})]
 
-    def read(event):
+    def read(event, at=1):
         execution = talk.o.op("ingress", "claim", event, name="claim the message")["execution"]
         items = talk.o.op("media", "metadata", execution, talk.o.actor, event,
                           name="the message has its own file and the quoted one")["attachments"]
         shelf.count += 1
         return [(item["attachment_index"], item["type"]) for item in items], shelf.fetch(
-            execution, event, items[1]["attachment_index"], given)
+            execution, event, items[at]["attachment_index"], given)
 
     peer = talk.peers["100"]
     peer.quotes = True
-    talk.mid += 1
-    native = talk.mid
-    peer.send({"post_type": "message", "message_type": "group", "sub_type": "normal", "group_id": int(group), "self_id": 100,
-               "user_id": 200, "message_id": native, "time": talk.epoch, "sender": {"nickname": "Owner"},
-               "message": [{"type": "reply", "data": {"id": "999999904"}}, own]})
-    frame = asked_for(peer)
-    peer.send({"echo": frame["echo"], "status": "ok", "retcode": 0, "data": {
-        "message_id": 999999904, "sender": {"user_id": 202, "nickname": "somebody"}, "message": [file]}})
-    event = talk.o.until(lambda: talk.event(native))[0][0]
+
+    def quote(*parts):
+        """A message with these that quotes one the service never had: what was asked for it, and its event."""
+        talk.mid += 1
+        native = talk.mid
+        peer.send({"post_type": "message", "message_type": "group", "sub_type": "normal", "group_id": int(group),
+                   "self_id": 100, "user_id": 200, "message_id": native, "time": talk.epoch,
+                   "sender": {"nickname": "Owner"}, "message": [{"type": "reply", "data": {"id": "999999904"}}, *parts]})
+        frame = asked_for(peer)
+        peer.send({"echo": frame["echo"], "status": "ok", "retcode": 0, "data": {
+            "message_id": 999999904, "sender": {"user_id": 202, "nickname": "somebody"}, "message": [file]}})
+        return frame, talk.o.until(lambda: talk.event(native))[0][0]
+
+    frame, event = quote(own)
+    _, mixed = quote({"type": "face", "data": {"id": "1"}}, {"type": "record", "data": {"file": "voice"}},
+                     {"type": "card", "data": {"id": "card"}}, {"type": "image", "data": {"file": "photo"}},
+                     {"type": "yuki_context", "data": {"platform": "qq"}})
     peer.quotes = False
     found = [(0, "file"), (1, "file")], (asks, ["/native/fixture"], digest(PDF))
     name = "the file of a quoted message that the service never had is read by its own ID"
     ctx.equal(name, (frame["action"], frame["params"], read(event)), ("get_msg", {"message_id": 999999904}, found))
     ctx.witness(FILES + "test_reply_uses_quoted_file_and_original_connection[observed]", name)
+
+    name = "a card counts among a message's attachments, a face and the platform's note do not, and the quoted file is last"
+    ctx.equal(name, read(mixed, 2), ([(0, "record"), (2, "image"), (3, "file")], found[1]))
+    ctx.witness("tests/integration/test_inbound_media_index.py::"
+                "test_original_audio_and_observed_reply_keep_real_attachment_slots", name)
 
     original = talk.say("time", "200", "Owner", file)
     talk.connect("101")
