@@ -3,8 +3,9 @@ import os
 import runpy
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from tests.harness import schedule_nodes, watchdog_nodes
+from tests.harness import abandon_nodes, schedule_nodes, watchdog_nodes
 from tests.peers.onebot.peer import Peer
 from tests.peers.chat.recorder import Recorder
 
@@ -129,20 +130,31 @@ def watchdog(ctx, s, model, helpers):
         ctx.write("self-and-watchdog.json", {"fixture": "runner_interrupted", "receiver": delivery["user_id"], "reports": len(rows)})
 
 
+def first(ctx, helpers, model):
+    """The case's own scene, over the store CORE-018 begins with."""
+    scene = helpers["Scene"](ctx)
+    with (scene.svc.data / "yuki.toml").open("a", encoding="utf-8") as file:
+        file.write(f'\n[main]\nendpoint="{model.url}"\nmodel="schedule-fixture"\nname="Yuki"\n'
+                   'merge_ms=1\nroot_slots=12\nmax_input_units=1600000\nmax_output=512\n')
+    with scene.svc.running():
+        data = schedules(ctx, scene, model)
+    with scene.svc.running():
+        ctx.equal("a restart retains the schedule without an early run", scene.rows(
+            "SELECT id,version,run_count FROM schedules"), [(data["id"], 3, 0)])
+        ctx.write("abandon-seven-facts.json", abandon(ctx, scene, model, helpers))
+        ctx.write("scheduled-runs.json", data)
+    watchdog(ctx, scene, model, helpers)
+
+
 def run(ctx):
     helpers = runpy.run_path(str(ctx.root / "tests/cases/CORE-018.py"))
-    scene = helpers["Scene"](ctx)
-    with Recorder() as model:
-        with (scene.svc.data / "yuki.toml").open("a", encoding="utf-8") as file:
-            file.write(f'\n[main]\nendpoint="{model.url}"\nmodel="schedule-fixture"\nname="Yuki"\n'
-                       'merge_ms=1\nroot_slots=12\nmax_input_units=1600000\nmax_output=512\n')
-        with scene.svc.running():
-            data = schedules(ctx, scene, model)
-        with scene.svc.running():
-            ctx.equal("a restart retains the schedule without an early run", scene.rows(
-                "SELECT id,version,run_count FROM schedules"), [(data["id"], 3, 0)])
-            ctx.write("abandon-seven-facts.json", abandon(ctx, scene, model, helpers))
-            ctx.write("scheduled-runs.json", data)
-        watchdog(ctx, scene, model, helpers)
-        schedule_nodes.run(ctx, helpers, model)
-        watchdog_nodes.run(ctx, helpers, model)
+
+    def alone(scene):
+        with Recorder() as model:
+            scene(ctx, helpers, model)
+
+    # Each has a store, an owner and a model peer of its own, so they share nothing but the clock.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for ended in [pool.submit(alone, scene) for scene in
+                      (first, schedule_nodes.run, watchdog_nodes.run, abandon_nodes.run)]:
+            ended.result()
