@@ -315,11 +315,9 @@ def agent_send(ctx, sdk, aux):
                 event, = owner.rows("SELECT p.event FROM personal_deliveries p "
                                     "JOIN social_outbound o ON o.id=p.outbound "
                                     "WHERE o.namespace=? AND o.entry=? AND o.locator='5442'", execution, entry)
-                data = result["data"]
                 ctx.equal("agent receives the acknowledged event from its own publication destination",
-                          (result["ok"], result["mutation_committed"], data["status"], data["original_conversation_id"],
-                           data["event_id"], data["original_event_id"], data["delivered_text"]),
-                          (True, True, "succeeded", entry, event[0], event[0], "Release 42"))
+                          result, {"status": "succeeded", "event_id": event[0], "operation_id": owner.rows(
+                              "SELECT operation_id FROM model_tool_intents WHERE call_id='release42'")[0][0]})
                 reply(q, "done")
                 owner.until(lambda: owner.rows("SELECT id FROM executions WHERE id=? AND state='completed'", execution))
             finally:

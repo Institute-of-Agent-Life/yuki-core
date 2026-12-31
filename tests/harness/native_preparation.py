@@ -139,7 +139,7 @@ def run(ctx, sdk, profile="ci"):
                 _, queue = owner.wire(model)
                 reply(queue, calls=[call("make", "make_images", {})])
                 wire, queue = owner.wire(model)
-                created = answer(wire, "make")["data"]["document"]
+                created = answer(wire, "make")["document"]
                 reply(
                     queue,
                     calls=[
@@ -301,7 +301,7 @@ def run(ctx, sdk, profile="ci"):
                 _, queue = owner.wire(model)
                 reply(queue, calls=[call("make", "make_images", {})])
                 wire, queue = owner.wire(model)
-                created = answer(wire, "make")["data"]["document"]
+                created = answer(wire, "make")["document"]
                 (peer / "pause-preparation").touch()
                 reply(
                     queue,
@@ -395,7 +395,7 @@ def run(ctx, sdk, profile="ci"):
             _, queue = owner.wire(model)
             reply(queue, calls=[call("make", "make_images", {})])
             wire, queue = owner.wire(model)
-            created = answer(wire, "make")["data"]["document"]
+            created = answer(wire, "make")["document"]
             reply(
                 queue,
                 calls=[

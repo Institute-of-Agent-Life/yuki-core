@@ -216,10 +216,16 @@ def renamed(ctx, n, peer):
         frame = sent(peer)
         peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=dict(message_id=number)))
         body, answer = o.wire(app.model)
-        return frame["params"]["user_id"], result(body, name)["data"], answer
+        return frame["params"]["user_id"], (result(body, name), whose(name), frame["params"]["message"]), answer
 
     def result(body, name):
         return json.loads(next(m["content"] for m in body["messages"] if m.get("tool_call_id") == name))
+
+    def whose(name):
+        """Who the person of that conversation is now."""
+        return o.rows("SELECT coalesce(w.current_root,w.id) FROM model_tool_intents i JOIN social_plans p ON p.namespace=i.execution"
+                      " AND p.operation_id=i.operation_id JOIN assignments a ON a.id=p.recipient_stage JOIN persons w"
+                      " ON w.id=a.original_person WHERE i.call_id=?", name)[0][0]
 
     event = app.says(n.device, "write to them")[1]["event_id"]
     one, first, answer = carried("before-merge", o.wire(app.model)[1], "original private text", "9401")
@@ -227,9 +233,10 @@ def renamed(ctx, n, peer):
     app.merge(who, n.reader)
     two, second, answer = carried("after-merge", answer, "same human", "9402")
     current = "a private message to somebody merged meanwhile names in its receipt who they are now, and what they were told"
-    ctx.equal(current, (one, two, first["target"]["id"], second["target"]["id"], second["delivered_text_available"], second["delivered_text"]),
-              (76011, 76011, who, n.reader, True, "same human"))
-    reply(answer, calls=[call("take-back", "recall_message", dict(event_id=first["original_event_id"]))])
+    ctx.equal(current, (one, two, first[1], second[1], second[0]["status"], sorted(second[0]), second[2]),
+              (76011, 76011, who, n.reader, "succeeded", ["event_id", "operation_id", "status"],
+               [dict(type="text", data=dict(text="same human"))]))
+    reply(answer, calls=[call("take-back", "recall_message", dict(event_id=first[0]["event_id"]))])
     while (frame := peer.receive())["action"] != "delete_msg":
         peer.send(dict(echo=frame.get("echo"), status="ok", retcode=0, data={}))
     peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data={}))

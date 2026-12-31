@@ -163,7 +163,7 @@ def gateway_delivery(ctx, sdk, paper):
                     for m in wire["messages"]
                     if m.get("tool_call_id") == "make"
                 )
-            )["data"]["document"]
+            )["document"]
             args = {
                 "artifact_id": created["artifact_id"],
                 "attachment_kind": "file",
@@ -685,7 +685,7 @@ def run(ctx):
                         else []
                     ),
                 )
-                published = receipt["data"]["document"]
+                published = receipt["document"]
                 ctx.check(
                     "published document digest comes from the open original file",
                     published["version"] == hashlib.sha256(paper).hexdigest()

@@ -1302,11 +1302,11 @@ def model(s):
                     o.finished(event)
                     ctx.equal("the file goes first as one file segment, then its caption",
                               [layout([file]), layout([caption])], [[["file"]], [["text"]]])
-                    data = result.get("data") or {}
-                    evidence["as_file"] = {"attachment_kind": data.get("attachment_kind"),
-                                           "texts": [p.get("delivered_text") for p in data.get("parts") or []]}
+                    evidence["as_file"] = {"artifact_id": result.get("artifact_id"), "words": "图片说明" in json.dumps(
+                        result, ensure_ascii=False), "parts": [(p["kind"], p["status"]) for p in result.get("parts") or []]}
                     ctx.equal("a PNG sent as a file reads back as a file and its caption", evidence["as_file"],
-                              {"attachment_kind": "file", "texts": ["", "图片说明"]})
+                              {"artifact_id": "pic-f", "words": False,
+                               "parts": [("file", "succeeded"), ("text", "succeeded")]})
 
                 def as_file_lines():
                     message = s.packet("send me the picture as a file with two lines", private=True)
@@ -1329,11 +1329,11 @@ def model(s):
                     o.finished(event)
                     ctx.equal("a file and two caption lines leave as three messages", layout(frames),
                               [["file"], ["text"], ["text"]])
-                    data = result.get("data") or {}
-                    evidence["as_file_lines"] = {"attachment_kind": data.get("attachment_kind"),
-                                                 "texts": [p.get("delivered_text") for p in data.get("parts") or []]}
+                    evidence["as_file_lines"] = {"artifact_id": result.get("artifact_id"),
+                                                 "parts": [(p["kind"], p["status"]) for p in result.get("parts") or []]}
                     ctx.equal("a file with a two-line caption reads back as a file and both lines",
-                              evidence["as_file_lines"], {"attachment_kind": "file", "texts": ["", "图片说明", "第二行"]})
+                              evidence["as_file_lines"], {"artifact_id": "pic-l", "parts": [
+                                  ("file", "succeeded"), ("text", "succeeded"), ("text", "succeeded")]})
 
                 def as_file_alone():
                     """r3 B8: a file with no caption line reads back as a file with its own receipt."""
@@ -1353,12 +1353,12 @@ def model(s):
                     reply(q, "done")
                     o.finished(event)
                     ctx.equal("a file with no caption leaves as one file message", layout([file]), [["file"]])
-                    data = result.get("data") or {}
-                    evidence["as_file_alone"] = {"attachment_kind": data.get("attachment_kind"),
-                                                 "parts": [(p.get("artifact_id"), p.get("delivered_text"))
-                                                           for p in data.get("parts") or []]}
+                    evidence["as_file_alone"] = {**result, "event_id": s.rows(
+                        "SELECT d.event FROM personal_deliveries d JOIN social_outbound a ON a.id=d.outbound"
+                        " WHERE a.namespace=?", execution) == [(result.get("event_id"),)]}
+                    evidence["as_file_alone"].pop("operation_id", None)
                     ctx.equal("a file with no caption reads back as a file with its own receipt",
-                              evidence["as_file_alone"], {"attachment_kind": "file", "parts": [("pic-z", "")]})
+                              evidence["as_file_alone"], {"status": "succeeded", "artifact_id": "pic-z", "event_id": True})
 
                 def named_text():
                     """What the model is told of a text that mentions somebody: the words as sent, and whom they name."""
@@ -1371,14 +1371,14 @@ def model(s):
                     ack(peer, sent, {"message_id": 8330})
                     wire, q = o.wire(http)
                     data = json.loads(next(m["content"] for m in wire["messages"]
-                                           if m.get("tool_call_id") == "named-text")).get("data") or {}
+                                           if m.get("tool_call_id") == "named-text"))
                     reply(q, "done")
                     o.finished(event)
                     account = o.user["account"]
                     ctx.equal("the model reads whom its text mentioned, and which account it named is none here",
-                              (sent["params"]["message"][0], data.get("delivered_text"), data.get("mentioned_accounts"),
+                              (sent["params"]["message"][0], "delivered_text" in data, data.get("mentioned_accounts"),
                                data.get("unresolved_mentions")),
-                              ({"type": "at", "data": {"qq": "200"}}, "@ Alice 收到 @{account:%s}" % MEMBER,
+                              ({"type": "at", "data": {"qq": "200"}}, False,
                                [{"account_id": account, "display_name": "Alice", "reference": "@{account:%s}" % account}],
                                [{"text": "@{account:%s}" % MEMBER, "error": "account_unavailable"}]))
 

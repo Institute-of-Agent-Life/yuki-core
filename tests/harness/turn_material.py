@@ -180,7 +180,8 @@ def failed(reach):
     q.put(({"error": {"message": "synthetic rejection"}}, 0, 401))
     state, = o.until(lambda: o.rows("SELECT state FROM executions WHERE source=? AND state IN('completed','held')", asked))[0]
     name = "a send stays confirmed when the model then refuses the turn"
-    ctx.equal(name, (packet["action"], receipt["ok"], receipt["data"]["status"], state), ("send_group_msg", True, "succeeded", "held"))
+    ctx.equal(name, (packet["action"], receipt["status"], sorted(receipt), state),
+              ("send_group_msg", "succeeded", ["event_id", "operation_id", "status"], "held"))
     # The platform delivers the same message once more.
     o.seq -= 1
     again = o.human("只发一次", GROUPS["701"])

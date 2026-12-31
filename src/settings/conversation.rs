@@ -106,7 +106,9 @@ impl Family for Settings {
             interrupts: env
                 .boolean("CONVERSATION_INTERRUPT_AUTONOMOUS_ON_NEW_MESSAGE")?
                 .unwrap_or(true),
-            around: env.integer("CONVERSATION_HISTORY_AROUND_CONTEXT", 0..=i64::MAX - 1)?,
+            around: env
+                .integer("CONVERSATION_HISTORY_AROUND_CONTEXT", 0..=i64::MAX - 1)?
+                .or(Some(6)),
             recent: env.integer("RECENT_HISTORY_TOOL_LIMIT", 1..=i64::MAX - 1)?,
             prefix: env.text("AI_PREFIX")?,
             ignored: env
