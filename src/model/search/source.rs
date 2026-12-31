@@ -72,6 +72,8 @@ struct Proof {
     /// search nobody made. Nothing in it is a source.
     invalid: bool,
     events: u64,
+    /// Whether any search came to its end.
+    searched: bool,
 }
 impl Proof {
     fn add(&mut self, node: &Value, href: &str, excerpt: &str) {
@@ -106,6 +108,7 @@ impl Proof {
                     self.partial = true;
                     continue;
                 }
+                self.searched = true;
                 for source in i["action"]["sources"].as_array().into_iter().flatten() {
                     self.add(source, "url", "")
                 }
@@ -164,6 +167,7 @@ impl Proof {
                         self.partial = true;
                         continue;
                     }
+                    self.searched = true;
                     for s in block["content"]
                         .as_array()
                         .into_iter()
@@ -193,8 +197,14 @@ impl Proof {
         let candidate = &v["candidates"][0];
         self.partial |= candidate["finishReason"] != "STOP";
         let metadata = &candidate["groundingMetadata"];
-        if metadata.is_object() {
-            self.events += 1
+        let any = |name: &str| {
+            metadata[name]
+                .as_array()
+                .is_some_and(|list| !list.is_empty())
+        };
+        if any("groundingChunks") || any("webSearchQueries") {
+            self.events += 1;
+            self.searched = true;
         }
         for part in metadata["groundingChunks"].as_array().into_iter().flatten() {
             self.add(&part["web"], "uri", "")
@@ -244,6 +254,7 @@ pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
         partial: false,
         invalid: false,
         events: 0,
+        searched: false,
     };
     if p.is_messages() {
         proof.messages(raw)
@@ -280,7 +291,7 @@ pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
             "partial_failure":status != "complete","content":read.then_some(text),"sources":page,"native_events":proof.events});
     }
     let no_sources = proof.sources.is_empty();
-    let mut found = json!({"provider":"native_search_bridge","query":request.query,"status":if no_sources{"no_search_evidence"}else if proof.partial{"partial"}else{"complete"},"partial_failure":proof.partial||no_sources,"sources":proof.sources,"native_events":proof.events});
+    let mut found = json!({"provider":"native_search_bridge","query":request.query,"status":if no_sources{"no_search_evidence"}else if proof.partial{"partial"}else{"complete"},"partial_failure":proof.partial||no_sources,"sources":proof.sources,"native_events":proof.events,"searched":proof.searched});
     if !no_sources {
         // The days reached the provider only as words, so no source was held to them. That is said, and
         // makes the search no less whole.

@@ -444,6 +444,56 @@ def searches(ctx, live, seen):
     seen["searches"] = [kind for _, kind, _ in kinds]
 
 
+def spent(ctx, live, seen):
+    """T3720 and T3327: an answer is one request with the counts it reported, and a search that brought no result has
+    not ended well."""
+    counts = {"chat_completions": {"usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}},
+              "responses": {"usage": {"input_tokens": 4, "output_tokens": 2, "total_tokens": 6}},
+              "anthropic_messages": {"usage": {"input_tokens": 4, "output_tokens": 2, "cache_read_input_tokens": 0,
+                                               "cache_creation_input_tokens": 0}},
+              "gemini": {"usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2, "totalTokenCount": 6}}}
+    for index, (protocol, told) in enumerate(counts.items()):
+        with Vendor(500) as vendor:
+            live.serve((vendor, spoken(protocol)))
+            state, result, rows, _ = live.one(vendor, {**DONE[protocol], **told})
+            name = f"{KINDS[protocol]}: an answer is kept as its words and as one request with the counts it reported"
+            ctx.equal(name, (state, result["text"], vendor.requests,
+                             [[usage.get(key) for key in ("input", "output", "total")] for _, usage, _ in rows]),
+                      ("completed", "done", 1, [[4, 2, 6]]))
+            ctx.witness("tests/unit/test_provider_dispatch_preparation.py::test_success_body_preserves_usage_and_"
+                        f"finished_request_hook[{KINDS[protocol]}-body{index}]", name)
+    with Vendor(500) as vendor:
+        live.serve((vendor, {**spoken("anthropic_messages"), "capabilities": NATIVE, "search_mode": "native"}))
+        for node, content, status in (
+                ("content0-failed", {"type": "web_search_tool_result_error", "error_code": "unavailable"}, "failed"),
+                ("None-in_progress", None, "in_progress")):
+            state, result, _, execution = live.one(vendor, claude(
+                {"type": "server_tool_use", "id": "search-1", "name": "web_search", "input": {"query": "q"}},
+                {"type": "web_search_tool_result", "tool_use_id": "search-1", "content": content}, text("nothing found")))
+            name = f"a search whose result is {status} is told as that, and is the source of nothing"
+            ctx.equal(name, (state, result["citations"], live.inspected(execution)[0]["searches"]),
+                      ("completed", [], [{"id": "search-1", "query": "q", "status": status}]))
+            ctx.witness("tests/unit/test_native_search_provenance.py::test_messages_missing_or_failed_results_never_"
+                        f"become_completed[{node}]", name)
+
+
+def withdrawn(ctx, live, seen):
+    """T3722: what a request rests on is looked at again before it is sent again."""
+    with Vendor(500) as vendor:
+        live.serve((vendor, {"max_retries": 1}))
+        vendor.play(HOLD, chat("done"))
+        event = live.o.human("to be erased")
+        answer = vendor.held.get(timeout=12)
+        live.o.op("privacy", "erase", "forget-refused-origin", live.o.actor, json.dumps([event]), name="command operator privacy erase succeeds")
+        answer.put(({}, 0, 503))
+        time.sleep(3)
+        state, = live.o.rows("SELECT state FROM executions WHERE source=?", event)[0]
+        name = "a refused request whose source was erased meanwhile is not sent again"
+        ctx.equal(name, (vendor.requests, state == "completed"), (1, False))
+        ctx.witness("tests/unit/test_provider_dispatch_preparation.py::"
+                    "test_revocation_during_retry_prevents_the_next_physical_request", name)
+
+
 def bounds(ctx, live, seen):
     """T3733 and T3734: a Work whose paid or unknown request cannot be asked again fails, and says with what."""
     head = "test_runner_preserves_paid_native_boundary_without_requeue_or_local_execution"
@@ -950,10 +1000,12 @@ def run(ctx):
         refusals(ctx, live, seen)
         sessions(ctx, live, seen)
         searches(ctx, live, seen)
+        spent(ctx, live, seen)
         bounds(ctx, live, seen)
         renewed(ctx, live, seen)
         stopped(ctx, live, seen)
         markup(ctx, live, seen)
+        withdrawn(ctx, live, seen)
     paid(ctx, live, seen)
     transport(ctx, live, seen)
     ctx.write("model-provider.json", seen)
