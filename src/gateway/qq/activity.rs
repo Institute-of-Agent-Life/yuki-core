@@ -194,7 +194,7 @@ pub(super) async fn change(
             let (finished, done) = oneshot::channel();
             let status = Status {
                 inner: inner.clone(),
-                bot: bot.clone(),
+                bot: bot.to_owned(),
                 session: peer.session,
                 entry: entry.clone(),
                 user,
