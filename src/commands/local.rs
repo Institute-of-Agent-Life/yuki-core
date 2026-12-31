@@ -308,10 +308,11 @@ async fn delegations(
         let rows = sqlx::query(
             "SELECT d.work,d.agent,d.relationship,d.state,w.goal,w.status FROM work_delegations d
              JOIN work_nodes w ON w.id=d.work JOIN persons p ON p.id=w.principal
-             WHERE w.goal IS NOT NULL AND coalesce(p.current_root,p.id)=?
+             WHERE w.goal IS NOT NULL AND (? OR coalesce(p.current_root,p.id)=?)
               AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id)
              ORDER BY d.created DESC,d.work LIMIT ? OFFSET ?",
         )
+        .bind(who.admin)
         .bind(&who.root)
         .bind(PAGE)
         .bind(offset(first)?)

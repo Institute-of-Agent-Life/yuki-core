@@ -654,6 +654,13 @@ token_env="CLI_CHAT_QQ"
             check([i["fact"] for i in found] == [fact], "wrong memory search")
             check(not chat.data(admin + f"memory search person {other} green")["items"], "search left its person")
             chat.proved(admin + "memory search")
+            given = chat.data(admin + f"memory add user {other} fixture blue bicycle")["fact"]
+            check(scene.rows("SELECT person,status FROM memory_facts WHERE id=?", given) == [(other, "active")],
+                  "memory not written for that person")
+            facts = scene.rows("SELECT count(*) FROM memory_facts")
+            check("只限超级管理员" in chat.ask(admin + f"memory add user {actor} stolen", 201)
+                  and scene.rows("SELECT count(*) FROM memory_facts") == facts, "member wrote another person's memory")
+            chat.proved(admin + "memory add", for_person=True)
             chat.data(admin + "memory embedding doctor")
             chat.proved(admin + "memory embedding doctor")
             check(chat.data(admin + "memory dream list")["run_count"] == 0, "invented Dream run")
@@ -773,9 +780,19 @@ token_env="CLI_CHAT_QQ"
             before = chat.data(admin + "platform list")
             check("qq_official" in before and "settings" not in before["qq_official"], "wrong platforms")
             chat.proved(admin + "platform list", admin + "platform")
+            # Credentials are saved by the desktop, never from chat.
+            found = host.op("control", "read", "platform.list", "{}")
+            host.op("control", "write", "platform.apply", json.dumps(dict(request_id=key(), platform="qq_official",
+                expected_revision=found["revision"], enabled=False, settings=dict(app_id="fixture-old"),
+                secrets=dict(app_secret="fixture-canary"))))
             chat.data(admin + "platform set qq_official app_id fixture-app")
             check(chat.data(admin + "platform show qq_official")["settings"]["app_id"] == "fixture-app", "not saved")
             chat.proved(admin + "platform set", admin + "platform show")
+            for name in ("enable", "disable"):
+                check("只限超级管理员" in chat.ask(admin + f"platform {name} qq_official", 201), "member changed a platform")
+                chat.data(admin + f"platform {name} qq_official")
+                check(chat.data(admin + "platform show qq_official")["enabled"] is (name == "enable"), "platform unchanged")
+                chat.proved(admin + "platform " + name)
 
         with trial.run("records"):
             check("person." in chat.ask(admin + "changes"), "missing change records")
@@ -1364,6 +1381,428 @@ token_env="CLI_CHAT_QQ"
             check(f"{limit} = 37" in ask("get " + limit), "restart setting not loaded")
 
 
+@contextmanager
+def fixture_manager(path):
+    """A stand-in for the environment Manager: one JSON line in, one out, every request kept."""
+    import socketserver
+    import threading
+    asked, state = [], dict(snapshots=[dict(id="fixture-ready", state="ready"), dict(id="fixture-half", state="creating")],
+                            last_restore=None)
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            line = self.rfile.readline()
+            if not line:
+                return
+            frame = json.loads(line)
+            method = frame["method"]
+            if not method.startswith("environment_"):
+                answer = dict(error="fixture_method")
+            elif method == "environment_status":
+                answer = dict(ready=True, active_runs=["one"], limits=dict(cpus=2, memory_mib=512), **state)
+            else:
+                asked.append((method, frame["args"], frame["request_id"]))
+                if method == "environment_snapshot":
+                    made = dict(id="fixture-new", state="creating")
+                    state["snapshots"].append(made)
+                    answer = dict(snapshot=made)
+                else:
+                    state["last_restore"] = dict(snapshot_id=frame["args"]["snapshot_id"], state="restoring")
+                    answer = dict(restore=state["last_restore"])
+            self.wfile.write(json.dumps(answer).encode() + b"\n")
+
+    class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+
+    with Server(str(path), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield asked
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def operations(trial, scene):
+    host, admin = scene.host, "/ai admin "
+
+    def ask(text, **kw):
+        return scene.answer(scene.send(admin + text, **kw)["event"])
+
+    def proved(name, **detail):
+        trial.observe(admin + name, "Rust ingress", **detail)
+
+    with host.running():
+        host.op("person", "set-admin", scene.actor, "true")
+        with trial.run("environment missing"):
+            check("没有配置" in ask("environment"), "invented an environment")
+        runs = []
+        for _ in range(2):
+            first = scene.send("/ai ping")["event"]
+            scene.answer(first)
+            runs += scene.rows("""SELECT x.id,e.entry_id FROM executions x JOIN events e ON e.id=x.source
+                                  WHERE e.id=?""", first)
+        execution, entry = runs[0]
+    with closing(sqlite3.connect(host.data / "core.sqlite")) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        task = db.execute("INSERT INTO schedules(owner,creator_execution,entry,status,next_due) VALUES(?,?,?,'paused',NULL)",
+                          (scene.actor, execution, entry)).lastrowid
+        db.execute("INSERT INTO schedule_versions VALUES(?,1,?,?,?,'UTC')",
+                   (task, FIXTURE + "private title", FIXTURE + "private body", '{"type":"after","seconds":7200}'))
+        for (run, _), age, diagnostic in zip(runs, (60, 90000), ("fixture_recent", "fixture_yesterday")):
+            db.execute("""INSERT INTO schedule_occurrences(schedule,version,planned_utc,execution,owner,entry,status,profile,
+                          diagnostic) VALUES(?,1,(unixepoch()-?)*1000,?,?,?,'failed','{}',?)""",
+                       (task, age, run, scene.actor, entry, diagnostic))
+        db.commit()
+
+    with tempfile.TemporaryDirectory(prefix="w17-") as short:
+        path = Path(short) / "m.sock"
+        host.env["YUKI_ENV_MANAGER_SOCKET"] = str(path)
+        with fixture_manager(path) as asked, host.running():
+            with trial.run("logs"):
+                check("只限超级管理员" in ask("logs", other=True), "member read the errors")
+                day = ask("logs")
+                check(f"定时任务 #{task} fixture_recent" in day and "fixture_yesterday" not in day, "wrong day")
+                check("private" not in day, "content in the errors")
+                check("fixture_yesterday" in ask("logs 48"), "wrong hours")
+                check("没有错误记录。" in ask("logs 24 2") and "用法" in ask("logs soon"), "wrong page")
+                proved("logs", failures=1)
+            with trial.run("manual"):
+                directory = ask("manual", other=True)
+                check("【功能】" in directory and "manual <页名>" in directory, "wrong directory")
+                page = ask("manual skills", other=True)
+                check(page.startswith("skills：") and len(page) > 300, "wrong page")
+                check("手册里没有" in ask("manual no-such-page"), "invented page")
+                check("manual skills" in ask("search 怎么教你一个技能"), "page not found by its subject")
+                proved("manual", page="skills")
+            with trial.run("environment"):
+                shown = ask("environment", other=True)
+                check("环境可用，运行中 1 条命令。限额 CPU 2，内存 512 MiB。" in shown and "上次还原 无" in shown, "wrong state")
+                proved("environment", member_read=True)
+                check(ask("environment snapshots").splitlines() == ["fixture-ready · ready", "fixture-half · creating"],
+                      "wrong snapshots")
+                proved("environment snapshots", listed=2)
+                check("只限超级管理员" in ask("environment snapshot stolen", other=True) and not asked, "member took one")
+                source = key()
+                answer = ask("environment snapshot fixture note", source=source)
+                check("快照 fixture-new · creating" in answer, "snapshot not submitted")
+                check(ask("environment snapshot fixture note", source=source) == answer and len(asked) == 1,
+                      "a repeated message took a second snapshot")
+                check(asked[0][1] == dict(actor=dict(person_id=scene.actor), note="fixture note"), "wrong request")
+                proved("environment snapshot", requests=1)
+                for wanted in ("missing", "fixture-half"):
+                    check("没有找到这份可还原的快照" in ask("environment restore " + wanted), "restored an unready snapshot")
+                number = scene.send(admin + "environment restore fixture-ready")["event"]
+                check("快照之后的文件改动会丢" in scene.answer(number) and len(asked) == 1, "restored before confirmation")
+                check("没有等你确认" in scene.answer(scene.send(f"确认 {number}", other=True)["event"]), "another confirmed")
+                check("还原 fixture-ready · restoring" in scene.answer(scene.send(f"确认 {number}")["event"]),
+                      "restore not submitted")
+                check([a[0] for a in asked] == ["environment_snapshot", "environment_restore"], "wrong requests")
+                proved("environment restore", confirmed=number)
+                check("fixture-ready restoring" in ask("environment"), "restore not shown")
+
+
+# Speaks the plugin protocol over stdio with the standard library alone, and publishes one notice when told to.
+_NEWS = """
+import json, os, sys, threading, time
+from pathlib import Path
+folder = Path(sys.argv[1])
+binding = json.loads(os.environ["YUKI_PLUGIN_BINDING"])
+version = dict(major=1, minor=0)
+lock = threading.Lock()
+def send(**frame):
+    with lock:
+        print(json.dumps(dict(jsonrpc="2.0", **frame)), flush=True)
+send(id=1, method="initialize", params=dict(versions=dict(min=version, max=version), required_features=["initialize"],
+     manifest_revision=binding["manifest_revision"], declarations=binding["declarations"]))
+json.loads(sys.stdin.buffer.readline())["result"]
+def publish():
+    while not (folder / "publish.json").exists():
+        time.sleep(.05)
+    send(id=2, method="notification.publish", params=json.loads((folder / "publish.json").read_text()))
+threading.Thread(target=publish, daemon=True).start()
+for line in sys.stdin.buffer:
+    frame = json.loads(line)
+    if frame.get("method") == "plugin.observe":
+        send(id=frame["id"], result=dict(fixture="observed"))
+    elif frame.get("id") == 2:
+        (folder / "published.json").write_text(json.dumps(frame))
+"""
+
+
+def plugins(trial, scene):
+    """The commands on an installed fixture plugin: its process, its approval, its settings, its undelivered notice."""
+    from peer import Peer
+    from backend_lifecycle import wait
+
+    host, actor = scene.host, scene.actor
+    host.env["CLI_CHAT_QQ"] = key()
+    with host.running():
+        host.op("person", "set-admin", actor, "true")
+        first = scene.send("/ai ping")["event"]
+        scene.answer(first)
+        entry, = scene.rows("SELECT entry_id FROM events WHERE id=?", first)[0]
+    folder = host.work / "news"
+    folder.mkdir()
+    base = host.base + f"""
+[qq]
+namespace="compact"
+designated_ingress="100"
+[[qq.bots]]
+self_id="100"
+stage={json.dumps(scene.bot)}
+token_env="CLI_CHAT_QQ"
+"""
+    host.config.write_text(base)
+    admin, name = "/ai admin plugin ", "fixture.news"
+
+    def notice():
+        return scene.rows("""SELECT c.id,d.state,c.error_category FROM notification_outbox_control c
+                             JOIN notification_deliveries d USING(publication,ordinal)""")
+
+    def connect():
+        peer = Peer(f"127.0.0.1:{host.port}", "100", host.env["CLI_CHAT_QQ"])
+        wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
+        return closing(peer)
+
+    with host.running():
+        with connect() as peer:
+            chat = Chat(trial, scene, peer)
+
+            def status():
+                return chat.data(admin + "show " + name)["status"]
+            with trial.run("plugin discovery"):
+                check(name not in chat.ask(admin + "list"), "plugin before its declaration")
+                host.config.write_text(base + f"""
+[[plugins]]
+id="{name}"
+namespace="{name}"
+program={json.dumps(sys.executable)}
+args={json.dumps(["-I", "-B", "-c", _NEWS, str(folder)])}
+grants=["plugin.config.read","plugin.observe","notification.publish","forget.owner"]
+[plugins.configuration]
+secret_fields=[]
+[plugins.configuration.schema]
+type="object"
+additionalProperties=false
+[plugins.configuration.schema.properties.label]
+type="string"
+default="unset"
+[plugins.notifications]
+agent=false
+[plugins.notifications.targets]
+{json.dumps(entry)}={json.dumps(scene.bot)}
+""")
+                check("只限超级管理员" in chat.ask(admin + "discover", 201), "member scanned the plugins")
+                chat.data(admin + "discover")
+                check(status() == "discovered", "plugin not found")
+                chat.proved(admin + "discover", admin + "show")
+                check(name in json.dumps(chat.data(admin + "list")), "plugin not listed")
+                chat.proved(admin + "list", admin.strip())
+            with trial.run("plugin approval"):
+                asked = "plugin.config.read plugin.observe notification.publish forget.owner"
+                check("只限超级管理员" in chat.ask(admin + f"approve {name} {asked}", 201), "member approved")
+                chat.data(admin + f"approve {name} {asked}")
+                check(set(chat.data(admin + "show " + name)["approved_permissions"]) == set(asked.split()), "not approved")
+                chat.proved(admin + "approve")
+            with trial.run("plugin configuration"):
+                check(chat.data(admin + "configuration " + name)["values"] == {"label": "unset"}, "wrong settings")
+                chat.proved(admin + "configuration")
+                check("JSON 对象" in chat.ask(admin + f"configure {name} plain"), "text accepted as settings")
+                chat.data(admin + f"configure {name} " + json.dumps(dict(label="fixture")))
+                check(chat.data(admin + "configuration " + name)["values"] == {"label": "fixture"}, "settings unchanged")
+                chat.proved(admin + "configure")
+            with trial.run("plugin process"):
+                chat.data(admin + "enable " + name)
+                check(status() == "running", "plugin not started")
+                chat.proved(admin + "enable")
+                check(chat.data(admin + "observe " + name) == {"fixture": "observed"}, "wrong observation")
+                chat.proved(admin + "observe")
+        with trial.run("plugin outbox"):
+            wait(lambda: not host.op("qq", "status", "100")["online"], "OneBot still online")
+            body = dict(event_key=key(), event_type="fixture", external_source="w17",
+                        target=dict(target_type="private", target_id=actor, conversation_id=entry),
+                        occurred_at="2026-11-05T00:00:00Z", summary="fixture", text=FIXTURE + "notice")
+            (folder / "publish.new").write_text(json.dumps(body))
+            (folder / "publish.new").rename(folder / "publish.json")
+            wait(lambda: [n for n in notice() if n[1] == "failed"], "offline notice not refused")
+            (number, _, reason), = notice()
+            with connect() as peer:
+                chat = Chat(trial, scene, peer)
+                chat.number += 200
+                item, = chat.data(admin + "outbox " + name)["items"]
+                check((item["id"], item["status"], item["last_error_category"]) == (number, "failed", reason), "wrong notice")
+                check(chat.data(admin + f"outbox {name} {number}")["items"] == [], "cursor ignored")
+                check("数字" in chat.ask(admin + f"outbox {name} soon"), "wrong cursor accepted")
+                chat.proved(admin + "outbox", private_text=False)
+                check("只限超级管理员" in chat.ask(admin + f"retry {number}", 201), "member retried")
+                chat.data(admin + f"retry {number}")
+                chat.proved(admin + "retry", notice=number)
+                # The notice goes out on the same connection: the next answer's loop acknowledges it.
+                for _ in range(10):
+                    chat.ask("/ai ping")
+                    if notice()[0][1] == "confirmed":
+                        break
+                check(notice()[0][1] == "confirmed" and chat.data(admin + "outbox " + name)["items"] == [], "not sent")
+        with trial.run("plugin stop"), connect() as peer:
+            chat = Chat(trial, scene, peer)
+            chat.number += 400
+            chat.data(admin + "disable " + name)
+            check(chat.data(admin + "show " + name)["status"] == "disabled", "plugin still enabled")
+            chat.proved(admin + "disable")
+
+
+def work(trial, scene):
+    """Work held in its waits, delegations on a stand-in connector, and the model's own management calls."""
+    from backend_personal_checks import result, scripted, tool
+    from backend_lifecycle import wait
+
+    host, actor, other, admin = scene.host, scene.actor, scene.other, "/ai admin "
+    with host.running():
+        host.op("person", "set-admin", actor, "true")
+        device = host.pair(actor, "connector")
+    instance = key()
+    with closing(sqlite3.connect(host.data / "core.sqlite")) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("INSERT INTO agent_instances(id,device,local_id,catalog,epoch) VALUES(?,?,'fixture',?,1)",
+                   (instance, device["device_id"], json.dumps(dict(label="fixture agent", driver="codex"))))
+        db.commit()
+
+    def ask(text, **kw):
+        return scene.answer(scene.send(admin + text, **kw)["event"])
+
+    def proved(name, **detail):
+        trial.observe(admin + name, "Rust ingress", **detail)
+
+    def state(identity):
+        return scene.rows("SELECT status FROM work_nodes WHERE id=?", identity)[0][0]
+
+    with scripted(host) as (driver, marker, connector):
+        def turn(**kw):
+            """A turn of its own: requests that earlier turns left behind are let go."""
+            text = f"{marker} {key()}"
+            scene.send(text, **kw)
+            for _ in range(12):
+                if text in json.dumps(driver.next()["messages"]):
+                    return
+            raise AssertionError("no request for the message")
+
+        def step(identity, *calls):
+            """These calls, and what the call of that name answered in the request that follows."""
+            request = driver.next(*calls)
+            for _ in range(12):
+                if any(m.get("tool_call_id") == identity for m in request["messages"]):
+                    return result(request, identity)
+                request = driver.next()
+            raise AssertionError("no request with the result")
+
+        def started(name, **kw):
+            turn(**kw)
+            return step(name, tool("manage_task", name, action="start", goal=FIXTURE + name))["work_id"]
+
+        with trial.run("work commands"):
+            one = started("held")
+            driver.release(tool("wait", "held-wait", **{"for": [dict(message=True)]}))
+            wait(lambda: state(one) == "need_input", "Work not waiting")
+            check(one in ask("work list") and one in ask("work") and one not in ask("work list", other=True), "wrong list")
+            check(one in ask("work list waiting_user") and one not in ask("work list completed"), "state ignored")
+            check("没有“lost”这个状态" in ask("work list lost"), "unknown state accepted")
+            proved("work list", waiting=1)
+            proved("work", waiting=1)
+            check(json.loads(ask("work show " + one))["id"] == one, "wrong Work")
+            check(one not in ask("work show " + one, other=True), "foreign Work disclosed")
+            proved("work show", foreign_refused=True)
+            check("只限超级管理员" in ask("work cancel " + one, other=True) and state(one) == "need_input", "member cancelled")
+            json.loads(ask("work resume " + one))
+            check(marker in json.dumps(driver.next()["messages"]), "Work not resumed")
+            proved("work resume", continued=True)
+            json.loads(ask("work cancel " + one))
+            check(state(one) == "cancelled", "Work not cancelled")
+            check("precondition_failed" in ask("work cancel " + one), "cancelled twice")
+            proved("work cancel", state="cancelled")
+            driver.release()
+
+        with trial.run("stop open work"):
+            foreign = started("foreign", other=True)
+            driver.release(tool("wait", "foreign-wait", **{"for": [dict(message=True)]}))
+            wait(lambda: state(foreign) == "need_input", "Work not waiting")
+            top = started("parent")
+            child = step("child", tool("start_subtask", "child", goal=marker + " child"))["child_id"]
+            driver.release(tool("wait", "parent-wait", **{"for": [dict(run=child)]}))
+            wait(lambda: scene.rows("SELECT 1 FROM work_waits WHERE work=? AND state='armed'", top), "wait not armed")
+            check(scene.answer(scene.send("/ai stop")["event"]) == "已取消当前 AI 请求。", "nothing stopped")
+            check((state(top), state(child), state(foreign)) == ("cancelled", "cancelled", "need_input"), "wrong Work stopped")
+            check(not scene.rows("SELECT 1 FROM work_waits WHERE work IN(?,?) AND state='armed'", top, child), "wait kept")
+            check(scene.answer(scene.send("/ai stop")["event"]) == "当前没有正在处理的 AI 请求。", "stopped twice")
+            driver.release()
+
+        proof = host.http("/core/v1/entry/exchange", device["token"], dict(purpose="connector", plugin="connector"))["proof"]
+        check(connector.call("device.connect", proof=proof)["device_id"] == device["device_id"], "wrong device")
+        there = dict(device=device["device_id"], agent=instance)
+
+        def delegated(name, **kw):
+            started(name, **kw)
+            call = tool("start_subtask", name + "-run", goal=FIXTURE + "question", executor=there)
+            record = step(name + "-run", call)["child_id"]
+            connector.take(record, "prompt")
+            return record
+
+        with trial.run("agents directory"):
+            turn()
+            found = step("agents", tool("get_tasks", "agents", agents={}))
+            check([d["id"] for d in found["devices"]] == [device["device_id"]]
+                  and [i["id"] for i in found["instances"]] == [instance] and found["shared"] == [], "wrong directory")
+            driver.release()
+
+        with trial.run("delegation commands"):
+            record = delegated("own")
+            check(record in ask("delegation list") and record in ask("delegation"), "delegation not listed")
+            check(record not in ask("delegation list", other=True), "foreign delegation disclosed")
+            proved("delegation list", running=1)
+            proved("delegation", running=1)
+            check("not_found" in ask("delegation stop " + record, other=True), "foreign delegation stopped")
+            json.loads(ask("delegation stop " + record))
+            connector.take(record, "cancel")
+            check(state(record) == "cancelled", "delegation still open")
+            proved("delegation stop", device_told=True)
+            driver.release()
+
+        with trial.run("share stop"):
+            grant = json.loads(ask(f"share grant {instance} {other} fixture agent"))["id"]
+            record = delegated("shared", other=True)
+            check(scene.rows("SELECT grant_id FROM agent_share_runs WHERE work=?", record) == [(grant,)], "not a shared run")
+            check(json.loads(ask("share stop " + grant))["stopped"], "nothing stopped")
+            connector.take(record, "cancel")
+            check(state(record) == "cancelled", "shared run still open")
+            proved("share stop", device_told=True)
+            driver.release()
+
+        def managed(name, command, **kw):
+            turn(**kw)
+            answer = step(name, tool("yuki", name, command=command))
+            driver.release()
+            return answer
+
+        def overrides():
+            return scene.rows("SELECT key,value FROM config_overrides")
+
+        with trial.run("the model's management calls"):
+            wanted = "config set reply.hard_max_messages 9"
+            check(managed("member-set", wanted, other=True)["error"] == "superuser_required" and not overrides(),
+                  "a member's turn changed a setting")
+            changed = managed("admin-set", wanted)
+            check(changed["ok"] is True and len(overrides()) == 1, "the administrator's turn changed nothing")
+            check(managed("admin-undo", "undo")["ok"] is True and not overrides(), "change not undone")
+            view = managed("admin-grant", "person grant " + other)
+            check(view["status"] == "confirmation_required"
+                  and scene.rows("SELECT admin FROM persons WHERE id=?", other) == [(0,)], "granted without the person")
+            confirmed = "确认 " + str(view["confirm"])
+            check("没有等你确认" in scene.answer(scene.send(confirmed, other=True)["event"]), "another person confirmed")
+            check(scene.answer(scene.send(confirmed)["event"]).startswith("已执行 person grant。")
+                  and scene.rows("SELECT admin FROM persons WHERE id=?", other) == [(1,)], "confirmation had no effect")
+
+
 def groups(trial, scene):
     from peer import Peer
     from backend_lifecycle import wait
@@ -1515,7 +1954,8 @@ def scenarios(root, source, lease):
             skills(trial, binary, root / "ext", base / "skills")
         for name, case in (("controls", controls), ("management", management),
                            ("knowledge", knowledge), ("models", models),
-                           ("settings", settings),
+                           ("settings", settings), ("operations", operations),
+                           ("plugins", plugins), ("work", work),
                            ("groups", groups), ("forget", forget),
                            ("memory", lambda t, s: memory(t, s, False)),
                            ("admin-memory", lambda t, s: memory(t, s, True))):
