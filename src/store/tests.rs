@@ -1930,8 +1930,20 @@ async fn a_plan_asks_nothing_until_somebody_does_and_applies_what_it_showed() {
         .await
         .unwrap();
     assert!(!manual::waits(conn, 1, "dream plan", "").await.unwrap());
+    // What starting it may cost is counted on the models of the route it would be asked on.
+    let route = json!({"profile":{"endpoint":"http://127.0.0.1:9/v1/chat/completions","model":"fixture","name":"Yuki","merge_ms":0,
+        "root_slots":4,"max_input_units":100000,"max_output":128},"purposes":["dream"],"origins":["maintenance"],"entries":["private"]});
+    sqlx::query("INSERT INTO host_aux_routes VALUES('memory','1','dream',?)")
+        .bind(route.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     let text = manual::plan(conn, 1).await.unwrap().text;
     assert!(text.contains("候选簇 1，预计最多调用 2 次"), "{text}");
+    sqlx::query("DELETE FROM host_aux_routes")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
     assert!(matches!(claim, Claim::Idle(phase) if phase == "planned"));
     assert!(manual::back(conn, "run", &run).await.is_err());
