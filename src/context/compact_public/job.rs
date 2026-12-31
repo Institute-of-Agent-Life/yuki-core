@@ -153,7 +153,7 @@ async fn valid(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
         return Ok(false);
     }
     for row in rows {
-        let Some(f) = history::current(conn, row.try_get("item")?, "UTC", "").await? else {
+        let Some(f) = history::current(conn, row.try_get("item")?, "UTC").await? else {
             return Ok(false);
         };
         if f.revision != row.try_get::<i64, _>("revision")?

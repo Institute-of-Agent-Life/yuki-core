@@ -55,11 +55,7 @@ fn own_line(
         Some(cause) if notice => format!("主动消息｜由外部事件 #{cause} 触发"),
         None if notice => "主动消息｜历史来源未知".to_owned(),
         _ if alone => "主动消息｜Yuki 主动发起".to_owned(),
-        _ => format!(
-            "{}|presence:{}",
-            event::name(name),
-            row.try_get::<&str, _>("stage")?
-        ),
+        _ => format!("{}|presence:{}", name, row.try_get::<&str, _>("stage")?),
     };
     Ok(Some(format!("[{clock}｜{who}]\n#{event}>{text}")))
 }
@@ -67,7 +63,6 @@ pub(super) async fn current(
     conn: &mut SqliteConnection,
     item: i64,
     zone: &str,
-    name: &str,
 ) -> Result<Option<Fragment>> {
     let row=sqlx::query("SELECT h.id,h.revision,h.source_event,h.outbound,e.envelope,e.occurred_at,o.body,o.namespace,o.child,o.stage,o.observed_at AS sent_at,d.event AS delivered,m.ref AS origin,m.kind AS origin_kind,
       (SELECT p.event FROM notification_publications p WHERE p.origin=m.ref) AS notice
@@ -95,7 +90,8 @@ pub(super) async fn current(
         let raw: Value = serde_json::from_str(row.try_get("body")?)?;
         let mut text = crate::history::outbound_text(row.try_get("body")?)?;
         if !text.is_empty() {
-            match own_line(&row, zone, name, &text)? {
+            let name = event::current_name(conn).await?;
+            match own_line(&row, zone, &name, &text)? {
                 Some(line) => text = line,
                 // Without a header it can share none.
                 None => at = None,
@@ -265,7 +261,6 @@ pub async fn prepare(
     actor: &str,
     static_program: &str,
     zone: &str,
-    name: &str,
 ) -> Result<Vec<Value>> {
     effects::authorize(conn, exec, actor, true).await?;
     let row=sqlx::query("SELECT t.conversation,t.window,x.source FROM main_turns t JOIN executions x ON x.id=t.execution WHERE t.execution=?").bind(exec).fetch_one(&mut *conn).await?;
@@ -317,7 +312,7 @@ pub async fn prepare(
         let earlier = sent(conn, exec, &entry, generation).await?;
         let mut open: Option<Open> = None;
         for item in ids {
-            if let Some(mut f) = current(conn, item, zone, name).await? {
+            if let Some(mut f) = current(conn, item, zone).await? {
                 bind(conn, exec, &f).await?;
                 if let Some(old) = earlier.get(&item).filter(|old| {
                     old.revision == f.revision && old.key == f.key && old.digest == f.digest

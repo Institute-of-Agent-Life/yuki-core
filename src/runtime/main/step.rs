@@ -283,7 +283,6 @@ pub async fn prepare(
             &actor,
             &assemble::static_program(cfg, soul),
             zone,
-            &cfg.name,
         )
         .await?;
         let mut origin_kind = None;

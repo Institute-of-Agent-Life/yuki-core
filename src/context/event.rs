@@ -11,7 +11,7 @@ use std::{
 };
 static CONTROL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\p{C}").expect("Unicode category C"));
-pub(crate) fn name(text: &str) -> String {
+fn name(text: &str) -> String {
     let filtered = CONTROL.replace_all(text, "");
     filtered
         .split_whitespace()
@@ -244,7 +244,7 @@ pub(crate) fn command(event: &str) -> String {
 }
 
 /// What Yuki is called now, which is how she reads every mention of herself.
-async fn current_name(conn: &mut SqliteConnection) -> Result<String> {
+pub(crate) async fn current_name(conn: &mut SqliteConnection) -> Result<String> {
     Ok(crate::operator::domain::character_name(conn)
         .await?
         .map(|character| name(&character))
