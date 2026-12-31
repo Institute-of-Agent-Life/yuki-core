@@ -46,7 +46,8 @@ class Telegram:
         grants = ["gateway.inbound", "gateway.media", "gateway.send", "media.open"]
         with (stage.studio.data / "yuki.toml").open("a") as settings:
             settings.write('\n[[plugins]]\nid="telegram-stand-in"\nnamespace="stand-in"\nplatform="telegram"\n'
-                           'bot_stage=' + json.dumps(self.bot["assignment"]) + "\nprogram=" + json.dumps(sys.executable) + "\nargs="
+                           'bot_stage=' + json.dumps(self.bot["assignment"])
+                           + "\nprogram=" + json.dumps(sys.executable) + "\nargs="
                            + json.dumps(program) + "\ngrants=" + json.dumps(grants)
                            + f'\n[plugins.gateway_media]\napplication="{BOT}"\n')
 
@@ -108,7 +109,8 @@ def received(ctx, stage, telegram):
         quoted = f"a reply to the {kind} sticker carries the same original"
         ctx.equal(quoted, o.rows("SELECT s.event,s.kind,t.summary,s.digest FROM media_handles h JOIN media_sources s "
                                  "ON s.event=h.source AND s.slot=h.source_slot JOIN sticker_sources t "
-                                 "ON t.event=s.event AND t.slot=s.slot WHERE h.event=?", answer), [(event, kind, emoji, digest(data))])
+                                 "ON t.event=s.event AND t.slot=s.slot WHERE h.event=?", answer),
+                  [(event, kind, emoji, digest(data))])
         ctx.witness(f"{KEEPS}[{name}]", kept, quoted)
     (telegram.folder / "originals" / "plain").write_bytes(picture(BLUE))
     plain = telegram.say([{"type": "media", "kind": "image", "reference": "plain"}])
@@ -152,7 +154,8 @@ def telling(ctx, stage, telegram):
     lost = stage.settled(execution)
     (telegram.folder / "lose-pictures").unlink()
     unknown = "a Telegram sticker whose answer was lost is unknown, and its text stays sent"
-    text_sent = o.rows("SELECT state FROM operations WHERE namespace=? AND operation_id=?", execution, lost["operation"])
+    text_sent = o.rows("SELECT state FROM operations WHERE namespace=? AND operation_id=?",
+                       execution, lost["operation"])
     ctx.equal(unknown, (lost["state"], '"sticker": {"status": "accepted"}' in lost_said, text_sent,
                         len(telegram.sent()) - before), ("unknown", True, [("confirmed",)], 2))
     return execution, len(telegram.sent())
