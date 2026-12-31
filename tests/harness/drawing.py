@@ -17,6 +17,7 @@ import zlib
 from collections import namedtuple
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
 
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -604,21 +605,37 @@ def own_defaults(ctx, evidence):
                               image_aspect="square", image_format="png")}, ["art", "backup"])
         studio.file("/workspace/sea.png").write_bytes(green)
 
-        def save(name, change):
-            view = studio.o.op("profiles", "read")
-            view["document"]["profiles"][name].update(change)
-            studio.o.svc.command("operator", "profiles", "apply", json.dumps(
-                {"request_id": str(uuid.uuid4()), "expected_revision": view["revision"], "document": view["document"]}),
-                name="command operator profiles apply <image defaults> succeeds")
-            return {key: studio.o.op("profiles", "read")["document"]["profiles"][name].get(key) for key in options}
+        settings, token = studio.data / "yuki.toml", "fixture-drawing-defaults-token-0000000000"
+        settings.write_text('operator_registry_file="operators.toml"\n' + settings.read_text())
+        (studio.data / "operators.toml").write_text(
+            f'[[operators]]\nprincipal_id="{uuid.uuid4()}"\ntoken_env="DRAW_DEFAULTS"\n'
+            'capabilities=["control.config.file.content.read","control.config.file.mutate"]\n')
 
-        with studio.o.svc.running():
-            cleared = dict.fromkeys(options)
-            held = [save("main", change) for change in (options, cleared)]
+        def admin(path, body=None):
+            request = Request("http://" + studio.o.svc.address + "/admin/v1/models" + path,
+                              data=None if body is None else json.dumps(body).encode(),
+                              headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+            with urlopen(request, timeout=12) as response:
+                return json.load(response)["data"]
+
+        def save(name, change):
+            """One edit of the model file over the Admin HTTP API, and the defaults it reads back."""
+            view = admin("")
+            view["document"]["profiles"][name].update(change)
+            admin("/apply", {"request_id": str(uuid.uuid4()), "expected_revision": view["revision"],
+                             "document": view["document"]})
+            return {key: admin("")["document"]["profiles"][name].get(key) for key in options}
+
+        def written():
             file = tomllib.loads((studio.data / "model_profiles.toml").read_text())["profiles"]["main"]
+            return {key: file.get(key) for key in options}
+
+        with studio.o.svc.running(environment={**os.environ, "DRAW_DEFAULTS": token}):
+            cleared = dict.fromkeys(options)
+            held = [(save("main", change), written()) for change in (options, cleared)]
             kept = "a profile's drawing defaults are saved and cleared, and no vendor is asked"
-            ctx.equal(kept, (held, [file.get(key) for key in options], http.wires.empty(), vendor.wires.empty()),
-                      ([options, cleared], [None] * 3, True, True))
+            ctx.equal(kept, (held, http.wires.empty(), vendor.wires.empty()),
+                      ([(options, options), (cleared, cleared)], True, True))
             ctx.witness(DEFAULTS_E2E + "test_http_round_trip_and_clear_image_options", kept)
 
             studio.open("改图时换了默认值")
@@ -642,7 +659,7 @@ def own_defaults(ctx, evidence):
             ctx.equal(recorded, [row["model"] for row in studio.attempts(got.result)], ["retouch", "retouch-alt"])
             ctx.witness(DEFAULTS_E2E + "test_in_flight_edit_uses_each_hops_original_defaults", hops, recorded)
             studio.close()
-    evidence["defaults"] = {"saved": held[0]}
+    evidence["defaults"] = {"saved": held[0][0]}
 
 
 def in_flight(ctx, evidence):
