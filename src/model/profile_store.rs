@@ -3,6 +3,7 @@ mod catalog;
 pub(crate) mod deployment;
 mod files;
 pub(crate) mod http;
+pub(crate) mod images;
 pub(crate) mod legacy;
 pub(crate) mod probe;
 pub(crate) mod runtime;
@@ -63,6 +64,15 @@ struct Record {
 }
 
 impl Service {
+    /// Keeps a credential for this process and returns the hash stored configurations name it by.
+    fn retain(&self, credentials: runtime::Credentials) -> Result<String> {
+        let hash = digest(&serde_json::to_vec(&credentials)?);
+        self.credentials
+            .write()
+            .map_err(|_| "configuration_unavailable")?
+            .insert(hash.clone(), Arc::new(credentials));
+        Ok(hash)
+    }
     pub(crate) fn connections_suspended(&self) -> bool {
         self.connections_suspended
     }
@@ -193,6 +203,7 @@ async fn prepare(
     let catalog = catalog::Catalog::parse(std::str::from_utf8(&plan.configuration)?)?;
     let keys = files::keys(plan.secrets.as_deref())?;
     let configurations = runtime::compile(service, &catalog, &keys)?;
+    images::compile(service, &catalog, &keys, &configurations)?;
     let connections = connection_identity(&catalog.public, &keys);
     let audit = new_id(db).await?;
     let record = Record {
@@ -356,6 +367,9 @@ async fn commit(
             &serde_json::to_string(&record.configurations["chat_agent"])?,
         )
         .await?;
+        // The recorded configurations were read back without their keys; these hold them.
+        let images = images::compile(service, &catalog, &applied.keys, &compiled?)?;
+        put(db, images::STORED, &serde_json::to_string(&images)?).await?;
         put(
             db,
             "model-profile-loaded-revision",
@@ -516,6 +530,8 @@ async fn start(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     )
     .await?;
     put(db, "model-profile-routes", &serde_json::to_string(&cfg)?).await?;
+    let images = images::compile(service, &catalog, &bundle.keys, &cfg)?;
+    put(db, images::STORED, &serde_json::to_string(&images)?).await?;
     put(
         db,
         "model-profile-loaded-revision",
@@ -724,6 +740,25 @@ async fn fallbacks(store: &Store) -> Result<Value> {
             format!("model_fallback:{task}"),
             json!({"chain":chain,"healthy":latest.map(|id| id == chain[0]),
                 "state":latest.unwrap_or("unknown"),"durable":true}),
+        );
+    }
+    // Drawing keeps its own compiled route; only an explicit chain has a spare to report.
+    let images = images::current(store).await?;
+    if images.head.is_some() && images.connections.len() > 1 {
+        let chain: Vec<&str> = images.connections.iter().map(|c| c.id.as_str()).collect();
+        let latest: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT t.profile_id FROM model_attempts t JOIN model_requests q ON q.id=t.logical
+             WHERE q.route_task=? AND t.state='response' ORDER BY t.received_at DESC,t.rowid DESC LIMIT 1",
+        )
+        .bind(images::TASK)
+        .fetch_optional(store.readers())
+        .await?
+        .flatten()
+        .filter(|id| chain.contains(&id.as_str()));
+        facts.insert(
+            format!("model_fallback:{}", images::TASK),
+            json!({"chain":chain,"healthy":latest.as_deref().map(|id| id == chain[0]),
+                "state":latest.as_deref().unwrap_or("unknown"),"durable":true}),
         );
     }
     Ok(Value::Object(facts))

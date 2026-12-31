@@ -19,7 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from itertools import count
 
-from tests.harness import CaseFailure, adopted_bot, conversation_settings, group_names, outcome, tool_settings
+from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, outcome,
+                           tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -1691,6 +1692,7 @@ def run(ctx):
                                     ("conversation", lambda _: conversation_settings.scenes(ctx),
                                      "conversation-settings.json"),
                                     ("tools", lambda _: tool_settings.scenes(ctx), "tool-settings.json"),
+                                    ("drawing", lambda _: drawing.delivery(ctx, ack, expect), "drawing-delivery.json"),
                                     ("deployment", lifecycle, "snowluma-deployment.json")):
         try:
             evidence[artifact] = section(s)

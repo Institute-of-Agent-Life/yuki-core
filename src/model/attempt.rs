@@ -722,6 +722,42 @@ async fn reject(
     )
 }
 
+/// Records a refusal its own vendor's codes were read for, as a picture's is: a 200 answer may
+/// carry one. The class decides whether another profile may follow, and any positive count in
+/// the answer still forbids it.
+pub(crate) async fn judged(
+    conn: &mut SqliteConnection,
+    attempt: &str,
+    status: i64,
+    refusal: &str,
+    not_accepted: bool,
+    raw: &str,
+    usage: &str,
+) -> Result<Value> {
+    if let Some(receipt) =
+        crate::privacy::source::late_attempt(conn, attempt, status, usage).await?
+    {
+        return Ok(receipt);
+    }
+    let not_accepted = not_accepted && !accepted(raw, usage);
+    let recorded = sqlx::query(
+        "UPDATE model_attempts SET state='rejected',status_code=?,response=?,usage_json=?,refusal=?,
+         not_accepted=(? AND NOT ever_unknown),received_at=CURRENT_TIMESTAMP WHERE id=? AND state='dispatched'",
+    )
+    .bind(status)
+    .bind(raw)
+    .bind(usage)
+    .bind(refusal)
+    .bind(not_accepted)
+    .bind(attempt)
+    .execute(conn)
+    .await?;
+    if recorded.rows_affected() != 1 {
+        return Err("attempt cannot accept this rejection".into());
+    }
+    Ok(json!({"attempt":attempt,"state":"rejected","refusal":refusal,"not_accepted":not_accepted}))
+}
+
 async fn response(
     conn: &mut SqliteConnection,
     attempt: &str,
@@ -975,7 +1011,7 @@ async fn usage(conn: &mut SqliteConnection, root: &str) -> Result<Value> {
             .bind(root)
             .fetch_optional(&mut *conn)
             .await?;
-    let attempts=sqlx::query("SELECT t.id,t.logical,t.ordinal,t.state,t.usage_json,t.status_code,t.hop,t.profile_id,t.revision,t.refusal,t.not_accepted
+    let attempts=sqlx::query("SELECT t.id,t.logical,t.ordinal,t.state,t.usage_json,t.status_code,t.hop,t.profile_id,t.revision,t.refusal,t.not_accepted,t.model,r.route_task
         FROM model_attempts t JOIN model_requests r ON r.id=t.logical WHERE r.root=? ORDER BY t.logical,t.ordinal").bind(root).fetch_all(conn).await?;
     let mut receipts = Vec::new();
     for row in &attempts {
@@ -984,6 +1020,18 @@ async fn usage(conn: &mut SqliteConnection, root: &str) -> Result<Value> {
         receipt["logical"] = json!(row.try_get::<String, _>("logical")?);
         receipt["usage_raw"] = json!(raw);
         receipt["usage"] = json!(raw.as_deref().and_then(|v| valid_json(v).ok()));
+        if row.try_get::<Option<&str>, _>("route_task")? == Some("image_generation") {
+            // A picture is priced only by its vendor's own receipt; without one it is unpriced,
+            // not free, and it counts under the model that was asked to draw it.
+            receipt["model"] = json!(row.try_get::<Option<String>, _>("model")?);
+            receipt["price"] = json!(if receipt["usage_source"] == "not_sent" {
+                "not_sent"
+            } else if receipt["usage"]["billed_microusd"].is_i64() {
+                "reported"
+            } else {
+                "unpriced"
+            });
+        }
         receipts.push(receipt);
     }
     let mut fields = serde_json::Map::new();

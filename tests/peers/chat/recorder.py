@@ -7,7 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Recorder:
-    def __init__(self, path="/v1/chat/completions", binding_status=200):
+    def __init__(self, path="/v1/chat/completions", binding_status=200, patience=25):
+        # patience: seconds a request may wait for the case to answer it.
         self.path = path
         self.wires = queue.Queue()
         self.deliveries = []
@@ -49,7 +50,10 @@ class Recorder:
                 else:
                     answer = queue.Queue()
                     recorder.wires.put((self.path, raw, answer))
-                    result = answer.get(timeout=25)
+                    result = answer.get(timeout=patience)
+                    if result is None:  # read whole, then dropped before any status line
+                        self.close_connection = True
+                        return
                     body, missing = result[:2]
                     if len(result)==3: status=result[2]
                 raw = (

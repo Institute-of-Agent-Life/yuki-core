@@ -17,6 +17,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from tests.harness import drawing
 from tests.harness.compact import Owner, call, reply
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
@@ -1134,6 +1135,7 @@ def run(ctx):
     extraction_chain(ctx, evidence)
     probe_proxy(ctx)
     empties(ctx, wire)
+    drawing.accounting(ctx)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
     source_review(ctx)

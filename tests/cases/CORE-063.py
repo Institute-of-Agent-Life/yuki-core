@@ -207,7 +207,7 @@ def live(ctx, pinned):
             changes, order = results(wire, {"management", "drawing", "private"})
             ctx.equal("new calls settle in order", order, ["management", "drawing", "private"])
             ctx.equal("management reads live owner health", changes["management"]["ready"], True)
-            ctx.equal("no provider means no generated media", changes["drawing"]["error"], "drawing_unavailable")
+            ctx.equal("no provider means no generated media", changes["drawing"]["error"], "no_image_model")
             ctx.equal("no private bindings leave the owner", changes["private"]["error"], "private_input_unavailable")
             evidence["main_changes"] = changes
 

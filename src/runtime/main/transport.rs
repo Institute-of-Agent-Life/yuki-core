@@ -9,7 +9,7 @@ use crate::{
     runtime::effects::{self, Outcome},
     store::Store,
     tools::{
-        contract::{Builtin, PAGE_READER},
+        contract::{Builtin, Method, PAGE_READER},
         lower::{self, Request},
     },
 };
@@ -157,6 +157,43 @@ impl Dispatch {
             Request::View(_) => {
                 crate::media::perform(store, cfg, &hub, exec, actor, id).await?;
             }
+            Request::Draw(request) => {
+                crate::model::drawing::perform(store, &hub, exec, actor, id, &request).await?;
+            }
+            // A drawing's id is read and waited for like a command's; no Manager knows it.
+            Request::Sandbox(Method::Read | Method::Control, ref wire)
+                if crate::model::drawing::readable(
+                    store,
+                    exec,
+                    actor,
+                    wire["run_id"].as_str().unwrap_or_default(),
+                )
+                .await? =>
+            {
+                use crate::model::drawing;
+                if tool == Builtin::ControlCommand {
+                    return crate::tools::refuse(
+                        store,
+                        exec,
+                        actor,
+                        id,
+                        &drawing::uncontrollable(),
+                    )
+                    .await;
+                }
+                let run = wire["run_id"].as_str().unwrap_or_default();
+                let wait = wire["wait_seconds"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 30.0);
+                drawing::read(
+                    store,
+                    (exec, actor, id),
+                    run,
+                    std::time::Duration::from_secs_f64(wait),
+                )
+                .await?;
+            }
             Request::SearchMemory(q) => {
                 crate::memory::search_tool::perform(store, exec, actor, id, &q).await?;
             }
@@ -252,7 +289,6 @@ impl Dispatch {
                 }
             }
             Request::Sandbox(method, mut wire) => {
-                use crate::tools::contract::Method;
                 let provider = effect.provider(method.rpc()).await?;
                 if matches!(method, Method::Read | Method::Control)
                     && provider.is_some()

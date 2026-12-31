@@ -1,5 +1,5 @@
 mod source;
-pub(crate) use source::public as public_url;
+pub(crate) use source::{public as public_url, public_ip};
 mod worker;
 use crate::{
     Result,
