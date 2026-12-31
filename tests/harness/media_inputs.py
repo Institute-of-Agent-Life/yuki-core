@@ -135,8 +135,8 @@ def stickers(ctx, stage, telegram, vision):
     stage.studio.call("read_chat", {}, "after-told-edit")
     body = stage.studio.body
     ended(stage)
-    ctx.equal("a picture of a message that was edited since leaves the requests, with the reason in its place",
-              (shown(body, "told-sticker"), len(notes(body)), "（attachment_source_changed）" in "".join(notes(body))),
+    left = "a picture of a message that was edited since leaves the requests, with the reason in its place"
+    ctx.equal(left, (shown(body, "told-sticker"), len(notes(body)), "（attachment_source_changed）" in "".join(notes(body))),
               ([], 1, True))
 
     event, _ = fresh(stage, telegram, "answered", still)
@@ -149,6 +149,7 @@ def stickers(ctx, stage, telegram, vision):
                        telegram.read("still-answered"), o.rows(
                            "SELECT h.source FROM media_handles h WHERE h.event=? AND h.slot=0", answer)),
               ([still], True, 1, 1, [(event,)]))
+    looked = told, left
     ctx.witness(STICKERS + "test_reply_tgs_preview_retains_reply_source_and_media_owner[attachment_tools0]", quoted)
 
     def facts(args, identity):
@@ -186,6 +187,7 @@ def stickers(ctx, stage, telegram, vision):
         ctx.equal(name, (found, said["width"], said["height"], len(vision)), (unseen, size["w"], size["h"], looks))
         ctx.witness(STICKERS + "test_workspace_tgs_returns_real_metadata_without_decoder_or_model"
                     f"[attachment_tools0-{published}]", name)
+    return looked
 
 
 def moving(ctx, stage, telegram, vision):
@@ -243,7 +245,7 @@ def together(ctx, stage, telegram):
     ctx.witness(SHARED + "test_stale_collection_does_not_download_an_edited_source", never)
 
 
-def receivers(ctx, stage, telegram, other):
+def receivers(ctx, stage, telegram, other, told):
     """A sticker belongs to the bot that received it. Ends with that bot's gateway gone."""
     o, still = stage.o, picture((5, 105, 55))
     event, data = fresh(stage, telegram, "of-one-bot", still)
@@ -258,6 +260,8 @@ def receivers(ctx, stage, telegram, other):
     over = "once its time is over it is told as expired, and neither bot is asked again"
     ctx.equal(over, ('"expired"' in said, pictures, telegram.read("of-one-bot"), telegram.read("still-of-one-bot"),
                      (other.folder / "read.log").exists()), (True, [], 1, 1, False))
+    ctx.witness(STICKERS + "test_tgs_history_preview_uses_original_presence_and_original_ttl[attachment_tools0]",
+                *told, mine, over)
 
     (telegram.folder / "full-still-of-gone-bot").touch()  # nothing gets its still picture while the bot is there
     event, data = fresh(stage, telegram, "of-gone-bot", still)

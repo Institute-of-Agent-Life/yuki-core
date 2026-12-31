@@ -256,10 +256,10 @@ def scenes(ctx):
             sticker_previews.edited_photo(ctx, stage, telegram)
             media_inputs.files(ctx, stage, telegram)
             media_inputs.rounds(ctx, stage, telegram)
-            media_inputs.stickers(ctx, stage, telegram, eyes.asked)
+            told = media_inputs.stickers(ctx, stage, telegram, eyes.asked)
             media_inputs.moving(ctx, stage, telegram, eyes.asked)
             media_inputs.together(ctx, stage, telegram)
-            media_inputs.receivers(ctx, stage, telegram, other)
+            media_inputs.receivers(ctx, stage, telegram, other, told)
         ctx.witness("tests/unit/test_emoji_chain_repairs.py::test_attachment_origin_ignores_caption_and_segment_text",
                     *photos, *captioned)
         ctx.equal("a chat model that sees leaves the separate vision connection alone", len(eyes.asked), looks)
