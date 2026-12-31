@@ -66,7 +66,7 @@ async fn line_with_audio(
         }
     }) {
         let target = sqlx::query(
-            "SELECT l.state,t.id,t.raw_actor,t.envelope FROM event_reply_links l
+            "SELECT l.state,t.id,t.envelope FROM event_reply_links l
             JOIN events source ON source.id=l.event
             LEFT JOIN events t ON t.id=l.target AND t.entry_id=source.entry_id
              AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=t.id)
@@ -80,15 +80,9 @@ async fn line_with_audio(
         {
             let envelope: &str = row.try_get("envelope")?;
             let raw: serde_json::Value = serde_json::from_str(envelope)?;
-            let display = raw["sender"]["card"]
-                .as_str()
-                .or_else(|| raw["sender"]["nickname"].as_str())
-                .map(name)
-                .unwrap_or_default();
-            let actor = row
-                .try_get::<Option<String>, _>("raw_actor")?
-                .unwrap_or_default();
-            fields.push(format!("回复:#{target_id}/{display}|person:{actor}"));
+            // Only the target's own ID, as upstream: who wrote it is read_chat's to say, and a name here
+            // would stay in frozen text after that person is gone.
+            fields.push(format!("回复:#{target_id}"));
             if let Some(exec) = execution {
                 sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
                     .bind(exec)

@@ -80,6 +80,11 @@ fn date(raw: Option<&str>) -> Result<Option<DateTime<Utc>>> {
     })
     .transpose()
 }
+/// The first stored millisecond at or after a boundary: half-open bounds keep their meaning when the
+/// caller's clock is finer than the ledger's.
+fn boundary(t: DateTime<Utc>) -> i64 {
+    t.timestamp_millis() + i64::from(t.timestamp_subsec_nanos() % 1_000_000 != 0)
+}
 impl Request {
     pub(crate) fn parse(args: &str) -> Result<Self> {
         Self::checked(serde_json::from_str(args)?)
@@ -202,7 +207,7 @@ async fn sources(
         result.insert(
             id.into(),
             json!({"conversation_id":id,"platform":r.platform,"scope":r.scope,
-            "conversation_name":if r.private(){r.display_name.as_str()}else{""},
+            "conversation_name":r.display_name,
             "binding_id":r.binding,"presence_id":Value::Null,"thread_id":r.thread,
             "person_id":r.person,"space_id":r.space,"generation":generation}),
         );

@@ -133,6 +133,19 @@ fn search_day(value: &Value, end: bool) -> Result<Option<String>, Refusal> {
     Ok(Some(local.date_naive().format("%Y-%m-%d").to_string()))
 }
 
+/// Whether a read_chat call asks for a listing: a content filter, a page position or an order.
+fn narrowed(args: &Value) -> bool {
+    let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+    ["author", "platform", "scope", "since", "until", "cursor"]
+        .into_iter()
+        .any(given)
+        || args.get("order").is_some()
+        || args["query"].as_str().is_some_and(|q| !q.is_empty())
+        || args["has"]
+            .as_array()
+            .is_some_and(|kinds| !kinds.is_empty())
+}
+
 pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
     use Builtin::*;
     Ok(match tool {
@@ -169,6 +182,12 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             text: text(args, "text").ok_or_else(|| invalid("参数 text：必填"))?,
         }),
         ReadChat => {
+            if args["around"].is_i64() && narrowed(args) {
+                return Err(Refusal::new(
+                    "around_with_filters",
+                    "around 只读该事件及其前后，不接受其他筛选、cursor 或 order",
+                ));
+            }
             let mut out = pick(
                 args,
                 &[
