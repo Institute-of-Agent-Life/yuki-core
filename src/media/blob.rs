@@ -158,6 +158,13 @@ impl Root {
         }
         platform::rename(&self.0, staged, destination)
     }
+    /// Gives a staged file this name too, unless the name is taken: false. The staged name stays until it is unlinked.
+    pub fn publish(&self, staged: &str, destination: &str) -> Result<bool> {
+        if components(staged)?.len() != 1 || components(destination)?.len() != 1 {
+            return Err("invalid replacement name".into());
+        }
+        platform::link(&self.0, staged, destination)
+    }
     /// This directory's entries, on disk.
     pub fn sync(&self) -> Result<()> {
         platform::synced(&self.0)
@@ -255,6 +262,14 @@ mod platform {
     }
     pub fn rename(parent: &File, staged: &str, destination: &str) -> Result<()> {
         Ok(rustix::fs::renameat(parent, staged, parent, destination)?)
+    }
+    pub fn link(parent: &File, staged: &str, destination: &str) -> Result<bool> {
+        use rustix::fs::{AtFlags, linkat};
+        match linkat(parent, staged, parent, destination, AtFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(rustix::io::Errno::EXIST) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
     pub fn identity(f: &File) -> Result<(u64, u64)> {
         let m = f.metadata()?;
@@ -394,6 +409,39 @@ mod platform {
             );
         }
         Ok(())
+    }
+    pub fn link(parent: &File, staged: &str, destination: &str) -> Result<bool> {
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_LINK_INFORMATION, FileLinkInformation, NtSetInformationFile,
+        };
+        let file = relative(parent, staged, false, false, true)?;
+        let name: Vec<u16> = destination.encode_utf16().collect();
+        let bytes = size_of::<FILE_LINK_INFORMATION>() + name.len() * 2;
+        let mut storage = vec![0u64; bytes.div_ceil(size_of::<u64>())];
+        let info = storage.as_mut_ptr().cast::<FILE_LINK_INFORMATION>();
+        let mut status = IO_STATUS_BLOCK::default();
+        // As `replace`, with a second name and never over a file.
+        let code = unsafe {
+            (*info).Anonymous.ReplaceIfExists = false;
+            (*info).RootDirectory = parent.as_raw_handle();
+            (*info).FileNameLength = u32::try_from(name.len() * 2)?;
+            std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).FileName.as_mut_ptr(), name.len());
+            NtSetInformationFile(
+                file.as_raw_handle(),
+                &mut status,
+                info.cast(),
+                u32::try_from(bytes)?,
+                FileLinkInformation,
+            )
+        };
+        if code >= 0 {
+            return Ok(true);
+        }
+        let error = io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(code) } as i32);
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return Ok(false);
+        }
+        Err(error.into())
     }
     pub fn missing(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
         error

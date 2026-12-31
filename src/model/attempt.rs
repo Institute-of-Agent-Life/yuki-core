@@ -553,6 +553,76 @@ pub(crate) fn refusal(status: i64, raw: &str) -> (&'static str, bool) {
     (class, refused && !accepted(raw, "null"))
 }
 
+/// What Python calls true, as upstream reads its vendors' answers.
+pub(crate) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(yes) => *yes,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.0),
+    }
+}
+
+/// Whether an answer can be read as a plain refusal, which alone proves that nothing was taken on: it holds what
+/// describes an error and nothing else. Output, a job under way, a success or a field unknown here is no proof,
+/// whatever the status says. The counts it reports are judged apart (`accepted`).
+pub(crate) fn plain_refusal(answer: &Value) -> bool {
+    fn describes(key: &str, value: &Value) -> bool {
+        const TEXT: [&str; 14] = [
+            "code",
+            "type",
+            "param",
+            "target",
+            "reason",
+            "message",
+            "msg",
+            "model",
+            "created",
+            "timestamp",
+            "request_id",
+            "requestId",
+            "user_id",
+            "statusCode",
+        ];
+        TEXT.contains(&key) && !value.is_object() && !value.is_array()
+            || matches!(key, "detail" | "details" | "metadata" | "innererror")
+    }
+    fn explains(error: &Value) -> bool {
+        match error {
+            Value::Array(errors) => errors.iter().all(explains),
+            Value::Object(fields) => fields.iter().all(|(key, value)| {
+                // An error may name a page about itself.
+                !truthy(value)
+                    || describes(key, value)
+                    || matches!(key.as_str(), "status" | "url")
+                        && !value.is_object()
+                        && !value.is_array()
+            }),
+            _ => true,
+        }
+    }
+    answer.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| match key.as_str() {
+            _ if !truthy(value) => true,
+            "usage" | "usageMetadata" => true,
+            "error" | "errors" => explains(value),
+            "status" | "object" => {
+                value.is_number()
+                    || value.as_str().is_some_and(|said| {
+                        matches!(said.to_lowercase().as_str(), "error" | "failed")
+                    })
+            }
+            // Some put the refusal where the output would be.
+            "data" | "images" => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(plain_refusal)),
+            _ => describes(key, value),
+        })
+    })
+}
+
 /// Whether a usage object reports any count. One whose counts are all null, as embedding
 /// answers once stored, reports none; a reported zero counts.
 fn reports(usage: &Value) -> bool {

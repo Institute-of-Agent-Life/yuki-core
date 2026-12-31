@@ -19,10 +19,14 @@ use crate::{
     store::{Mutation, Store},
     tools::{self, contract::Refusal, copy::Source},
 };
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 pub(crate) use wire::Connection;
 use wire::{Ask, Exchange, Failure, Picture, UNKNOWN};
 
@@ -76,13 +80,13 @@ pub enum Change {
         result: Value,
         pictures: Vec<(String, Arc<Snapshot>)>,
     },
-    /// A picture is about to be written into the workspace under one of these names.
-    Keeping {
+    /// One of the run's pictures is about to be, or now is, in the workspace under this name.
+    Kept {
         run: String,
-        names: [String; 2],
+        name: String,
         digest: String,
     },
-    /// A forgotten drawing's file is gone.
+    /// That file is gone.
     Tidied { run: String, name: String },
     /// Settles a draw or read_command call from the run as it stands.
     Show {
@@ -130,6 +134,11 @@ fn failed(failure: &Failure) -> (&'static str, Value) {
         state,
         json!({"kind":"draw","status":status,"error":failure.code,"message":failure.message}),
     )
+}
+
+/// What is told of a drawing whose request was forgotten.
+fn forgotten() -> Value {
+    json!({"kind":"draw","status":"failed","error":"source_unavailable","message":""})
 }
 
 async fn start(
@@ -214,10 +223,7 @@ async fn finish(
     let erased =
         crate::privacy::source::execution_erased(conn, &exec, row.try_get("source")?).await?;
     let (state, result) = if erased {
-        (
-            "failed",
-            json!({"kind":"draw","status":"failed","error":"source_unavailable","message":""}),
-        )
+        ("failed", forgotten())
     } else {
         (state, result.clone())
     };
@@ -261,18 +267,25 @@ async fn show(
     run: &str,
 ) -> Result<Value> {
     effects::authorize(conn, exec, actor, true).await?;
-    let row = sqlx::query("SELECT execution,state,result FROM drawings WHERE id=?")
+    let row = sqlx::query("SELECT d.execution,d.state,d.result,x.source FROM drawings d JOIN executions x ON x.id=d.execution WHERE d.id=?")
         .bind(run)
         .fetch_one(&mut *conn)
         .await?;
-    let state: String = row.try_get("state")?;
+    let mut state: String = row.try_get("state")?;
+    let producer: String = row.try_get("execution")?;
+    let gone =
+        crate::privacy::source::execution_erased(conn, &producer, row.try_get("source")?).await?;
     let mut value: Value = match row.try_get::<Option<&str>, _>("result")? {
+        _ if gone => {
+            state = "failed".into();
+            forgotten()
+        }
         Some(result) => serde_json::from_str(result)?,
         None => json!({"kind":"draw","status":"running","message":"还在画"}),
     };
     value["id"] = json!(run);
-    if state == "succeeded" {
-        let producer: String = row.try_get("execution")?;
+    // Whatever it says of the drawing goes with what asked for it, an address of a picture that was lost included.
+    if state != "running" && !gone {
         if producer != exec {
             sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)")
                 .bind(exec)
@@ -337,27 +350,25 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             result,
             pictures,
         } => finish(conn, run, state, result, pictures).await,
-        Change::Keeping { run, names, digest } => {
+        Change::Kept { run, name, digest } => {
             let (exec, source): (String, Option<i64>) = sqlx::query_as("SELECT d.execution,x.source FROM drawings d JOIN executions x ON x.id=d.execution WHERE d.id=?")
                 .bind(run)
                 .fetch_one(&mut *conn)
                 .await?;
             let erased = crate::privacy::source::execution_erased(conn, &exec, source).await?;
-            for name in names {
-                sqlx::query(
-                    "INSERT OR IGNORE INTO drawing_files(run,name,digest,doomed) VALUES(?,?,?,?)",
-                )
-                .bind(run)
-                .bind(name)
-                .bind(digest)
-                .bind(erased)
-                .execute(&mut *conn)
-                .await?;
-            }
+            sqlx::query(
+                "INSERT OR IGNORE INTO drawing_files(run,name,digest,doomed) VALUES(?,?,?,?)",
+            )
+            .bind(run)
+            .bind(name)
+            .bind(digest)
+            .bind(erased)
+            .execute(&mut *conn)
+            .await?;
             Ok(Value::Null)
         }
         Change::Tidied { run, name } => {
-            sqlx::query("DELETE FROM drawing_files WHERE run=? AND name=? AND doomed")
+            sqlx::query("DELETE FROM drawing_files WHERE run=? AND name=?")
                 .bind(run)
                 .bind(name)
                 .execute(conn)
@@ -538,17 +549,10 @@ fn drawn_but(code: &'static str, problem: &str, address: Option<&str>) -> Failur
     Failure { code, message }
 }
 
-/// Whether an address may be repeated: whole, since what signs it is what opens it, but not when it carries a
-/// credential of this deployment, as it stands or encoded, or names a user.
-fn repeatable(address: &str, secrets: &[String]) -> bool {
-    let Ok(url) = reqwest::Url::parse(address) else {
-        return false;
-    };
-    if !url.username().is_empty() || url.password().is_some() {
-        return false;
-    }
-    let mut plain = Vec::with_capacity(address.len());
-    let mut rest = address.as_bytes();
+/// The text with its percent escapes undone once.
+fn unescaped(text: &str) -> String {
+    let mut plain = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
     while let Some((&first, after)) = rest.split_first() {
         let byte = (first == b'%')
             .then(|| after.get(..2))
@@ -558,35 +562,72 @@ fn repeatable(address: &str, secrets: &[String]) -> bool {
         plain.push(byte.unwrap_or(first));
         rest = if byte.is_some() { &after[2..] } else { after };
     }
-    let plain = String::from_utf8_lossy(&plain);
-    !secrets
-        .iter()
-        .any(|secret| address.contains(secret.as_str()) || plain.contains(secret.as_str()))
+    String::from_utf8_lossy(&plain).into_owned()
 }
 
-/// The keys the run's connections send, those kept in a header of the deployment's own included.
-fn secrets(store: &Store, job: &Job) -> Vec<String> {
-    let secret = |name: &str| {
-        let name = name.to_lowercase();
-        ["auth", "key", "token", "secret"]
-            .iter()
-            .any(|word| name.contains(word))
+/// Whether an address may be repeated: whole, since what signs it is what opens it, but not when it is no web
+/// address, names a user, or carries a credential of this deployment, as it stands or encoded.
+fn repeatable(address: &str, secrets: &[String]) -> bool {
+    let Ok(url) = reqwest::Url::parse(address) else {
+        return false;
     };
-    let mut found = vec![];
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    // An address inside another one is escaped twice.
+    let once = unescaped(address);
+    let twice = unescaped(&once);
+    let forms = [address, &once, &twice].map(str::to_lowercase);
+    let told = |secret: &str| {
+        let secret = secret.to_lowercase();
+        forms.iter().any(|form| {
+            if secret.len() >= 6 {
+                return form.contains(&secret);
+            }
+            // A short value stands in many words by chance: only a whole part of the address repeats it.
+            form.split(|c: char| !c.is_alphanumeric() && !secret.contains(c))
+                .any(|part| part == secret)
+        })
+    };
+    !secrets.iter().any(|secret| {
+        told(secret)
+            || [
+                STANDARD_NO_PAD.encode(secret),
+                URL_SAFE_NO_PAD.encode(secret),
+            ]
+            .iter()
+            .any(|encoded| told(encoded))
+    })
+}
+
+/// What this deployment tells the vendors the run may ask: their keys and every value of the headers it configures,
+/// whatever a header is called, whole and in its parts ("Bearer <key>", "<name>=<cookie>; ...").
+fn secrets(store: &Store, job: &Job) -> Vec<String> {
+    let mut found = BTreeSet::new();
     for connection in &job.connections {
         let Some(held) = images::credentials(store, connection) else {
             continue;
         };
         found.extend(held.key.clone());
-        for (name, value) in &held.headers {
-            if secret(name) {
-                // What follows "Bearer" is the credential.
-                found.extend(value.split_whitespace().next_back().map(str::to_owned));
+        for value in held.headers.values() {
+            found.insert(value.trim().to_owned());
+            for part in value.split([' ', ';', ',']) {
+                let part = part.split_once('=').map_or(part, |(_, value)| value);
+                found.insert(part.trim().to_owned());
             }
         }
     }
-    found.retain(|secret| !secret.is_empty());
-    found
+    // A scheme's name is no secret, and every other word is.
+    found.retain(|secret| {
+        !matches!(
+            secret.to_lowercase().as_str(),
+            "" | "bearer" | "basic" | "token"
+        )
+    });
+    found.into_iter().collect()
 }
 
 async fn keep(
@@ -615,21 +656,10 @@ async fn keep(
         return Err(Failure::new("invalid_image"));
     };
     let lost = || drawn_but("image_not_stored", "没能存进工作区", address.as_deref());
-    let name = |run: &str| {
-        let suffix = if format == "jpeg" { "jpg" } else { format };
-        format!("{run}-{number}.{suffix}")
-    };
+    let suffix = if format == "jpeg" { "jpg" } else { format };
+    let full = format!("{run}-{number}.{suffix}");
     let data = Arc::new(Snapshot::new(data).map_err(|_| lost())?);
-    let names = [name(&run[..8]), name(run)];
-    // Noted first, so that a file written just before the process died is still found when its source is forgotten.
-    let keeping = Change::Keeping {
-        run: run.into(),
-        names: names.clone(),
-        digest: data.digest.clone(),
-    };
-    write(store, keeping).await.map_err(|_| lost())?;
-    let [short, full] = names;
-    let (name, path) = drawings::keep(store, short, full, data.clone())
+    let (name, path) = drawings::keep(store, run, full, data.clone())
         .await
         .map_err(|_| lost())?;
     Ok((
@@ -676,7 +706,7 @@ async fn draw(store: &Store, job: &Job) -> Result<()> {
             }
         }
     };
-    let ended = write(
+    write(
         store,
         Change::Finish {
             run: job.run.clone(),
@@ -686,9 +716,6 @@ async fn draw(store: &Store, job: &Job) -> Result<()> {
         },
     )
     .await?;
-    if ended["erased"] == true {
-        drawings::tidy(store).await?;
-    }
     Ok(())
 }
 
@@ -943,6 +970,27 @@ mod tests {
         assert_ne!(run_id("e", "o"), run_id("e", "p"));
         // python: uuid.uuid5(uuid.NAMESPACE_URL, "yuki:draw:e:o")
         assert_eq!(run_id("e", "o"), "6ccf1ac1-af55-5c6a-bcfd-02241e876715");
+    }
+
+    #[test]
+    fn an_address_is_repeated_unless_it_carries_what_the_deployment_sends() {
+        let secrets = ["key-0123".to_owned(), "a/b+c=dd".into(), "eu1".into()];
+        let told = |address: &str| repeatable(address, &secrets);
+        assert!(told(
+            "https://cdn.test/eu12/a.png?X-Amz-Signature=0f%2F&token=vendor"
+        ));
+        for address in [
+            "https://cdn.test/a.png?k=key-0123",
+            "https://cdn.test/a.png?k=KEY%2D0123",
+            "https://cdn.test/a.png?next=https%3A%2F%2Fb.test%3Fk%3Dkey%252D0123",
+            "https://cdn.test/a.png?k=a%2Fb%2Bc%3Ddd",
+            "https://cdn.test/a.png?k=a2V5LTAxMjM",
+            "https://cdn.test/eu1/a.png",
+            "https://me:word@cdn.test/a.png",
+            "file:///etc/a.png",
+        ] {
+            assert!(!told(address), "{address}");
+        }
     }
 
     #[test]
