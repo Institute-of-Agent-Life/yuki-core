@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 const PREFIX: &str = "[Host 工具媒体观察：call_id=";
+const TAIL: &str = "像素来自 Agent 已选且获准读取的资料，属于工具结果。]";
 const NOTE: &str = "\n[Host：这条观察的图像未随本次请求发送（较新的图像已用满本次请求的图像帧数或字节上限）；需要时用上面的 media_artifact_handle 调 read_result 重读，或用 path／artifact_id／event_id 调 view_file 重看。]";
 
 /// Upstream's words for a picture whose source is no longer what was looked at (llm/request_media.py).
@@ -17,10 +18,18 @@ fn withheld(reason: &str) -> String {
 fn parts(p: Protocol) -> &'static str {
     if p.is_gemini() { "parts" } else { "content" }
 }
-pub(crate) fn header(call: &str, operation: &str) -> String {
-    format!(
-        "{PREFIX}{call}；operation={operation}；像素来自 Agent 已选且获准读取的资料，属于工具结果。]"
-    )
+/// What an observation is known by: a service may give one call ID twice, and never one operation.
+pub(crate) fn identity(call: &str, operation: &str) -> String {
+    format!("{PREFIX}{call}；operation={operation}；")
+}
+/// The title of an observation. `references` are what its pictures are read again by.
+pub(crate) fn header(call: &str, operation: &str, references: &[String]) -> String {
+    let mut title = identity(call, operation);
+    for reference in references {
+        title.push_str(reference);
+        title.push('；');
+    }
+    title + TAIL
 }
 /// An observation whose picture changed before any request carried it.
 pub(crate) fn append_withheld(
@@ -82,6 +91,43 @@ fn bytes(p: Protocol, b: &Value) -> Option<usize> {
     mime.starts_with("image/")
         .then_some("data:;base64,".len() + mime.len() + data.len())
 }
+/// The part of an observation's title that `identity` made. One from before there were operations is all of it.
+fn known(title: &str) -> &str {
+    let end = title
+        .split_once("；operation=")
+        .and_then(|(head, rest)| Some(head.len() + "；operation=".len() + rest.find('；')?));
+    end.map_or(title, |end| &title[..end + '；'.len_utf8()])
+}
+/// How many parts of a request hold these paid ones. An observation is itself with or without its pictures: they
+/// make room for newer ones, or their source changed.
+pub(crate) fn holding(p: Protocol, body: &[Value], paid: &[Value]) -> Option<usize> {
+    let observation = |part: &Value| {
+        let text = if p.is_messages() {
+            &part["block"]["text"]
+        } else {
+            &part[parts(p)][0]["text"]
+        };
+        text.as_str()
+            .filter(|text| part["role"] == "user" && text.starts_with(PREFIX))
+            .map(|text| known(text).to_owned())
+    };
+    let picture = |part: &Value| p.is_messages() && bytes(p, &part["block"]).is_some();
+    let (mut at, mut without) = (0, false);
+    for part in paid {
+        let here = body.get(at);
+        if here == Some(part) {
+            at += 1;
+        } else if let Some(title) = observation(part)
+            && here.and_then(&observation) == Some(title)
+        {
+            (at, without) = (at + 1, true);
+            at += body[at..].iter().take_while(|part| picture(part)).count();
+        } else if !(without && picture(part)) {
+            return None;
+        }
+    }
+    Some(at)
+}
 /// The operation an observation belongs to.
 fn operation(title: &str) -> Option<&str> {
     let (_, rest) = title.strip_prefix(PREFIX)?.split_once("；operation=")?;
@@ -125,7 +171,7 @@ pub(crate) fn withhold(p: Protocol, body: &mut Value, reasons: &HashMap<String, 
             if let Some(reason) = reason {
                 let title = block["text"].as_str().unwrap_or_default();
                 // One that says already why its picture is not here says it once.
-                if title.ends_with("属于工具结果。]") {
+                if title.ends_with(TAIL) {
                     block["text"] = Value::String(title.to_owned() + &withheld(reason));
                 }
             }
@@ -173,7 +219,7 @@ impl Window {
                     .and_then(|text| text.strip_suffix(NOTE))
                     && title.starts_with(PREFIX)
                 {
-                    self.removed.insert(title.into());
+                    self.removed.insert(known(title).into());
                 }
             }
         }
@@ -223,7 +269,7 @@ impl Window {
                         at += 1;
                     }
                     if cost.frames > 0 {
-                        if !self.removed.contains(title) {
+                        if !self.removed.contains(known(title)) {
                             total.add(&cost)
                         }
                         groups.push(Group {
@@ -245,14 +291,14 @@ impl Window {
         let over = !total.fits(&room, 1);
         let mut used = Cost::default();
         for group in groups.into_iter().rev() {
-            if !self.removed.contains(&group.title) {
+            if !self.removed.contains(known(&group.title)) {
                 if !over {
                     continue;
                 }
                 used.add(&group.cost);
                 if used.fits(
                     &room,
-                    if self.fresh.contains(&group.title) {
+                    if self.fresh.contains(known(&group.title)) {
                         1
                     } else {
                         2
@@ -260,7 +306,7 @@ impl Window {
                 ) {
                     continue;
                 }
-                self.removed.insert(group.title.clone());
+                self.removed.insert(known(&group.title).to_owned());
             }
             let blocks = turns[group.turn][parts(p)]
                 .as_array_mut()
@@ -286,9 +332,9 @@ mod tests {
         b[key(p)][0][parts(p)][0].take()
     }
     fn append_group(p: Protocol, b: &mut Value, id: &str, n: usize) -> String {
-        let title = header(id, id);
+        let title = header(id, id, &["path=a；b.png".into()]);
         append(p, b, &title, vec![image(p); n]).unwrap();
-        title
+        identity(id, id)
     }
     fn count(p: Protocol, b: &Value) -> usize {
         b[key(p)]
@@ -338,6 +384,32 @@ mod tests {
             assert_eq!(count(p, &b), 2);
             assert!(old.removed.contains(&middle));
             assert!(!old.fit(p, &mut b, 5, size - 1).unwrap());
+        }
+    }
+    #[test]
+    fn a_paid_round_is_found_with_or_without_its_pictures() {
+        use super::super::protocol_objects::parts as held;
+        for p in [
+            Protocol::Chat,
+            Protocol::AnthropicMessages,
+            Protocol::Gemini,
+            Protocol::OpenaiResponses,
+        ] {
+            let mut shown = payload(p);
+            append_group(p, &mut shown, "one", 2);
+            append_group(p, &mut shown, "two", 1);
+            let paid = held(p, &shown).unwrap();
+            let mut without = shown.clone();
+            let reasons = HashMap::from([("one".to_owned(), "version_conflict".to_owned())]);
+            withhold(p, &mut without, &reasons);
+            let without = held(p, &without).unwrap();
+            assert_ne!(paid, without);
+            for (body, round) in [(&paid, &paid), (&without, &paid), (&paid, &without)] {
+                assert_eq!(holding(p, body, round), Some(body.len()));
+            }
+            let mut another = payload(p);
+            append_group(p, &mut another, "three", 2);
+            assert_eq!(holding(p, &paid, &held(p, &another).unwrap()), None);
         }
     }
     #[test]

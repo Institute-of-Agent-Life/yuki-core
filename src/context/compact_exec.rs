@@ -44,7 +44,9 @@ pub async fn adopt(
         let mut base: Vec<Value> = serde_json::from_str(row.get("base"))?;
         let retained: Vec<Value> = serde_json::from_str(row.get("retained"))?;
         let current = objects::parts(cfg.protocol, body)?;
-        let Some(append) = current.strip_prefix(originals.as_slice()) else {
+        let Some(covered) =
+            crate::context::request_media::holding(cfg.protocol, &current, &originals)
+        else {
             continue;
         };
         base.push(objects::text(
@@ -53,7 +55,7 @@ pub async fn adopt(
             &marker(row.get("summary"), row.get("covered"), row.get("logical")),
         ));
         base.extend(retained);
-        base.extend_from_slice(append);
+        base.extend_from_slice(&current[covered..]);
         changed = true;
         *body = objects::body_with(cfg.protocol, body, &base)?;
     }

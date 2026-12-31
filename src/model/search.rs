@@ -62,11 +62,10 @@ impl Config {
         if self.cache_seconds > 86400 {
             return Err("search cache TTL exceeds 24 hours".into());
         }
-        if self.bridge() {
-            let p = self
-                .connection
-                .as_ref()
-                .ok_or("selected native search requires an independent connection")?;
+        // Without a connection each search uses one the model file names, or the main model's own.
+        if self.bridge()
+            && let Some(p) = &self.connection
+        {
             p.validate()?;
             if p.protocol.is_chat()
                 || p.tool_choice
@@ -248,11 +247,15 @@ pub async fn tool(
     {
         query.max_results = limit;
     }
+    let reads = query.url.is_some();
     let result = worker::run(store, exec, actor, op, query).await;
-    let (ok, v) = match result {
+    let (ok, mut v) = match result {
         Ok(v) => (v["status"] == "complete" || v["status"] == "partial", v),
         Err(_) => (false, json!({"status":"search_unavailable"})),
     };
+    if !reads {
+        v = told(&v, ok);
+    }
     store
         .write(Mutation::Search(Box::new(Change::Tool {
             exec: exec.into(),
@@ -263,6 +266,56 @@ pub async fn tool(
         })))
         .await?;
     Ok(())
+}
+
+/// What a model reads of its search (oracle AgentToolService._web_response_json and NativeSearchBridge._search):
+/// the sources with what was said of each, or why there are none.
+fn told(found: &Value, ok: bool) -> Value {
+    if ok {
+        let mut told = json!({"query":found["query"],"sources":[]});
+        for source in found["sources"].as_array().into_iter().flatten() {
+            let mut shown = serde_json::Map::new();
+            for name in ["source_id", "title", "url", "snippet"] {
+                let value = &source[name];
+                // A title that only repeats the address adds nothing.
+                if !value.is_null() && value != "" && !(name == "title" && *value == source["url"])
+                {
+                    shown.insert(name.into(), value.clone());
+                }
+            }
+            if let Some(sources) = told["sources"].as_array_mut() {
+                sources.push(Value::Object(shown));
+            }
+        }
+        for name in ["partial_failure", "date_filter_unverified"] {
+            if found[name] == true {
+                told[name] = json!(true);
+            }
+        }
+        if found["provider_summary"].is_string() {
+            told["provider_summary"] = found["provider_summary"].clone();
+        }
+        return told;
+    }
+    let status = found["status"].as_str().unwrap_or_default();
+    let (error, message) = match (status, found["http_status"].as_u64()) {
+        ("no_search_evidence", _) if found["searched"] == true => (
+            "no_search_evidence",
+            "上游执行了搜索，但没有返回可核对的来源链接；它的回答不作为证据",
+        ),
+        ("no_search_evidence", _) => ("no_search_evidence", "上游没有执行搜索，也没有返回来源链接"),
+        ("rejected", Some(401 | 403)) => (
+            "authentication_failed",
+            "模型服务拒绝了搜索请求：密钥无效，或账号没有开通联网搜索",
+        ),
+        ("unknown", _) | ("rejected", None | Some(500..)) => (
+            "search_upstream_unavailable",
+            "搜索上游暂时不可用或超时，本次没有结果",
+        ),
+        ("search_unavailable", _) => ("search_unavailable", "联网搜索现在不可用，未发出请求"),
+        _ => ("search_failed", "原生搜索请求失败"),
+    };
+    json!({"status":status,"error":error,"message":message})
 }
 
 /// Attribute a search to its original execution without occupying the caller’s model step.
@@ -286,4 +339,51 @@ pub(crate) async fn activate_child(
     sqlx::query_scalar::<_,String>("INSERT INTO budget_members SELECT ?1,m.root FROM budget_members m JOIN main_origins o ON o.parent=m.execution JOIN executions x ON x.origin=o.ref WHERE x.id=?1 AND o.ref=?2 RETURNING root").bind(&child).bind(logical).fetch_one(&mut *conn).await?;
     execution::activate(conn, &child, logical, namespace).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_reads_its_sources_once_or_why_there_are_none() {
+        let page = "https://example.com/a";
+        let found = json!({"query":"q","status":"complete","partial_failure":false,"native_events":1,
+            "date_filter_unverified":true,"logical":"l","sources":[
+                {"source_id":"1","url":page,"domain":"example.com","title":page},
+                {"source_id":"2","url":"https://example.com/b","domain":"example.com","title":"B"}]});
+        assert_eq!(
+            told(&found, true),
+            json!({"query":"q","date_filter_unverified":true,"sources":[
+                {"source_id":"1","url":page},
+                {"source_id":"2","url":"https://example.com/b","title":"B"}]})
+        );
+        let error = |found: Value| told(&found, false)["error"].clone();
+        assert_eq!(
+            error(json!({"status":"no_search_evidence"})),
+            "no_search_evidence"
+        );
+        for http in [json!(null), json!(503)] {
+            assert_eq!(
+                error(json!({"status":"rejected","http_status":http})),
+                "search_upstream_unavailable"
+            );
+        }
+        assert_eq!(
+            error(json!({"status":"rejected","http_status":403})),
+            "authentication_failed"
+        );
+        assert_eq!(
+            error(json!({"status":"rejected","http_status":429})),
+            "search_failed"
+        );
+        let said = |searched: bool| {
+            told(
+                &json!({"status":"no_search_evidence","searched":searched}),
+                false,
+            )["message"]
+                .clone()
+        };
+        assert_ne!(said(true), said(false));
+    }
 }

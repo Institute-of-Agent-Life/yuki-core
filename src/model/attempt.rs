@@ -679,6 +679,28 @@ pub(crate) fn truthy(value: &Value) -> bool {
 /// describes an error and nothing else. Output, a job under way, a success or a field unknown here is no proof,
 /// whatever the status says. The counts it reports are judged apart (`accepted`).
 pub(crate) fn plain_refusal(answer: &Value) -> bool {
+    /// How a job that was taken on is said to stand.
+    const TAKEN: [&str; 14] = [
+        "success",
+        "succeeded",
+        "complete",
+        "completed",
+        "done",
+        "ok",
+        "accepted",
+        "created",
+        "submitted",
+        "queued",
+        "pending",
+        "running",
+        "processing",
+        "in_progress",
+    ];
+    fn taken(status: &Value) -> bool {
+        status
+            .as_str()
+            .is_some_and(|said| TAKEN.contains(&said.to_lowercase().as_str()))
+    }
     fn describes(key: &str, value: &Value) -> bool {
         const TEXT: [&str; 14] = [
             "code",
@@ -699,7 +721,7 @@ pub(crate) fn plain_refusal(answer: &Value) -> bool {
         TEXT.contains(&key) && !value.is_object() && !value.is_array()
             || matches!(key, "detail" | "details" | "metadata" | "innererror") && !holds(value)
     }
-    /// Whether what stands beside an error's words holds output, a success or a job under way.
+    /// Whether what stands beside an error's words holds output, a success or a job under way, however deep.
     fn holds(value: &Value) -> bool {
         const OUTPUT: [&str; 6] = [
             "images",
@@ -709,30 +731,12 @@ pub(crate) fn plain_refusal(answer: &Value) -> bool {
             "content",
             "b64_json",
         ];
-        const TAKEN: [&str; 14] = [
-            "success",
-            "succeeded",
-            "complete",
-            "completed",
-            "done",
-            "ok",
-            "accepted",
-            "created",
-            "submitted",
-            "queued",
-            "pending",
-            "running",
-            "processing",
-            "in_progress",
-        ];
         match value {
             Value::Array(items) => items.iter().any(holds),
             Value::Object(fields) => fields.iter().any(|(key, value)| match key.as_str() {
-                "status" | "state" => value
-                    .as_str()
-                    .is_some_and(|said| TAKEN.contains(&said.to_lowercase().as_str())),
-                "success" | "succeeded" => *value == true,
-                key => OUTPUT.contains(&key) && truthy(value),
+                "status" | "state" => taken(value) || holds(value),
+                key if TAKEN.contains(&key) => *value == true || holds(value),
+                key => OUTPUT.contains(&key) && truthy(value) || holds(value),
             }),
             _ => false,
         }
@@ -747,6 +751,7 @@ pub(crate) fn plain_refusal(answer: &Value) -> bool {
                     || matches!(key.as_str(), "status" | "url")
                         && !value.is_object()
                         && !value.is_array()
+                        && !taken(value)
             }),
             _ => true,
         }
@@ -1480,6 +1485,23 @@ mod tests {
     use super::{plain_refusal, refusal, usage_source};
 
     #[test]
+    fn an_error_whose_own_status_says_the_job_is_under_way_is_no_refusal() {
+        for (status, plain) in [
+            (r#""processing""#, false),
+            (r#""Queued""#, false),
+            (r#""RESOURCE_EXHAUSTED""#, true),
+            ("503", true),
+        ] {
+            let raw = format!(r#"{{"error":{{"message":"busy","status":{status}}}}}"#);
+            assert_eq!(
+                plain_refusal(&serde_json::from_str(&raw).unwrap()),
+                plain,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn what_an_error_tells_beside_its_words_is_no_refusal_once_it_holds_output_or_a_job() {
         for (told, plain) in [
             (
@@ -1491,6 +1513,11 @@ mod tests {
             (r#"[{"content":"a cat"}]"#, false),
             (r#"{"status":"Processing"}"#, false),
             (r#"{"success":true}"#, false),
+            (r#"{"result":{"status":"processing"}}"#, false),
+            (r#"{"raw":[{"job":{"state":"queued"}}]}"#, false),
+            (r#"{"result":{"output":"a cat"}}"#, false),
+            (r#"{"accepted":true}"#, false),
+            (r#"{"result":{"status":"failed"}}"#, true),
         ] {
             for key in ["metadata", "details", "innererror"] {
                 let raw = format!(r#"{{"error":{{"message":"m","{key}":{told}}}}}"#);
