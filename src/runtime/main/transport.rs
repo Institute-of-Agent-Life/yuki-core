@@ -539,7 +539,11 @@ pub async fn run(
         }
         let audio = if let Some(processor) = cfg.audio_processor.as_deref() {
             let deadline = *audio_deadline.get_or_insert_with(|| {
-                tokio::time::Instant::now() + std::time::Duration::from_secs(8)
+                tokio::time::Instant::now()
+                    + crate::settings::get()
+                        .audio
+                        .timeout
+                        .unwrap_or(std::time::Duration::from_secs(8))
             });
             tokio::select! {
                 _ = cancel.changed() => return Ok(()),

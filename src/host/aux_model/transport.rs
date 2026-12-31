@@ -52,7 +52,12 @@ pub(super) async fn run(
     let mut route: Route = serde_json::from_value(permit["route"].clone())?;
     crate::model::profile_store::runtime::ready(store, &mut route.profile)?;
     let task: Option<Task> = serde_json::from_value(permit["task"].clone())?;
-    let timeout = route.jev.as_ref().map(|jev| jev.timeout()).transpose()?;
+    let timeout = match &route.jev {
+        Some(jev) => Some(jev.timeout()?),
+        None if permit["reflection"] == true => crate::settings::get().reflection.timeout,
+        None if permit["transcript"] == true => crate::settings::get().audio.timeout,
+        None => None,
+    };
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())

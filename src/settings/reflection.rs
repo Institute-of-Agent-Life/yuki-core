@@ -1,26 +1,29 @@
 //! The self-reflection of the memory plugin.
 use super::{Env, Family, Unsupported};
 use crate::{Result, config::Config};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 pub(crate) struct Settings {
     timezone: Option<String>,
     daily_calls: Option<u32>,
     quiet_seconds: Option<u32>,
+    /// Off, Yuki's own memories are neither searched, read nor written.
+    pub(crate) self_memory: bool,
+    /// Off, no model is asked to reflect.
+    pub(crate) enabled: bool,
+    /// For one reflection request. Unset, what every auxiliary request has.
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) max_output: Option<i64>,
 }
 
 impl Family for Settings {
     const WITHOUT_EFFECT: &'static [Unsupported] = &[
-        Unsupported("SELF_MEMORY_ENABLED", &["true"]),
-        Unsupported("MEMORY_SELF_REFLECTION_ENABLED", &["true"]),
         Unsupported("MEMORY_SELF_REFLECTION_POLL_SECONDS", &["60"]),
         Unsupported("MEMORY_SELF_REFLECTION_EVENT_THRESHOLD", &["50"]),
         Unsupported("MEMORY_SELF_REFLECTION_CHARACTER_THRESHOLD", &["8000"]),
         Unsupported("MEMORY_SELF_REFLECTION_MAX_WAIT_SECONDS", &["28800"]),
         Unsupported("MEMORY_SELF_REFLECTION_MAX_EVENTS", &["200"]),
         Unsupported("MEMORY_SELF_REFLECTION_MAX_CHARACTERS", &["16000"]),
-        Unsupported("MEMORY_SELF_REFLECTION_MAX_OUTPUT_TOKENS", &["32768"]),
-        Unsupported("MEMORY_SELF_REFLECTION_TIMEOUT_SECONDS", &["180"]),
         Unsupported("MEMORY_SELF_REFLECTION_TOOL_RECEIPT_CHARACTERS", &["2000"]),
         Unsupported("MEMORY_SELF_REFLECTION_TOOL_RECEIPT_RETENTION_DAYS", &["7"]),
     ];
@@ -42,6 +45,21 @@ impl Family for Settings {
                     |seconds| (0.0..=f64::from(u32::MAX)).contains(&seconds),
                 )?
                 .map(|seconds| seconds.ceil() as u32),
+            self_memory: env.boolean("SELF_MEMORY_ENABLED")?.unwrap_or(true),
+            enabled: env
+                .boolean("MEMORY_SELF_REFLECTION_ENABLED")?
+                .unwrap_or(true),
+            timeout: env
+                .number(
+                    "MEMORY_SELF_REFLECTION_TIMEOUT_SECONDS",
+                    "above 0 and at most 86400",
+                    |seconds| seconds > 0.0 && seconds <= 86400.0,
+                )?
+                .map(Duration::from_secs_f64),
+            max_output: env.integer(
+                "MEMORY_SELF_REFLECTION_MAX_OUTPUT_TOKENS",
+                1..=i64::from(u32::MAX),
+            )?,
         })
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {

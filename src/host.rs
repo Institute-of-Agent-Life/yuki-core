@@ -142,6 +142,9 @@ pub(crate) async fn maintenance_state(store: &Store) -> Result<Value> {
             }
         }
     }
+    if !crate::settings::get().reflection.enabled {
+        reflection = (false, false);
+    }
     let last: Option<String> = sqlx::query_scalar(
         "SELECT value FROM core_meta WHERE key='memory-maintenance-last-success'",
     )

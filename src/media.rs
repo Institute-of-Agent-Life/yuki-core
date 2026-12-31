@@ -94,7 +94,6 @@ impl Runtime {
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(20))
                 .build()?,
         }))
     }
@@ -103,7 +102,8 @@ impl Runtime {
             .as_str()
             .ok_or("original media reference unavailable")?;
         let kind = proof["kind"].as_str().ok_or("missing media kind")?;
-        if let Some(s) = self.direct(reference).await? {
+        let bound = Bound::of(kind);
+        if let Some(s) = self.direct(reference, bound).await? {
             return Ok(s);
         }
         let (action, args) = match kind {
@@ -134,7 +134,7 @@ impl Runtime {
                 .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
                 .ok_or("original receiver returned no file URL")?;
             return self
-                .direct(url)
+                .direct(url, bound)
                 .await?
                 .ok_or_else(|| "unauthorized media origin".into());
         }
@@ -147,25 +147,25 @@ impl Runtime {
             if let Some(value) = info[key].as_str() {
                 if key == "base64" && !value.starts_with("data:") && !value.starts_with("base64://")
                 {
-                    return decode(value);
+                    return decode(value, bound.bytes);
                 }
-                if let Some(s) = self.direct(value).await? {
+                if let Some(s) = self.direct(value, bound).await? {
                     return Ok(s);
                 }
             }
         }
         Err("receiver returned no authorized bytes".into())
     }
-    async fn direct(&self, value: &str) -> Result<Option<Snapshot>> {
+    async fn direct(&self, value: &str, bound: Bound) -> Result<Option<Snapshot>> {
         if let Some(encoded) = value.strip_prefix("base64://") {
-            return decode(encoded).map(Some);
+            return decode(encoded, bound.bytes).map(Some);
         }
         if let Some(data) = value.strip_prefix("data:") {
             let (header, encoded) = data.split_once(',').ok_or("invalid media data URL")?;
             if !header.ends_with(";base64") {
                 return Err("base64 media required".into());
             }
-            return decode(encoded).map(Some);
+            return decode(encoded, bound.bytes).map(Some);
         }
         if !value.starts_with("http://") && !value.starts_with("https://") {
             return Ok(None);
@@ -181,16 +181,22 @@ impl Runtime {
         {
             return Ok(None);
         }
-        let mut response = self.client.get(url).send().await?.error_for_status()?;
+        let mut response = self
+            .client
+            .get(url)
+            .timeout(bound.time)
+            .send()
+            .await?
+            .error_for_status()?;
         if response
             .content_length()
-            .is_some_and(|n| n > MAX_BYTES as u64)
+            .is_some_and(|n| n > bound.bytes as u64)
         {
             return Err("media too large".into());
         }
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await? {
-            if part.len() > MAX_BYTES - bytes.len() {
+            if part.len() > bound.bytes - bytes.len() {
                 return Err("media too large".into());
             }
             bytes.extend_from_slice(&part);
@@ -198,11 +204,35 @@ impl Runtime {
         Snapshot::new(bytes).map(Some)
     }
 }
-fn decode(encoded: &str) -> Result<Snapshot> {
-    if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
+fn decode(encoded: &str, most: usize) -> Result<Snapshot> {
+    if encoded.len() > most.div_ceil(3) * 4 {
         return Err("encoded media too large".into());
     }
-    Snapshot::new(STANDARD.decode(encoded)?)
+    let bytes = STANDARD.decode(encoded)?;
+    if bytes.len() > most {
+        return Err("media too large".into());
+    }
+    Snapshot::new(bytes)
+}
+/// How large one original may be, and how long its download may take.
+#[derive(Clone, Copy)]
+struct Bound {
+    bytes: usize,
+    time: std::time::Duration,
+}
+impl Bound {
+    fn of(kind: &str) -> Self {
+        let settings = crate::settings::get();
+        let (bytes, time) = match kind {
+            "image" => (
+                settings.vision.max_download_bytes,
+                settings.vision.download_timeout,
+            ),
+            "audio" | "record" => (settings.audio.max_bytes, std::time::Duration::from_secs(20)),
+            _ => (MAX_BYTES, std::time::Duration::from_secs(20)),
+        };
+        Self { bytes, time }
+    }
 }
 pub(crate) fn mime(snapshot: &Snapshot) -> &'static str {
     mime_bytes(&snapshot.data)

@@ -3,9 +3,6 @@ use crate::{Result, store::Store, tools::contract::Refusal};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
-/// How many memories one call returns when it names no limit (upstream context_limit_per_entity).
-const DEFAULT_LIMIT: usize = 4;
-
 /// Whose memories a search reads: SELF, one person, or one group.
 #[derive(Default)]
 pub(crate) struct Target {
@@ -110,9 +107,22 @@ pub(super) async fn within(
     exec: &str,
     ids: String,
 ) -> Result<String> {
+    let own = crate::settings::get().reflection.self_memory;
     let Some(target) = target else {
-        return Ok(ids);
+        if own {
+            return Ok(ids);
+        }
+        let others: Vec<String> = sqlx::query_scalar(
+            "SELECT f.id FROM json_each(?) a JOIN memory_facts f ON f.id=a.value WHERE f.kind<>'self'",
+        )
+        .bind(ids)
+        .fetch_all(db)
+        .await?;
+        return Ok(serde_json::to_string(&others)?);
     };
+    if !own && target.scope == "self" {
+        return Err(Refusal::new("self_memory_unavailable", "自我记忆功能未启用").into());
+    }
     if !r.myself || target.scope != "person" {
         return target.select(db, r, exec, &ids).await;
     }
@@ -140,7 +150,9 @@ pub(crate) struct Request {
 }
 impl Request {
     fn query(&self, exec: &str, actor: &str, op: &str) -> Result<retrieve::Query> {
-        let limit = self.limit.unwrap_or(DEFAULT_LIMIT);
+        let limit = self
+            .limit
+            .unwrap_or(crate::settings::get().retrieval.context_limit);
         if !(1..=100).contains(&limit)
             || !matches!(
                 self.purpose.as_deref(),
@@ -161,7 +173,7 @@ impl Request {
             start: self.start_at.clone(),
             end: self.end_at.clone(),
             limit,
-            candidates: 50.max(limit),
+            candidates: None,
             backend: retrieve::Backend::Exact,
             explain: false,
         })

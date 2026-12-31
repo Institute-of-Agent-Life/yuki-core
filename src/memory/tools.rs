@@ -82,8 +82,9 @@ async fn fact(conn: &mut SqliteConnection, number: i64) -> Result<String> {
 /// The fact a read names, if it is current and this reader may read it. One that does not exist, was
 /// withdrawn, has expired or is out of reach is refused alike, by upstream's code.
 async fn readable(conn: &mut SqliteConnection, r: &Reader, number: i64) -> Result<String> {
-    let id: Option<String> = sqlx::query_scalar("SELECT id FROM retrieval_documents WHERE number=? AND (valid_until IS NULL OR julianday(valid_until)>julianday('now'))")
+    let id: Option<String> = sqlx::query_scalar("SELECT id FROM retrieval_documents WHERE number=? AND (valid_until IS NULL OR julianday(valid_until)>julianday('now')) AND (? OR scope_type<>'self')")
         .bind(number)
+        .bind(crate::settings::get().reflection.self_memory)
         .fetch_optional(&mut *conn)
         .await?;
     if let Some(id) = id

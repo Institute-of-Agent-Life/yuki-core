@@ -8,10 +8,27 @@ use profile::Profile;
 pub use profile::{Config, Mode};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::{sync::Arc, time::Duration};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::Semaphore;
 
 /// How much of a refused embedding response is read for its error and usage.
 const REFUSAL_BYTES: usize = 64 * 1024;
+
+/// MEMORY_EMBEDDING_HTTP_CONCURRENCY, for every embedding request of this process.
+static REQUESTS: LazyLock<Option<Semaphore>> = LazyLock::new(|| {
+    crate::settings::get()
+        .embedding
+        .http_concurrency
+        .map(Semaphore::new)
+});
+
+fn client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
+        .timeout(crate::settings::get().embedding.request_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
 
 pub struct Engine {
     pub(super) profile: Arc<Profile>,
@@ -100,12 +117,7 @@ async fn run(store: &Store, id: &str) -> Result<Value> {
     transport(store, &engine.profile, &engine.client, id).await
 }
 pub(crate) async fn run_scoped(store: &Store, profile: Arc<Profile>, id: &str) -> Result<Value> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    transport(store, &profile, &client, id).await
+    transport(store, &profile, &client()?, id).await
 }
 async fn transport(
     store: &Store,
@@ -113,6 +125,11 @@ async fn transport(
     client: &reqwest::Client,
     id: &str,
 ) -> Result<Value> {
+    // Waiting comes before the dispatch is recorded: a request given up here was never sent.
+    let _permit = match REQUESTS.as_ref() {
+        Some(requests) => Some(requests.acquire().await?),
+        None => None,
+    };
     let next = write(store, Change::Dispatch(p.clone(), id.into())).await?;
     if next["dispatch_now"] != true {
         return Err("embedding attempt already dispatched; no duplicate call".into());
@@ -184,20 +201,20 @@ pub async fn start(store: &mut Store, cfg: Config) -> Result<Option<tokio::task:
         return Ok(None);
     };
     let profile = Arc::new(profile);
-    let client = reqwest::Client::builder()
-        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = client()?;
     write(store, Change::Init).await?;
     store.vectors = Some(Arc::new(Engine {
         profile: profile.clone(),
         client,
         query_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
     }));
+    let settings = &crate::settings::get().embedding;
+    if !settings.worker {
+        return Ok(None);
+    }
     let store = store.clone();
     Ok(Some(tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(300));
+        let mut tick = tokio::time::interval(settings.worker_interval);
         loop {
             tick.tick().await;
             // Ready batches drain without waiting for the next poll; the first one that does not

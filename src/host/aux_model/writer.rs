@@ -72,6 +72,8 @@ async fn chat_body(
     Ok((layout, task))
 }
 
+const REFLECTION_OFF: &str = "self_reflection_disabled";
+
 async fn request(
     db: &mut SqliteConnection,
     plugin: &str,
@@ -92,6 +94,11 @@ async fn request(
         }
         return Ok(json!({"request":row.get::<&str,_>("id")}));
     }
+    let reflection = purpose == "reflect" && params["origin"]["maintenance"].is_string();
+    let settings = &crate::settings::get().reflection;
+    if reflection && !settings.enabled {
+        return Err(REFLECTION_OFF.into());
+    }
     let origin = scope::resolve(
         db,
         plugin,
@@ -105,6 +112,11 @@ async fn request(
     if let Some(task) = route.profile.profile_task.clone() {
         route.profile =
             crate::model::profile_store::runtime::select(db, &route.profile, &task).await?;
+        route.validate()?;
+    }
+    if reflection && let Some(tokens) = settings.max_output {
+        // A route takes no more output than its whole input budget.
+        route.profile.max_output = tokens.min(route.profile.max_input_units);
         route.validate()?;
     }
     let profile = &route.profile;
@@ -580,7 +592,13 @@ async fn dispatch(
     }
     let origin: Value = serde_json::from_str(row.get("origin"))?;
     let mut foreground_generation = None;
-    if row.get::<&str, _>("purpose") == "reflect" && origin["maintenance"].is_string() {
+    let reflection =
+        row.get::<&str, _>("purpose") == "reflect" && origin["maintenance"].is_string();
+    if reflection {
+        // Off sends nothing, not even what was prepared while it was on.
+        if !crate::settings::get().reflection.enabled {
+            return Err(REFLECTION_OFF.into());
+        }
         foreground_generation = foreground.map(|(active, _)| active.foreground_generation());
         if let Err(error) =
             super::super::maintenance::check_reflection_foreground(db, foreground).await
@@ -643,6 +661,8 @@ async fn dispatch(
         .execute(&mut *db)
         .await?;
     permit["route"] = serde_json::to_value(&route)?;
+    permit["reflection"] = json!(reflection);
+    permit["transcript"] = json!(row.get::<&str, _>("purpose") == "transcript");
     if let Some(generation) = foreground_generation {
         permit["foreground_generation"] = json!(generation);
     }

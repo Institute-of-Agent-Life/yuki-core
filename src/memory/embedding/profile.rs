@@ -43,6 +43,15 @@ pub enum Dialect {
     OpenaiCompatible,
     QwenDashscope,
 }
+impl Dialect {
+    /// The most texts one request may carry.
+    pub(crate) fn batch_limit(self) -> usize {
+        match self {
+            Self::OpenaiCompatible => 100,
+            Self::QwenDashscope => 20,
+        }
+    }
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -80,6 +89,22 @@ pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 impl Profile {
+    /// Upstream's default connection, still without an address or a key.
+    pub(crate) fn upstream() -> Self {
+        Self {
+            provider: Dialect::QwenDashscope,
+            model: "qwen3.7-text-embedding".into(),
+            base_url: String::new(),
+            dimensions: 1024,
+            key_env: None,
+            credential_hash: None,
+            credential: None,
+            batch_size: batch(),
+            max_characters: limit(),
+            template_version: current_template(),
+            query_instruction: instruct(),
+        }
+    }
     fn validate(&self) -> Result<()> {
         let url = reqwest::Url::parse(&self.base_url)?;
         if !matches!(url.scheme(), "http" | "https")
@@ -89,13 +114,12 @@ impl Profile {
             || url.password().is_some()
             || self.model.trim().is_empty()
             || !(1..=8192).contains(&self.dimensions)
-            || !(1..=100).contains(&self.batch_size)
+            || !(1..=self.provider.batch_limit()).contains(&self.batch_size)
             || !(16..=8192).contains(&self.max_characters)
             || !matches!(self.template_version, 1 | 2)
             || (self.provider == Dialect::QwenDashscope
                 && (self.key_env.is_none()
                     || self.dimensions != 1024
-                    || self.batch_size > 20
                     || self.query_instruction.trim().is_empty()))
         {
             return Err("invalid embedding route, model, dimensions or batch limits".into());

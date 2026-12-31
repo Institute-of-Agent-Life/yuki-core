@@ -12,17 +12,21 @@ const SELECT_FACT:&str="SELECT f.id,f.revision,f.created_execution,v.execution,c
  WHERE f.status='active' AND v.body IS NOT NULL";
 const MISSING:&str=" AND NOT EXISTS(SELECT 1 FROM fact_vectors z WHERE z.fact=f.id AND z.revision=f.revision AND z.profile=?1)
  AND NOT EXISTS(SELECT 1 FROM embedding_items i JOIN embedding_requests j ON j.logical=i.logical WHERE i.fact=f.id AND i.revision=f.revision AND i.state NOT IN('released','stale') AND j.profile=?1)";
-/// Documents whose refusal upstream retries by itself (429, 5xx, never connected), once upstream's
-/// memory_embedding_retry_initial_seconds default has passed. The delay is flat and has no attempt
+/// Documents whose refusal upstream retries by itself (429, 5xx, never connected), once
+/// MEMORY_EMBEDDING_RETRY_INITIAL_SECONDS has passed. The delay is flat and has no attempt
 /// limit. Only a refusal that proves no work was done is asked again: one that reported usage, a
 /// gateway timeout and an unknown outcome may have been paid for.
-const DUE: &str = "SELECT i.rowid FROM embedding_items i JOIN embedding_requests j ON j.logical=i.logical
+fn due() -> String {
+    let seconds = crate::settings::get().embedding.retry_seconds;
+    format!("SELECT i.rowid FROM embedding_items i JOIN embedding_requests j ON j.logical=i.logical
  JOIN model_attempts a ON a.logical=i.logical
  WHERE i.state='missing' AND j.profile=?1 AND j.state='failed' AND a.state='rejected' AND a.not_accepted
  AND a.refusal IN('rate_limited','quota_exhausted','unavailable','connect_failed')
- AND a.received_at<datetime('now','-30 seconds')";
+ AND a.received_at<datetime('now','-{seconds} seconds')")
+}
 pub async fn needs(store: &Store, p: &Profile) -> Result<bool> {
-    Ok(sqlx::query_scalar(&format!("SELECT EXISTS({SELECT_FACT}{MISSING}) OR EXISTS({DUE}) OR EXISTS(SELECT 1 FROM embedding_requests j WHERE j.profile=?1 AND j.state='prepared' AND j.purpose!='query')"))
+    let due = due();
+    Ok(sqlx::query_scalar(&format!("SELECT EXISTS({SELECT_FACT}{MISSING}) OR EXISTS({due}) OR EXISTS(SELECT 1 FROM embedding_requests j WHERE j.profile=?1 AND j.state='prepared' AND j.purpose!='query')"))
         .bind(p.identity()).fetch_one(store.readers()).await?)
 }
 async fn dependency(conn: &mut SqliteConnection, exec: &str, source_exec: &str) -> Result<()> {
@@ -97,8 +101,9 @@ pub async fn documents(conn: &mut SqliteConnection, p: &Profile) -> Result<Value
         return Ok(json!({"logical":id}));
     }
     // A released slot is what an operator's retry leaves too: a fresh request takes it.
+    let due = due();
     sqlx::query(&format!(
-        "UPDATE embedding_items SET state='released' WHERE rowid IN({DUE})"
+        "UPDATE embedding_items SET state='released' WHERE rowid IN({due})"
     ))
     .bind(p.identity())
     .execute(&mut *conn)
@@ -354,10 +359,12 @@ pub async fn settle(
             && row.get::<bool, _>("same_epoch")
             && let Some(Some(vector)) = values.first()
         {
-            sqlx::query("DELETE FROM temp.embedding_cache WHERE expires<=unixepoch() OR key IN(SELECT key FROM temp.embedding_cache ORDER BY rowid DESC LIMIT -1 OFFSET 255)").execute(&mut *conn).await?;
-            sqlx::query("INSERT OR REPLACE INTO temp.embedding_cache VALUES(?,?,unixepoch()+300)")
+            let settings = &crate::settings::get().embedding;
+            sqlx::query("DELETE FROM temp.embedding_cache WHERE expires<=unixepoch() OR key IN(SELECT key FROM temp.embedding_cache ORDER BY rowid DESC LIMIT -1 OFFSET ?)").bind(settings.cache_entries - 1).execute(&mut *conn).await?;
+            sqlx::query("INSERT OR REPLACE INTO temp.embedding_cache VALUES(?,?,unixepoch()+?)")
                 .bind(row.get::<&str, _>("cache_key"))
                 .bind(serde_json::to_string(vector)?)
+                .bind(settings.cache_seconds)
                 .execute(&mut *conn)
                 .await?;
             stored = 1;

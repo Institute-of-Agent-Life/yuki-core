@@ -1,6 +1,39 @@
 use crate::{Result, gateway::qq::Hub, store::Store};
-use std::collections::BTreeSet;
-use tokio::time::Instant;
+use std::{collections::BTreeSet, sync::Arc};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
+
+/// The places recordings are transcribed in, and the line in front of them.
+#[derive(Clone)]
+pub(crate) struct Places {
+    running: Arc<Semaphore>,
+    pending: Option<Arc<Semaphore>>,
+}
+/// Held until the recording is settled.
+type Place = (OwnedSemaphorePermit, Option<OwnedSemaphorePermit>);
+impl Places {
+    /// `pending` counts the recordings in a place too, as upstream does; without it none waits.
+    pub(crate) fn new(running: usize, pending: Option<usize>) -> Self {
+        Self {
+            running: Arc::new(Semaphore::new(running)),
+            pending: pending.map(|count| Arc::new(Semaphore::new(count))),
+        }
+    }
+    async fn enter(&self, deadline: Instant) -> Option<Place> {
+        let Some(pending) = &self.pending else {
+            let running = self.running.clone().try_acquire_owned().ok()?;
+            return Some((running, None));
+        };
+        let line = pending.clone().try_acquire_owned().ok()?;
+        let running = tokio::time::timeout_at(deadline, self.running.clone().acquire_owned())
+            .await
+            .ok()?
+            .ok()?;
+        Some((running, Some(line)))
+    }
+}
 
 pub(super) const MISSING: &str =
     "SELECT i.event,s.slot,x.original_actor,
@@ -71,7 +104,7 @@ pub(super) async fn prepare(
         if !spare_slot || Instant::now() >= deadline {
             break;
         }
-        let Ok(permit) = store.audio_preparation.clone().try_acquire_owned() else {
+        let Some(permit) = store.audio_preparation.enter(deadline).await else {
             break;
         };
         let selected = tokio::time::timeout_at(deadline, async {
@@ -104,4 +137,34 @@ pub(super) async fn prepare(
         }
     }
     Ok(expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_recording_waits_only_while_the_line_has_room() {
+        let soon = || Instant::now() + Duration::from_millis(20);
+        let places = Places::new(1, None);
+        let first = places.enter(soon()).await;
+        assert!(first.is_some() && places.enter(soon()).await.is_none());
+
+        let places = Places::new(1, Some(2));
+        let first = places.enter(soon()).await.unwrap();
+        assert!(places.enter(soon()).await.is_none());
+        let later = Instant::now() + Duration::from_secs(5);
+        let waiting = tokio::spawn({
+            let places = places.clone();
+            async move { places.enter(later).await.is_some() }
+        });
+        while places.pending.as_ref().unwrap().available_permits() > 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(places.enter(later).await.is_none());
+        assert!(!waiting.is_finished());
+        drop(first);
+        assert!(waiting.await.unwrap());
+    }
 }

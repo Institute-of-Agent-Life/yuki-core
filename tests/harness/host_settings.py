@@ -20,7 +20,14 @@ REFUSED = {"APP_HOST": CANARY + ".example", "APP_PORT": "65536", "DATABASE_URL":
            "ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS": "-1", "WATCHDOG_CHECK_INTERVAL_SECONDS": "-1",
            "WATCHDOG_NOTIFY_MIN_INTERVAL_SECONDS": "-1", "AUTOMATION_ENABLED": CANARY, "AUTOMATION_POLL_SECONDS": "0",
            "EXECUTION_TRACE_RETENTION_DAYS": "366", "GLOBAL_LLM_CONCURRENCY": "0", "PER_USER_REQUESTS_PER_MINUTE": "0",
-           "PER_GROUP_REQUESTS_PER_MINUTE": CANARY, "MAX_INPUT_CHARACTERS": "0"}
+           "PER_GROUP_REQUESTS_PER_MINUTE": CANARY, "MAX_INPUT_CHARACTERS": "0",
+           "MEMORY_EMBEDDING_PROVIDER": CANARY, "MEMORY_EMBEDDING_WORKER_ENABLED": CANARY,
+           "MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS": "15", "MEMORY_EMBEDDING_REQUEST_TIMEOUT_SECONDS": "0",
+           "MEMORY_LEXICAL_CANDIDATE_LIMIT": "0", "MEMORY_CONTEXT_LIMIT_PER_ENTITY": "101",
+           "MEMORY_HYBRID_LEXICAL_WEIGHT": "-1", "MEMORY_HYBRID_RRF_K": "0", "SELF_MEMORY_ENABLED": CANARY,
+           "MEMORY_SELF_REFLECTION_ENABLED": CANARY, "MEMORY_SELF_REFLECTION_TIMEOUT_SECONDS": "0",
+           "MEMORY_SELF_REFLECTION_MAX_OUTPUT_TOKENS": "0", "ASR_TIMEOUT_SECONDS": "181", "ASR_GLOBAL_CONCURRENCY": "17",
+           "ASR_ENABLED": CANARY, "VISION_MEDIA_DOWNLOAD_TIMEOUT_SECONDS": "0", "VISION_MAX_PREPARED_BYTES": "0"}
 
 
 def scenes(ctx):
@@ -52,6 +59,10 @@ def scenes(ctx):
               len(notices) == 2 and notices[0].startswith("VISION_TIMEOUT_SECONDS ")
               and notices[1].startswith("MODEL_PROFILES_FILE ") and CANARY not in str(notices)
               and "918273" not in str(notices))
+
+    notices = doctor(MEMORY_EMBEDDING_API_KEY=CANARY)[1]["notices"]
+    ctx.check("a key without an address is reported and not repeated",
+              len(notices) == 1 and notices[0].startswith("MEMORY_EMBEDDING_API_KEY ") and CANARY not in notices[0])
 
     original = file.read_text(encoding="utf-8")
     file.write_text(original + "".join(
