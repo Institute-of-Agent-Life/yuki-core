@@ -631,13 +631,23 @@ pub(super) async fn check(call: &Call<'_>, file: &File, plan: &Plan) -> Result<(
             };
             return answers(call, file, name, json!({(field):value})).await;
         }
-        if live.contains(&name) && field == "capabilities" {
-            let profile = json!({"capabilities":edit["after"]});
-            if !declares(&profile, "tools") {
-                return Err(said(format!(
-                    "{name} 正在用于聊天，不能去掉 tools。没有修改。"
-                )));
-            }
+    }
+    keeps_tools(file, plan)
+}
+
+/// A profile that answers chats keeps the tools every chat offers.
+pub(super) fn keeps_tools(file: &File, plan: &Plan) -> Result<()> {
+    let live = file.chain(CHAT);
+    for edit in &plan.edits {
+        let (Some(name), Some("capabilities")) =
+            (edit["path"][1].as_str(), edit["path"][2].as_str())
+        else {
+            continue;
+        };
+        if live.contains(&name) && !declares(&json!({"capabilities":edit["after"]}), "tools") {
+            return Err(said(format!(
+                "{name} 正在用于聊天，不能去掉 tools。没有修改。"
+            )));
         }
     }
     Ok(())

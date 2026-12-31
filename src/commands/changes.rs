@@ -85,6 +85,10 @@ pub(super) async fn answered(
             result["person_id"].as_str().unwrap_or(""),
             result["audience"].as_str().unwrap_or("")
         ),
+        // Every model command writes one file; what it changed there tells them apart.
+        Some(_) if title.starts_with("model ") && title != "model rollback" => {
+            change["what"].as_str().unwrap_or_default().to_owned()
+        }
         Some(id) => id.to_owned(),
         None => word(&found.rest).0.to_owned(),
     };

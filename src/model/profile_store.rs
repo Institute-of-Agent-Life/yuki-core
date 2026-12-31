@@ -873,9 +873,9 @@ pub(crate) async fn operator(store: &Store, action: Action) -> Result<Value> {
 }
 
 /// The per-task fallback fact (oracle #713: `model_fallback:{task}`). Rust has no watchdog,
-/// so this read is where the fact leaves the process. An answer counts for the task its
-/// request served and for the frozen binding it was sent on, so a task whose chain changed
-/// reports only answers sent on its current chain, and two tasks sharing a chain stay apart.
+/// so this read is where the fact leaves the process. The latest answer counts for the task its
+/// request served while the task still has the head that request was routed to, whatever became
+/// of the profiles behind it (oracle latest_success_profile).
 pub(crate) async fn fallbacks(store: &Store) -> Result<Value> {
     let routes: Option<String> =
         sqlx::query_scalar("SELECT value FROM core_meta WHERE key='model-profile-routes'")
@@ -902,12 +902,11 @@ pub(crate) async fn fallbacks(store: &Store) -> Result<Value> {
     let answers = answers
         .into_iter()
         .filter_map(|(task, profile, binding)| {
-            let binding: Value = serde_json::from_str(&binding?).ok()?;
-            Some((
-                task?,
-                profile.or_else(|| binding["id"].as_str().map(str::to_owned)),
-                binding,
-            ))
+            // An answer whose binding is not on record names no head.
+            let head = binding
+                .and_then(|binding| serde_json::from_str::<Value>(&binding).ok())
+                .and_then(|binding| binding["id"].as_str().map(str::to_owned));
+            Some((task?, profile.or_else(|| head.clone()), head))
         })
         .collect::<Vec<_>>();
     let mut facts = serde_json::Map::new();
@@ -925,10 +924,10 @@ pub(crate) async fn fallbacks(store: &Store) -> Result<Value> {
                     fallback.profile_binding.as_ref().map(|b| b.id.as_str())
                 }))
                 .collect();
-        let frozen = serde_json::to_value(binding)?;
         let latest = answers
             .iter()
-            .find(|(served, _, answered)| *served == task && *answered == frozen)
+            .find(|(served, _, _)| *served == task)
+            .filter(|(_, _, head)| head.as_deref() == Some(chain[0]))
             .and_then(|(_, profile, _)| profile.as_deref());
         facts.insert(
             format!("model_fallback:{task}"),

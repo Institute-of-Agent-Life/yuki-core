@@ -789,8 +789,8 @@ async fn rollback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
         );
         plan.note.push(line);
     }
-    // Only a profile that answers now and would call another model is tried.
-    parameters::check(call, file, &plan).await?;
+    // What answered before is put back untried: this must work while no model answers.
+    parameters::keeps_tools(file, &plan)?;
     plan.save(call, file).await
 }
 
