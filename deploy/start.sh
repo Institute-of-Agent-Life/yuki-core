@@ -30,13 +30,21 @@ fi
 # `upgrade` takes the directory over, or names what it cannot carry over and changes nothing. It also
 # decides whether a model file Python Yuki never used needs its new form.
 models=${MODEL_PROFILES_FILE:-webui-config/model_profiles.toml}
-if [ -e "$data/yuki.db" ] || [ -f "$models" ]; then
+asked=
+# What an earlier upgrade left is looked at too, when the database and the model file are gone.
+for item in "$data/yuki.db" "$models" "$data/.python-upgrade.json" "$data"/.python-upgrade-*; do
+    if [ -e "$item" ]; then asked=yes; fi
+done
+if [ -n "$asked" ]; then
     taken=$(yuki-core --data "$data" upgrade --deployment-root "$app")
     printf '%s\n' "$taken"
     # Going on would give this directory a new, empty Host that every later upgrade leaves alone.
     case "$taken" in
         *waiting_for_the_python_bot_to_stop*)
             printf '%s\n' "The Python Bot of this deployment still runs. Stop it, then start this one." >&2
+            exit 1 ;;
+        *data_directory_busy*)
+            printf '%s\n' "Another process uses the data directory of this deployment. Stop it, then start this one." >&2
             exit 1 ;;
     esac
 fi

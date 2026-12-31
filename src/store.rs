@@ -33,6 +33,7 @@ fn options(data: &Path) -> SqliteConnectOptions {
 
 pub async fn bootstrap(data: &Path) -> Result<i64> {
     crate::memory::index::register()?;
+    crate::upgrade::whole(data).await?;
     let mut connection = SqliteConnection::connect_with(
         &options(data)
             .create_if_missing(true)
@@ -545,6 +546,7 @@ impl Store {
         let mut driver = SqliteDriver::open(data).await?;
         let ready = async {
             schema::verify(driver.connection()).await?;
+            crate::upgrade::opened(driver.connection()).await?;
             crate::model::attempt::recover_unanswered(driver.connection()).await?;
             crate::model::drawing::recover(driver.connection()).await?;
             crate::social::send::recover(driver.connection()).await?;
