@@ -178,22 +178,26 @@ pub(crate) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) 
     };
     Ok(json!({"items":items,"next_cursor":next}))
 }
-/// Cancel what a person has open in one conversation, with everything under it. Returns how many.
+/// Cancel what a person had open in one conversation when their message `before` came, with everything
+/// under it. Returns how many.
 pub(crate) async fn stop_open(
     db: &mut SqliteConnection,
-    entry: &str,
-    root: &str,
+    (entry, root): (&str, &str),
+    before: i64,
     key: &str,
 ) -> Result<usize> {
     const OPEN: &str = "status NOT IN('completed','cancelled','failed')";
     let open: Vec<(String, String)> = sqlx::query_as(&format!(
         "SELECT w.id,w.owner_execution FROM work_nodes w JOIN persons p ON p.id=w.principal
-         WHERE w.entry=? AND coalesce(p.current_root,p.id)=? AND w.{OPEN}
+         LEFT JOIN executions x ON x.id=w.owner_execution LEFT JOIN work_admin_metadata m ON m.work=w.id
+         WHERE w.entry=?1 AND coalesce(p.current_root,p.id)=?2 AND w.{OPEN}
+          AND coalesce(x.source<?3,m.created_ms<=(SELECT observed_at FROM events WHERE id=?3),1)
           AND NOT EXISTS(SELECT 1 FROM work_nodes above WHERE above.id=w.parent AND above.{OPEN})
          ORDER BY w.id"
     ))
     .bind(entry)
     .bind(root)
+    .bind(before)
     .fetch_all(&mut *db)
     .await?;
     for (id, manager) in &open {
