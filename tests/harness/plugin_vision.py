@@ -6,6 +6,7 @@ The plugin, the vision model, the chat model, the Telegram and the QQ gateway ar
 import json
 import queue
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from tests.harness import media_inputs, sticker_previews
 from tests.harness.drawing import base, inline, picture
@@ -25,11 +26,13 @@ class Eyes(queue.Queue):
 
     def __init__(self):
         super().__init__()
-        self.asked, self.lose, self.refuse, self.stalled = [], False, 0, None
+        self.asked, self.lose, self.refuse, self.stalled, self.meanwhile = [], False, 0, None, None
 
     def put(self, item, *args, **kwargs):
         body = json.loads(item[1])
         self.asked.append(body)
+        if self.meanwhile:
+            self.meanwhile()
         if self.stalled is not None:
             return self.stalled.append(item[2])
         if self.lose:
@@ -131,6 +134,52 @@ def sources(ctx, looker):
     ctx.witness(EDITS + "test_distinct_native_events_reuse_the_same_content_hash_observation", twins)
     ctx.witness(SHARED + "test_same_locator_in_new_message_does_not_share_original", twins)
     return event, (once, replaced)
+
+
+def withdrawn(ctx, looker):
+    """A picture that leaves its message, or whose gateway may not give it any more, while a plugin looks at it."""
+    o, telegram, eyes = looker.o, looker.telegram, looker.eyes
+    gone = [{"ok": False, "observation": None, "error": "vision.no_current_media"}]
+    looker.rested()
+    _, native = looker.open(looker.photo("leaving-photo", (70, 20, 120)))
+    known = len(eyes.asked)
+    eyes.meanwhile = lambda: telegram.say([{"type": "text", "text": "图撤掉了"}], edits=native)
+    answer = looker.look(question="看的时候撤掉")
+    eyes.meanwhile = None
+    looker.stage.close()
+    ctx.equal("what was seen of a picture that an edit took out meanwhile is not told",
+              (answer, len(eyes.asked) - known), (gone, 1))
+
+    _, native = looker.open(looker.photo("held-photo", (20, 120, 70)))
+    hold, known = telegram.folder / "hold-held-photo", len(eyes.asked)
+    hold.touch()
+
+    def edit():
+        o.until(lambda: telegram.read("held-photo"))
+        telegram.say([{"type": "text", "text": "图撤掉了"}], edits=native)
+        hold.unlink()
+
+    with ThreadPoolExecutor(1) as pool:
+        edited = pool.submit(edit)
+        answer = looker.look(question="下载的时候撤掉")
+        edited.result()
+    looker.stage.close()
+    ctx.equal("a picture that an edit took out while it was fetched is not bought", (answer, len(eyes.asked) - known),
+              (gone, 0))
+
+    looker.open(looker.photo("revoked-photo", (120, 70, 20)))
+    first, known = looker.look(question="还能看")[0]["ok"], len(eyes.asked)
+    name = telegram.plugin
+    grants = o.rows("SELECT grants FROM host_installations WHERE plugin=?", name)[0][0]
+    fewer = json.dumps([grant for grant in json.loads(grants) if grant != "gateway.media"])
+    change(looker.stage, "UPDATE host_installations SET grants=? WHERE plugin=?", fewer, name)
+    answers = looker.look(question="还能看") + looker.look(question="不能看了")
+    change(looker.stage, "UPDATE host_installations SET grants=? WHERE plugin=?", grants, name)
+    again = looker.look(question="还能看")[0]["ok"]
+    looker.stage.close()
+    ctx.equal("a kept picture is not looked at while its gateway may not give it",
+              (first, [each["error"] for each in answers], again, len(eyes.asked) - known),
+              (True, ["vision.resource_unavailable"] * 2, True, 0))
 
 
 def bounds(ctx, looker, photo, vision):
@@ -244,6 +293,7 @@ def scenes(ctx):
             telegram.online()
             looker.online()
             photo, photos = sources(ctx, looker)
+            withdrawn(ctx, looker)
             bounds(ctx, looker, photo, vision)
         looks = len(eyes.asked)
         stage.sees(connection)

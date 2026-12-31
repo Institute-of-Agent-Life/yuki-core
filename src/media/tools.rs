@@ -372,13 +372,14 @@ const REPLACED: &str = "attachment_source_changed";
 
 /// What a request still carries of files and attachments that are no longer what was looked at leaves it, with the
 /// reason in its place (upstream turn_execution.py `_withheld_observations`). `files` are those of `changed_files`.
+/// Whether anything left.
 pub(crate) async fn withhold(
     conn: &mut SqliteConnection,
     exec: &str,
     p: Protocol,
     body: &mut Value,
     files: &HashMap<String, String>,
-) -> Result<()> {
+) -> Result<bool> {
     use crate::context::request_media;
     let mut reasons = HashMap::new();
     for op in request_media::carried(p, body) {
@@ -390,6 +391,44 @@ pub(crate) async fn withhold(
     }
     if !reasons.is_empty() {
         request_media::withhold(p, body, &reasons);
+    }
+    Ok(!reasons.is_empty())
+}
+
+/// The same for a request made before and not sent yet: one a restart left, or one made again after a wait. What was
+/// reserved for it stays.
+pub(crate) async fn recheck(
+    conn: &mut SqliteConnection,
+    cfg: &Profile,
+    exec: &str,
+    logical: &str,
+    files: &HashMap<String, String>,
+) -> Result<()> {
+    let (request, ask, hop): (String, Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT request_json,ask_json,continuation FROM model_requests WHERE id=?")
+            .bind(logical)
+            .fetch_one(&mut *conn)
+            .await?;
+    let hop = usize::try_from(hop.unwrap_or_default())?;
+    let protocol = crate::model::chain::carried(cfg, hop)?.protocol;
+    let mut body: Value = serde_json::from_str(&request)?;
+    if withhold(conn, exec, protocol, &mut body, files).await? {
+        sqlx::query("UPDATE model_requests SET request_json=? WHERE id=?")
+            .bind(body.to_string())
+            .bind(logical)
+            .execute(&mut *conn)
+            .await?;
+    }
+    // What another hop of its route would be sent is made from this.
+    if let Some(ask) = ask {
+        let mut ask: Value = serde_json::from_str(&ask)?;
+        if withhold(conn, exec, Protocol::Chat, &mut ask["layout"], files).await? {
+            sqlx::query("UPDATE model_requests SET ask_json=? WHERE id=?")
+                .bind(ask.to_string())
+                .bind(logical)
+                .execute(conn)
+                .await?;
+        }
     }
     Ok(())
 }
