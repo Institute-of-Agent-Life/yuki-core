@@ -12,6 +12,7 @@ from tests.peers.onebot.peer import Peer
 
 RELAY = "tests/integration/test_relay_provenance_e2e.py::"
 ORDER = "tests/integration/test_public_send_order_e2e.py::"
+CANONICAL = "tests/integration/test_canonical_social_history.py::"
 QUEUED = "tests/integration/test_queued_trigger_order_e2e.py::"
 SECRET = "私聊里的原话不该进群"
 GROUPS = {number: json.dumps(["qq", "compact", number], separators=(",", ":")) for number in ("700", "701")}
@@ -31,7 +32,14 @@ def exercise(ctx):
             o.until(lambda: o.op("qq", "status", "100")["online"])
             lines = Lines(ctx, o, model, qq)
             relayed(lines)
+            looked(lines)
             ordered(lines)
+            sealed(lines)
+        with o.svc.running(environment={**os.environ, "OWN_LINES_QQ": "own-lines-fixture"}), \
+                closing(Peer(o.svc.address, "100", "own-lines-fixture")) as qq:
+            o.until(lambda: o.op("qq", "status", "100")["online"])
+            lines.qq = qq
+            reopened(lines)
     return {"sent": lines.sent}
 
 
@@ -64,6 +72,11 @@ class Lines:
                 locator))[0][0])
         _, q = self.o.wire(self.model)
         return events, q
+
+    def marked(self, wire, marker):
+        """The messages of the history that begin with this marker, by event, in the order the request has them."""
+        return [int(event) for m in wire["messages"] if isinstance(m.get("content"), str)
+                for event in re.findall(r"^#(\d+)[^>\n]*>%s" % marker, m["content"], re.MULTILINE)]
 
     def end(self, q, event):
         reply(q, "NO_REPLY")
@@ -104,6 +117,26 @@ def relayed(lines):
     name = "what a group message made her say in another group names that message"
     ctx.equal(name, read["701"], {other: "|转达:#%d" % asked})
     ctx.witness(RELAY + "test_r5_group_to_another_group", name)
+
+
+def looked(lines):
+    """read_chat with no argument at all, asked twice in one turn."""
+    ctx, o = lines.ctx, lines.o
+    event, _, q = lines.turn("看看刚才说了什么", "700")
+    pages = []
+    for n in range(2):
+        reply(q, calls=[call("bare-%d" % n, "read_chat", {})])
+        wire, q = o.wire(lines.model)
+        pages.append(next(json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id") == "bare-%d" % n))
+    # Anything read_chat had asked of QQ would come before this send.
+    _, q = lines.send(q, "读到了")
+    lines.end(q, event)
+    name = "read_chat without an argument reads this conversation's newest messages, each time it is asked"
+    ctx.equal(name, [("ok" in page, page["events"][0]["event_id"], len(page["sources"])) for page in pages],
+              [(False, event, 1)] * 2)
+    silent = "and asks the platform for nothing"
+    ctx.equal(silent, lines.sent[-1], ("send_group_msg", "读到了"))
+    ctx.witness(CANONICAL + "test_main_history_empty_arguments_use_recent_without_schema_rejection", name, silent)
 
 
 def ordered(lines):
@@ -168,3 +201,43 @@ def ordered(lines):
     name = "messages a resumed Work sent with nothing between them are one message of hers"
     ctx.equal(name, carrying, [("assistant", [first, second])])
     ctx.witness(QUEUED + "test_work_lines_with_nothing_between_keep_their_shape", name)
+
+
+def sealed(lines):
+    """After /ai compact, a Work and a turn each send several messages."""
+    ctx, o = lines.ctx, lines.o
+    o.op("person", "set-admin", o.actor, "true")
+    command = o.human("/ai compact", GROUPS["701"])
+    _, q = o.wire(lines.model)
+    reply(q, "之前的群聊摘要")
+    o.finished(command)
+    event, _, q = lines.turn("PROJECT_R please", "701")
+    reply(q, calls=[call("begin-r", "manage_task", {"action": "start", "goal": "PROJECT_R"})])
+    _, q = o.wire(lines.model)
+    lines.sealed = []
+    for text in ("SEALED_b0", "SEALED_b1", "SEALED_b2"):
+        one, q = lines.send(q, text)
+        lines.sealed += one
+    reply(q, calls=[call("rest-r", "wait", {"for": [{"seconds": 3600}]})])
+    o.finished(event)
+    event, _, q = lines.turn("USER_chat1", "701")
+    for text in ("SEALED_c0", "SEALED_c1"):
+        one, q = lines.send(q, text)
+        lines.sealed += one
+    lines.end(q, event)
+    event = o.human("USER_chat2", GROUPS["701"])
+    wire, q = o.wire(lines.model)
+    lines.end(q, event)
+    lines.shown = [lines.marked(wire, "SEALED_")]
+    lines.summary = "之前的群聊摘要" in json.dumps(wire, ensure_ascii=False)
+
+
+def reopened(lines):
+    ctx, o = lines.ctx, lines.o
+    event = o.human("USER_chat3", GROUPS["701"])
+    wire, q = o.wire(lines.model)
+    lines.end(q, event)
+    name = "after a compaction her messages are read in the order they were sent, before a restart and after it"
+    ctx.equal(name, (lines.summary, sorted(lines.sealed), [*lines.shown, lines.marked(wire, "SEALED_")]),
+              (True, lines.sealed, [lines.sealed] * 2))
+    # Upstream's test also reads the request of a Work that wakes in between; a resumed Work has no chat history here.

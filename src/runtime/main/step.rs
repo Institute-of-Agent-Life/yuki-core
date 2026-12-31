@@ -325,7 +325,12 @@ pub async fn prepare(
         let slots =
             crate::tools::transient::live(conn, exec, crate::tools::transient::now()?).await?;
         if !slots.is_empty() {
-            material.context.push(json!({"short_state":slots}));
+            // The occupied slots as they read, without how they are stored (upstream `project_short_state`).
+            let shown: Vec<Value> = slots
+                .iter()
+                .map(|slot| json!({"slot":slot["slot"],"text":slot["text"]}))
+                .collect();
+            material.context.push(json!({"short_state":shown}));
         }
         let layout = assemble::body(
             cfg,
