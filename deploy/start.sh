@@ -34,6 +34,7 @@ asked=
 # What an earlier upgrade left is looked at too, when the database and the model file are gone.
 for item in \
     "$data/yuki.db" \
+    "$data/yuki.db.application.lock" \
     "$models" \
     "$data/.python-upgrade.json" \
     "$data"/.python-upgrade-*; do

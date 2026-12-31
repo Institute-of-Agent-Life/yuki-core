@@ -1,9 +1,9 @@
 //! Groups, conversations and every message in them, as the Host's own history.
-use super::{Import, Place, Row, Said, Stage, people::namespace};
+use super::{Import, Names, Place, Row, Said, Stage, may_stay, people::namespace, without};
 use crate::{
     Result,
-    history::normalize::fold,
     ingress::admit::{Frame, Kind, Segment, Sender, Span},
+    privacy::mentions::FORGOTTEN,
 };
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
@@ -21,6 +21,8 @@ struct Admitted {
     yuki: bool,
     bot: Stage,
     author: Stage,
+    /// The message that made Yuki say it, and the one she answered.
+    from: Sources,
     occurred: Option<i64>,
     observed: i64,
 }
@@ -415,16 +417,18 @@ impl Import {
         const KEEPER: &str =
             "(SELECT k.id FROM chat_events k WHERE k.canonical_event_id=e.canonical_event_id
              ORDER BY coalesce(k.suppression_status,'keeper')='keeper' DESC,k.id LIMIT 1)";
+        const WHERE: &str =
+            "e.canonical_conversation_id,coalesce(e.author_kind='yuki',0),e.sender_user_id";
         let mut statements = Vec::new();
         if self.has("chat_events", "native_message_id") {
             statements.push(format!(
-                "SELECT e.id AS at,e.native_message_id,coalesce(e.ingress_presence_id,e.author_presence_id),NULL,coalesce({KEEPER},e.id),e.occurred_at||'',e.observed_at||'',e.bot_user_id
+                "SELECT e.id AS at,e.native_message_id,coalesce(e.ingress_presence_id,e.author_presence_id),NULL,coalesce({KEEPER},e.id),e.occurred_at||'',e.observed_at||'',e.bot_user_id,{WHERE}
                  FROM chat_events e WHERE e.id>?1 AND e.native_message_id<>'' ORDER BY e.id LIMIT {PAGE}"
             ));
         }
         if self.has("canonical_event_receipts", "ingress_key") {
             statements.push(format!(
-                "SELECT r.id AS at,r.ingress_key,r.ingress_presence_id,r.ingress_account_id,{KEEPER},e.occurred_at||'',e.observed_at||'',NULL
+                "SELECT r.id AS at,r.ingress_key,r.ingress_presence_id,r.ingress_account_id,{KEEPER},e.occurred_at||'',e.observed_at||'',NULL,{WHERE}
                  FROM canonical_event_receipts r JOIN chat_events e ON e.id=(SELECT k.id FROM chat_events k WHERE k.canonical_event_id=r.canonical_event_id ORDER BY k.id LIMIT 1)
                  WHERE r.id>?1 AND r.ingress_key<>'' ORDER BY r.id LIMIT {PAGE}"
             ));
@@ -440,7 +444,9 @@ impl Import {
                     break;
                 };
                 after = last.0;
-                for (_, native, presence, account, event, occurred, observed, number) in page {
+                for key in page {
+                    let (_, native, presence, account, event, occurred, observed, number, ..) = key;
+                    let (.., conversation, yuki, sender) = key;
                     let occurred = occurred.as_deref().and_then(super::milliseconds);
                     let at = observed
                         .as_deref()
@@ -458,14 +464,32 @@ impl Import {
                         };
                         self.period(candidates?, at?, true, |stage| stage.person.is_none())
                     });
-                    let Some(receiver) = receiver.map(|stage| stage.id.clone()) else {
+                    // Without the conversation a number proves nothing.
+                    let place = conversation
+                        .and_then(|id| self.conversations.get(&id))
+                        .map(|index| &self.places[*index as usize]);
+                    let (Some(receiver), Some(place)) = (receiver, place) else {
                         continue;
                     };
-                    sqlx::query("INSERT OR IGNORE INTO upgrade_keys(receiver,native,event,occurred) VALUES(?,?,?,?)")
+                    let sender = match (&place.actor, sender) {
+                        _ if yuki => None,
+                        (Some(actor), _) => Some(actor),
+                        (None, Some(number)) => self.numbered(&receiver.platform, &number).first(),
+                        (None, None) => None,
+                    };
+                    let sender = sender
+                        .and_then(|stage| self.stages.get(stage))
+                        .map(|stage| stage.account.clone());
+                    let receiver = receiver.id.clone();
+                    sqlx::query("INSERT OR IGNORE INTO upgrade_keys(receiver,native,event,occurred,room,topic,sent,sender) VALUES(?,?,?,?,?,?,?,?)")
                         .bind(&receiver)
                         .bind(&native)
                         .bind(event)
                         .bind(occurred)
+                        .bind(place.group.as_deref().map(room))
+                        .bind(&place.topic)
+                        .bind(yuki)
+                        .bind(sender)
                         .execute(&mut *db)
                         .await?;
                     // The number a second Bot can name it by, in a reply or a recall.
@@ -485,9 +509,20 @@ impl Import {
 
     /// Whether what Yuki said may come: every message it names must be here, the one that made her speak and the
     /// one she answered. A number that fits one message of the conversation, and none that stayed behind, says which.
-    async fn answers(&mut self, db: &mut SqliteConnection, row: &Row, place: u32) -> Result<bool> {
-        for name in ["caused_by_event_id", "reply_to_event_id"] {
-            if let Some(source) = row.number(name)
+    /// Answers with the two as they are here: what she said leaves with either.
+    async fn answers(
+        &mut self,
+        db: &mut SqliteConnection,
+        row: &Row,
+        place: u32,
+    ) -> Result<Option<Sources>> {
+        let mut from: Sources = [None, None];
+        for (found, name) in from
+            .iter_mut()
+            .zip(["caused_by_event_id", "reply_to_event_id"])
+        {
+            *found = row.number(name);
+            if let Some(source) = *found
                 && !self.said.contains_key(&source)
             {
                 // The second copy of a message two Bots heard stands for the first.
@@ -501,12 +536,13 @@ impl Import {
                 .into_iter()
                 .find(|id| self.said.contains_key(id));
                 if keeper.is_none() {
-                    return Ok(false);
+                    return Ok(None);
                 }
+                *found = keeper;
             }
         }
-        if row.number("reply_to_event_id").is_some() {
-            return Ok(true);
+        if from[1].is_some() {
+            return Ok(Some(from));
         }
         let named = row
             .text("reply_to_message_id")
@@ -524,20 +560,23 @@ impl Import {
                     .map(|id| id.as_str().map_or_else(|| id.to_string(), str::to_owned))
             });
         let Some(native) = named else {
-            return Ok(true);
+            return Ok(Some(from));
         };
         let entry = &self.places[place as usize].entry;
         if self.barred_numbers.contains(&(place, native.clone())) {
-            return Ok(false);
+            return Ok(None);
         }
-        let known: i64 = sqlx::query_scalar(
-            "SELECT count(DISTINCT e.id) FROM event_locators l JOIN events e ON e.id=l.event_id WHERE l.native_id=? AND e.entry_id=?",
+        let known: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT e.id FROM event_locators l JOIN events e ON e.id=l.event_id WHERE l.native_id=? AND e.entry_id=? LIMIT 2",
         )
         .bind(&native)
         .bind(entry)
-        .fetch_one(db)
+        .fetch_all(db)
         .await?;
-        Ok(known == 1)
+        Ok(match known.as_slice() {
+            [only] => Some([from[0], Some(*only)]),
+            _ => None,
+        })
     }
 
     /// Whether a message may come at all. Nothing is guessed: what was taken back, what somebody else may
@@ -591,10 +630,16 @@ impl Import {
             self.leave("chat_events", "left_out_author_is_not_a_person", id);
             return Ok(None);
         }
-        if yuki && !self.answers(db, row, place).await? {
-            self.leave("chat_events", "left_out_answers_one_that_stays_behind", id);
-            return Ok(None);
-        }
+        let from = if yuki {
+            let Some(from) = self.answers(db, row, place).await? else {
+                self.leave("chat_events", "left_out_answers_one_that_stays_behind", id);
+                return Ok(None);
+            };
+            from
+        } else {
+            let cause = row.number("caused_by_event_id");
+            [cause.filter(|cause| self.said.contains_key(cause)), None]
+        };
         let occurred = row.time("occurred_at");
         let observed = row
             .time("observed_at")
@@ -617,6 +662,7 @@ impl Import {
             yuki,
             bot,
             author,
+            from,
             occurred,
             observed,
         }))
@@ -634,6 +680,7 @@ impl Import {
             yuki,
             bot,
             author,
+            from,
             occurred,
             observed,
         } = message;
@@ -706,19 +753,34 @@ impl Import {
             frame.source = format!("python:{id}");
             self.count("chat_events", "also_shares_its_number_with_an_earlier_one");
         }
-        let mut mentions = self.mentions(&frame, parts, &bot.platform, observed);
+        let mut mentions = self.mentions(&frame, parts, &bot.platform, (occurred, observed));
         let gone = self.withhold(&mut frame, parts, &mut mentions, &bot.platform);
-        if gone.is_some() || has_mark(row) {
-            let names = gone.unwrap_or_default();
-            self.withheld.insert(
-                id,
-                names
-                    .iter()
-                    .map(|name| fold(name))
-                    .filter(|name| !name.is_empty())
-                    .collect(),
+        // An answer can say the name of somebody who was taken out of what it answers.
+        let answers: Vec<i64> = from.into_iter().flatten().filter(|_| yuki).collect();
+        let mut names = self.names(&answers);
+        let repeated = !may_stay(&names, &shown(&frame));
+        if repeated {
+            crate::privacy::mentions::withhold(
+                &mut frame,
+                &mut mentions,
+                &BTreeSet::new(),
+                names.clone(),
             );
+            if !may_stay(&names, &shown(&frame)) {
+                frame.text = Some(FORGOTTEN.into());
+                frame.segments = vec![Segment::Text {
+                    text: FORGOTTEN.into(),
+                }];
+                mentions.clear();
+            }
+        }
+        if gone.is_some() || repeated || has_mark(row) {
+            self.cut.insert(id);
             self.count("chat_events", "also_named_somebody_who_was_forgotten");
+        }
+        names.extend(gone.unwrap_or_default());
+        if !names.is_empty() {
+            self.withheld.insert(id, names);
         }
         let replies = frame
             .segments
@@ -771,9 +833,6 @@ impl Import {
         if row.text("visual_summary").is_some() {
             self.count("chat_events", "also_had_an_image_description_left_out");
         }
-        let cause = row
-            .number("caused_by_event_id")
-            .filter(|cause| self.said.contains_key(cause));
         let person = if yuki {
             None
         } else {
@@ -787,7 +846,7 @@ impl Import {
                 id,
                 index,
                 &bot.id,
-                (native, generation, [cause, answered], frame.text.take()),
+                (native, generation, from, frame.text.take()),
             )
             .await?;
         } else {
@@ -798,8 +857,8 @@ impl Import {
             Said {
                 place: index,
                 person,
-                cause,
-                answered: answered.filter(|_| yuki),
+                cause: from[0],
+                answered: from[1],
             },
         );
         let place = &mut self.places[index as usize];
@@ -1034,7 +1093,20 @@ impl Import {
                 Some("reply") => answered,
                 _ => None,
             };
-            let added = match (source, part["segment_index"].as_i64(), part["text"].as_str()) {
+            let mut text = part["text"].as_str().map(str::to_owned);
+            if let (Some(source), Some(said)) = (source, &text) {
+                // Whoever was taken out of the message is out of its recording too.
+                text = without(&self.names(&[source, event]), said);
+                if text.is_none() {
+                    self.leave(
+                        "chat_events",
+                        "also_lost_a_transcript_that_names_somebody_who_was_forgotten",
+                        event,
+                    );
+                    continue;
+                }
+            }
+            let added = match (source, part["segment_index"].as_i64(), text) {
                 (Some(source), Some(segment), Some(text)) if !text.is_empty() => sqlx::query(
                     "INSERT OR IGNORE INTO history_transcripts(source,segment,text) SELECT ?1,?2,?3 FROM events e
                      JOIN json_each(e.envelope,'$.segments') s ON s.key=?2 WHERE e.id=?1 AND json_extract(s.value,'$.kind') IN('record','audio')",
@@ -1073,16 +1145,25 @@ impl Import {
                         text: any(&["text"]).unwrap_or_default(),
                     },
                     "mention" | "at" => {
+                        // Other platforms have no such field. The number is the one of the account.
+                        let account = data["account_id"]
+                            .as_str()
+                            .filter(|id| self.periods.contains_key(*id))
+                            .or_else(|| {
+                                let stage = ["assignment_id", "presence_id"]
+                                    .iter()
+                                    .find_map(|name| self.stages.get(data[*name].as_str()?))?;
+                                (stage.person.is_none() && data["account_id"].is_null())
+                                    .then_some(stage.account.as_str())
+                            });
                         let number = text(&data["source"]["data"]["qq"])
                             .or(any(&["qq"]))
-                            .map(|number| crate::identity::native("qq", &number).to_owned());
+                            .map(|number| crate::identity::native("qq", &number).to_owned())
+                            .or_else(|| self.natives.get(account?).cloned());
                         let whole =
                             |name: &str| data[name].as_u64().and_then(|n| usize::try_from(n).ok());
                         Segment::Mention {
-                            account: data["account_id"]
-                                .as_str()
-                                .filter(|id| self.periods.contains_key(*id))
-                                .map(str::to_owned),
+                            account: account.map(str::to_owned),
                             label: any(&["display_name", "name"])
                                 .or(number.clone())
                                 .unwrap_or_default(),
@@ -1122,14 +1203,14 @@ impl Import {
             .collect()
     }
 
-    /// Who each mention named when it was read, as admission records it. What was written down then comes
+    /// Who each mention named when it was sent, as admission records it. What was written down then comes
     /// first; the number alone names whoever had it at that time, and nobody when that is not sure.
     fn mentions(
         &self,
         frame: &Frame,
         parts: Option<&Vec<Value>>,
         platform: &str,
-        at: i64,
+        (occurred, observed): (Option<i64>, i64),
     ) -> Vec<Value> {
         let mut found = Vec::new();
         for (index, segment) in frame.segments.iter().enumerate() {
@@ -1165,6 +1246,12 @@ impl Import {
                     (None, Some(number)) => self.numbered(platform, number),
                     (None, None) => &[],
                 };
+                // Without its own time a message proves none of several owners.
+                let candidates: &[String] = match (occurred, candidates) {
+                    (None, [_, _, ..]) => &[],
+                    _ => candidates,
+                };
+                let at = occurred.unwrap_or(observed);
                 self.period(candidates, at, person.is_some(), |stage| {
                     person.is_none_or(|person| {
                         stage
@@ -1190,9 +1277,9 @@ impl Import {
         parts: Option<&Vec<Value>>,
         mentions: &mut [Value],
         platform: &str,
-    ) -> Option<BTreeSet<String>> {
+    ) -> Option<Names> {
         let mut hits = BTreeSet::new();
-        let mut names = BTreeSet::new();
+        let mut names = Names::new();
         let mut number = 0;
         for (index, segment) in frame.segments.iter().enumerate() {
             let Segment::Mention {
@@ -1234,6 +1321,8 @@ impl Import {
         if hits.is_empty() {
             return None;
         }
+        names.retain(|name| !name.trim().is_empty() && name != FORGOTTEN);
+        cut(frame, &hits);
         crate::privacy::mentions::withhold(frame, mentions, &hits, names.clone());
         Some(names)
     }
@@ -1241,13 +1330,12 @@ impl Import {
     /// Whether a mention was of somebody who is not here any more: what identified them was replaced, or names
     /// a person, a period or an account that belongs to nobody.
     fn forgotten(&self, data: &Value, native: Option<&str>, platform: &str) -> bool {
-        const MARK: &str = crate::privacy::mentions::FORGOTTEN;
         let person = data["person_id"].as_str();
         let stage = data["assignment_id"]
             .as_str()
             .or(data["presence_id"].as_str());
         let account = data["account_id"].as_str();
-        [person, stage, account, native].contains(&Some(MARK))
+        [person, stage, account, native].contains(&Some(FORGOTTEN))
             || person.is_some_and(|id| !self.roots.contains_key(id))
             || stage.is_some_and(|id| !self.stages.contains_key(id))
             || account.is_some_and(|id| !self.periods.contains_key(id))
@@ -1259,9 +1347,12 @@ impl Import {
     }
 }
 
+/// What made Yuki speak, and what she answered.
+type Sources = [Option<i64>; 2];
 /// Its number on the platform, its window, what it answers and its words as they stand here.
-type Sent = (Option<String>, i64, [Option<i64>; 2], Option<String>);
-/// The number, the period or account of the receiving Bot, the message and when it was sent and seen.
+type Sent = (Option<String>, i64, Sources, Option<String>);
+/// The number, the period or account of the receiving Bot, the message and when it was sent and seen, then the
+/// number of that Bot, the conversation, whether Yuki wrote it, and the number of who did.
 type Key = (
     i64,
     String,
@@ -1271,14 +1362,77 @@ type Key = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    bool,
+    Option<String>,
 );
+
+/// A group's own number, whatever account space its key names.
+pub(crate) fn room(space: &str) -> String {
+    serde_json::from_str::<[String; 3]>(space).map_or_else(|_| space.to_owned(), |[.., own]| own)
+}
 
 /// Whether the previous image had already taken somebody out of a message.
 fn has_mark(row: &Row) -> bool {
-    ["content", "segments_json"].iter().any(|name| {
-        row.text(name)
-            .is_some_and(|text| text.contains(crate::privacy::mentions::FORGOTTEN))
-    })
+    ["content", "segments_json"]
+        .iter()
+        .any(|name| row.text(name).is_some_and(|text| text.contains(FORGOTTEN)))
+}
+/// Put the mark in place of what stands in the text for these mentions, wherever the words around it begin. The
+/// name is looked for as a whole word afterwards, and here it need not be one.
+fn cut(frame: &mut Frame, hits: &BTreeSet<usize>) {
+    let Some(text) = &mut frame.text else {
+        return;
+    };
+    let mut spans: Vec<&mut Span> = Vec::new();
+    let mut theirs = Vec::new();
+    let mentioned = frame
+        .segments
+        .iter_mut()
+        .filter_map(|segment| match segment {
+            Segment::Mention { span, .. } => Some(span),
+            _ => None,
+        });
+    for (number, span) in mentioned.enumerate() {
+        if let Some(span) = span {
+            if hits.contains(&number) {
+                theirs.push((span.start, span.end));
+            }
+            spans.push(span);
+        }
+    }
+    theirs.sort_unstable();
+    for (start, end) in theirs.into_iter().rev() {
+        let mut chars: Vec<char> = text.chars().collect();
+        if start >= end || end > chars.len() {
+            continue;
+        }
+        let at = usize::from(chars[start] == '@');
+        drop(chars.splice(start + at..end, FORGOTTEN.chars()));
+        *text = chars.into_iter().collect();
+        let after = start + at + FORGOTTEN.chars().count();
+        for span in &mut spans {
+            if span.end >= end {
+                span.end = after + (span.end - end);
+            }
+            if span.start >= end {
+                span.start = after + (span.start - end);
+            }
+        }
+    }
+}
+/// Every word a reader of the message sees.
+fn shown(frame: &Frame) -> String {
+    let mut words = frame.text.clone().unwrap_or_default();
+    for segment in &frame.segments {
+        words.push(' ');
+        match segment {
+            Segment::Text { text } => words.push_str(text),
+            Segment::Mention { label, .. } => words.push_str(label),
+            _ => {}
+        }
+    }
+    words
 }
 
 async fn turn(

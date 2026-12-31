@@ -201,6 +201,11 @@ pub(crate) async fn takeover(history: &Path) -> Option<Takeover> {
     })
 }
 
+/// Everybody who was merged into these people, or whom they were merged into.
+const FAMILY: &str = "WITH RECURSIVE family(id) AS (SELECT value FROM json_each(?) UNION
+  SELECT iif(p.id=f.id,p.merged_into_person_id,p.id) FROM family f JOIN persons p ON p.id=f.id OR p.merged_into_person_id=f.id)
+ SELECT id FROM family WHERE id IS NOT NULL";
+
 async fn import_locked(
     destination: &Path,
     options: Options,
@@ -322,11 +327,24 @@ async fn import_locked(
     }
     let replay = !revoked && previous == Some((options.sha256.clone(), options.watermark));
     if !replay {
-        let redacted: BTreeSet<String> = sqlx::query_scalar("SELECT person FROM redactions")
+        let mut redacted: BTreeSet<String> = sqlx::query_scalar("SELECT person FROM redactions")
             .fetch_all(&mut *tx)
             .await?
             .into_iter()
             .collect();
+        // Whoever was merged into them, or they into, is the same person.
+        let merges: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('persons') WHERE name='merged_into_person_id')",
+        )
+        .fetch_one(&mut src)
+        .await?;
+        if merges {
+            let family: Vec<String> = sqlx::query_scalar(FAMILY)
+                .bind(serde_json::to_string(&redacted)?)
+                .fetch_all(&mut src)
+                .await?;
+            redacted.extend(family);
+        }
         sqlx::query("DELETE FROM history").execute(&mut *tx).await?;
         let back = if origin == Origin::Live {
             BTreeSet::new()

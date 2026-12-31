@@ -258,6 +258,8 @@ impl Import {
                 .await?;
         }
         self.count("account_assignments", "added");
+        self.natives
+            .insert(account.id.clone(), account.native.clone());
         self.numbers
             .entry((account.platform.clone(), account.native.clone()))
             .or_default()
