@@ -303,10 +303,16 @@ async fn commit(conn: &mut SqliteConnection, id: &str, zone: &str, result: &Valu
         let mut fact = None;
         let reason = if let Some(e) = event.and_then(|n| primary.get(&n)) {
             let quote = claim["evidence_quote"].as_str().unwrap_or("").trim();
-            if quote.is_empty() || !e.content.contains(quote) {
+            let proof = if quote.is_empty() {
+                None
+            } else {
+                evidence::find_quote(conn, e.id, quote).await?
+            };
+            if proof.is_none() {
                 "not_in_original_event"
-            } else if let Some((kind, person, space)) = source::subject(conn, e, claim).await? {
-                let proof = evidence::event_proof(conn, e.id, quote).await?;
+            } else if let (Some(proof), Some((kind, person, space))) =
+                (proof, source::subject(conn, e, claim).await?)
+            {
                 if proof.author.as_deref() != Some(e.actor.as_str()) || proof.entry != e.entry {
                     return Err("original author or entry changed".into());
                 }

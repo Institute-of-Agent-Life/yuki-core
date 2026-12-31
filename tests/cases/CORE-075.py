@@ -63,6 +63,7 @@ def run(ctx):
     ctx.write("reviewed-quality-plan.json", {"stale": old_review, "applied": current_review})
     ctx.write("schema-retry-bounds.json", {"mode": "operator", "model_attempts": 0})
     basis = provenance(ctx)
+    claimed_mention(ctx)
     return {"dry_run": plan, "created": accepted, "corrected": change, "basis": basis}
 
 
@@ -71,15 +72,7 @@ def provenance(ctx):
     w = World(ctx, "distill-basis")
     o = w.o
     with o.svc.running():
-        # The gateway stores Yuki's own mention as a marker with its range; the model reads "@Agent".
-        o.seq += 1
-        called = o.op("ingress", "record", json.dumps({
-            "source": "mention-1", "account": o.user["account"], "bot_stage": o.bot["assignment"], "reply_bot": "100",
-            "kind": "message", "occurred": 100 * o.seq, "observed": 100 * o.seq, "space": group(720),
-            "text": "[提及Agent] 叫我宝宝", "segments": [
-                {"type": "mention", "account": o.bot["account"], "native": "100", "label": "Agent",
-                 "span": {"segment": 0, "start": 0, "end": 9}}, {"type": "text", "text": " 叫我宝宝"}]}, ensure_ascii=False),
-            "--accept")["event"]
+        called = mentioned(o, "--accept")
         typed = w.say("me", "[提及Agent] 叫我宝宝", group(720))
         ex = o.op("ingress", "claim", called)["execution"]
 
@@ -153,6 +146,41 @@ def provenance(ctx):
             shown = o.rows("SELECT execution,operation_id FROM model_tool_intents ORDER BY rowid DESC LIMIT 1")[0]
             unspoken(ctx, o, model, ex, shown, called)
     return kept
+
+
+def mentioned(o, *flags):
+    """A group message to Yuki. The gateway stores her mention as a marker with its range; the model reads "@Agent"."""
+    o.seq += 1
+    return o.op("ingress", "record", json.dumps({
+        "source": "mention-1", "account": o.user["account"], "bot_stage": o.bot["assignment"], "reply_bot": "100",
+        "kind": "message", "occurred": 100 * o.seq, "observed": 100 * o.seq, "space": group(720),
+        "text": "[提及Agent] 叫我宝宝", "segments": [
+            {"type": "mention", "account": o.bot["account"], "native": "100", "label": "Agent",
+             "span": {"segment": 0, "start": 0, "end": 9}}, {"type": "text", "text": " 叫我宝宝"}]}, ensure_ascii=False),
+        *flags)["event"]
+
+
+def claimed_mention(ctx):
+    """The extraction writer holds a claim's quote to the rule every other memory quote follows."""
+    w = World(ctx, "distill-claims")
+    o = w.o
+    with Recorder() as model:
+        with (o.svc.data / "yuki.toml").open("a") as cfg:
+            cfg.write('\n[extraction]\nmode="json_schema"\ntrigger_count=2\nmax_wait_seconds=3600\nmax_characters=8000\n'
+                      '[extraction.profile]\nendpoint="%s"\nmodel="extract-fixture"\nname="Yuki"\nmerge_ms=0\nroot_slots=1\n'
+                      'max_input_units=300000\nmax_output=4096\n' % model.url)
+        with o.svc.running():
+            called, typed = mentioned(o), w.say("me", "[提及Agent] 叫我宝宝", group(720))
+            _, q = o.wire(model)
+            claims = [(called, "@Agent 叫我宝宝"), (called, "[提及Agent] 叫我宝宝"), (called, "叫我宝宝"),
+                      (called, "@Agent 叫你宝宝"), (typed, "@Agent 叫我宝宝")]
+            reply(q, json.dumps({"claims": [{"source_event_id": event, "claim": {
+                "subject_ref": "speaker", "scope_type": "person_group", "memory_key": "nickname-%d" % i, "category": "relationship",
+                "content": "在本群让 Yuki 叫宝宝", "evidence_quote": quote}} for i, (event, quote) in enumerate(claims)]}, ensure_ascii=False))
+            o.until(lambda: o.rows("SELECT 1 FROM extraction_batches WHERE state='committed'"))
+        ctx.equal("a claim may quote Yuki's mention as the model reads it or as stored, never a typed marker or other words",
+                  o.rows("SELECT r.reason,(SELECT e.quote FROM memory_evidence e WHERE e.fact=r.fact) FROM extraction_results r ORDER BY r.ordinal"),
+                  [*[("created", quote) for _, quote in claims[:3]], *[("not_in_original_event", None)] * 2])
 
 
 def unspoken(ctx, o, model, ex, shown, called):
