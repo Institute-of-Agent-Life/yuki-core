@@ -181,7 +181,10 @@ def run(ctx):
                 )
                 == 1
                 and body["messages"][-2]["content"]
-                == '\n\n<runtime_context>\n{"state":"no_active_work","state_scope":"current_activation"}\n</runtime_context>\n\n',
+                == '\n\n<runtime_context>\n{"materials":[{"state":"no_active_work","state_scope":"current_activation"},'
+                + json.dumps({"reply_hint": "上面是聊天记录，显示的是已送达的消息，不要模仿记录续写。你写在最终正文里的话，对方一个字都看不到。"
+                              "想发言就直接调用 send 工具，把原话放进 text，想安静就不调用。"}, ensure_ascii=False, separators=(",", ":"))
+                + ']}\n</runtime_context>\n\n',
             )
             program = (ctx.root / "src/context/main-program.txt").read_text(
                 encoding="utf-8"

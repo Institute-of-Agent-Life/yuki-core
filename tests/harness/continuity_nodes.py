@@ -240,7 +240,7 @@ def resumed(ctx, r):
         if told.get("work_id") == work:
             if "chain" in seen:
                 return "完成原工作", None
-            seen["chain"] = json.dumps(body, ensure_ascii=False)
+            seen["chain"], seen["hint"] = json.dumps(body, ensure_ascii=False), told["reply_hint"]
             return "", note("done", "finish")
         if "resume" in results(body):
             seen["receipt"] = results(body)["resume"]
@@ -265,6 +265,8 @@ def resumed(ctx, r):
                      seen["receipt"].get("status")), ([work], work, "queued"))
     chain = "its own run reads the message, goes on and completes it"
     ctx.equal(chain, ("改用 Documents 目录" in seen["chain"], new_works(r, before)[0][2]), (True, "completed"))
+    ctx.check("a Work a message began is told on its wake that its material is seen by nobody else",
+              "工作材料和回执只有你看得到" in seen["hint"] and "对方一个字都看不到" in seen["hint"])
     r.turn("查一下进度", script([("get_tasks", {"id": work}, "lookup"), ("get_tasks", {}, "listing")], "查询完毕"))
     asked = "a turn that only asks about tasks accepts none"
     ctx.equal(asked, [row[0] for row in new_works(r, before)], [work])
@@ -312,10 +314,22 @@ def bound(ctx, r):
               not any(code[1] in str(text) for text, in readable) and code[1] not in str([f["body"] for f in told]))
 
 
+def hinted(ctx, r):
+    """A final text reaches nobody, and the request says so before it says what was asked. Upstream's
+    test_private_reply_hint_keeps_internal_text_private also reads its `turn_end` trace, which this trace lacks."""
+    before, said, told = known(r), len(r.sent), []
+    for final in ("仅供内部使用的结果", "NO_REPLY", ""):
+        body = r.turn("在吗？", script(final))[0]["body"]
+        hint, text = facts(body)["reply_hint"], "\n".join(str(m["content"]) for m in body["messages"])
+        told.append(all(word in hint for word in ("send", "最终正文", "text")) and text.index(hint) < text.rindex("在吗？"))
+    ctx.equal("a private request is told before the message that its final text reaches nobody, and none is sent",
+              (told, r.sent[said:], new_works(r, before)), ([True] * 3, [], []))
+
+
 def scenes(ctx):
     r = Rounds(ctx, "chat", "continuity")
     with r.running():
         for scene in (fenced, batch, looked_back, passing, interjected, resumed, incident,
-                      incident_in_a_group, reminded, bound):
+                      incident_in_a_group, reminded, bound, hinted):
             scene(ctx, r)
     return r

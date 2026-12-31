@@ -420,6 +420,9 @@ pub async fn prepare(
                 .collect();
             material.context.push(json!({"short_state":shown}));
         }
+        if let Some(hint) = super::reply_hint::material(conn, exec, origin_kind.as_deref()).await? {
+            material.context.push(hint);
+        }
         let layout = assemble::body(
             cfg,
             soul,
