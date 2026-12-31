@@ -61,3 +61,400 @@ fn a_page_ends_at_a_partition_and_names_the_last_one_shown() {
     assert!(shown.len() < 3);
     assert!(page(&parts[2..])["next"].is_null());
 }
+
+const PLACE: Place<'static> = Place {
+    name: "Yuki",
+    zone: "Asia/Shanghai",
+    vectors: None,
+};
+const WHO: &str = "00000000-0000-4000-8000-000000000088";
+
+async fn run_sql(db: &mut SqliteConnection, sql: &str) {
+    sqlx::raw_sql(sql).execute(db).await.unwrap();
+}
+async fn number(db: &mut SqliteConnection, fact: &str) -> i64 {
+    sqlx::query_scalar("SELECT number FROM memory_facts WHERE id=?")
+        .bind(fact)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+async fn states(db: &mut SqliteConnection) -> Vec<String> {
+    sqlx::query_scalar("SELECT DISTINCT state FROM memory_upkeep_sent ORDER BY state")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+/// A run asked for by hand, with nothing in it yet.
+async fn started(db: &mut SqliteConnection, run: &str, event: i64) {
+    sqlx::query("INSERT INTO memory_upkeep_runs(id,plugin,kind,event,state,phase) VALUES(?,'memory','dream',?,'running','organize')")
+        .bind(run).bind(event).execute(db).await.unwrap();
+}
+/// Ask about one group in a run and let its request leave. The item.
+async fn sent_out(db: &mut SqliteConnection, run: &str, group: Vec<i64>, call: &str) -> String {
+    queue(db, "memory", run, &[group], &[]).await.unwrap();
+    let Claim::New(id, prepared) = claim(db, "memory", run, &PLACE).await.unwrap() else {
+        panic!("a group is due")
+    };
+    sqlx::query("INSERT INTO main_origins(ref,kind,conversation) VALUES(?1,'plugin','private')")
+        .bind(call)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO executions(id,origin,state) VALUES(?1,?1,'running')")
+        .bind(call)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    bind(db, call, &prepared).await.unwrap();
+    opened(db, "memory", &id, call, &prepared).await.unwrap();
+    current(db, call).await.unwrap();
+    leaving(db, call).await.unwrap();
+    id
+}
+async fn offered(db: &mut SqliteConnection, run: &str) -> Vec<i64> {
+    let found = partitions(db, "memory", run, "", None).await.unwrap();
+    let mut facts: Vec<i64> = found
+        .iter()
+        .flat_map(|p| p.rows.iter().map(|r| r.number))
+        .collect();
+    facts.sort_unstable();
+    facts
+}
+async fn finished(db: &mut SqliteConnection, run: &str) {
+    sqlx::query("UPDATE memory_upkeep_runs SET state='completed',completed_at='now' WHERE id=?")
+        .bind(run)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// What is out is in no other run, whatever became of its own. The answer that comes late is taken note of and changes
+/// nothing; one nobody knows of bars it for good, and only a certain refusal frees it.
+#[tokio::test]
+async fn a_cancelled_request_is_never_sent_again_and_still_settled() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let (one, two, here) = (
+        number(db, "one").await,
+        number(db, "two").await,
+        number(db, "here").await,
+    );
+    run_sql(db, "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+        SELECT 2,source_scope,'again',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions FROM events WHERE id=1").await;
+    started(db, "first", 1).await;
+    let item = sent_out(db, "first", vec![one, two], "call").await;
+    manual::cancel(db, "first").await.unwrap();
+    started(db, "second", 2).await;
+    assert_eq!(offered(db, "second").await, [here]);
+    assert_eq!(late(db, "memory").await.unwrap(), [item.clone()]);
+    // Nobody knows yet: it goes on waiting, and goes on barring.
+    settle(db, "memory", &item, Reply::Failed("not_sent"))
+        .await
+        .unwrap();
+    assert_eq!(states(db).await, ["out"]);
+    let merge = json!({"actions":[{"operation":"merge","source_refs":["memory_1","memory_2"],"anchor_ref":"memory_2"}]});
+    let (after, repair) = settle(db, "memory", &item, Reply::Value(merge))
+        .await
+        .unwrap();
+    assert_eq!((after.state.as_str(), repair), ("open", false));
+    assert_eq!(states(db).await, ["answered"]);
+    assert!(late(db, "memory").await.unwrap().is_empty());
+    let changed: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_upkeep_operations")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(changed, 0);
+    assert_eq!(offered(db, "second").await, [one, two, here]);
+    run_sql(db, "UPDATE memory_upkeep_sent SET state='out'").await;
+    refused(db, &item).await.unwrap();
+    assert_eq!(offered(db, "second").await, [one, two, here]);
+    run_sql(db, "UPDATE memory_upkeep_sent SET state='out'").await;
+    let (after, _) = settle(db, "memory", &item, Reply::Failed(UNKNOWN))
+        .await
+        .unwrap();
+    assert_eq!(after.reason.as_deref(), Some(UNKNOWN));
+    assert_eq!(states(db).await, ["unknown"]);
+    assert_eq!(offered(db, "second").await, [here]);
+    // The record holds no text and outlives what it is about.
+    run_sql(db, "UPDATE memory_facts SET status='erased' WHERE id='one'").await;
+    assert_eq!(states(db).await, ["unknown"]);
+}
+
+/// The night and the hour reached before a takeover are not made up for, whether or not the earlier image began them.
+#[tokio::test]
+async fn a_takeover_closes_what_was_reached() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let now = crate::skills::now().unwrap();
+    taken_over(db, 0, &[], &[], now).await.unwrap();
+    for kind in ["dream", "reflection"] {
+        let next = open(db, "memory", kind, PLACE.zone, true).await.unwrap();
+        assert!(next["run"].is_null(), "{next}");
+    }
+}
+
+/// `dream rollback operation` is for a Dream's.
+#[tokio::test]
+async fn a_reflections_operation_is_not_undone_as_a_dreams() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let pair = vec![number(db, "one").await, number(db, "two").await];
+    started(db, "first", 1).await;
+    let item = sent_out(db, "first", pair, "call").await;
+    let merge = json!({"actions":[{"operation":"merge","source_refs":["memory_1","memory_2"],"anchor_ref":"memory_2"}]});
+    settle(db, "memory", &item, Reply::Value(merge))
+        .await
+        .unwrap();
+    finished(db, "first").await;
+    let operation: i64 = sqlx::query_scalar("SELECT id FROM memory_upkeep_operations")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    let operation = operation.to_string();
+    run_sql(db, "UPDATE memory_upkeep_runs SET kind='reflection'").await;
+    let refused = manual::back(db, "operation", &operation).await.err();
+    assert!(crate::said(&*refused.unwrap()).contains("Self Reflection"));
+    run_sql(db, "UPDATE memory_upkeep_runs SET kind='dream'").await;
+    assert!(
+        manual::back(db, "operation", &operation)
+            .await
+            .unwrap()
+            .changed
+    );
+}
+
+/// An undo stops at a pin set since. Without one the group's core set and how far it was looked through are as they were.
+#[tokio::test]
+async fn an_undo_gives_the_choices_back_and_stops_at_a_later_pin() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    run_sql(db, "INSERT INTO entries(id,scope,space) VALUES('red','group','red');
+        INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+         SELECT 2,source_scope,'red','red',account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions FROM events WHERE id=1;
+        INSERT INTO memory_facts(id,kind,space,visibility,fact_key,created_execution,status) VALUES
+         ('left','group','red','subject','tea','run','active'),('right','group','red','subject','tea','run','active');
+        INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES
+         ('left',1,'the group drinks tea',0.9,'run'),('right',1,'the group drinks green tea',0.9,'run');
+        INSERT INTO extract_fact_details(fact,category,kind,importance,temporal_mode) SELECT id,'preference','preference',3,'persistent' FROM memory_facts WHERE space='red';
+        INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+         SELECT id,'event','2','v'||id,'red','00000000-0000-4000-8000-000000000088','run',2,'canary' FROM memory_facts WHERE space='red';").await;
+    let (left, right) = (number(db, "left").await, number(db, "right").await);
+    let set = async |db: &mut SqliteConnection| -> (String, i64) {
+        sqlx::query_as("SELECT fact_numbers,considered_through FROM memory_resident_sets WHERE owner_kind='space'")
+            .fetch_one(db).await.unwrap()
+    };
+    // The first was chosen; the second had not been looked at yet.
+    sqlx::query("INSERT INTO memory_resident_sets(owner_kind,owner_space,fact_numbers,source,considered_through,revision,created_at,updated_at)
+        VALUES('space','red',json_array(?1),'dream',?1,1,'then','then')").bind(left).execute(&mut *db).await.unwrap();
+    started(db, "first", 1).await;
+    let item = sent_out(db, "first", vec![left, right], "call").await;
+    let join = json!({"actions":[{"operation":"synthesize","source_refs":["memory_1","memory_2"],
+        "content":"the group drinks green tea together","importance":3}]});
+    let (after, _) = settle(db, "memory", &item, Reply::Value(join))
+        .await
+        .unwrap();
+    assert_eq!((after.state.as_str(), after.reason), ("applied", None));
+    let made: i64 = sqlx::query_scalar("SELECT max(number) FROM memory_facts")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert!(made > right);
+    finished(db, "first").await;
+    // The night published the new one in the place of the first.
+    sqlx::query("UPDATE memory_resident_sets SET fact_numbers=json_array(?1),considered_through=?1,revision=2")
+        .bind(made).execute(&mut *db).await.unwrap();
+    sqlx::query("INSERT INTO memory_resident_sets(owner_kind,fact_numbers,source,created_at,updated_at) VALUES('self',json_array(?),'owner','now','now')")
+        .bind(made).execute(&mut *db).await.unwrap();
+    let undo = async |db: &mut SqliteConnection| {
+        let done = rollback(db, Some("memory"), Some("first"), None).await;
+        done.unwrap()["operations"][0].clone()
+    };
+    let stopped = undo(&mut *db).await;
+    assert_eq!(stopped["reason"], "changed_since");
+    run_sql(
+        db,
+        "DELETE FROM memory_resident_sets WHERE owner_kind='self'",
+    )
+    .await;
+    assert_eq!(undo(&mut *db).await["rolled_back"], true);
+    assert_eq!(set(&mut *db).await, (json!([left]).to_string(), left));
+}
+
+/// Forgetting what only an undone change was made of leaves the restored memory alone.
+#[tokio::test]
+async fn an_undone_change_binds_nothing_any_more() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let pair = vec![number(db, "one").await, number(db, "two").await];
+    run_sql(db, "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+        SELECT 2,source_scope,'again',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions FROM events WHERE id=1").await;
+    started(db, "first", 1).await;
+    let item = sent_out(db, "first", pair, "call").await;
+    let merge = json!({"actions":[{"operation":"merge","source_refs":["memory_1","memory_2"],"anchor_ref":"memory_2"}]});
+    settle(db, "memory", &item, Reply::Value(merge))
+        .await
+        .unwrap();
+    finished(db, "first").await;
+    run_sql(db, "INSERT INTO main_dependencies(execution,event) SELECT execution,2 FROM memory_versions WHERE fact='one' AND revision=2").await;
+    let undone = rollback(db, Some("memory"), Some("first"), None)
+        .await
+        .unwrap();
+    assert_eq!(undone["operations"][0]["rolled_back"], true);
+    crate::privacy::apply(
+        db,
+        &crate::privacy::Action::Erase {
+            key: "forget".into(),
+            person: WHO.into(),
+            sources: "[2]".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM memory_facts WHERE id='one'")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(status, "active");
+}
+
+/// A fact somebody corrected by hand is theirs: a model may read it and not rewrite it.
+#[tokio::test]
+async fn a_correction_by_hand_makes_a_fact_the_persons_own() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let one = number(db, "one").await;
+    let held =
+        async |db: &mut SqliteConnection| facts::load(db, Some(&[one])).await.unwrap()[&one].held();
+    assert!(!held(&mut *db).await);
+    run_sql(db, "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+         SELECT 2,source_scope,'hand',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions FROM events WHERE id=1;
+        INSERT INTO executions(id,source,original_actor,state) VALUES('hand',2,'00000000-0000-4000-8000-000000000088','completed');
+        INSERT INTO memory_command_events(event,execution) VALUES(2,'hand');
+        INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('one',2,'likes black tea',0.9,'hand');
+        UPDATE memory_facts SET revision=2 WHERE id='one'").await;
+    assert!(held(&mut *db).await);
+}
+
+async fn dream(db: &mut SqliteConnection, stage: Option<Value>, status: &str) -> Value {
+    use crate::memory::layers::{Change, apply};
+    let begun = apply(
+        db,
+        &Change::DreamBegin {
+            zone: PLACE.zone.into(),
+        },
+    )
+    .await
+    .unwrap();
+    let run = begun["run"].as_str().unwrap().to_owned();
+    let outcome = |value: Value| Box::new(serde_json::from_value(value).unwrap());
+    if let Some(stage) = stage {
+        let done = apply(
+            db,
+            &Change::DreamStage {
+                run: run.clone(),
+                outcome: outcome(stage),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(done["profiles"][0]["code"].is_null(), "{done}");
+    }
+    apply(
+        db,
+        &Change::DreamFinish {
+            run,
+            outcome: outcome(json!({"status":status})),
+            zone: PLACE.zone.into(),
+        },
+    )
+    .await
+    .unwrap()
+}
+async fn own_facts(db: &mut SqliteConnection) -> Value {
+    use crate::memory::profiles::{Seen, read};
+    let whose = json!({"person_id":WHO,"audience":"private"});
+    let shown = read(db, "memory.profile.show", &whose, &Seen::All).await;
+    shown.unwrap()["available"].clone()
+}
+
+/// A merge makes nobody's private chat part of another's profile or directory, and only a count of it is kept.
+#[tokio::test]
+async fn a_merge_brings_no_private_chat_into_anothers_profile_or_directory() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let before = own_facts(db).await;
+    assert_eq!(before["facts"], 2);
+    run_sql(db, "INSERT INTO persons(id) VALUES('00000000-0000-4000-8000-0000000000be');
+        INSERT INTO accounts VALUES('c','qq','history','3');
+        INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed) VALUES('hers','c','00000000-0000-4000-8000-0000000000be','person','active',1);
+        INSERT INTO entries(id,scope,actor_stage,bot_stage) VALUES('hers','private','hers','self');
+        INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+         SELECT 2,source_scope,'hers','hers','c','00000000-0000-4000-8000-0000000000be','hers',bot_stage,observed_at,envelope,mentions FROM events WHERE id=1;
+        INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status) VALUES
+         ('hers','person','00000000-0000-4000-8000-0000000000be','subject','drink','run','active'),('her-day','person','00000000-0000-4000-8000-0000000000be','subject','day','run','active'),
+         ('my-day','person','00000000-0000-4000-8000-000000000088','subject','day','run','active');
+        INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'a talk',0.9,'run' FROM memory_facts WHERE id IN('hers','her-day','my-day');
+        INSERT INTO extract_fact_details(fact,kind,importance,temporal_mode) VALUES('hers','preference',3,'persistent'),('her-day','episode',3,'persistent'),('my-day','episode',3,'persistent');
+        INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote) VALUES
+         ('hers','event','2','a','hers','00000000-0000-4000-8000-0000000000be','run',2,'canary'),('her-day','event','2','b','hers','00000000-0000-4000-8000-0000000000be','run',2,'canary'),
+         ('my-day','event','1','c','private','00000000-0000-4000-8000-000000000088','run',1,'canary');
+        UPDATE persons SET current_root='00000000-0000-4000-8000-000000000088' WHERE id='00000000-0000-4000-8000-0000000000be'").await;
+    assert_eq!(own_facts(db).await, before);
+    dream(db, None, "completed").await;
+    let (recent, counted): (String, i64) = sqlx::query_as(
+        "SELECT recent,(SELECT sum(value) FROM json_each(months)) FROM memory_episode_indexes WHERE owner_kind='private' AND owner_id=?",
+    )
+    .bind(WHO)
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    assert_eq!(recent, json!([number(db, "my-day").await]).to_string());
+    assert_eq!(counted, 1);
+}
+
+/// A failed run's profile is gone when the next one publishes, and a corrected fact takes the line written from its old
+/// text out until it is written anew.
+#[tokio::test]
+async fn a_profile_shows_only_a_finished_run_and_the_text_it_was_written_from() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let one = number(db, "one").await;
+    let written = async |db: &mut SqliteConnection, version: i64| {
+        json!({"profiles":[{"person_id":WHO,"audience":"private","base_version":version,"signature":own_facts(db).await["signature"],
+            "profile":{"entries":[{"section":null,"text":"drinks green tea","fact_ids":[one]}],"topics":[],"reason":"night"}}]})
+    };
+    let shown = async |db: &mut SqliteConnection| {
+        crate::memory::profiles::private_lines(db, WHO)
+            .await
+            .unwrap()
+            .lines
+            .iter()
+            .any(|line| line.contains("green tea"))
+    };
+    let stage = written(&mut *db, 0).await;
+    dream(db, Some(stage), "failed").await;
+    dream(db, None, "completed").await;
+    assert!(!shown(&mut *db).await);
+    let left: (i64, Option<String>) =
+        sqlx::query_as("SELECT version,signature FROM memory_profiles WHERE audience='private'")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+    assert_eq!(left, (0, None));
+    let stage = written(&mut *db, 0).await;
+    dream(db, Some(stage), "completed").await;
+    assert!(shown(&mut *db).await);
+    let before = own_facts(db).await;
+    run_sql(db, "INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('one',2,'likes black tea',0.9,'run');
+        UPDATE memory_facts SET revision=2 WHERE id='one'").await;
+    dream(db, None, "completed").await;
+    assert_ne!(own_facts(db).await["signature"], before["signature"]);
+    assert!(!shown(&mut *db).await);
+    // The old text again is the text the line was written from.
+    run_sql(db, "INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('one',3,'likes green tea with honey',0.9,'run');
+        UPDATE memory_facts SET revision=3 WHERE id='one'").await;
+    dream(db, None, "completed").await;
+    assert_eq!(own_facts(db).await, before);
+    assert!(shown(&mut *db).await);
+}

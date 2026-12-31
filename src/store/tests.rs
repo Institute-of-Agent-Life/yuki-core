@@ -106,6 +106,24 @@ async fn fixture() -> (Temp, SqliteDriver, SqlitePool) {
     (temp, driver, pool)
 }
 
+/// A new store with one private message and what memory was made of it, for tests that need more than this module sees.
+pub(crate) struct Tea {
+    driver: SqliteDriver,
+    _temp: Temp,
+}
+impl Tea {
+    pub(crate) async fn new() -> Self {
+        let (_temp, mut driver, readers) = fixture().await;
+        readers.close().await;
+        seed_history_event(driver.connection()).await;
+        seed_tea(driver.connection()).await;
+        Self { driver, _temp }
+    }
+    pub(crate) fn conn(&mut self) -> &mut SqliteConnection {
+        self.driver.connection()
+    }
+}
+
 #[tokio::test]
 async fn public_health_does_not_require_history_tables_or_provider_access() {
     use axum::extract::State;
@@ -1479,6 +1497,13 @@ async fn an_import_is_taken_over_without_touching_what_was_here() {
         .await
         .unwrap();
     assert!(due.is_empty());
+    // The profile somebody else keeps of them counts as made from what came along.
+    let made: Vec<(String, bool)> =
+        sqlx::query_as("SELECT audience,signature IS NOT NULL FROM memory_profiles")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(made, [("private".to_owned(), true)]);
     readers.close().await;
 }
 
@@ -1608,6 +1633,13 @@ async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
         .await
         .unwrap();
     assert_eq!(undone["operations"][0]["rolled_back"], true);
+    let bases: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT execution) FROM memory_versions WHERE fact='one' AND revision>1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(bases, 1, "what was taken back rests on the undo alone");
     let facts: Vec<(String, i64, String)> =
         sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
     assert_eq!(facts[0], ("one".into(), 3, "active".into()));
