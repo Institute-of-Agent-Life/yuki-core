@@ -123,13 +123,6 @@ def authorize(binary, name, target, spec, guard):
 
     allowed = ask()
     gaps = []
-    routed = False
-    if allowed["exit"] and name != target:
-        # Some names are aliases of chat alone: the Host's router resolves them, and a scene must show that it
-        # does. The manager then decides about the command they stand for.
-        context["command"] = target
-        routed = True
-        allowed = ask()
     if allowed["exit"]:
         gaps.append("manager rejected the supplied path")
     else:
@@ -139,7 +132,7 @@ def authorize(binary, name, target, spec, guard):
                 gaps.append("policy mismatch: " + field)
         if ask()["decision"] != decision or ask(revision=2)["decision"]["binding"] == decision["binding"]:
             gaps.append("binding not deterministic or not versioned")
-        if name != target and not routed:
+        if name != target:
             if ask(command=target).get("decision") != decision:
                 gaps.append("alias binding differs from target")
         member = ask(operator=False)
@@ -156,7 +149,7 @@ def authorize(binary, name, target, spec, guard):
             gaps.append("original message not required")
         if not ask(generation=0)["exit"]:
             gaps.append("invalid generation accepted")
-    return dict(canonical=target, resolved_by="chat router" if routed else "manager", checks=checks, gaps=gaps)
+    return dict(canonical=target, checks=checks, gaps=gaps)
 
 
 class Trial:
