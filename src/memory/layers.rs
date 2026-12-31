@@ -28,6 +28,9 @@ const UNTITLED: &str = "（未命名经历）";
 /// Explicit memory: an explicit attribution, or a fact the person's own `/ai memory add` created
 /// (upstream's explicit source). Read from the rows, so facts written before this reader count too.
 const EXPLICIT: &str = "(a.authority='explicit' OR f.created_execution IN(SELECT execution FROM memory_command_events))";
+/// Whether it was explicit at its first change since the last publication; NULL without one.
+const EXPLICIT_THEN: &str = "(SELECT e.was_explicit FROM memory_fact_state_events e WHERE e.fact=f.id
+            AND e.id>(SELECT max(published_state_event_id) FROM memory_dream_runs) ORDER BY e.id LIMIT 1)";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Audience {
@@ -506,6 +509,8 @@ pub(super) struct Fact {
     /// was active and undisputed then, and was not erased.
     held: bool,
     pub(super) explicit: bool,
+    /// Explicit when the last publication gave out the places. A correction since may have changed the basis.
+    explicit_then: bool,
     /// Episode, active, unexpired, not a third party's: what an index row may keep listing.
     listable: bool,
     /// Listable and shown now: conflict clear and the subject enabled. Hiding is reversible.
@@ -583,7 +588,7 @@ pub(super) async fn load(
             serde_json::to_string(roots)?,
         ),
         Scope::Explicit(root) => (
-            format!("f.person IN(SELECT id FROM persons WHERE coalesce(current_root,id)=?) AND {EXPLICIT}"),
+            format!("f.person IN(SELECT id FROM persons WHERE coalesce(current_root,id)=?) AND ({EXPLICIT} OR {EXPLICIT_THEN})"),
             root.clone(),
         ),
         Scope::Episodes => (
@@ -602,7 +607,7 @@ pub(super) async fn load(
           (SELECT e.was_active FROM memory_fact_state_events e WHERE e.fact=f.id
             AND e.id>(SELECT max(published_state_event_id) FROM memory_dream_runs) ORDER BY e.id LIMIT 1) AS changed,
           coalesce(d.valid_until IS NULL OR julianday(d.valid_until)>(SELECT max(julianday(published_at)) FROM memory_dream_runs),0) AS unexpired_then,
-          (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,{EXPLICIT} AS explicit,
+          (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,{EXPLICIT} AS explicit,coalesce({EXPLICIT_THEN},{EXPLICIT}) AS explicit_then,
           NOT EXISTS(SELECT 1 FROM memory_conflict_flags c WHERE c.fact=f.id AND ((c.role='original' AND f.status='active') OR (c.role='alternative' AND f.status='retracted'))) AS clear,
           (f.person IS NULL OR (p.enabled AND r.enabled)) AS enabled,f.person AS subject,coalesce(p.current_root,p.id) AS subject_root,
           vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root
@@ -655,6 +660,7 @@ pub(super) async fn load(
                 && row.try_get::<String, _>("status")? != "erased"
                 && changed.unwrap_or(active && clear && !unexpired),
             explicit: row.try_get("explicit")?,
+            explicit_then: row.try_get("explicit_then")?,
             listable,
             eligible: listable && clear && enabled,
             resident: active && clear && unexpired && lasting,
@@ -955,7 +961,7 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
         let found = load(conn, DEFAULT_ZONE, Scope::Explicit(root.clone())).await?;
         explicit = found
             .values()
-            .filter(|f| f.explicit && ((f.resident && f.published) || f.held))
+            .filter(|f| f.explicit_then && ((f.resident && f.published) || f.held))
             .map(|f| f.number)
             .collect();
         explicit.sort();

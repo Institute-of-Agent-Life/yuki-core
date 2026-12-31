@@ -1223,7 +1223,7 @@ def migration(ctx, s):
         db.executescript("DROP TRIGGER erase_prompt_title; DROP TRIGGER dream_fact_contested;"
                          " DROP TRIGGER dream_fact_resolved; DROP INDEX pending_memory_titles;"
                          " ALTER TABLE memory_facts DROP COLUMN prompt_before_title;"
-                         " DELETE FROM _sqlx_migrations WHERE version=85;"
+                         " DELETE FROM _sqlx_migrations WHERE version IN(85,89);"
                          " DROP TABLE maintenance_dream_facts; DROP TABLE maintenance_dream_operations;"
                          " DROP TABLE maintenance_dream_runs;"
                          " DROP TRIGGER dream_fact_created; DROP TRIGGER dream_fact_changed;"
