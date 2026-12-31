@@ -237,8 +237,9 @@ pub async fn project(conn: &mut SqliteConnection, who: &Principal, id: &str) -> 
             .await?
             .filter(|a| a == "host")
             .map(|_| "host_execution");
+    let (goal, goal_source) = crate::work::unnamed::title(conn, id, r.get("goal")).await?;
     Ok(
-        json!({"work_id":id,"admission":admission,"conversation_id":r.get::<&str,_>("entry"),"generation":r.get::<i64,_>("generation"),"state":status,"revision":r.get::<i64,_>("revision"),"goal":r.get::<Option<String>,_>("goal"),"source":source,"result_delivery":delivery,"move":location,"waiting_kind":if status=="waiting_user"{Some("user")}else{None},"waiting_question":waiting,"child_count":r.get::<i64,_>("children"),"budget":{"root_id":r.get::<&str,_>("budget"),"models":r.get::<i64,_>("reserved_requests"),"model_limit":r.get::<i64,_>("max_requests"),"tools":tools,"tool_limit":tool_limit},"results":results,"updated_at":updates as f64/1000.}),
+        json!({"work_id":id,"admission":admission,"conversation_id":r.get::<&str,_>("entry"),"generation":r.get::<i64,_>("generation"),"state":status,"revision":r.get::<i64,_>("revision"),"goal":goal,"goal_source":goal_source,"source":source,"result_delivery":delivery,"move":location,"waiting_kind":if status=="waiting_user"{Some("user")}else{None},"waiting_question":waiting,"child_count":r.get::<i64,_>("children"),"budget":{"root_id":r.get::<&str,_>("budget"),"models":r.get::<i64,_>("reserved_requests"),"model_limit":r.get::<i64,_>("max_requests"),"tools":tools,"tool_limit":tool_limit},"results":results,"updated_at":updates as f64/1000.}),
     )
 }
 pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value) -> Result<Value> {

@@ -69,18 +69,19 @@ pub async fn detail(conn: &mut SqliteConnection, s: &Scope, id: &str) -> Result<
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;
-    let receipts=sqlx::query("SELECT a.rowid AS sequence,a.execution,a.ref,a.kind FROM work_activities a JOIN executions x ON x.id=a.execution WHERE a.work=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=x.source OR i.source IN(SELECT event FROM main_dependencies WHERE execution=x.id)) ORDER BY a.rowid DESC LIMIT 32")
+    let receipts=sqlx::query("SELECT a.rowid AS sequence,a.execution,a.ref,a.kind,(SELECT CASE WHEN o.action='external' THEN o.target ELSE o.action END FROM operations o WHERE o.namespace=a.execution AND o.operation_id=a.ref) AS tool FROM work_activities a JOIN executions x ON x.id=a.execution WHERE a.work=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=x.source OR i.source IN(SELECT event FROM main_dependencies WHERE execution=x.id)) ORDER BY a.rowid DESC LIMIT 32")
         .bind(id).fetch_all(&mut *conn).await?;
     let mut activity = Vec::new();
     for item in receipts {
         activity.push(json!({"sequence":item.try_get::<i64,_>("sequence")?,"execution":item.try_get::<String,_>("execution")?,
-            "operation":item.try_get::<String,_>("ref")?,"state":item.try_get::<String,_>("kind")?}));
+            "operation":item.try_get::<String,_>("ref")?,"tool":item.try_get::<Option<String>,_>("tool")?,"state":item.try_get::<String,_>("kind")?}));
     }
     Ok(
         json!({"work_id":id,"revision":r.try_get::<i64,_>("revision")?,"root_work_id":r.try_get::<String,_>("root")?,"parent_work_id":r.try_get::<Option<String>,_>("parent")?,"goal":r.try_get::<Option<String>,_>("goal")?,
         "status":r.try_get::<String,_>("status")?,"context_note":r.try_get::<Option<String>,_>("note")?.as_deref().map(serde_json::from_str::<Value>).transpose()?,"result":r.try_get::<Option<String>,_>("summary")?,"recent_activity":activity}),
     )
 }
+/// Accepts a Work. Its goal is empty only when the Host admits it for a request.
 pub async fn create(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -90,9 +91,6 @@ pub async fn create(
     parent: Option<&str>,
     queued: bool,
 ) -> Result<String> {
-    if goal.trim().is_empty() {
-        return Err("Work goal is required".into());
-    }
     let id = new_id(conn).await?;
     let (root, budget, profile) = if let Some(parent) = parent {
         authorize(conn, s, parent).await?;
@@ -164,9 +162,8 @@ pub async fn wake(
         conversation: r.try_get("entry")?,
         parent: Some(manager.into()),
     };
-    let exec =
-        crate::runtime::main::delegate(conn, &cfg, registration, occurrence, r.try_get("goal")?)
-            .await?;
+    let asked = super::unnamed::instruction(conn, work, r.try_get("goal")?).await?;
+    let exec = crate::runtime::main::delegate(conn, &cfg, registration, occurrence, &asked).await?;
     if let Some(told) = super::schedule::due::resumed(conn, work, tick()?).await? {
         sqlx::query("UPDATE main_turns SET material=json_set(material,'$.context',json_array(json(?))) WHERE execution=?")
             .bind(told.to_string())
