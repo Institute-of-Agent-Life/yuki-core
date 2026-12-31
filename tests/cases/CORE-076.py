@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from tests.harness import forget_mentions
 from tests.harness.compact import Owner
 
 
@@ -58,4 +59,5 @@ def run(ctx):
             "SELECT count(*) FROM events e WHERE id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)", original), [(0,)])
     ctx.write("offline-owner-obligations.json", {"pending": report["owners_pending"]})
     ctx.write("late-callback-denials.json", {"revoked_event": original, "watermark": report["watermark"]})
+    ctx.write("forgotten-mentions.json", forget_mentions.exercise(ctx))
     return report
