@@ -107,9 +107,22 @@ pub(super) async fn within(
     exec: &str,
     ids: String,
 ) -> Result<String> {
+    let own = crate::settings::get().reflection.self_memory;
     let Some(target) = target else {
-        return Ok(ids);
+        if own {
+            return Ok(ids);
+        }
+        let others: Vec<String> = sqlx::query_scalar(
+            "SELECT f.id FROM json_each(?) a JOIN memory_facts f ON f.id=a.value WHERE f.kind<>'self'",
+        )
+        .bind(ids)
+        .fetch_all(db)
+        .await?;
+        return Ok(serde_json::to_string(&others)?);
     };
+    if !own && target.scope == "self" {
+        return Err(Refusal::new("self_memory_unavailable", "自我记忆功能未启用").into());
+    }
     if !r.myself || target.scope != "person" {
         return target.select(db, r, exec, &ids).await;
     }

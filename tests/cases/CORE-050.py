@@ -474,6 +474,31 @@ def reflection_budget(ctx, sdk):
                                  "JOIN host_aux_requests q ON q.logical=a.logical WHERE q.plugin=?", second_plugin),
                       held)
             ctx.check("cold observation produces zero additional HTTP requests", upstream.wires.empty())
+        with owner.svc.running(environment={**os.environ, "MEMORY_SELF_REFLECTION_ENABLED": "false",
+                                            "MEMORY_SELF_REFLECTION_MAX_DAILY_CALLS": "9"}):
+            online()
+            time.sleep(1.1)
+            _, prepared = open_call(first, "from-environment")
+            first.call("llm.complete", prepared, False)
+            with urlopen("http://" + owner.svc.address + "/healthz", timeout=5) as response:
+                public = json.load(response)
+            ctx.equal("reflection switched off sends nothing and says it is off",
+                      (upstream.wires.empty(), public["memory_self_reflection"]),
+                      (True, {"enabled": False, "running": False}))
+        with owner.svc.running(environment={**os.environ, "MEMORY_SELF_REFLECTION_MAX_DAILY_CALLS": "9",
+                                            "MEMORY_SELF_REFLECTION_MAX_OUTPUT_TOKENS": "77",
+                                            "MEMORY_SELF_REFLECTION_TIMEOUT_SECONDS": "1"}):
+            online()
+            time.sleep(1.1)
+            job = first.submit("llm.complete", prepared)
+            raw, wire = upstream.receive()
+            # Held past the limit: any reply before the ordinary 30 seconds is the timeout's.
+            late = first.receive(job, None)
+            reply(wire, json.dumps({"actions": []}))
+            ctx.equal("a reflection request carries its own output limit and stops at its own timeout",
+                      (json.loads(raw)["max_tokens"], late.get("state")), (77, "unknown"))
+            first.call("llm.complete", prepared, None)
+            ctx.check("a reflection that timed out is not sent again", upstream.wires.empty())
         return {"request": paid["request"], "physical_attempts": attempts, "applied": applied,
                 "limit": 1, "timezone": "Asia/Shanghai", "owners_share_limit": True,
                 "preempted_attempt": held[0][0], "cold_preempted_request": original["request"],

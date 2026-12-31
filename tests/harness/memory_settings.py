@@ -5,6 +5,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from tests.harness.compact import call, reply
 from tests.harness.memory_recall import World, vectors
 from tests.peers.chat.recorder import Recorder
 
@@ -26,7 +27,7 @@ def scenes(ctx):
                "MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS": "60"}
         embedding(ctx, w, execution, peer, env)
         ranking(ctx, w, execution, peer, env)
-    search(ctx, w, {**env, "MEMORY_SEMANTIC_ENABLED": "false"})
+    search(ctx, w, execution, {**env, "MEMORY_SEMANTIC_ENABLED": "false"})
 
 
 def embedding(ctx, w, execution, peer, env):
@@ -112,7 +113,7 @@ def ranking(ctx, w, execution, peer, env):
                   (full["candidate_truncated"], one["candidate_truncated"], len(one["items"])), (False, True, 1))
 
 
-def search(ctx, w, env):
+def search(ctx, w, execution, env):
     """Main's own search_memory, over words alone."""
     o = w.o
     with Recorder() as model:
@@ -123,3 +124,23 @@ def search(ctx, w, env):
             found = w.searches(model, event, {"words": {"query": "茶 書"}})["words"]
             ctx.equal("a search that names no limit returns the setting's, from as many candidates",
                       (len(found["memories"]), found["partial_failure"]), (1, "global_candidate_budget"))
+        own = w.facts(execution, {"own": {"kind": "self", "visibility": "global", "body": "我喜歡丁香"}})["own"]
+        calls = {"mine": {"query": "丁香", "target": {"self": True}}, "any": {"query": "丁香"}}
+        with o.svc.running():
+            seen = w.searches(model, w.say("me", "妳喜歡什麼", accept=True), calls)
+            ctx.equal("Yuki's own memory is found with and without naming it",
+                      [[row["fact_id"] for row in seen[key]["memories"]] for key in ("mine", "any")], [[own], [own]])
+        with o.svc.running(environment={**env, "SELF_MEMORY_ENABLED": "false"}):
+            event = w.say("me", "妳喜歡什麼呢", accept=True)
+            _, q = o.wire(model)
+            reply(q, calls=[*(call(key, "search_memory", args) for key, args in calls.items()),
+                            call("read", "search_memory", {"fact_id": own}),
+                            call("save", "save_memory", {"content": "我喜歡戊", "target": {"self": True}})])
+            wire, q = o.wire(model)
+            seen = {m["tool_call_id"]: m["content"] for m in wire["messages"] if m.get("tool_call_id")}
+            reply(q, "")
+            o.finished(event)
+            ctx.check("switched off, Yuki's own memory is refused by name, left out of other searches and not written",
+                      "self_memory_unavailable" in seen["mine"] and json.loads(seen["any"])["memories"] == []
+                      and "memory_not_found" in seen["read"] and "self_memory_disabled" in seen["save"]
+                      and o.rows("SELECT count(*) FROM memory_facts WHERE kind='self'") == [(1,)])
