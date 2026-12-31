@@ -51,6 +51,9 @@ impl Settings {
         let slot = (now_ms as f64 / 1000.0 / interval).floor();
         Some(format!("{interval}:{slot}"))
     }
+    pub(crate) fn prefix(&self) -> Option<&str> {
+        self.prefix.as_deref()
+    }
     /// Whether this text, after any leading mention of the Bot, starts with AI_PREFIX.
     pub(crate) fn calls(&self, text: &str) -> bool {
         let Some(prefix) = &self.prefix else {

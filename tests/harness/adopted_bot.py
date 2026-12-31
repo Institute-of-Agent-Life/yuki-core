@@ -339,8 +339,12 @@ def called(ctx):
 def limits(ctx):
     """Upstream's small limits on a deployment that sets them: who is told what, and what the model never sees."""
     d = Deployment(ctx, "limited-deployment", ENABLED_GROUPS="700", MAX_INPUT_CHARACTERS="20",
-                   PER_USER_REQUESTS_PER_MINUTE="2", GLOBAL_LLM_CONCURRENCY="1", AUTOMATION_ENABLED="false",
+                   PER_USER_REQUESTS_PER_MINUTE="3", GLOBAL_LLM_CONCURRENCY="1", AUTOMATION_ENABLED="false",
                    EXECUTION_TRACE_RETENTION_DAYS="14")
+    # Requests on record as sent, and requests that are ready and were never sent.
+    calls = ("SELECT (SELECT count(*) FROM model_attempts WHERE state='dispatched'),(SELECT count(*) FROM "
+             "model_requests r WHERE NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=r.id))")
+    late = "请求过于频繁，请稍后再试。"
     kept = "SELECT DISTINCT expires-created FROM control_trace_entries"
 
     def told(peer):
@@ -366,11 +370,13 @@ def limits(ctx):
             ctx.equal("a message over MAX_INPUT_CHARACTERS is answered by the Host", told(peer),
                       "消息过长，请控制在 20 个字符以内。")
             nothing_asked("the model never sees the overlong message")
+            # As upstream counts, the overlong message was one of the sender's three.
             peer.send(d.packet("每天提醒我"))
             raw, private = model.receive(timeout=12)
             ctx.check("a message within the limit reaches the model", "每天提醒我" in raw)
             peer.send(d.packet("group question", 700, at="100"))
             nothing_asked("GLOBAL_LLM_CONCURRENCY holds a second call back")
+            ctx.equal("a call that waits for its place is not recorded as sent", d.rows(calls), [(1, 1)])
             reply(private, calls=[call("plan", "manage_schedule", {
                 "action": "create", "goal": "提醒", "name": "提醒", "trigger": {"type": "after", "seconds": 1}})])
             seen = []
@@ -386,13 +392,43 @@ def limits(ctx):
                       and "automation_disabled" in json.dumps(results))
             ctx.equal("a refused task is not stored", d.rows("SELECT count(*) FROM schedules"), [(0,)])
             peer.send(d.packet("third question"))
-            ctx.equal("a third message within the minute is answered by the Host", told(peer), "请求过于频繁，请稍后再试。")
+            ctx.equal("a third message within the minute is answered by the Host", told(peer), late)
             nothing_asked("the model never sees the message over the rate")
             d.until(lambda: d.rows("SELECT count(*) FROM limited_inputs WHERE reply_state='confirmed'") == [(2,)])
             ctx.equal("each refused message is answered once",
                       d.rows("SELECT count(*) FROM limited_inputs l JOIN executions x ON x.id=l.execution "
                              "WHERE x.state='completed'"), [(2,)])
+            asked = [d.packet(text) for text in ("/ai memory list", "/ai memory show " + "9" * 30, "/ai memory list")]
+            said = []
+            for packet in asked:
+                peer.send(packet)
+                said.append(told(peer))
+            ctx.check("commands have a minute of their own and no length", late not in said
+                      and not any("消息过长" in text for text in said))
+            for name, text in (("a memory command", "/ai memory list"), ("a compaction", "/ai compact")):
+                peer.send(d.packet(text))
+                ctx.equal(f"{name} over the rate is answered by the Host", told(peer), late)
+            ctx.equal("a command over the rate does nothing",
+                      d.rows("SELECT (SELECT count(*) FROM memory_command_events),(SELECT count(*) FROM compact_manual)"),
+                      [(3, 0)])
             ctx.equal("trace entries are kept for EXECUTION_TRACE_RETENTION_DAYS", d.rows(kept), [(14 * 86400,)])
         with d.running(EXECUTION_TRACE_RETENTION_DAYS="30"):
             ctx.equal("entries already kept follow a changed retention", d.rows(kept), [(30 * 86400,)])
+        ample = {"PER_USER_REQUESTS_PER_MINUTE": "100"}
+        with d.running(**ample), closing(d.connect()) as peer:
+            prove(peer, "100")
+            d.until(lambda: d.state()[1]["online"])
+            peer.send(d.packet("this one is sent"))
+            sent = model.receive(timeout=12)[1]
+            waiting = d.packet("this one waits", 700, at="100")
+            peer.send(waiting)
+            d.until(lambda: d.rows(calls) == [(1, 1)])
+        sent.put(None)
+        with d.running(**ample):
+            raw, answer = model.receive(timeout=12)
+            ctx.check("a call that was waiting when the Host stopped goes out after the restart",
+                      "this one waits" in raw)
+            reply(answer)
+            ctx.equal("only the call that was sent is unknown",
+                      d.rows("SELECT count(*) FROM model_attempts WHERE ever_unknown"), [(1,)])
     return {"limited": d.rows("SELECT notice,reply_state FROM limited_inputs ORDER BY event")}

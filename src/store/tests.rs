@@ -1230,6 +1230,42 @@ async fn two_spellings_of_a_qq_number_become_one_account() {
     assert_eq!(left, 0);
 }
 
+/// A minute's requests are all counted, however many there are; commands and chat are counted apart,
+/// and a refused request takes no place.
+#[tokio::test]
+async fn a_minute_of_requests_is_counted_whole() {
+    use crate::ingress::limits::within;
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql("INSERT INTO entries(id,scope,space) VALUES('group','group','[\"qq\",\"history\",\"700\"]');
+      WITH RECURSIVE n(i) AS(SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<5005)
+      INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+       SELECT i,'scope','m'||i,'group','a','00000000-0000-4000-8000-000000000088','human','self',
+        CASE i WHEN 5005 THEN 160000 ELSE 100000 END,'{\"kind\":\"message\",\"text\":\"hi\"}','[]' FROM n;
+      INSERT INTO admitted_requests SELECT id,raw_actor,'[\"qq\",\"history\",\"700\"]','chat',observed_at
+       FROM events WHERE id BETWEEN 2 AND 5000;")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    // 4999 were let through. Each limit has one place left, and the refused message takes none.
+    for limits in [[Some(5000), None], [None, Some(5000)]] {
+        assert!(within(conn, 5001, false, limits).await.unwrap());
+        assert!(!within(conn, 5002, false, limits).await.unwrap());
+        assert!(within(conn, 5003, true, limits).await.unwrap());
+        sqlx::query("DELETE FROM admitted_requests WHERE event>5000")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    assert!(within(conn, 5005, false, [Some(1), Some(1)]).await.unwrap());
+    let kept: Vec<i64> = sqlx::query_scalar("SELECT event FROM admitted_requests")
+        .fetch_all(conn)
+        .await
+        .unwrap();
+    assert_eq!(kept, [5005], "requests older than the minute are kept");
+}
+
 async fn close_group(conn: &mut SqliteConnection, group: &str) {
     sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('history',?,NULL,0,1)
         ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,revision=revision+1")

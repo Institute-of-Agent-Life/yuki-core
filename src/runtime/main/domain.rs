@@ -190,41 +190,6 @@ pub fn human_text(envelope: &str) -> Result<String> {
     }))
 }
 
-/// What a sender is told when this deployment's limits keep the message from Main. Only messages
-/// that reached Main count; a refused one uses up nothing.
-async fn limited(
-    conn: &mut SqliteConnection,
-    event: i64,
-    entry: &str,
-    actor: &str,
-    text: &str,
-) -> Result<Option<String>> {
-    let limits = &crate::settings::get().limits;
-    if limits.per_user.is_some() || limits.per_group.is_some() {
-        let (by_user, in_group): (i64, i64) = sqlx::query_as(
-            "SELECT count(*) FILTER(WHERE e.raw_actor=?2),
-              count(*) FILTER(WHERE c.scope='group' AND c.space=(SELECT space FROM entries WHERE id=?3 AND scope='group'))
-             FROM (SELECT event FROM main_inputs ORDER BY event DESC LIMIT 4096) i
-             JOIN events e ON e.id=i.event JOIN entries c ON c.id=e.entry_id
-             WHERE e.observed_at>(SELECT observed_at FROM events WHERE id=?1)-60000",
-        )
-        .bind(event)
-        .bind(actor)
-        .bind(entry)
-        .fetch_one(conn)
-        .await?;
-        if limits.per_user.is_some_and(|most| by_user >= most)
-            || limits.per_group.is_some_and(|most| in_group >= most)
-        {
-            return Ok(Some("请求过于频繁，请稍后再试。".into()));
-        }
-    }
-    Ok(limits
-        .input_characters
-        .filter(|most| text.chars().count() > *most)
-        .map(|most| format!("消息过长，请控制在 {most} 个字符以内。")))
-}
-
 pub async fn admit_human(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -273,16 +238,6 @@ pub async fn admit_human(
         return Ok(());
     }
     if crate::work::wait::route_event(conn, event).await? {
-        return Ok(());
-    }
-    if let Some(notice) = limited(conn, event, &entry, &actor, &text).await? {
-        let claim = admit::claim(conn, event).await?;
-        sqlx::query("INSERT INTO limited_inputs(event,execution,notice) VALUES(?,?,?)")
-            .bind(event)
-            .bind(claim["execution"].as_str().ok_or("missing execution")?)
-            .bind(notice)
-            .execute(conn)
-            .await?;
         return Ok(());
     }
     let group = row.try_get::<&str, _>("scope")? == "group";
