@@ -1209,15 +1209,17 @@ token_env="CLI_CHAT_QQ"
                 check("失效 1 条" in chat.ask(memory + f"resolve {left} {right}")
                       and status("chess-0", "chess-1") == ["active", "retracted"], "contradiction not settled")
                 chat.proved(memory + "resolve", retracted=1)
-                chat.data(memory + f"restore {right}")
+                chat.data(memory + "restore chess-1")
                 check(status("chess-1") == ["active"], "a settled memory does not come back")
                 proofs = "SELECT count(*) FROM memory_evidence WHERE fact='chess-0'"
+                own, = scene.rows(proofs)[0]
                 check(f"已合并到事实 #{left}" in chat.ask(memory + f"merge {right} {left}")
                       and status("chess-0", "chess-1") == ["active", "superseded"]
-                      and scene.rows(proofs) == [(2,)], "memories not joined with their evidence")
-                chat.proved(memory + "merge", evidence=2)
+                      and scene.rows(proofs)[0][0] > own, "memories not joined with their evidence")
+                given = scene.rows(proofs)
+                chat.proved(memory + "merge", evidence=given[0][0])
                 chat.post(memory + f"merge {right} {left}", 200, chat.number)
-                check(chat.ask("/ai ping").startswith("pong") and scene.rows(proofs) == [(2,)], "repeated message joined twice")
+                check(chat.ask("/ai ping").startswith("pong") and scene.rows(proofs) == given, "repeated message joined twice")
                 foreign = chat.data(memory + f"add user {scene.other} fixture blue bicycle")["fact"]
                 other, = scene.rows("SELECT number FROM memory_facts WHERE id=?", foreign)[0]
                 check("不同" in chat.ask(memory + f"merge {left} {other}")

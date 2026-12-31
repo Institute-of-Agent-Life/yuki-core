@@ -263,7 +263,7 @@ def local(ctx, night):
     settled = night.command(f"resolve {left} {right}")
     check("a contradiction is settled", "失效 1 条" in settled)
     equal("the other side is out of use", dict(night.facts())[right], "retracted")
-    night.command(f"restore {right}")
+    night.command("restore chess-1")
     equal("what was settled can be taken back", dict(night.facts())[right], "active")
     given = o.rows("SELECT count(*) FROM memory_evidence")[0][0]
     check("two memories are joined", f"已合并到事实 #{left}" in night.command(f"merge {right} {left}"))
