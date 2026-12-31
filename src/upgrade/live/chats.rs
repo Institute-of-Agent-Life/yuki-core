@@ -715,7 +715,7 @@ impl Import {
             return self.stages.values().find(|stage| stage.id == *bot).cloned();
         }
         let platform = serde_json::from_str::<Value>(place.group.as_deref()?).ok()?;
-        let number = row.text("bot_user_id")?;
+        let number = crate::identity::native(platform[0].as_str()?, row.text("bot_user_id")?);
         let mut bots = self.stages.values().filter(|stage| {
             stage.person.is_none()
                 && platform[0] == stage.platform.as_str()
@@ -742,7 +742,7 @@ impl Import {
             return Some(stage.clone());
         }
         let person = self.persons.get(person)?;
-        let number = row.text("sender_user_id")?;
+        let number = crate::identity::native(platform, row.text("sender_user_id")?);
         let mut same: Vec<_> = self
             .stages
             .values()
@@ -918,7 +918,9 @@ impl Import {
                         text: any(&["text"]).unwrap_or_default(),
                     },
                     "mention" | "at" => {
-                        let number = text(&data["source"]["data"]["qq"]).or(any(&["qq"]));
+                        let number = text(&data["source"]["data"]["qq"])
+                            .or(any(&["qq"]))
+                            .map(|number| crate::identity::native("qq", &number).to_owned());
                         let whole =
                             |name: &str| data[name].as_u64().and_then(|n| usize::try_from(n).ok());
                         Segment::Mention {

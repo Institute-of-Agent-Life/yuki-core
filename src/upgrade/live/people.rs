@@ -284,7 +284,10 @@ impl Import {
             let account = Account {
                 native: one
                     .and_then(|person| self.persons.get(person).cloned())
-                    .unwrap_or_else(|| row.string("external_account_id")),
+                    .unwrap_or_else(|| {
+                        crate::identity::native(&platform, &row.string("external_account_id"))
+                            .to_owned()
+                    }),
                 platform,
             };
             let target = self.account(db, &id, &account).await?;

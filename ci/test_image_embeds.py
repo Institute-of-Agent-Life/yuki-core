@@ -59,7 +59,7 @@ def scan(root, entry):
         for match in UNREAD.finditer(source):
             if code[match.start():match.start() + 7] == 'include':
                 raise AssertionError(f'{file}: a path this test cannot read')
-        home = file.parent if file.name in ('main.rs', 'lib.rs', 'mod.rs') else file.with_suffix('')
+        home = file.parent if file == Path(entry) or file.name == 'mod.rs' else file.with_suffix('')
         for match in re.finditer(r'\bmod\s+(\w+)\s*;', code):
             for module in (home / (match.group(1) + '.rs'), home / match.group(1) / 'mod.rs'):
                 if (root / module).is_file():
