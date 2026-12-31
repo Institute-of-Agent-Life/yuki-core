@@ -1,5 +1,6 @@
 mod actions;
 pub use actions::NotEnqueued;
+pub(crate) use snowluma::PATH as SNOWLUMA_PATH;
 mod activity;
 mod adopt;
 mod card;

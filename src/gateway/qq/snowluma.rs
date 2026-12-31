@@ -21,6 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Where SnowLuma connects to.
+pub(crate) const PATH: &str = "/onebot/v11/snowluma/ws";
+
 #[derive(Clone)]
 struct Endpoint {
     hub: Hub,
@@ -36,7 +39,7 @@ pub(super) fn routes(hub: Hub) -> Router {
     let mut router = Router::new().route("/onebot/v11/snowluma/lifecycle-state", get(lifecycle));
     if key.is_some() {
         router = router
-            .route("/onebot/v11/snowluma/ws", get(upgrade))
+            .route(PATH, get(upgrade))
             .route("/onebot/v11/snowluma/ws/", get(upgrade));
     }
     router.with_state(Endpoint { hub, key })

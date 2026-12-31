@@ -10,6 +10,7 @@ import os
 import sqlite3
 import stat
 import struct
+import subprocess
 import sys
 import time
 import uuid
@@ -1630,6 +1631,26 @@ def snowluma(s):
         ctx.equal("authenticated health endpoint", code, 200)
         return body
 
+    # Without a data directory, and beside a setting no server would start with.
+    def declared(provider):
+        done = subprocess.run([service.checked_argv()[0], "gateway", "doctor", "--provider", provider], capture_output=True,
+                              text=True, timeout=20, env={**s.env, "ONEBOT_ACCESS_TOKEN": key, "ASR_ENABLED": "neither"})
+        return done.returncode, done.stdout
+
+    code, printed = declared("snowluma")
+    contract = json.loads(printed) if code == 0 else {}
+    actions = {item["action"]: item for item in contract.pop("core_actions", ())}
+    ctx.equal("the gateway contract names the path, the actions the core relies on, and that nothing was asked",
+              (code, contract, sorted(actions), actions.get("get_image"), key in printed,
+               [word for word in ("access_token", "cookie", "qq_number") if word in printed.casefold()]),
+              (0, {"provider_id": "snowluma", "protocol": "onebot_v11", "reverse_ws_paths": [path],
+                   "contract_status": "declared", "live_probe": "not_run", "provider_private_actions": "not_guaranteed"},
+               ["get_forward_msg", "get_friend_msg_history", "get_group_member_info", "get_group_msg_history", "get_image",
+                "send_group_msg", "send_private_msg"],
+               {"action": "get_image", "effect": "read", "provider_capability": "media_fetch",
+                "required_parameters": ["file"]}, False, []))
+    for provider in ("telegram", "app", "acp"):
+        ctx.equal("no OneBot contract is declared for " + provider, declared(provider), (2, ""))
     (s.data / "yuki.toml").write_text(s.base, encoding="utf-8")
     with service.running(environment={**s.env, "ONEBOT_ACCESS_TOKEN": ""}):
         ctx.equal("an unconfigured lifecycle token is never accepted", read("Bearer " + key)[0], 401)
@@ -1717,6 +1738,13 @@ def snowluma(s):
                     "a rejected socket receives a close", "authentication precedes duplicate-account checks")
         ctx.witness(upstream + "test_closing_unauthenticated_socket_does_not_hold_the_account",
                     "a refused socket that is still closing does not hold the account")
+        doctor, named = "tests/unit/test_gateway_providers.py::test_", (
+            "the gateway contract names the path, the actions the core relies on, and that nothing was asked")
+        ctx.witness(doctor + "builtin_provider_doctor_freezes_the_core_onebot_contract", named)
+        ctx.witness(doctor + "gateway_doctor_does_not_require_runtime_settings", named)
+        for provider in ("telegram", "app", "acp"):
+            ctx.witness(doctor + "onebot_doctor_declares_only_the_onebot_provider[%s]" % provider,
+                        "no OneBot contract is declared for " + provider)
         ctx.witness("tests/unit/test_gateway_providers.py::test_snowluma_registers_dedicated_websocket_routes",
                     "a refused socket that is still closing does not hold the account",
                     "the account connects again when its first connection is gone, by the path with a slash")
