@@ -324,6 +324,7 @@ pub async fn settle(
     let exec: &str = row.try_get("execution")?;
     let attempt = format!("{id}:0");
     let query = row.try_get::<&str, _>("purpose")? == "query";
+    let erased = row.try_get::<&str, _>("state")? == "erased";
     let (raw, values) = match http {
         Outcome::Ok(raw) => {
             let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
@@ -338,8 +339,8 @@ pub async fn settle(
                 },
             )
             .await?;
-            let valid =
-                receipt["state"] == "response" && row.try_get::<&str, _>("state")? != "erased";
+            // An erasure keeps the answer out of the store, not the vectors of the texts it did not touch.
+            let valid = receipt["state"] == "response" || erased;
             let vectors = if valid {
                 p.rows(&value, usize::try_from(row.try_get::<i64, _>("expected")?)?)
             } else {
@@ -378,19 +379,7 @@ pub async fn settle(
             (false, vec![])
         }
     };
-    if row.get::<&str, _>("state") == "erased" {
-        // The outcome is known now. What never left may go again by itself, what was refused or answered
-        // when an operator asks.
-        let next = match http {
-            Outcome::NotSent => "released",
-            Outcome::Unknown => "unknown",
-            Outcome::Ok(_) | Outcome::Rejected(..) => "missing",
-        };
-        sqlx::query("UPDATE embedding_items SET state=? WHERE logical=? AND state='unknown'")
-            .bind(next)
-            .bind(id)
-            .execute(&mut *conn)
-            .await?;
+    if erased && query {
         return Ok(json!({"state":"erased"}));
     }
     let mut stored = 0;
@@ -411,9 +400,12 @@ pub async fn settle(
         }
     } else {
         let items=sqlx::query("SELECT ordinal,fact,revision,content_hash,state FROM embedding_items WHERE logical=? ORDER BY ordinal").bind(id).fetch_all(&mut *conn).await?;
+        // The answer names each text by its place in the request, and an item keeps that place, the fact and the
+        // hash of the text, so an erased request is settled item by item like any other.
+        let waiting = if erased { "unknown" } else { "pending" };
         for item in items {
             let i: usize = item.get::<i64, _>("ordinal").try_into()?;
-            if item.get::<&str, _>("state") != "pending" {
+            if item.get::<&str, _>("state") != waiting {
                 continue;
             }
             let fact: &str = item.try_get("fact")?;
@@ -445,6 +437,9 @@ pub async fn settle(
                 "stored"
             } else if matches!(http, Outcome::Unknown) {
                 "unknown"
+            } else if erased && matches!(http, Outcome::NotSent) {
+                // What never left may go again by itself; what was refused, when an operator asks.
+                "released"
             } else {
                 "missing"
             };
@@ -455,6 +450,9 @@ pub async fn settle(
                 .execute(&mut *conn)
                 .await?;
         }
+    }
+    if erased {
+        return Ok(json!({"state":"erased","stored":stored}));
     }
     let state = if matches!(http, Outcome::Unknown) {
         "unknown"
