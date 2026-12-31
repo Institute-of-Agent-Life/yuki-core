@@ -225,8 +225,10 @@ def run(ctx):
         )
     from surface import additive
 
-    additive({"maximum": 1}, {"maximum": 2})
-    ctx.rejects("a maximum may grow and not shrink", ValueError, lambda: additive({"maximum": 2}, {"maximum": 1}))
+    file = {"maximum": 16777216}, {"maximum": 20971520}
+    additive(*file)
+    ctx.rejects("the file limit that grew does not shrink", ValueError, lambda: additive(*reversed(file)))
+    ctx.rejects("no other accepted limit grows", ValueError, lambda: additive({"maximum": 1}, {"maximum": 2}))
     changed = copy.deepcopy(idl)
     changed["methods"][name]["params"]["properties"]["synthetic_a"][
         "default"
