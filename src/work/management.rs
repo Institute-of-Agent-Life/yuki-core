@@ -202,11 +202,13 @@ pub(crate) async fn stop_open(
     .fetch_all(&mut *db)
     .await?;
     for (id, manager, _) in open.iter().filter(|(.., top)| *top) {
+        // One execution may have started several of these, and each is told on its own.
+        let own = format!("{key}:{id}");
         super::control::halt(
             db,
             None,
             manager,
-            key,
+            &own,
             id,
             "cancelled",
             "hard_boundary",

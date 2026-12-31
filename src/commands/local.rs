@@ -557,7 +557,19 @@ pub(super) async fn own(
             let key = format!("chat-stop:{}", who.source());
             let works =
                 crate::work::management::stop_open(conn, &who.entry, who.event, &key).await?;
-            Ok(if stopped > 0 || works > 0 {
+            // A message from before that has no turn yet is ended where Main would admit it.
+            let unheard: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM accepted_sources s JOIN events e ON e.id=s.event_id WHERE e.entry_id=?1 AND e.id<?2
+                  AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM executions WHERE source=e.id)
+                  AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM work_explicit_answers WHERE event=e.id)
+                  AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM host_command_events WHERE event=e.id)
+                  AND NOT EXISTS(SELECT 1 FROM main_controls WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id))",
+            )
+            .bind(&who.entry)
+            .bind(who.event)
+            .fetch_one(&mut *conn)
+            .await?;
+            Ok(if stopped > 0 || works > 0 || unheard {
                 "已取消当前 AI 请求。"
             } else {
                 "当前没有正在处理的 AI 请求。"

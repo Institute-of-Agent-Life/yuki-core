@@ -227,6 +227,7 @@ pub async fn admit_human(
                 .bind(generation)
                 .execute(&mut *conn)
                 .await?;
+                crate::commands::wishes::leave(conn, &entry, generation).await?;
                 crate::work::management::stop_open(
                     conn,
                     &entry,
@@ -252,6 +253,19 @@ pub async fn admit_human(
             return Ok(());
         }
         None => {}
+    }
+    // A stop bounds the messages by their order, however late either is read here: an earlier one starts nothing,
+    // and a later one waits until the stop is done, so that it joins no turn from before it.
+    if crate::commands::stopped(conn, &entry, event, true).await? {
+        admit::claim(conn, event).await?;
+        sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE source=?")
+            .bind(event)
+            .execute(conn)
+            .await?;
+        return Ok(());
+    }
+    if crate::commands::stopped(conn, &entry, event, false).await? {
+        return Ok(());
     }
     if crate::work::wait::route_event(conn, event).await? {
         return Ok(());
