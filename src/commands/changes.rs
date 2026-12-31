@@ -50,6 +50,7 @@ pub(super) async fn answered(
     who: &Caller,
     found: &Found,
     text: &str,
+    model: &Value,
 ) -> Result<()> {
     let Ok(answer) = serde_json::from_str::<Value>(text) else {
         return Ok(());
@@ -78,7 +79,7 @@ pub(super) async fn answered(
     };
     let detail = json!({"request":who.request(),"revision":result["revision"],"undo":change["undo"],
         "version":result["version"],"locked":result["locked"],"was_locked":result["was_locked"],
-        "person":result["effective_state"]["person_id"],"new":result["new"]});
+        "person":result["effective_state"]["person_id"],"new":result["new"],"model":model});
     record(
         conn,
         who,
@@ -271,7 +272,13 @@ pub(super) async fn reverse(
         return Ok(Reverse::line(format!("config rollback {id}")));
     }
     if family == "model" && !detail["model"].is_null() {
-        if newer(conn, &row, "model").await? {
+        let later: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_changes WHERE id>? AND command LIKE 'model %')",
+        )
+        .bind(id)
+        .fetch_one(conn)
+        .await?;
+        if later {
             return Err(conflict("模型配置后来又改过，没有覆盖。"));
         }
         return Ok(Reverse::line(format!("model rollback {id}")));
@@ -392,6 +399,7 @@ pub(super) async fn reverse(
                     "person forget" => "人物资料已经删除",
                     "binding transfer" => "转回账号需要重新确认归属",
                     "presence transfer" => "转移前的机器人账号归属已结束",
+                    "model delete" => "模型配置已经删除",
                     "device revoke" => "已撤销的设备需要重新配对",
                     _ => "原回执没有可恢复的原值或反向操作",
                 },

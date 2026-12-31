@@ -70,7 +70,7 @@ pub(super) fn resolve(profile: &Value) -> Result<Value> {
     Ok(resolved)
 }
 
-fn options(profile: &Value) -> Result<Value> {
+pub(super) fn options(profile: &Value) -> Result<Value> {
     let vendor = profile["provider"]
         .as_str()
         .ok_or("validation_error")?

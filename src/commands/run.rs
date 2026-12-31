@@ -12,10 +12,28 @@ use serde_json::{Map, Value, json};
 
 const PAGE: i64 = 20;
 
-struct Call<'a> {
-    store: &'a Store,
-    who: &'a Caller,
+pub(super) struct Call<'a> {
+    pub store: &'a Store,
+    pub who: &'a Caller,
     prefix: &'a str,
+}
+
+/// What a command answers, and what going back over its change needs beyond that.
+pub(super) struct Answer {
+    pub text: String,
+    /// The edits of the model file, when `undo` can take them back.
+    pub detail: Value,
+}
+impl Answer {
+    pub fn said(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            detail: Value::Null,
+        }
+    }
+    pub fn shown(value: &Value) -> Result<Self> {
+        Ok(Self::said(pretty(value)?))
+    }
 }
 
 /// One change as its sender reads it.
@@ -27,7 +45,7 @@ struct Changed {
 }
 
 impl Call<'_> {
-    fn authority(&self) -> Authority {
+    pub fn authority(&self) -> Authority {
         Authority::Chat(self.who.execution.clone())
     }
     async fn read(&self, method: &str, args: Value) -> Result<Value> {
@@ -42,12 +60,12 @@ impl Call<'_> {
         body["request_id"] = json!(self.who.request());
         domain::save(self.store, self.authority(), method.into(), body).await
     }
-    fn undo(&self, line: impl std::fmt::Display) -> String {
+    pub fn undo(&self, line: impl std::fmt::Display) -> String {
         format!("{}{line}", self.prefix)
     }
 }
 
-fn pretty(value: &Value) -> Result<String> {
+pub(super) fn pretty(value: &Value) -> Result<String> {
     Ok(serde_json::to_string_pretty(value)?)
 }
 
@@ -73,7 +91,7 @@ fn done(change: Changed, mut result: Value) -> Result<String> {
     pretty(&Value::Object(out))
 }
 
-fn need<'a>(value: &'a str, what: &str) -> Result<&'a str> {
+pub(super) fn need<'a>(value: &'a str, what: &str) -> Result<&'a str> {
     if value.is_empty() {
         Err(said(format!("缺少{what}。")))
     } else {
@@ -105,7 +123,13 @@ pub(super) async fn status(store: &Store) -> String {
 }
 
 /// What an irreversible command would do, before its sender confirms it.
-pub(super) async fn impact(store: &Store, who: &Caller, found: &Found) -> Result<String> {
+///
+/// The line it runs then may name what was reviewed.
+pub(super) async fn impact(
+    store: &Store,
+    who: &Caller,
+    found: &Found,
+) -> Result<(String, Option<String>)> {
     let call = Call {
         store,
         who,
@@ -113,7 +137,11 @@ pub(super) async fn impact(store: &Store, who: &Caller, found: &Found) -> Result
     };
     let (first, second) = word(&found.rest);
     let title = found.title();
-    Ok(match title.as_str() {
+    if title == "model delete" {
+        let (affects, line) = super::models::delete_impact(&call, &found.rest).await?;
+        return Ok((affects, Some(line)));
+    }
+    let affects = match title.as_str() {
         "person forget" => {
             if first.is_empty() {
                 return Err(said("删除自己的全部数据请发 /ai forgetme。"));
@@ -157,16 +185,9 @@ pub(super) async fn impact(store: &Store, who: &Caller, found: &Found) -> Result
                 presence["external_account_id"].as_str().unwrap_or("")
             )
         }
-        "model delete" => {
-            let (_, document) = models(&call).await?;
-            let id = need(first, "模型配置名")?;
-            if document["profiles"].get(id).is_none() {
-                return Err("not_found".into());
-            }
-            format!("将删除模型配置 {id}。仍被用途引用的配置不会删除。")
-        }
         _ => return Err(unavailable()),
-    })
+    };
+    Ok((affects, None))
 }
 
 /// Whether what a change left is still so. It is asked in the words of the domain the change was in.
@@ -206,7 +227,7 @@ pub(super) async fn run(
     who: &Caller,
     found: &Found,
     prefix: &str,
-) -> Result<String> {
+) -> Result<Answer> {
     let call = Call { store, who, prefix };
     if found.command.changes {
         let first = {
@@ -217,11 +238,14 @@ pub(super) async fn run(
             if let Some(fields) = result.as_object_mut() {
                 fields.remove("code");
             }
-            return pretty(&result);
+            return Answer::shown(&result);
         }
     }
     let (name, rest) = (found.command.name.as_str(), found.rest.as_str());
-    match found.family.name.as_str() {
+    if found.family.name == "model" && name != "stats" {
+        return super::models::run(&call, name, rest).await;
+    }
+    let text = match found.family.name.as_str() {
         "person" => person(&call, name, rest).await,
         "binding" => binding(&call, name, rest).await,
         "presence" => presence(&call, name, rest).await,
@@ -231,15 +255,15 @@ pub(super) async fn run(
         "work" => work(&call, name, rest).await,
         "plugin" => plugin(&call, name, rest).await,
         "memory" => memory(&call, name, rest).await,
-        "model" => model(&call, name, rest).await,
-        "usage" => usage(&call, rest).await,
+        "model" | "usage" => usage(&call, rest).await,
         "status" => match name {
             "" => Ok(status(store).await),
             _ => features(&call).await,
         },
         "secret" if name == "list" => secrets(&call).await,
         _ => Err(unavailable()),
-    }
+    };
+    text.map(Answer::said)
 }
 
 async fn person(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
@@ -1005,210 +1029,6 @@ async fn memory(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
     done(
         Changed {
             what: format!("{audience} 画像"),
-            from,
-            to,
-            undo,
-        },
-        result,
-    )
-}
-
-/// The model file's revision and public document.
-async fn models(call: &Call<'_>) -> Result<(Value, Value)> {
-    let view = call.read("model.read", json!({})).await?;
-    if view["valid"] != true {
-        return Err("configuration_unavailable".into());
-    }
-    Ok((view["revision"].clone(), view["document"].clone()))
-}
-
-async fn model(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
-    let (first, after) = word(rest);
-    match name {
-        "stats" => return usage(call, rest).await,
-        "test" | "discover" => {
-            let id = need(first, "模型配置名")?;
-            let method = format!("model.{name}");
-            // Neither writes, so neither takes a request ID.
-            let result = domain::save(
-                call.store,
-                call.authority(),
-                method,
-                json!({"profile_id":id}),
-            )
-            .await?;
-            return pretty(&result);
-        }
-        _ => {}
-    }
-    let (revision, mut document) = models(call).await?;
-    let known = |id: &str| -> Result<()> {
-        if document["profiles"].get(id).is_none() {
-            return Err(said(format!("没有模型配置“{id}”，见 model list。")));
-        }
-        Ok(())
-    };
-    let chat = document["routes"]["chat_agent"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
-    // Everyone may see which model serves what; addresses and variable names are for administrators.
-    let (what, from, to, undo) = match name {
-        "show" => return pretty(&json!({"routes":document["routes"]})),
-        "list" => {
-            let profiles: Map<String, Value> = document["profiles"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(id, p)| {
-                    (
-                        id.clone(),
-                        json!({"provider":p["provider"],"model":p["model"]}),
-                    )
-                })
-                .collect();
-            return pretty(&json!({"profiles":profiles,"routes":document["routes"]}));
-        }
-        "inspect" => {
-            known(need(first, "模型配置名")?)?;
-            return pretty(&document["profiles"][first]);
-        }
-        "use" => {
-            known(need(first, "模型配置名")?)?;
-            document["routes"]["chat_agent"] = json!(first);
-            (
-                "聊天模型".to_owned(),
-                json!(chat),
-                json!(first),
-                call.undo(format!("model use {chat}")),
-            )
-        }
-        "route" => {
-            let id = need(word(after).0, "模型配置名")?;
-            if !word(word(after).1).0.is_empty() {
-                return Err(unavailable());
-            }
-            known(id)?;
-            let task = need(first, "用途")?;
-            let from = document["routes"][task].clone();
-            if from.is_null() {
-                return Err(said(format!("没有“{task}”这个用途，见 model show。")));
-            }
-            document["routes"][task] = json!(id);
-            let undo = call.undo(format!(
-                "model route {task} {}",
-                from.as_str().unwrap_or("")
-            ));
-            (format!("用途 {task}"), from, json!(id), undo)
-        }
-        "effort" | "thinking" => {
-            let (id, value) = if after.is_empty() {
-                (chat.as_str(), first)
-            } else {
-                (first, after)
-            };
-            known(id)?;
-            let (field, to) = match (name, value) {
-                ("effort", value) => ("reasoning_effort", json!(need(value, "档位")?)),
-                (_, "on") => ("thinking_enabled", json!(true)),
-                (_, "off") => ("thinking_enabled", json!(false)),
-                _ => return Err(said("要写 on 或 off。")),
-            };
-            let from = document["profiles"][id][field].clone();
-            document["profiles"][id][field] = to.clone();
-            let back = match &from {
-                Value::Bool(on) => {
-                    format!("model thinking {id} {}", if *on { "on" } else { "off" })
-                }
-                Value::String(level) => format!("model effort {id} {level}"),
-                _ => format!("model unset {id} {field}"),
-            };
-            (format!("{id} {field}"), from, to, call.undo(back))
-        }
-        "edit" | "unset" => {
-            known(need(first, "模型配置名")?)?;
-            let (field, value) = word(after);
-            let field = need(field, "参数")?;
-            let profile = &mut document["profiles"][first];
-            let from = profile[field].clone();
-            let to = if name == "unset" {
-                profile
-                    .as_object_mut()
-                    .ok_or("validation_error")?
-                    .remove(field);
-                Value::Null
-            } else {
-                let value = need(value, "值")?;
-                let to = if from.is_string() {
-                    json!(value)
-                } else {
-                    typed(value)
-                };
-                profile[field] = to.clone();
-                to
-            };
-            let back = match &from {
-                Value::Null => format!("model unset {first} {field}"),
-                Value::String(text) => format!("model edit {first} {field} {text}"),
-                other => format!("model edit {first} {field} {other}"),
-            };
-            (format!("{first} {field}"), from, to, call.undo(back))
-        }
-        "add" => {
-            let (from, after) = word(after);
-            let (model, extra) = word(after);
-            if !extra.is_empty() {
-                return Err(unavailable());
-            }
-            known(need(from, "已有配置名")?)?;
-            let model = need(model, "模型 ID")?;
-            if document["profiles"].get(first).is_some() {
-                return Err(said(format!("已经有模型配置“{first}”。")));
-            }
-            let mut profile = document["profiles"][from].clone();
-            profile["model"] = json!(model);
-            document["profiles"][first] = profile;
-            (
-                format!("模型配置 {first}"),
-                Value::Null,
-                json!(model),
-                call.undo(format!("model delete {first}")),
-            )
-        }
-        "delete" => {
-            known(need(first, "模型配置名")?)?;
-            let used = document["routes"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .find(|(_, id)| **id == first)
-                .map(|(task, _)| task.clone());
-            if let Some(task) = used {
-                return Err(said(format!("用途 {task} 还在用 {first}，先改用途。")));
-            }
-            let from = document["profiles"][first]["model"].clone();
-            document["profiles"]
-                .as_object_mut()
-                .ok_or("validation_error")?
-                .remove(first);
-            (
-                format!("模型配置 {first}"),
-                from,
-                Value::Null,
-                "不能撤回".to_owned(),
-            )
-        }
-        _ => return Err(unavailable()),
-    };
-    let result = call
-        .write(
-            "model.apply",
-            json!({"expected_revision":revision,"document":document}),
-        )
-        .await?;
-    done(
-        Changed {
-            what,
             from,
             to,
             undo,

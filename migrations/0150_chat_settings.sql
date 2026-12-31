@@ -33,3 +33,11 @@ END;
 -- An irreversible command Yuki was asked for in an ordinary message. The message is no command, so its line is
 -- kept here until its sender confirms it.
 ALTER TABLE chat_commands ADD COLUMN line TEXT;
+-- A paid trial of a model, recorded before it is sent. One request tries a model once, whatever becomes of it.
+CREATE TABLE chat_trials(
+ source TEXT NOT NULL,
+ profile TEXT NOT NULL,
+ -- Empty until its outcome is known.
+ result TEXT CHECK(json_valid(result)),
+ PRIMARY KEY(source,profile)
+);

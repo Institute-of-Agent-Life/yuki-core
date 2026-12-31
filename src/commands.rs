@@ -8,6 +8,7 @@
 mod catalog;
 mod changes;
 mod local;
+mod models;
 mod run;
 mod settings;
 
@@ -33,8 +34,15 @@ pub enum Change {
     Perform(i64),
     /// The answer to a command that ran outside this store, and what it was when it changed something.
     Settle(i64, String, Option<Ran>),
-    /// The reply to an irreversible command that now waits for confirmation.
-    Ask(i64, String),
+    /// The reply to an irreversible command that now waits for confirmation, and the line to run then
+    /// when it names what was reviewed.
+    Ask(i64, String, Option<String>),
+    /// A model about to be tried for a request, or what came of it.
+    Trial {
+        source: String,
+        profile: String,
+        result: Option<serde_json::Value>,
+    },
     /// Its sender may no longer be answered.
     Abandon(i64),
 }
@@ -43,6 +51,8 @@ pub enum Change {
 pub struct Ran {
     found: Found,
     answer: String,
+    /// What `undo` needs beyond the answer.
+    detail: serde_json::Value,
 }
 
 /// The sender of a command, as the store knows them now.
@@ -520,12 +530,52 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
         Change::Settle(event, text, ran) => {
             let (who, _) = caller(conn, *event).await?;
             if let Some(ran) = ran {
-                changes::answered(conn, &who, &ran.found, &ran.answer).await?;
+                changes::answered(conn, &who, &ran.found, &ran.answer, &ran.detail).await?;
             }
             finish(conn, &who, "done", text).await?;
         }
-        Change::Ask(event, text) => {
+        Change::Trial {
+            source,
+            profile,
+            result: Some(result),
+        } => {
+            sqlx::query("UPDATE chat_trials SET result=? WHERE source=? AND profile=?")
+                .bind(result.to_string())
+                .bind(source)
+                .bind(profile)
+                .execute(conn)
+                .await?;
+        }
+        Change::Trial {
+            source,
+            profile,
+            result: None,
+        } => {
+            let new = sqlx::query(
+                "INSERT INTO chat_trials(source,profile) VALUES(?,?) ON CONFLICT DO NOTHING",
+            )
+            .bind(source)
+            .bind(profile)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+            let known: Option<String> =
+                sqlx::query_scalar("SELECT result FROM chat_trials WHERE source=? AND profile=?")
+                    .bind(source)
+                    .bind(profile)
+                    .fetch_one(conn)
+                    .await?;
+            let known: Option<serde_json::Value> =
+                known.map(|text| serde_json::from_str(&text)).transpose()?;
+            return Ok(json!({"new":new == 1,"result":known}));
+        }
+        Change::Ask(event, text, line) => {
             let (who, _) = caller(conn, *event).await?;
+            sqlx::query("UPDATE chat_commands SET line=coalesce(?,line) WHERE event=?")
+                .bind(line)
+                .bind(event)
+                .execute(&mut *conn)
+                .await?;
             finish(conn, &who, "asked", text).await?;
         }
         Change::Abandon(event) => {
@@ -587,10 +637,17 @@ async fn way(store: &Store, who: &Caller, found: Found, prefix: &'static str) ->
     }
     match run::run(store, who, &found, prefix).await {
         Ok(answer) if found.command.changes => {
-            let text = answer.clone();
-            Way::Outside(Ok(text), Some(Ran { found, answer }))
+            let text = answer.text.clone();
+            Way::Outside(
+                Ok(text),
+                Some(Ran {
+                    found,
+                    answer: answer.text,
+                    detail: answer.detail,
+                }),
+            )
         }
-        result => Way::Outside(result, None),
+        result => Way::Outside(result.map(|answer| answer.text), None),
     }
 }
 
@@ -647,9 +704,10 @@ async fn step(store: &Store, event: i64) -> Result<()> {
     let change = match plan(&line, &who) {
         Plan::Say(text) => Change::Settle(event, text, None),
         Plan::Ask(found) => match run::impact(store, &who, &found).await {
-            Ok(affects) => Change::Ask(
+            Ok((affects, line)) => Change::Ask(
                 event,
                 format!("{affects}\n请单独回复“确认 {event}”后执行。"),
+                line,
             ),
             Err(e) => Change::Settle(event, refusal(e.as_ref()), None),
         },

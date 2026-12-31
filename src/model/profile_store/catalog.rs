@@ -162,6 +162,79 @@ impl Catalog {
         Self::parse(&text)?;
         Ok(text)
     }
+
+    /// Set or remove named places, each only while it still has the value it is said to replace.
+    /// A place outside the public document is reached the same way; everything else stays as written.
+    pub(super) fn edit(mut self, edits: &[Value]) -> Result<String> {
+        for edit in edits {
+            let path = edit["path"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|name| name.as_str().ok_or("validation_error"))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            // Header material is never named here; a copied profile takes it along.
+            if path.is_empty() || path.get(2) == Some(&"headers") {
+                return Err("validation_error".into());
+            }
+            let mut before = &self.raw;
+            for name in &path {
+                before = &before[*name];
+            }
+            let mut before = before.clone();
+            if let (["profiles", _], Some(fields)) = (path.as_slice(), before.as_object_mut()) {
+                fields.remove("headers");
+            }
+            if before != edit["before"] {
+                return Err("version_conflict".into());
+            }
+            place(self.original.as_table_mut(), &path, &edit["after"])?;
+            if let (Some(from), ["profiles", to]) = (edit["headers_of"].as_str(), path.as_slice()) {
+                let headers = self.original["profiles"][from].get("headers").cloned();
+                if let Some(headers) = headers {
+                    self.original["profiles"][*to]["headers"] = headers;
+                }
+            }
+        }
+        let text = self.original.to_string();
+        Self::parse(&text)?;
+        Ok(text)
+    }
+}
+
+fn place(table: &mut dyn toml_edit::TableLike, path: &[&str], value: &Value) -> Result<()> {
+    let (name, rest) = path.split_first().ok_or("validation_error")?;
+    if rest.is_empty() {
+        if value.is_null() {
+            table.remove(name);
+        } else if let Some(original) = table.get_mut(name).filter(|_| !value.is_object()) {
+            replace(original, value)?;
+        } else {
+            table.insert(name, item(value)?);
+        }
+        return Ok(());
+    }
+    if table.get(name).is_none() {
+        if value.is_null() {
+            return Ok(());
+        }
+        table.insert(name, Item::Table(toml_edit::Table::new()));
+    }
+    let inner = table.get_mut(name).and_then(Item::as_table_like_mut);
+    place(inner.ok_or("validation_error")?, rest, value)
+}
+
+fn item(value: &Value) -> Result<Item> {
+    let Some(fields) = value.as_object() else {
+        let mut item = Item::None;
+        replace(&mut item, value)?;
+        return Ok(item);
+    };
+    let mut table = toml_edit::Table::new();
+    for (name, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
+        table.insert(name, item(value)?);
+    }
+    Ok(Item::Table(table))
 }
 
 fn patch_schema(target: &mut Item, submitted: &Value, definition: &Value) -> Result<()> {
