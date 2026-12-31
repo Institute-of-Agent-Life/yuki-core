@@ -351,4 +351,62 @@ mod tests {
             "a delivery after the refused picture was left pending"
         );
     }
+
+    /// An untouched delivery waits for its receiver without an attempt. One begun waits upstream's times
+    /// between its attempts, and the fifth ends it.
+    #[tokio::test]
+    async fn a_receiver_that_is_away_costs_an_attempt_only_once_the_delivery_was_begun() {
+        let dir =
+            std::env::temp_dir().join(format!("yuki-notification-away-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::bootstrap(&dir).await.unwrap();
+        let mut db = SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(dir.join("core.sqlite")),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO executions(id,origin,state) VALUES('delivery','origin','running');
+             INSERT INTO notification_publications(id,plugin,event_key,revision,digest,event,event_type,entry,
+               receiver,window,origin,delivery_execution,resume_waiting_work)
+             VALUES('pub','relay','key','1','digest',1,'notice','entry','a',1,'origin','delivery',0);
+             INSERT INTO operations(namespace,operation_id,action,target,payload,state)
+             VALUES('delivery','text','external','social.send','{}','intent');
+             INSERT INTO notification_deliveries(publication,ordinal,execution,operation)
+             VALUES('pub',0,'delivery','text');",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        const SEEN: &str = "SELECT d.state,c.attempts,CASE WHEN c.next_attempt=0 THEN 0
+             ELSE CAST(round((c.next_attempt-unixepoch('subsec')*1000)/10000.0) AS INTEGER)*10 END
+             FROM notification_deliveries d JOIN notification_outbox_control c USING(publication,ordinal)";
+        refused(&mut db, "pub", 0, "bot_unavailable").await.unwrap();
+        let untouched: (String, i64, i64) = sqlx::query_as(SEEN).fetch_one(&mut db).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO operations(namespace,operation_id,action,target,payload,state,parent,ordinal)
+             VALUES('delivery','part','external','social.part','{}','intent','text',0);",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        let mut begun = Vec::new();
+        for _ in 0..5 {
+            refused(&mut db, "pub", 0, "gateway_disconnected")
+                .await
+                .unwrap();
+            let seen: (String, i64, i64) = sqlx::query_as(SEEN).fetch_one(&mut db).await.unwrap();
+            begun.push((seen.0, seen.2));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(untouched, ("pending".to_owned(), 0, 0));
+        let waits: Vec<i64> = begun[..4].iter().map(|seen| seen.1).collect();
+        assert!(
+            begun[..4].iter().all(|seen| seen.0 == "pending"),
+            "{begun:?}"
+        );
+        assert_eq!(waits, [10, 30, 120, 600]);
+        assert_eq!(begun[4].0, "failed", "the fifth attempt is the last");
+    }
 }
