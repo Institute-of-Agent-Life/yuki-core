@@ -335,28 +335,33 @@ pub async fn append_image(
     }
     // A picture an edit has replaced since it was looked at is no longer shown (upstream `attachment_source_changed`).
     // One whose original has expired since is (upstream test_archived_work_pixels_survive_raw_cache_expiry).
-    // `named` is what the picture is read again by.
+    // `named` is what the picture is read again by; `tool` is a picture a tool gave, not one of the conversation or of
+    // Yuki's own files.
     let rows=sqlx::query("SELECT r.mime,b.bytes,0 AS n,
          (SELECT 'event_id='||h.event||'，attachment='||h.slot FROM media_handles h WHERE h.source=s.event AND h.source_slot=s.slot
-          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=s.event),s.event) ORDER BY h.slot LIMIT 1) AS named
+          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=s.event),s.event) ORDER BY h.slot LIMIT 1) AS named,0 AS tool
         FROM media_reads r JOIN media_sources s ON s.event=r.source AND s.slot=r.slot JOIN media_objects b ON b.digest=r.digest WHERE r.execution=?1 AND r.operation=?2 AND s.state IN('cached','expired')
         AND EXISTS(SELECT 1 FROM media_handles h WHERE h.source=s.event AND h.source_slot=s.slot
          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=s.event),s.event))
        UNION ALL SELECT v.mime,b.bytes,0,CASE WHEN json_valid(o.payload) AND json_type(o.payload,'$.path')='text'
-         THEN 'path='||json_extract(o.payload,'$.path') ELSE 'artifact_id='||v.id END
+         THEN 'path='||json_extract(o.payload,'$.path') ELSE 'artifact_id='||v.id END,json_valid(o.payload) AND json_type(o.payload,'$.device') IS 'text'
         FROM media_version_reads r JOIN operations o ON o.namespace=r.execution AND o.operation_id=r.operation JOIN media_versions v ON v.id=r.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2
        UNION ALL SELECT v.mime,b.bytes,p.ordinal,(SELECT 'media_artifact_handle='||a.handle FROM tool_artifacts a
-         WHERE a.execution=h.execution AND a.operation=h.operation AND a.body IS NOT NULL) FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE h.execution=?1 AND h.operation=?2
+         WHERE a.execution=h.execution AND a.operation=h.operation AND a.body IS NOT NULL),1 FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE h.execution=?1 AND h.operation=?2
        UNION ALL SELECT v.mime,b.bytes,p.ordinal,(SELECT 'media_artifact_handle='||a.handle FROM tool_artifacts a
-         JOIN host_calls h ON h.execution=a.execution AND h.operation=a.operation WHERE h.handle=r.handle AND a.body IS NOT NULL) FROM result_image_reads r JOIN host_media_presentations p ON p.handle=r.handle AND p.ordinal=r.ordinal AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2
-       UNION ALL SELECT v.mime,b.bytes,p.ordinal,'artifact_id='||v.id FROM drawing_views r JOIN drawing_images p ON p.run=r.run JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2 ORDER BY n")
+         JOIN host_calls h ON h.execution=a.execution AND h.operation=a.operation WHERE h.handle=r.handle AND a.body IS NOT NULL),1 FROM result_image_reads r JOIN host_media_presentations p ON p.handle=r.handle AND p.ordinal=r.ordinal AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2
+       UNION ALL SELECT v.mime,b.bytes,p.ordinal,'artifact_id='||v.id,1 FROM drawing_views r JOIN drawing_images p ON p.run=r.run JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2 ORDER BY n")
         .bind(exec).bind(op).fetch_all(&mut *conn).await?;
     let mut references: Vec<String> = Vec::new();
     let mut images = Vec::with_capacity(rows.len());
     for row in rows {
         let content_type: String = row.try_get("mime")?;
         let encoded = STANDARD.encode(row.try_get::<Vec<u8>, _>("bytes")?);
-        images.push(image_block(cfg.protocol, &content_type, &encoded));
+        let mut image = image_block(cfg.protocol, &content_type, &encoded);
+        if row.try_get::<bool, _>("tool")? {
+            crate::model::profile_store::wire::tool_image(cfg, &mut image);
+        }
+        images.push(image);
         if let Some(named) = row.try_get::<Option<String>, _>("named")?
             && !references.contains(&named)
         {

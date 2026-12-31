@@ -540,7 +540,12 @@ async fn update(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    tree::detail(conn, s, id).await
+    let mut told = tree::detail(conn, s, id).await?;
+    if told["status"] == "active" {
+        // The Work this turn is in: it is running, as its start said.
+        told["status"] = json!("running");
+    }
+    Ok(told)
 }
 /// Whether `id` is a worker of Yuki's own that this turn may take up again: one under its Work, or with no
 /// Work of its own any the same person started here.

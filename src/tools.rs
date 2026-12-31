@@ -175,10 +175,25 @@ pub async fn perform(
                         let mut shell = initial;
                         shell["state"] = json!("confirmed");
                         let overhead = shell.to_string().chars().count().saturating_sub(4);
-                        tokio::task::spawn_blocking(move || {
+                        let page = tokio::task::spawn_blocking(move || {
                             snapshot.page(&args, budget.saturating_sub(overhead))
                         })
-                        .await?
+                        .await??;
+                        match page["error_code"].as_str() {
+                            // A place that is not there is a refusal, not a page.
+                            Some(code) => {
+                                let detail = page["detail"].as_str().unwrap_or_default();
+                                let mut refusal = contract::Refusal::new(code, detail);
+                                if let Some(facts) = page.as_object() {
+                                    let mut facts = facts.clone();
+                                    facts.remove("error_code");
+                                    facts.remove("detail");
+                                    refusal.choices = Value::Object(facts);
+                                }
+                                Err(refusal.into())
+                            }
+                            None => Ok(page),
+                        }
                     }
                     Err(e) => Err(e),
                 }

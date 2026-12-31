@@ -216,6 +216,7 @@ pub async fn prepare(
         let result = (!ended).then(|| answering.protocol.decode(&raw, task, &answering, &body));
         let fresh_mail = crate::work::has_mail(conn, exec).await?;
         let mut continue_turn = !fresh.is_empty() || fresh_mail;
+        let mut batch = false;
         match result {
             None => {}
             Some(Ok(mut parsed)) => {
@@ -283,6 +284,7 @@ pub async fn prepare(
                         return Ok(Value::Null);
                     }
                     continue_turn = true;
+                    batch = true;
                 }
                 if !continue_turn {
                     // A search is no answer, and nothing says that asking again would not repeat it.
@@ -350,6 +352,9 @@ pub async fn prepare(
                 p.user(&mut body, &format!("Correct the structured result: {err}"))?;
             }
         }
+        if batch && super::observed::give_way(conn, exec).await? {
+            return Ok(Value::Null);
+        }
         if crate::work::bound(conn, exec).await?.is_some() {
             let mut state = crate::work::context(conn, exec).await?;
             let (inbox, last) = crate::work::private_input(conn, exec).await?;
@@ -363,11 +368,11 @@ pub async fn prepare(
             )?;
         }
         observed = super::observed::read(conn, exec, zone).await?;
-        for (_, line) in &observed {
-            p.user(&mut body, line)?;
-        }
-        if !fresh.is_empty() {
-            p.user(&mut body, &material.text)?;
+        for line in
+            super::observed::merged(conn, exec, &material.text, &fresh, &observed, zone, audio)
+                .await?
+        {
+            p.user(&mut body, &line)?;
         }
         shape = (hop, answering);
     } else {

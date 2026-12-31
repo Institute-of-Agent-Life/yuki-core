@@ -48,7 +48,7 @@ def scenes(ctx):
             _, _, answer = said(peer, "what did I say")
             raw, answer = ask(answer, ("page", "read_chat", {}))
             page = result(raw, "page")
-            handle = json.loads(page)["read_more"]["handle"]
+            handle = json.loads(page)["artifact_handle"]
             ctx.check("AGENT_TOOL_RESULT_MAX_CHARACTERS bounds what the model sees", len(json.dumps(
                 json.loads(page), ensure_ascii=False, separators=(",", ":"))) <= 600 and LONG not in page)
             raw, answer = ask(answer, ("soon", "read_result", {"handle": handle}))
@@ -70,10 +70,10 @@ def scenes(ctx):
             packet, _, answer = said(peer, "again")
             raw, answer = ask(answer, ("page", "read_chat", {"order": "oldest"}))
             page = json.loads(result(raw, "page"))
+            # capabilities/results.py:205-215 and :435-487: the limit counts an object's keys as well.
             ctx.equal("TOOLING_RESULT_ITEM_LIMIT shortens a list that would fit",
-                      (page["reason"], len(json.loads(page["preview"])["events"])), ("items", 1))
+                      (page["truncated"], len(page["data"])), (True, 1))
             ctx.check("without stored results there is nothing more to read", "read_more" not in page)
-            ctx.check("a larger limit shows the whole message", LONG in page["preview"])
             reply(answer, "abcdefghij")
             ctx.equal("a turn's final text is whole within the limit", final(packet), "abcdefghij")
 
@@ -103,4 +103,10 @@ def scenes(ctx):
                     reply(model.receive(timeout=1)[1])
             except queue.Empty:
                 pass
+        with d.running(AGENT_TOOL_RESULT_MAX_CHARACTERS="32000"), closing(d.connect()) as peer:
+            prove(peer, "100")
+            _, _, answer = said(peer, "once more")
+            raw, answer = ask(answer, ("page", "read_chat", {"order": "oldest"}))
+            ctx.check("a larger limit shows the whole message", LONG in result(raw, "page"))
+            reply(answer, "")
     return {"subtasks": len(runs)}
