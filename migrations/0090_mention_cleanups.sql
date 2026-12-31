@@ -1,6 +1,6 @@
--- What each forget took out of a message somebody else sent: which of its mentions, by their order, and the
--- account stages whose numbers left its text. The message keeps no trace of whom they named, so a redelivery
--- is cleaned by this row and not by who holds a number when it arrives.
+-- What each forget took out of a message that stays: which of its mentions, by their order, and the account
+-- stages whose numbers left its text. The message keeps no trace of whom they named, so a redelivery is cleaned
+-- by this row and not by who holds a number when it arrives.
 CREATE TABLE mention_cleanups(
  event INTEGER NOT NULL REFERENCES events(id),
  watermark INTEGER NOT NULL REFERENCES person_forgets(watermark),
@@ -8,22 +8,35 @@ CREATE TABLE mention_cleanups(
  stages TEXT NOT NULL CHECK(json_type(stages)='array'),
  PRIMARY KEY(event,watermark));
 CREATE INDEX mention_cleanups_watermark ON mention_cleanups(watermark,event);
--- Messages an earlier reader already cleaned still name the person in their mentions column.
-INSERT INTO mention_cleanups(event,watermark,mentions,stages)
- SELECT e.id,f.watermark,json_group_array(m.key),(
-  SELECT json_group_array(s.id) FROM assignments s JOIN accounts a ON a.id=s.account_id
-  JOIN accounts receiver ON receiver.id=e.account_id AND receiver.platform=a.platform AND receiver.namespace=a.namespace
-  JOIN forgotten_people member ON member.person=s.original_person AND member.watermark=f.watermark
-  WHERE min(coalesce(e.occurred_at,e.observed_at),e.observed_at)>=coalesce(s.started_at,CASE WHEN s.previous IS NOT NULL THEN s.first_observed END,-9223372036854775808)
-  AND min(coalesce(e.occurred_at,e.observed_at),e.observed_at)<coalesce(s.ended_at,9223372036854775807))
- FROM events e JOIN json_each(e.mentions) m JOIN forgotten_people f ON f.person=json_extract(m.value,'$.original')
- WHERE json_extract(m.value,'$.native')='[已删除用户]' GROUP BY e.id,f.watermark;
-UPDATE events SET mentions=(
- SELECT json_group_array(json(CASE WHEN json_extract(value,'$.native')='[已删除用户]'
-  THEN json_set(value,'$.original',NULL) ELSE value END)) FROM (SELECT value FROM json_each(events.mentions) ORDER BY key))
- WHERE id IN(SELECT event FROM mention_cleanups);
+-- Earlier readers left the mentions of a forgotten person as they were sent. The next start cleans them with the
+-- code a new forget runs, one forget to a transaction, before anything can read them.
+CREATE TABLE mention_cleanups_due(watermark INTEGER PRIMARY KEY REFERENCES person_forgets(watermark));
+INSERT INTO mention_cleanups_due SELECT watermark FROM person_forgets;
 DROP VIEW participation_erased_mentions;
-CREATE VIEW participation_erased_mentions AS
- SELECT event,watermark FROM mention_cleanups
- UNION
- SELECT m.event,f.watermark FROM event_person_mentions m JOIN forgotten_people f USING(person);
+DROP VIEW event_person_mentions;
+CREATE VIEW participation_erased_mentions AS SELECT event,watermark FROM mention_cleanups;
+
+-- When a message of Yuki's was composed: a number in it is whoever held it then, not when the platform confirmed it.
+ALTER TABLE social_parts ADD COLUMN planned_at INTEGER;
+CREATE TRIGGER social_part_planned AFTER INSERT ON social_parts WHEN NEW.planned_at IS NULL BEGIN
+ UPDATE social_parts SET planned_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+ WHERE namespace=NEW.namespace AND operation_id=NEW.operation_id AND ordinal=NEW.ordinal;
+END;
+
+-- A batch withdrawn before it was ever sent gives its other messages back to the queue. One that was sent may
+-- have been paid for, so none of its messages is asked about again.
+CREATE TRIGGER extraction_withdrawn AFTER UPDATE OF state ON extraction_batches
+ WHEN NEW.state='invalid' AND OLD.state<>'invalid' BEGIN
+ UPDATE extraction_events SET state='erased' WHERE batch=NEW.id AND state='reserved' AND (
+  EXISTS(SELECT 1 FROM model_attempts a WHERE a.logical=NEW.logical)
+  OR EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=extraction_events.event));
+ UPDATE extraction_events SET state='queued',batch=NULL WHERE batch=NEW.id AND state='reserved';
+ UPDATE extraction_sources SET subjects=NULL WHERE batch=NEW.id;
+END;
+DROP TRIGGER erase_extract;
+CREATE TRIGGER erase_extract AFTER INSERT ON invalidated_sources BEGIN
+ UPDATE extraction_events SET state='erased' WHERE event=NEW.source;
+ UPDATE extraction_batches SET state='invalid',diagnostic='selected_source_erased',task='{}'
+ WHERE execution IN(SELECT execution FROM main_dependencies WHERE event=NEW.source)
+  OR id IN(SELECT batch FROM extraction_sources WHERE event=NEW.source);
+END;

@@ -347,6 +347,14 @@ pub(super) async fn project(
                 .fetch_one(&mut *conn)
                 .await?;
         if r.get::<&str, _>("purpose") == "transcript" {
+            // The model is told what the store keeps: nothing a forget took out of this message.
+            if let (Some(text), Some(event)) = (
+                body["data"]["text"].as_str().map(str::to_owned),
+                r.get::<Option<i64>, _>("source"),
+            ) {
+                let kept = crate::privacy::mentions::transcript(conn, event, &text).await?;
+                body["data"]["text"] = json!(kept);
+            }
             let text = body["data"]["text"].as_str();
             let result = if let (Some(text), Some(event), Some(segment)) = (
                 text,
