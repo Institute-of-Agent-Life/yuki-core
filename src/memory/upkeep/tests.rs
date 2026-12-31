@@ -843,6 +843,7 @@ async fn a_merge_reads_both_private_chats_as_one_persons() {
         archived_evidence: false,
         write_subject: None,
         base: crate::history::query::Scope {
+            whole: false,
             entries: vec!["private".into()],
             home: "private".into(),
             subject: WHO.into(),
