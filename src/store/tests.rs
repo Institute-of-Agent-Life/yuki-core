@@ -1143,57 +1143,111 @@ async fn plugins_the_switch_keeps_off_come_back_as_they_were() {
     assert_eq!(enabled(conn).await, none);
 }
 
-/// Two spellings of one QQ number were two accounts of two people. The one that was closed or forgotten
-/// answers for the number; an open number's people become one.
+/// Two spellings of one QQ number were two accounts. One of them has the number afterwards: a Bot's before a
+/// person's, a closed one before an open one of the same person. No two people become one, and a message known
+/// under the other spelling is still known.
 #[tokio::test]
-async fn two_spellings_of_a_qq_number_become_one_account() {
+async fn a_qq_number_has_one_account_and_joins_nobody() {
     use crate::identity::{assignment::Action, person::Change};
+    use crate::ingress::admit::{Frame, from_gateway};
+    const BEFORE: &str = "00000000-0000-4000-8000-000000000";
     let (_temp, mut driver, _readers) = fixture().await;
     let conn = driver.connection();
-    let person = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
-    let mut stages = std::collections::BTreeMap::new();
-    for (n, native, label) in [
-        (1, "0200", "closed"),
-        (2, "200", "seen later"),
-        (3, "0300", ""),
-        (4, "300", "Alice"),
-        (5, "0400", "alone"),
-        (6, "label", "no number"),
-    ] {
-        crate::identity::person::apply(conn, &Change::Create(person(n), label.into()))
+    let person = |n: u32| format!("{BEFORE}{n:03}");
+    for n in 1..=16 {
+        crate::identity::person::apply(conn, &Change::Create(person(n), format!("P{n}")))
             .await
             .unwrap();
-        // As an operator could write them before numbers had one spelling.
+    }
+    // As an operator could write them before numbers had one spelling. No person: a Bot's own account.
+    let mut stages = std::collections::BTreeMap::new();
+    for (native, owner) in [
+        // Two people with a number each, and one number between them.
+        ("0200", Some(1)),
+        ("202", Some(1)),
+        ("200", Some(2)),
+        ("201", Some(2)),
+        // One number of one person, whose first spelling an operator closed.
+        ("0300", Some(3)),
+        ("300", Some(3)),
+        // A closed spelling and somebody else's open one.
+        ("0310", Some(4)),
+        ("310", Some(5)),
+        ("0400", Some(6)),
+        ("label", Some(7)),
+        // The Bot was opened after the person who had its number.
+        ("500", Some(8)),
+        ("0500", None),
+        ("0600", None),
+        ("600", None),
+        // One person's two spellings, both open.
+        ("0700", Some(9)),
+        ("700", Some(9)),
+    ] {
         let opened = crate::identity::assignment::apply(
             conn,
             &Action::Open {
                 platform: "qq".into(),
                 namespace: "spelling".into(),
-                native: format!("before-{n}"),
+                native: format!("before-{native}"),
                 observed: 1,
-                person: Some(person(n)),
-                start: None,
+                person: owner.map(person),
+                start: Some(1),
             },
         )
         .await
         .unwrap();
         sqlx::query("UPDATE accounts SET native=? WHERE native=?")
             .bind(native)
-            .bind(format!("before-{n}"))
+            .bind(format!("before-{native}"))
             .execute(&mut *conn)
             .await
             .unwrap();
-        stages.insert(n, opened["assignment"].as_str().unwrap().to_owned());
+        stages.insert(
+            native,
+            (
+                opened["account"].as_str().unwrap().to_owned(),
+                opened["assignment"].as_str().unwrap().to_owned(),
+            ),
+        );
     }
-    let close = Action::Enabled {
-        stage: stages[&1].clone(),
-        enabled: false,
-        at: 2,
+    for native in ["0300", "0310"] {
+        let close = Action::Enabled {
+            stage: stages[native].1.clone(),
+            enabled: false,
+            at: 2,
+        };
+        crate::identity::assignment::apply(conn, &close)
+            .await
+            .unwrap();
+    }
+    // Merged one after another by a build that left the steps between.
+    for n in 11..=16 {
+        sqlx::query("UPDATE persons SET current_root=? WHERE id=?")
+            .bind(person(n - 1))
+            .bind(person(n))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    let message = |native: &str, source: &str| -> Frame {
+        serde_json::from_value(json!({"source":source,"native_id":source,"account":stages[native].0,
+            "bot_stage":stages["0600"].1,"space":null,"topic":null,"occurred":10,"observed":20,"kind":"message",
+            "segments":[{"type":"text","text":"再说一遍"}]}))
+        .unwrap()
     };
-    crate::identity::assignment::apply(conn, &close)
+    let (first, _) = from_gateway(conn, message("0700", "m1"), true)
         .await
         .unwrap();
-    crate::identity::person::apply(conn, &Change::Admin(person(4), true))
+    assert_eq!(first["accepted"], true);
+    // The plain spelling has messages as well, so it keeps the number.
+    for (native, source) in [("700", "m2"), ("0200", "m3")] {
+        from_gateway(conn, message(native, source), true)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql("DROP TABLE qq_account_spellings")
+        .execute(&mut *conn)
         .await
         .unwrap();
     sqlx::raw_sql(include_str!("../../migrations/0140_qq_account_numbers.sql"))
@@ -1201,57 +1255,72 @@ async fn two_spellings_of_a_qq_number_become_one_account() {
         .await
         .unwrap();
 
-    let current: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT a.native,s.original_person,s.status FROM accounts a JOIN assignments s ON s.account_id=a.id
-         WHERE a.namespace='spelling' AND a.native NOT LIKE '%#%' ORDER BY a.native",
+    let current: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT a.native,s.original_person,s.status,a.id FROM accounts a JOIN assignments s ON s.account_id=a.id
+         WHERE a.namespace='spelling' ORDER BY a.native",
     )
     .fetch_all(&mut *conn)
     .await
     .unwrap();
-    let is = |n: u32, native: &str, status: &str| (native.to_owned(), person(n), status.to_owned());
-    // Of two equal accounts either may answer: their people are one.
-    assert_eq!(current[0], is(1, "200", "disabled"));
+    let row = |native: &str, owner: Option<u32>, status: &str, was: &str| {
+        (
+            native.to_owned(),
+            owner.map(person),
+            status.to_owned(),
+            stages[was].0.clone(),
+        )
+    };
     assert_eq!(
-        (current[1].0.as_str(), current[1].2.as_str()),
-        ("300", "active")
+        current,
+        [
+            row("0200", Some(1), "disabled", "0200"),
+            // The closed account answers for the number of the one person who has both.
+            row("0300", Some(3), "disabled", "300"),
+            row("0310", Some(4), "disabled", "0310"),
+            row("0500", Some(8), "disabled", "500"),
+            // Of a Bot's two accounts the one that was in use is the Bot.
+            row("0600", None, "disabled", "600"),
+            row("0700", Some(9), "active", "0700"),
+            row("200", Some(2), "active", "200"),
+            row("201", Some(2), "active", "201"),
+            row("202", Some(1), "active", "202"),
+            row("300", Some(3), "disabled", "0300"),
+            row("310", Some(5), "disabled", "310"),
+            row("400", Some(6), "active", "0400"),
+            row("500", None, "active", "0500"),
+            row("600", None, "active", "0600"),
+            row("700", Some(9), "active", "700"),
+            row("label", Some(7), "active", "label"),
+        ]
     );
-    assert_eq!(
-        current[2..],
-        [is(5, "400", "active"), is(6, "label", "active")]
-    );
-    let status: String = sqlx::query_scalar("SELECT status FROM assignments WHERE id=?")
-        .bind(&stages[&2])
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-    assert_eq!(status, "disabled", "another spelling opens a closed number");
-    let joined: Vec<(String, Option<String>, bool)> =
-        sqlx::query_as("SELECT id,current_root,admin FROM persons WHERE id IN(?,?,?) ORDER BY id")
-            .bind(person(2))
-            .bind(person(3))
-            .bind(person(4))
+    let roots: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id,current_root FROM persons WHERE id LIKE ?||'%' ORDER BY id")
+            .bind(BEFORE)
             .fetch_all(&mut *conn)
             .await
             .unwrap();
+    let expected: Vec<_> = (1..=16)
+        .map(|n| (person(n), (n > 10).then(|| person(10))))
+        .collect();
     assert_eq!(
-        joined,
-        [
-            (person(2), None, false),
-            (person(3), Some(person(4)), false),
-            (person(4), None, true)
-        ]
+        roots, expected,
+        "a person was joined, or is more than one step from who they are now"
     );
-    let left: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'qq_account_%' OR name='qq_person_joins'",
-    )
-    .fetch_one(conn)
-    .await
-    .unwrap();
-    assert_eq!(left, 0);
+
+    // A message of the one person is the same message under either spelling, and is not run again. The number
+    // two people have shares nothing.
+    let (again, created) = from_gateway(conn, message("700", "m1"), true)
+        .await
+        .unwrap();
+    assert_eq!((&again, created), (&first, false));
+    let (_, created) = from_gateway(conn, message("200", "m3"), true)
+        .await
+        .unwrap();
+    assert!(created, "one person's message is taken for another's");
 }
 
 /// A minute's requests are all counted, however many there are; commands and chat are counted apart,
-/// and a refused request takes no place.
+/// and a refused request takes no place. The minute is the one they were let through in.
 #[tokio::test]
 async fn a_minute_of_requests_is_counted_whole() {
     use crate::ingress::limits::within;
@@ -1259,31 +1328,196 @@ async fn a_minute_of_requests_is_counted_whole() {
     let conn = driver.connection();
     seed_history_event(conn).await;
     sqlx::raw_sql("INSERT INTO entries(id,scope,space) VALUES('group','group','[\"qq\",\"history\",\"700\"]');
-      WITH RECURSIVE n(i) AS(SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<5005)
+      WITH RECURSIVE n(i) AS(SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<5006)
       INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
        SELECT i,'scope','m'||i,'group','a','00000000-0000-4000-8000-000000000088','human','self',
-        CASE i WHEN 5005 THEN 160000 ELSE 100000 END,'{\"kind\":\"message\",\"text\":\"hi\"}','[]' FROM n;
-      INSERT INTO admitted_requests SELECT id,raw_actor,'[\"qq\",\"history\",\"700\"]','chat',observed_at
+        1000,'{\"kind\":\"message\",\"text\":\"hi\"}','[]' FROM n;
+      INSERT INTO admitted_requests SELECT id,raw_actor,'[\"qq\",\"history\",\"700\"]','chat',100000
        FROM events WHERE id BETWEEN 2 AND 5000;")
         .execute(&mut *conn)
         .await
         .unwrap();
     // 4999 were let through. Each limit has one place left, and the refused message takes none.
     for limits in [[Some(5000), None], [None, Some(5000)]] {
-        assert!(within(conn, 5001, false, limits).await.unwrap());
-        assert!(!within(conn, 5002, false, limits).await.unwrap());
-        assert!(within(conn, 5003, true, limits).await.unwrap());
+        assert!(within(conn, 5001, false, 100_000, limits).await.unwrap());
+        assert!(!within(conn, 5002, false, 100_000, limits).await.unwrap());
+        assert!(within(conn, 5003, true, 100_000, limits).await.unwrap());
         sqlx::query("DELETE FROM admitted_requests WHERE event>5000")
             .execute(&mut *conn)
             .await
             .unwrap();
     }
-    assert!(within(conn, 5005, false, [Some(1), Some(1)]).await.unwrap());
+    let one = [Some(1), Some(1)];
+    assert!(within(conn, 5005, false, 160_000, one).await.unwrap());
     let kept: Vec<i64> = sqlx::query_scalar("SELECT event FROM admitted_requests")
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await
         .unwrap();
     assert_eq!(kept, [5005], "requests older than the minute are kept");
+    // It was seen long before it was let through, and still holds its place for a minute.
+    assert!(!within(conn, 5006, false, 161_000, one).await.unwrap());
+}
+
+/// A group's switch is counted among its sender's commands and its group's, whether or not the group or the
+/// sender is known here. The same switch again keeps its answer and takes no second place.
+#[tokio::test]
+async fn a_group_switch_is_counted_once_as_a_command() {
+    use crate::ingress::{
+        group_recovery::Source,
+        limits::{Switch, switch_within, within},
+    };
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    let asked = |sender: &str, group: &str, occurred: i64, bot: &str| Switch {
+        source: Source {
+            namespace: "history".into(),
+            group: group.into(),
+            bot: bot.into(),
+            stage: "self".into(),
+            sender: sender.into(),
+            native: format!("{bot}-{occurred}"),
+            occurred,
+            session: 1,
+        },
+        enable: true,
+    };
+    let limits = [Some(2), Some(3)];
+    for (switch, allowed, first) in [
+        (asked("1", "700", 1, "2"), true, true),
+        (asked("1", "700", 1, "2"), true, false),
+        // Another Bot of the group heard the same one.
+        (asked("1", "700", 1, "3"), true, false),
+        (asked("1", "701", 2, "2"), true, true),
+        (asked("1", "702", 3, "2"), false, true),
+        (asked("1", "702", 3, "2"), false, false),
+        // Nobody this Host knows, in the group's last two places.
+        (asked("9", "700", 4, "2"), true, true),
+        (asked("8", "700", 5, "2"), true, true),
+        (asked("7", "700", 6, "2"), false, true),
+    ] {
+        assert_eq!(
+            switch_within(conn, &switch, 100_000, limits).await.unwrap(),
+            json!({"allowed":allowed,"first":first}),
+            "{} {}",
+            switch.source.sender,
+            switch.source.occurred
+        );
+    }
+    // The sender's commands and switches share one minute, and chat has its own.
+    assert!(!within(conn, 1, true, 100_000, limits).await.unwrap());
+    assert!(within(conn, 1, false, 100_000, limits).await.unwrap());
+}
+
+/// What is a command, a confirmation or chat is read once, after the Bot's own mentions in front.
+#[tokio::test]
+async fn a_message_is_read_the_same_way_for_everyone() {
+    use crate::{
+        ingress::{
+            admit::Frame,
+            reading::{Ask, read},
+        },
+        privacy::confirmation::Request,
+    };
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql("WITH n(i) AS(VALUES(2),(3),(9))
+      INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+       SELECT i,'scope','m'||i,'private','a','00000000-0000-4000-8000-000000000088','human','self',1,'{\"kind\":\"message\"}','[]' FROM n;
+      INSERT INTO accepted_sources(event_id) VALUES(2);
+      INSERT INTO executions(id,source,original_actor,state) VALUES('asked',2,'00000000-0000-4000-8000-000000000088','completed');
+      INSERT INTO chat_commands(event,execution,state) VALUES(2,'asked','asked');
+      INSERT INTO own_erasure_previews VALUES(3,'00000000-0000-4000-8000-000000000088','[]');")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let text = |text: &str| json!([{"type":"text","text":text}]);
+    let mention = |account: &str, segment: usize, end: usize| {
+        json!({"type":"mention","account":account,"native":"2","label":"Yuki",
+            "span":{"segment":segment,"start":0,"end":end}})
+    };
+    let rendered = |account: &str, said: &str| {
+        (
+            json!([mention(account, 0, 9), {"type":"text","text":said}]),
+            Some(format!("[提及Agent]{said}")),
+        )
+    };
+    let quoted = json!([{"type":"reply","native_id":"1"},{"type":"text","text":"确认 2"}]);
+    for ((segments, shown), expected) in [
+        (rendered("b", " /ai help"), "command"),
+        (rendered("b", " 确认 2"), "confirm"),
+        (rendered("b", " 你好"), "chat"),
+        (rendered("a", " /ai help"), "chat"),
+        ((text("[提及Agent] /ai help"), None), "chat"),
+        (
+            (
+                json!([{"type":"text","text":"@bot /ai help"}, mention("b", 0, 4)]),
+                None,
+            ),
+            "command",
+        ),
+        ((text("/ai 你好"), None), "chat"),
+        ((text("/ai status"), None), "command"),
+        ((text("/ai admin session compact"), None), "session"),
+        ((text("/ai forgetme"), None), "preview"),
+        ((text("/ai forgetme 确认 3"), None), "invalid"),
+        ((text("确认 2"), None), "confirm"),
+        ((quoted, None), "invalid"),
+        ((text("确认 3"), None), "agree"),
+        // Nothing waits under this number, whatever else waits.
+        ((text("确认 7"), None), "chat"),
+        ((text("确认收到"), None), "chat"),
+    ] {
+        let frame: Frame = serde_json::from_value(json!({"source":"m9","native_id":null,"account":"a",
+            "bot_stage":"self","space":null,"topic":null,"occurred":null,"observed":1,"kind":"message",
+            "segments":segments,"text":shown}))
+        .unwrap();
+        let reading = read(conn, 9, &frame).await.unwrap();
+        let asked = match reading.ask {
+            Ask::Chat => "chat",
+            Ask::Session => "session",
+            Ask::Command => "command",
+            Ask::Plugin(_) => "plugin",
+            Ask::Confirm(_) => "confirm",
+            Ask::Forget(Request::Preview) => "preview",
+            Ask::Forget(Request::Invalid) => "invalid",
+            Ask::Forget(Request::Agree(_)) => "agree",
+        };
+        assert_eq!(asked, expected, "{}", reading.text);
+    }
+}
+
+/// What a limit refused is in nothing a model reads later.
+#[tokio::test]
+async fn a_refused_message_is_in_no_history() {
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::query("INSERT INTO accepted_sources(event_id) VALUES(1)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let person = "00000000-0000-4000-8000-000000000088";
+    sqlx::query(
+        "INSERT INTO executions(id,source,original_actor,state) VALUES('refused',1,?,'pending')",
+    )
+    .bind(person)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO limited_inputs(event,execution,notice) VALUES(1,'refused','late')")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let shown: (bool, bool) = sqlx::query_as(&format!(
+        "SELECT (SELECT visible FROM history_items WHERE source_event=1),NOT {}",
+        crate::context::event::command("1")
+    ))
+    .fetch_one(conn)
+    .await
+    .unwrap();
+    assert_eq!(shown, (false, false));
 }
 
 async fn close_group(conn: &mut SqliteConnection, group: &str) {

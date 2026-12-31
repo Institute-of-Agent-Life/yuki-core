@@ -336,21 +336,8 @@ pub(crate) async fn more(
     Ok(out)
 }
 
-pub async fn route(conn: &mut SqliteConnection, event: i64, frame: &admit::Frame) -> Result<bool> {
-    let text = frame.text.clone().unwrap_or_else(|| {
-        frame
-            .segments
-            .iter()
-            .filter_map(|s| {
-                if let admit::Segment::Text { text } = s {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect()
-    });
-    let (ai, rest) = words(&text);
+pub(crate) async fn route(conn: &mut SqliteConnection, event: i64, text: &str) -> Result<bool> {
+    let (ai, rest) = words(text);
     if !ai.eq_ignore_ascii_case("/ai") {
         return Ok(false);
     }
@@ -380,15 +367,6 @@ pub async fn route(conn: &mut SqliteConnection, event: i64, frame: &admit::Frame
     ) || (op == "list" && !args.is_empty())
     {
         return Ok(false);
-    }
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM memory_command_events WHERE event=?)",
-    )
-    .bind(event)
-    .fetch_one(&mut *conn)
-    .await?
-    {
-        return Ok(true);
     }
     let claim = admit::claim(conn, event).await?;
     let exec = claim["execution"]

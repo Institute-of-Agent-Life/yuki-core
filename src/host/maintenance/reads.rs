@@ -41,7 +41,7 @@ pub(super) async fn history(db: &mut SqliteConnection, c: &Change, g: &Granted) 
         );
     }
     let after = c.params["after"].as_i64().unwrap_or(0);
-    let ids:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM events e JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE e.entry_id=? AND e.id>? AND p.enabled AND r.enabled AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) ORDER BY e.id LIMIT 8")
+    let ids:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM events e JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE e.entry_id=? AND e.id>? AND p.enabled AND r.enabled AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) ORDER BY e.id LIMIT 8")
         .bind(&g.policy.entry).bind(after).fetch_all(&mut *db).await?;
     let items = history_previews(db, c, g, ids.iter().copied()).await?;
     Ok(json!({"items":items,"next_event":ids.last().copied().unwrap_or(after)}))
@@ -74,6 +74,7 @@ async fn reflection_context(
            ),0)
            AND json_extract(e.envelope,'$.kind')='message'
            AND NOT EXISTS(SELECT 1 FROM main_controls WHERE event=e.id)
+           AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id)
            AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
          ORDER BY e.id DESC LIMIT 4",
     )

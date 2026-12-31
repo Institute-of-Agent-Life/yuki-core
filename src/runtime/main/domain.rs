@@ -199,7 +199,11 @@ pub async fn admit_human(
     let row=sqlx::query("SELECT e.entry_id,e.raw_actor,e.envelope,c.scope FROM events e JOIN entries c ON c.id=e.entry_id WHERE e.id=? AND c.closed_at IS NULL")
         .bind(event).fetch_one(&mut *conn).await?;
     let (entry, actor): (String, String) = (row.try_get("entry_id")?, row.try_get("raw_actor")?);
-    let text = human_text(row.try_get("envelope")?)?;
+    let envelope: String = row.try_get("envelope")?;
+    let text = match serde_json::from_str(&envelope) {
+        Ok(frame) => crate::ingress::reading::words(conn, &frame).await?,
+        Err(_) => human_text(&envelope)?,
+    };
     let generation = window(conn, &entry).await?;
     // The ingress claim revalidates original actor and route after any concurrent assignment change.
     match crate::commands::session(&text) {
@@ -306,8 +310,18 @@ pub async fn admit_human(
         exec.to_string()
     };
     if let Some(pause) = waits {
-        let frame: admit::Frame = serde_json::from_str(row.try_get("envelope")?)?;
-        let asked = addressed::is(conn, &frame.bot_stage, &frame.segments, &text).await?;
+        let frame: admit::Frame = serde_json::from_str(&envelope)?;
+        let asked = addressed::is(
+            conn,
+            &frame.bot_stage,
+            (
+                frame.space.as_deref().unwrap_or_default(),
+                frame.topic.as_deref(),
+            ),
+            &frame.segments,
+            &text,
+        )
+        .await?;
         quiet::wait(conn, &target, fresh, asked, now + pause, now + cfg.merge_ms).await?;
     }
     sqlx::query("INSERT INTO main_inputs(event,execution) VALUES(?,?)")

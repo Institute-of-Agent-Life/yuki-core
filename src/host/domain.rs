@@ -151,7 +151,7 @@ pub(super) async fn register(
     Ok(())
 }
 /// The path a plugin registered, the plugin, whether it runs, and as which generation.
-type Command = (String, String, bool, Option<String>);
+pub(crate) type Command = (String, String, bool, Option<String>);
 
 /// The plugin command this text calls.
 pub(crate) async fn command(conn: &mut SqliteConnection, text: &str) -> Result<Option<Command>> {
@@ -165,51 +165,24 @@ pub(crate) async fn command(conn: &mut SqliteConnection, text: &str) -> Result<O
     Ok(sqlx::query_as("SELECT c.path,c.plugin,i.online AND i.enabled,i.generation FROM host_commands c JOIN host_installations i ON i.plugin=c.plugin WHERE (c.path=?1 OR substr(?1,1,length(c.path)+1)=c.path||'/' OR c.path=?2) AND EXISTS(SELECT 1 FROM json_each(i.grants) WHERE value='command.invoke') ORDER BY length(c.path) DESC LIMIT 1")
         .bind(token).bind(alias).fetch_optional(&mut *conn).await?)
 }
-pub async fn route_command(
+pub(crate) async fn route_command(
     conn: &mut SqliteConnection,
     event: i64,
-    f: &admit::Frame,
+    (path, id, online, generation): &Command,
 ) -> Result<()> {
-    let text = f.text.clone().unwrap_or_else(|| {
-        f.segments
-            .iter()
-            .filter_map(|s| {
-                if let admit::Segment::Text { text } = s {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<String>()
-    });
-    if !text.trim_start().starts_with('/') {
-        return Ok(());
-    }
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM host_command_events WHERE event=?)",
-    )
-    .bind(event)
-    .fetch_one(&mut *conn)
-    .await?
-    {
-        return Ok(());
-    }
-    let binding = command(conn, &text).await?;
-    if let Some((path, id, online, generation)) = binding {
-        // Claim once under the original human. The Main scheduler excludes this source even when offline.
-        let claim = admit::claim(conn, event).await?;
-        let exec = claim["execution"]
-            .as_str()
-            .ok_or("command lacks original execution")?;
-        sqlx::query("INSERT INTO host_command_events(event,plugin,path,execution,state,generation) VALUES(?,?,?,?,?,?)")
+    // Claim once under the original human. The Main scheduler excludes this source even when offline.
+    let claim = admit::claim(conn, event).await?;
+    let exec = claim["execution"]
+        .as_str()
+        .ok_or("command lacks original execution")?;
+    sqlx::query("INSERT INTO host_command_events(event,plugin,path,execution,state,generation) VALUES(?,?,?,?,?,?)")
             .bind(event)
             .bind(id)
             .bind(path)
             .bind(exec)
-            .bind(if online { "queued" } else { "unavailable" }).bind(generation)
+            .bind(if *online { "queued" } else { "unavailable" }).bind(generation)
             .execute(conn)
             .await?;
-    }
     Ok(())
 }
 async fn inbound(

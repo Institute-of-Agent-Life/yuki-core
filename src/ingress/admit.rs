@@ -1,7 +1,11 @@
 use crate::{
     Result,
     identity::{assignment, entry, new_id},
-    ingress::{group_recovery, space_name},
+    ingress::{
+        group_recovery,
+        reading::{self, Ask},
+        space_name,
+    },
     privacy::mentions,
     store::{Mutation, Store},
 };
@@ -520,6 +524,54 @@ async fn taken_over(conn: &mut SqliteConnection, f: &Frame) -> Result<Option<Val
     }))
 }
 
+/// The keys a private message had when its sender's number was one person's under two spellings: the
+/// account that now answers for the number has other stages than the one that sent it then.
+async fn earlier_scopes(conn: &mut SqliteConnection, f: &Frame) -> Result<Vec<String>> {
+    let earlier: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT s.account,a.id FROM qq_account_spellings s LEFT JOIN assignments a ON a.account_id=s.account
+         WHERE s.stands_for=? AND s.one",
+    )
+    .bind(&f.account)
+    .fetch_all(conn)
+    .await?;
+    let mut scopes = Vec::new();
+    for (account, stage) in earlier {
+        let before = Frame {
+            account,
+            ..f.clone()
+        };
+        for stage in [stage.as_deref(), None] {
+            let scope = before.source_scope(stage)?;
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
+    }
+    Ok(scopes)
+}
+
+/// A stored frame with every account it names as the one that answers for that number now.
+async fn spell_accounts(conn: &mut SqliteConnection, frame: &mut Frame) -> Result<()> {
+    let mentioned = frame.segments.iter_mut().filter_map(|s| match s {
+        Segment::Mention {
+            account: Some(account),
+            ..
+        } => Some(account),
+        _ => None,
+    });
+    for account in std::iter::once(&mut frame.account).chain(mentioned) {
+        let now: Option<String> =
+            sqlx::query_scalar("SELECT stands_for FROM qq_account_spellings WHERE account=?")
+                .bind(account.clone())
+                .fetch_optional(&mut *conn)
+                .await?;
+        if let Some(now) = now {
+            *account = now;
+        }
+    }
+    Ok(())
+}
+
 pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(Value, bool)> {
     let f = &request.frame;
     let verified = facts(conn, f).await?;
@@ -559,6 +611,14 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         }
         existing = stored(conn, &scope_of(&Some(space.clone()))?, &f.source).await?;
     }
+    if existing.is_none() && f.space.is_none() {
+        for scope in earlier_scopes(conn, f).await? {
+            existing = stored(conn, &scope, &f.source).await?;
+            if existing.is_some() {
+                break;
+            }
+        }
+    }
     // The frame without somebody forgotten, when this one names them.
     let mut cleaned = None;
     let (id, eligible, created) = if let Some(row) = existing {
@@ -572,6 +632,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         original.observed = f.observed; // Arrival timestamps may differ on redelivery.
         original.space =
             group_recovery::canonical(conn, original.space.as_deref(), &original.bot_stage).await?;
+        spell_accounts(conn, &mut original).await?;
         // A person it mentions may have been forgotten since; the stored copy no longer names them.
         let mut again = f.clone();
         let unmarked = again.unmark_stickers(&original);
@@ -719,19 +780,33 @@ async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -
     .await?
     .rows_affected()
         == 1;
-    if !super::limits::admit(conn, event, frame, inserted).await? {
-        return Ok(inserted);
+    // A message is read, counted and routed in the transaction that first accepts it, and never again.
+    if !inserted {
+        return Ok(false);
+    }
+    let reading = reading::read(conn, event, frame).await?;
+    if !super::limits::admit(conn, event, &reading).await? {
+        return Ok(true);
     }
     if let Some(work) = &frame.answer_work_id {
         crate::work::questions::explicit(conn, event, work).await?;
-    } else if !crate::commands::confirm(conn, event, frame).await?
-        && !crate::privacy::confirmation::route(conn, event, frame).await?
-        && !crate::memory::route(conn, event, frame).await?
-        && !crate::commands::route(conn, event, frame).await?
-    {
-        crate::host::domain::route_command(conn, event, frame).await?;
+        return Ok(true);
     }
-    Ok(inserted)
+    match &reading.ask {
+        // Main takes these from the accepted messages.
+        Ask::Chat | Ask::Session => {}
+        Ask::Forget(request) => {
+            crate::privacy::confirmation::route(conn, event, request).await?;
+        }
+        Ask::Confirm(number) => crate::commands::confirm(conn, event, *number).await?,
+        Ask::Command => {
+            if !crate::memory::route(conn, event, &reading.text).await? {
+                crate::commands::route(conn, event, &reading.text).await?;
+            }
+        }
+        Ask::Plugin(command) => crate::host::domain::route_command(conn, event, command).await?,
+    }
+    Ok(true)
 }
 
 /// Promote the stored ID without reconstructing its transport deduplication scope.

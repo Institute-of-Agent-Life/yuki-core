@@ -233,6 +233,44 @@ def scenes(ctx):
             ctx.equal("without observation only what asks the Bot is stored", (d.event(plain), d.event(asked)[0][1]),
                       ([], 1))
 
+    # Nobody is known here yet and the catch-up is off, so nothing but this handshake says who wrote.
+    crowded = Deployment(ctx, "early-messages", ENABLED_GROUPS="700")
+    with crowded.running():
+        early = [crowded.packet("said before the Bot said who it is") for _ in range(1024)]
+        early.append(crowded.packet("one more than is kept", 700, at="100"))
+        with closing(crowded.connect()) as peer:
+            for packet in early:
+                peer.send(packet)
+            while peer.receive() is not None:
+                pass
+            ctx.equal("a handshake with more messages than are kept ends with its reason", peer.closure,
+                      (1008, "identity_backlog"))
+        ctx.equal("nothing an unproven connection said is stored", crowded.rows("SELECT * FROM events"), [])
+        with closing(crowded.connect()) as peer:
+            prove(peer, "100")
+            asked = {}
+            for action, target, said in (("get_friend_msg_history", "user_id", early[-2]),
+                                         ("get_group_msg_history", "group_id", early[-1])):
+                frame = expect(peer, action)
+                asked[action] = (frame["params"][target], frame["params"]["count"])
+                ack(peer, frame, {"messages": [said]})
+            ctx.equal("the next proven connection asks where something was missed", asked,
+                      {"get_friend_msg_history": (200, 200), "get_group_msg_history": (700, 21)})
+            crowded.until(lambda: crowded.event(early[-1]))
+            ctx.equal("what was missed is accepted as if it had just come",
+                      [crowded.event(packet)[0][1] for packet in early[-2:]], [1, 1])
+        crowded.until(lambda: not crowded.state()[1]["connected"])
+        with closing(crowded.connect()) as peer:
+            prove(peer, "100")
+            peer.socket.settimeout(3)
+
+            def history():
+                while (frame := peer.receive()) is not None:
+                    if "history" in frame.get("action", ""):
+                        raise AssertionError(frame["action"])
+                    ack(peer, frame, {})
+            ctx.rejects("what was fetched is not asked for again", TimeoutError, history)
+
     pair = Deployment(ctx, "two-unnamed-bots")
     with pair.running(ONEBOT_ACCESS_TOKEN=""):
         for native in ("100", "101"):
@@ -250,7 +288,7 @@ def scenes(ctx):
 def called(ctx):
     """Upstream's rule for a group that asks to be mentioned: a reply to the Bot and a call by its name count too.
     The inputs are those of its test_name_call_e2e.py, in the configuration that names: no automatic replies."""
-    d = Deployment(ctx, "called-by-name", ENABLED_GROUPS="700", CONVERSATION_AUTO_REPLY_ENABLED="false")
+    d = Deployment(ctx, "called-by-name", ENABLED_GROUPS="700,701", CONVERSATION_AUTO_REPLY_ENABLED="false")
     sent = []
 
     def answered(peer, packet):
@@ -272,8 +310,8 @@ def called(ctx):
             return True
         return False
 
-    def quoting(text, target):
-        packet = d.packet(text, 700)
+    def quoting(text, target, group=700):
+        packet = d.packet(text, group)
         packet["message"].insert(0, {"type": "reply", "data": {"id": str(target)}})
         return packet
 
@@ -301,11 +339,17 @@ def called(ctx):
             person["user_id"], person["sender"] = 4243, {"nickname": "C", "is_bot": True}
             ignored = [d.packet("Yukiko 你好", 700), d.packet("ayuki 和 yukihira", 700), member, robot, person,
                        quoting("同意", person["message_id"])]
+            # The Bot said something under this ID in group 700; here it is a person's.
+            namesake = d.packet("另一个群里的话", 701)
+            namesake["message_id"] = own
+            ignored += [namesake, quoting("同意", own, 701)]
             for packet in ignored:
                 peer.send(packet)
             d.until(lambda: d.event(ignored[-1]))
             ctx.equal("another word, another member's mention, a bot and a quoted name call nobody",
                       [d.event(packet)[0][1] for packet in ignored], [0] * len(ignored))
+            ctx.equal("a reply in another group to a person's message with the ID of the Bot's calls nobody",
+                      d.event(ignored[-1])[0][1], 0)
             ctx.check("the model is asked about none of them", silent())
 
             echo = {**d.packet("我在别的设备上说的", 700), "post_type": "message_sent", "user_id": 100}
@@ -411,6 +455,15 @@ def limits(ctx):
             ctx.equal("a command over the rate does nothing",
                       d.rows("SELECT (SELECT count(*) FROM memory_command_events),(SELECT count(*) FROM compact_manual)"),
                       [(3, 0)])
+            for name, text in (("a group switch", "/ai on"), ("the long form of a switch", "/ai admin group current disable")):
+                control = d.packet(text, 702)
+                peer.send(control)
+                frame = expect(peer, "send_group_msg")
+                ack(peer, frame, {"message_id": 93000 + d.mid})
+                ctx.equal(f"{name} over the rate is answered by the Host, in a group it does not know",
+                          (plain_text(frame["params"]["message"]), frame["params"]["group_id"]), (late, 702))
+                peer.send(control)
+            ctx.equal("a refused switch switches nothing", d.rows("SELECT count(*) FROM recovered_groups"), [(0,)])
             ctx.equal("trace entries are kept for EXECUTION_TRACE_RETENTION_DAYS", d.rows(kept), [(14 * 86400,)])
         with d.running(EXECUTION_TRACE_RETENTION_DAYS="30"):
             ctx.equal("entries already kept follow a changed retention", d.rows(kept), [(30 * 86400,)])
@@ -418,8 +471,16 @@ def limits(ctx):
         with d.running(**ample), closing(d.connect()) as peer:
             prove(peer, "100")
             d.until(lambda: d.state()[1]["online"])
+            peer.send(d.packet(" /ai help", 700, at="100"))
+            frame = expect(peer, "send_group_msg")
+            ack(peer, frame, {"message_id": 94000})
+            ctx.check("a command after a mention of the Bot is answered by the Host",
+                      "/ai help" in plain_text(frame["params"]["message"]))
+            nothing_asked("the model never sees a command after a mention of the Bot")
             peer.send(d.packet("this one is sent"))
-            sent = model.receive(timeout=12)[1]
+            raw, sent = model.receive(timeout=12)
+            ctx.check("no refused message is in the history of a later one",
+                      "每天提醒我" in raw and "third question" not in raw and "长" * 21 not in raw)
             waiting = d.packet("this one waits", 700, at="100")
             peer.send(waiting)
             d.until(lambda: d.rows(calls) == [(1, 1)])
