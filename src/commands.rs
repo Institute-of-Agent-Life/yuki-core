@@ -62,8 +62,8 @@ pub enum Change {
     DeleteSecret(i64, String, crate::privacy::secrets::Saves),
     /// What an irreversible skill command showed, kept until its sender confirms it.
     Review(Box<skills::Review>),
-    /// What a turn that ended was asked to do with its session, or that it is given up.
-    Session(i64, bool),
+    /// What a turn that ended was asked to do with its session, or why that failed just now.
+    Session(i64, Option<String>),
     /// Its sender may no longer be answered.
     Abandon(i64),
 }
@@ -120,11 +120,20 @@ impl Caller {
     }
     /// One stable request ID for each command, so a repeated run is the same request.
     fn request(&self) -> String {
-        let asked = json!(["chat-command", self.event]);
-        let hash = crate::memory::scope::hash(&match &self.call {
-            None => asked,
+        Self::stable(&match &self.call {
+            None => json!(["chat-command", self.event]),
             Some(call) => json!(["chat-command", self.execution, call]),
-        });
+        })
+    }
+    /// The ID of something one message asks for once, however many calls its turn makes of it.
+    fn once(&self, what: &str) -> String {
+        if self.event == NO_MESSAGE {
+            return self.request();
+        }
+        Self::stable(&json!(["chat-message", self.event, what]))
+    }
+    fn stable(asked: &serde_json::Value) -> String {
+        let hash = crate::memory::scope::hash(asked);
         format!(
             "{}-{}-4{}-8{}-{}",
             &hash[..8],
@@ -244,6 +253,38 @@ pub(crate) async fn reply(
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// Whether a typed stop bounds this message of the conversation: one that came after it, or an earlier one that
+/// has not been carried out yet.
+pub(crate) async fn stopped(
+    conn: &mut SqliteConnection,
+    entry: &str,
+    event: i64,
+    since: bool,
+) -> Result<bool> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT e.id,e.envelope FROM chat_commands c JOIN events e ON e.id=c.event
+         WHERE e.entry_id=?1 AND c.confirms IS NULL AND CASE WHEN ?3 THEN c.event>?2 ELSE c.event<?2 AND c.state='pending' END
+          AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)",
+    )
+    .bind(entry)
+    .bind(event)
+    .bind(since)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (id, envelope) in rows {
+        let frame: Frame = serde_json::from_str(&envelope)?;
+        let words = crate::ingress::reading::text(conn, id, &frame).await?;
+        if command(&words).is_some_and(|line| {
+            starts(line, &["stop"])
+                || starts(line, &["admin", "session", "stop"])
+                    && line.split_whitespace().count() == 3
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn claim(conn: &mut SqliteConnection, event: i64, confirms: Option<i64>) -> Result<()> {
@@ -447,7 +488,13 @@ fn plan(line: &str, who: &Caller) -> Plan {
             return Plan::Say(ops::manual(about).unwrap_or_else(|e| refusal(e.as_ref())));
         }
         if starts(rest, &["session", "stop"]) {
-            return Plan::Own("stop", String::new());
+            return match catalog::parse(rest) {
+                Ok(found) if !found.rest.is_empty() => {
+                    Plan::Say(catalog::usage(ADMIN, found.family, found.command))
+                }
+                Ok(_) => Plan::Own("stop", String::new()),
+                Err(text) => Plan::Say(text),
+            };
         }
         return managed(rest, who, ADMIN);
     }
@@ -656,7 +703,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
             finish(conn, &who, "asked", text).await?;
         }
         Change::Review(review) => skills::keep(conn, review).await?,
-        Change::Session(id, give_up) => wishes::apply(conn, *id, *give_up).await?,
+        Change::Session(id, failed) => wishes::apply(conn, *id, failed.as_deref()).await?,
         Change::Abandon(event) => {
             sqlx::query("UPDATE chat_commands SET state='done' WHERE event=? AND state='pending'")
                 .bind(event)
