@@ -250,7 +250,15 @@ pub async fn expire(conn: &mut SqliteConnection, at: i64) -> Result<Value> {
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    sqlx::query("UPDATE media_reads SET digest=NULL WHERE digest IS NOT NULL AND EXISTS(SELECT 1 FROM media_sources s WHERE s.event=media_reads.source AND s.slot=media_reads.slot AND s.state IN('expired','erased'))").execute(&mut *conn).await?;
+    // A turn keeps what it looked at until it is over, whatever became of the original (upstream archives a Work's
+    // pictures). A forgotten one is gone at once.
+    sqlx::query(
+        "UPDATE media_reads SET digest=NULL WHERE digest IS NOT NULL AND EXISTS(SELECT 1 FROM media_sources s
+          WHERE s.event=media_reads.source AND s.slot=media_reads.slot AND (s.state='erased' OR s.state='expired'
+           AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.id=media_reads.execution AND x.state IN('pending','running'))))",
+    )
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("UPDATE client_uploads SET digest=NULL WHERE digest IS NOT NULL AND expires<=?")
         .bind(at / 1000)
         .execute(&mut *conn)
