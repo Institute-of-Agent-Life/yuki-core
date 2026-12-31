@@ -849,18 +849,14 @@ mod tests {
     // Upstream: test_native_setup_commits_provider_search_without_tavily, for what the setup's model file runs with.
     #[test]
     fn a_search_is_offered_only_where_the_vendor_has_one() {
-        let work = tempfile::tempdir().unwrap();
+        let work = std::env::temp_dir().join(format!("yuki-own-search-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
         let mut baseline = profile("base", "before", 9, 0.4);
         baseline.bridge_search = true;
         baseline.bridge_search_limit = Some(5);
         baseline.profile_binding = None;
-        let mut service = Service::open(
-            work.path(),
-            std::path::Path::new("models.toml"),
-            None,
-            baseline,
-        )
-        .unwrap();
+        let mut service =
+            Service::open(&work, std::path::Path::new("models.toml"), None, baseline).unwrap();
         for own in [true, false] {
             Arc::get_mut(&mut service).unwrap().own_search = own;
             for (vendor, offered) in [
@@ -880,6 +876,7 @@ mod tests {
                 assert_eq!(main.bridge_search_limit, wanted.then_some(5), "{vendor}");
             }
         }
+        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]

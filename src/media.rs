@@ -1,5 +1,6 @@
 pub mod blob;
 pub(crate) mod drawings;
+pub(crate) mod facts;
 pub(crate) mod handles;
 pub(crate) mod previews;
 mod public;
@@ -25,8 +26,8 @@ use std::{
 };
 use streamed::Arrived;
 pub(crate) use tools::{
-    UNSEEN, View, append_image, changed_files, image_block, native_image as append_native_image,
-    perform, push_image, recheck, withhold,
+    UNSEEN, View, append_image, append_unobserved, changed_files, image_block,
+    native_image as append_native_image, perform, push_image, recheck, withhold,
 };
 
 #[derive(Default, Deserialize, Serialize, Clone)]
@@ -372,7 +373,10 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             slot,
             proof,
             data,
-        } => handles::cache(conn, exec, actor, *event, *slot, proof, data).await,
+        } => {
+            let reader = (exec.clone(), actor.clone(), *event, *slot);
+            keep(conn, &reader, proof, data).await
+        }
         Change::Version {
             exec,
             actor,
@@ -548,6 +552,77 @@ static UPLOADS: Turns<String> = std::sync::LazyLock::new(std::sync::Mutex::defau
 pub(crate) async fn fetching(source: i64, slot: i64) -> tokio::sync::OwnedMutexGuard<()> {
     turn(&FETCHES, (source, slot)).await
 }
+/// A turn that wants an original: its execution and actor, and the message and number it asks by.
+pub(crate) type Reader = (String, String, i64, i64);
+static WANTED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(i64, i64), Vec<Reader>>>,
+> = std::sync::LazyLock::new(std::sync::Mutex::default);
+/// Those who want the original at `source` now. A download goes on, and its original is kept, while one of them may read
+/// it, whatever became of who began it (upstream `prepared_media`: one reader's cancel does not cancel another's).
+pub(crate) fn wanted(source: (i64, i64)) -> Vec<Reader> {
+    WANTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&source)
+        .cloned()
+        .unwrap_or_default()
+}
+struct Wanting {
+    source: (i64, i64),
+    reader: Reader,
+}
+impl Wanting {
+    fn new(source: (i64, i64), reader: Reader) -> Self {
+        WANTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(source)
+            .or_default()
+            .push(reader.clone());
+        Self { source, reader }
+    }
+}
+impl Drop for Wanting {
+    fn drop(&mut self) {
+        let mut wanted = WANTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(readers) = wanted.get_mut(&self.source) {
+            if let Some(at) = readers.iter().position(|reader| *reader == self.reader) {
+                readers.swap_remove(at);
+            }
+            if readers.is_empty() {
+                wanted.remove(&self.source);
+            }
+        }
+    }
+}
+/// Stores an original for who fetched it, or for another who still waits for it. The latter is no answer to the former.
+async fn keep(
+    conn: &mut SqliteConnection,
+    reader: &Reader,
+    proof: &Value,
+    data: &Snapshot,
+) -> Result<Value> {
+    let (exec, actor, event, slot) = reader;
+    let refused = match handles::cache(conn, exec, actor, *event, *slot, proof, data).await {
+        Ok(kept) => return Ok(kept),
+        Err(refused) => refused,
+    };
+    if let Some(source) = proof["source"].as_i64().zip(proof["slot"].as_i64()) {
+        for other in wanted(source) {
+            let (exec, actor, event, slot) = &other;
+            if other != *reader
+                && handles::cache(conn, exec, actor, *event, *slot, proof, data)
+                    .await
+                    .is_ok()
+            {
+                return Ok(json!({"kept_for_another":true}));
+            }
+        }
+    }
+    Err(refused)
+}
 async fn turn<K: Eq + std::hash::Hash>(
     turns: &Turns<K>,
     key: K,
@@ -598,7 +673,9 @@ pub(crate) async fn acquire(
     let source = proof["source"]
         .as_i64()
         .ok_or("missing attachment source")?;
-    let _turn = fetching(source, proof["slot"].as_i64().ok_or("missing slot")?).await;
+    let place = (source, proof["slot"].as_i64().ok_or("missing slot")?);
+    let _wanting = Wanting::new(place, (exec.into(), actor.into(), event, slot));
+    let _turn = fetching(place.0, place.1).await;
     proof = handles::original(
         &mut *store.readers().acquire().await?,
         exec,
@@ -649,7 +726,7 @@ pub(crate) async fn acquire(
     } else {
         "original_receiver"
     });
-    write(
+    let kept = write(
         store,
         Change::Cache {
             exec: exec.into(),
@@ -660,7 +737,11 @@ pub(crate) async fn acquire(
             data: snapshot,
         },
     )
-    .await
+    .await?;
+    if kept["kept_for_another"] == true {
+        return Err("the turn ended while its original was fetched".into());
+    }
+    Ok(kept)
 }
 pub(crate) async fn bind_version_sources(
     conn: &mut SqliteConnection,
@@ -698,12 +779,16 @@ pub(crate) async fn environment_snapshot(store: &Store, path: &str) -> Result<Sn
 fn in_workspace(path: &str) -> &str {
     path.strip_prefix("/workspace/").unwrap_or(path)
 }
-/// The basis a send's file path is frozen under.
-pub(crate) fn path_basis(path: &str) -> String {
-    fingerprint(&json!(["send_path", path]))
+/// The basis a send's file path is frozen under, on Yuki's side or on a computer.
+pub(crate) fn path_basis(path: &str, device: Option<&str>) -> String {
+    fingerprint(&match device {
+        Some(device) => json!(["send_path", path, device]),
+        None => json!(["send_path", path]),
+    })
 }
 /// A send naming a file path freezes that file under its operation before anything is delivered,
-/// from the root view_file reads. A path on a computer is left for validation to refuse.
+/// from the root view_file reads, or from the computer it names, as the person the turn acts for.
+/// A computer that is not theirs is left for validation to refuse.
 pub(crate) async fn freeze_send_path(
     store: &Store,
     exec: &str,
@@ -713,20 +798,36 @@ pub(crate) async fn freeze_send_path(
 ) -> Result<()> {
     let call: Value = serde_json::from_str(args)?;
     let file = &call["file"];
-    let Some(path) = file["path"]
-        .as_str()
-        .filter(|_| file.get("device").is_none())
-    else {
+    let Some(path) = file["path"].as_str() else {
         return Ok(());
     };
+    let device = file["device"].as_str();
     parts_authorized(store, exec, actor).await?;
-    let basis = path_basis(path);
+    let basis = path_basis(path, device);
     let v = if let Some(v) = existing(store, exec, op, &basis).await? {
         v
     } else {
-        let data = environment_snapshot(store, path).await.map_err(|_| {
-            crate::tools::contract::Refusal::new("file_unavailable", "读不到这个文件，未发送")
-        })?;
+        let data = if let Some(device) = device {
+            use crate::host::{devices, personal::device_link};
+            let named = json!({"device_id":device});
+            let mut db = store.readers().acquire().await?;
+            let owner = devices::owner(&mut db, exec, &named).await?;
+            drop(db);
+            if !matches!(owner, devices::Devices::Owned(_)) {
+                return Ok(());
+            }
+            let handle = format!("send:{}", fingerprint(&json!([exec, op])));
+            match device_link::fetch(store, &handle, device, path).await? {
+                Ok(data) => data,
+                Err((code, message)) => {
+                    return Err(crate::tools::contract::Refusal::new(&code, message).into());
+                }
+            }
+        } else {
+            environment_snapshot(store, path).await.map_err(|_| {
+                crate::tools::contract::Refusal::new("file_unavailable", "读不到这个文件，未发送")
+            })?
+        };
         let kind = if mime(&data).starts_with("image/") {
             "image"
         } else {

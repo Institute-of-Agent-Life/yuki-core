@@ -79,6 +79,15 @@ pub async fn prepare(
     .bind(exec)
     .fetch_all(&mut *conn)
     .await?;
+    let asked = !fresh.is_empty();
+    let fresh = super::audio::failed(conn, fresh, audio).await?;
+    if first && asked && fresh.is_empty() && crate::work::bound(conn, exec).await?.is_none() {
+        sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
+            .bind(exec)
+            .execute(conn)
+            .await?;
+        return Ok(Value::Null);
+    }
     let mut material = match turn.try_get::<Option<String>, _>("material")? {
         Some(raw) => serde_json::from_str::<Input>(&raw)?,
         None => Input::default(),
@@ -418,6 +427,7 @@ pub async fn prepare(
         if let Some(first) = crate::work::original_request(conn, exec).await? {
             work["original_request"] = first;
         }
+        let unobserved = work["unobserved_tool_round"].clone();
         material.context.push(work);
         // Child agents, plugin and extraction turns carry no layers. A layer that fails to render
         // costs this turn that layer, an audience that cannot be resolved both, never the turn.
@@ -459,6 +469,9 @@ pub async fn prepare(
         body = cfg
             .protocol
             .request(layout, cfg, material.structured.as_ref())?;
+        media.fresh.extend(
+            crate::media::append_unobserved(conn, cfg, exec, &unobserved, &mut body).await?,
+        );
     }
     if original_logical.is_some() && crate::tools::registry::under_v63(conn, exec).await? {
         // A turn paid under v63 goes on under contract 41: its old tool table is never offered

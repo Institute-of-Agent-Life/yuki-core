@@ -1,6 +1,6 @@
 //! Speech recognition of incoming voice messages.
 use super::{Env, Family, Unsupported};
-use crate::{Result, config::Config, media::blob::MAX_BYTES};
+use crate::{Result, config::Config};
 use std::{path::Path, time::Duration};
 
 /// The connection is a plugin's: `[main] audio_processor` names it and its route has the model.
@@ -43,12 +43,11 @@ impl Family for Settings {
                 )?
                 .map(Duration::from_secs_f64)
                 .or(Some(Duration::from_secs(60))),
-            // Upstream allows 20 MiB, and one stored file here holds 16.
             max_bytes: env
                 .integer("ASR_MAX_DOWNLOAD_BYTES", 1..=20_971_520)?
                 .map(usize::try_from)
                 .transpose()?
-                .map_or(10_485_760, |bytes| bytes.min(MAX_BYTES)),
+                .unwrap_or(10_485_760),
             concurrency: env
                 .integer("ASR_GLOBAL_CONCURRENCY", 1..=16)?
                 .map(usize::try_from)
@@ -101,7 +100,7 @@ mod tests {
         .unwrap()
         .audio;
         assert_eq!((set.concurrency, set.pending), (3, Some(8)));
-        assert_eq!(set.max_bytes, MAX_BYTES);
+        assert_eq!(set.max_bytes, 20_971_520);
         assert_eq!(set.idle, ["ASR_API_KEY"]);
     }
 }

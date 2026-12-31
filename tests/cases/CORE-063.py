@@ -1445,7 +1445,7 @@ def approved_install(ctx):
             peer.answer(frame, {"tea": "乌龙"})
             wire, answer = owner.wire(model)
             seen, _ = results(wire, {"tea"})
-            ctx.equal("the upgraded install's tool returns the plugin's result", seen["tea"], {"ok": True, "data": {"tea": "乌龙"}})
+            ctx.equal("the upgraded install's tool returns the plugin's result", seen["tea"], {"tea": "乌龙"})
             reply(answer, "done")
             owner.finished(event)
     ctx.equal("after two owner starts the install still holds its v63 approval", installed(), [(revision, grants, 1)])
@@ -1603,7 +1603,7 @@ def run(ctx):
     ctx.equal("a result with no business data, or an old failed receipt, is not read as confirmed",
               [outcome.state(v) == "confirmed" for v in ({}, {"state": "failed"}, None, {"ok": True}, {"id": 1})],
               [False, False, False, True, True])
-    from tests.harness import contract_fields, cut_results, plugin_schemas, tool_picture_hints
+    from tests.harness import contract_fields, cut_results, plugin_schemas, send_receipts, tool_picture_hints
     pinned = contract(ctx)
     contract_fields.verify(ctx, pinned)
     evidence, retired = live(ctx, pinned)
@@ -1614,6 +1614,7 @@ def run(ctx):
     evidence["image_result"] = image_result(ctx)
     evidence["plugin_schemas"] = plugin_schemas.exercise(ctx, Manager)
     evidence["cut_results"] = cut_results.exercise(ctx, Manager)
+    evidence["send_receipts"] = send_receipts.exercise(ctx)
     evidence["tool_picture_hints"] = tool_picture_hints.run(ctx)
     if os.name == "posix":
         from tests.harness import command_records, device_link, turn_commands

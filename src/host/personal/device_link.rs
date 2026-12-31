@@ -243,6 +243,71 @@ pub(crate) async fn ask(
     )
 }
 
+/// One whole file of the computer, checked against the size and hash it was opened with.
+/// `handle` names the call, and so each command it takes.
+pub(crate) async fn fetch(
+    store: &Store,
+    handle: &str,
+    device: &str,
+    path: &str,
+) -> Result<std::result::Result<Snapshot, (String, String)>> {
+    let said = |code: &str, message: &str| (code.to_owned(), message.to_owned());
+    let unavailable = || {
+        said(
+            "device_file_read_unavailable",
+            "本人电脑当前离线或没有回应，本次没有读取文件",
+        )
+    };
+    let key = format!("{}:{}", handle, crate::memory::scope::hash(&json!(path)));
+    let open = json!({"resource":"file","action":"stat","arguments":{"path":path}});
+    let Answer::Said(meta) = ask(store, device, format!("{key}:stat"), open, 60.0).await? else {
+        return Ok(Err(unavailable()));
+    };
+    if let Some(refusal) = error_of(&meta) {
+        return Ok(Err(refusal));
+    }
+    let (Some(size), Some(transfer)) = (meta["size"].as_u64(), meta["transfer_id"].as_str()) else {
+        return Ok(Err(unavailable()));
+    };
+    let mut bytes = Vec::new();
+    let mut refusal = None;
+    if size > MAX_BYTES as u64 {
+        refusal = Some(said(
+            "workspace_media_too_large",
+            "文件超过 20 MiB，本次没有读取",
+        ));
+    }
+    while refusal.is_none() && (bytes.len() as u64) < size {
+        let read = json!({"resource":"file","action":"read","arguments":
+            {"transfer_id":transfer,"version":meta["version"],"offset":bytes.len()}});
+        let id = format!("{key}:read:{}", bytes.len());
+        match ask(store, device, id, read, 30.0).await? {
+            Answer::Said(part) if error_of(&part).is_none() => {
+                let data = STANDARD.decode(part["data_base64"].as_str().unwrap_or_default())?;
+                if data.is_empty() || (bytes.len() + data.len()) as u64 > size {
+                    refusal = Some(said("file_changed", "文件在读取期间改变，请重新读取"));
+                } else {
+                    bytes.extend(data);
+                }
+            }
+            Answer::Said(part) => {
+                refusal = error_of(&part);
+            }
+            _ => refusal = Some(unavailable()),
+        }
+    }
+    let close = json!({"resource":"file","action":"release","arguments":{"transfer_id":transfer}});
+    ask(store, device, format!("{key}:release"), close, 10.0).await?;
+    if let Some(refusal) = refusal {
+        return Ok(Err(refusal));
+    }
+    let file = Snapshot::new(bytes)?;
+    if meta["sha256"] != file.digest.as_str() {
+        return Ok(Err(said("file_changed", "文件在读取期间改变，请重新读取")));
+    }
+    Ok(Ok(file))
+}
+
 struct Call<'a> {
     store: &'a Store,
     request: &'a calls::Request,
@@ -544,76 +609,13 @@ impl Call<'_> {
         Ok(json!({"artifact_id":stored["artifact_id"],"version":stored["version"]}))
     }
 
-    /// One whole file of the computer, checked against the size and hash it was opened with.
     async fn fetch(
         &self,
         device: &str,
         path: &str,
     ) -> Result<std::result::Result<Snapshot, Outcome>> {
-        let unavailable = || {
-            refused(
-                "device_file_read_unavailable",
-                "本人电脑当前离线或没有回应，本次没有读取文件",
-            )
-        };
-        let key = format!(
-            "{}:{}",
-            self.handle,
-            crate::memory::scope::hash(&json!(path))
-        );
-        let open = json!({"resource":"file","action":"stat","arguments":{"path":path}});
-        let Answer::Said(meta) = self.ask(device, format!("{key}:stat"), open, 60.0).await? else {
-            return Ok(Err(unavailable()));
-        };
-        if let Some((code, message)) = error_of(&meta) {
-            return Ok(Err(Outcome::Refused(code, message)));
-        }
-        let (Some(size), Some(transfer)) = (meta["size"].as_u64(), meta["transfer_id"].as_str())
-        else {
-            return Ok(Err(unavailable()));
-        };
-        let mut bytes = Vec::new();
-        let mut refusal = None;
-        if size > MAX_BYTES as u64 {
-            refusal = Some(refused(
-                "workspace_media_too_large",
-                "文件超过 16 MiB，本次没有读取",
-            ));
-        }
-        while refusal.is_none() && (bytes.len() as u64) < size {
-            let read = json!({"resource":"file","action":"read","arguments":
-                {"transfer_id":transfer,"version":meta["version"],"offset":bytes.len()}});
-            let id = format!("{key}:read:{}", bytes.len());
-            match self.ask(device, id, read, 30.0).await? {
-                Answer::Said(part) if error_of(&part).is_none() => {
-                    let data = STANDARD.decode(part["data_base64"].as_str().unwrap_or_default())?;
-                    if data.is_empty() || (bytes.len() + data.len()) as u64 > size {
-                        refusal = Some(refused("file_changed", "文件在读取期间改变，请重新读取"));
-                    } else {
-                        bytes.extend(data);
-                    }
-                }
-                Answer::Said(part) => {
-                    refusal = error_of(&part).map(|(code, text)| Outcome::Refused(code, text));
-                }
-                _ => refusal = Some(unavailable()),
-            }
-        }
-        let close =
-            json!({"resource":"file","action":"release","arguments":{"transfer_id":transfer}});
-        self.ask(device, format!("{key}:release"), close, 10.0)
-            .await?;
-        if let Some(refusal) = refusal {
-            return Ok(Err(refusal));
-        }
-        let file = Snapshot::new(bytes)?;
-        if meta["sha256"] != file.digest.as_str() {
-            return Ok(Err(refused(
-                "file_changed",
-                "文件在读取期间改变，请重新读取",
-            )));
-        }
-        Ok(Ok(file))
+        let fetched = fetch(self.store, self.handle, device, path).await?;
+        Ok(fetched.map_err(|(code, message)| Outcome::Refused(code, message)))
     }
 
     /// Copy one whole file, with a computer at one end or at both.

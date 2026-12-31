@@ -46,11 +46,12 @@ pub(crate) async fn record(
 /// Gives a message the attachments its edit has. One that the edit left as it was stays what it is, with its bytes, its
 /// still picture and the time they last. Another one, or one with another still picture, is new. What waited to be
 /// collected and is gone no longer does. The account that received the edit received the message, from the same sender
-/// in the same chat.
+/// in the same chat. An edit that says what is quoted (`quotes`) has that quote's attachments, and no earlier one's.
 pub(crate) async fn edited(
     conn: &mut SqliteConnection,
     event: i64,
     previews: &[(i64, String)],
+    quotes: bool,
 ) -> Result<()> {
     sqlx::query(
         "UPDATE sticker_sources SET state='erased',summary='' WHERE state='queued' AND event IN(
@@ -80,9 +81,11 @@ pub(crate) async fn edited(
     };
     let answered: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT source,source_slot FROM media_handles h WHERE event=?
-         AND NOT EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) ORDER BY slot",
+         AND NOT EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot)
+         AND NOT(? AND EXISTS(SELECT 1 FROM quoted_media q WHERE q.event=h.source AND q.slot=h.source_slot)) ORDER BY slot",
     )
     .bind(original)
+    .bind(quotes)
     .fetch_all(&mut *conn)
     .await?;
     // Once an original has expired, only its message still says which one it was. Its still picture went with it.
@@ -132,6 +135,37 @@ pub(crate) async fn edited(
         now.push((slot, source));
     }
     now.extend((first..).zip(answered));
+    let quoted: Vec<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT q.slot,(SELECT json_array(h.source,h.source_slot) FROM media_handles h
+           JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
+           JOIN events b ON b.id=s.event JOIN json_each(b.envelope,'$.segments') r ON json_extract(r.value,'$.type')='reply'
+           JOIN json_each(r.value,'$.snapshot.media') m
+            ON json_extract(m.value,'$.slot')=s.segment-json_array_length(b.envelope,'$.segments')
+           WHERE h.event=?2 AND s.kind=q.kind AND s.state!='erased' AND json_extract(m.value,'$.reference')=q.origin ORDER BY h.slot LIMIT 1)
+         FROM quoted_media q WHERE ?3 AND q.event=?1 AND q.kind IN('image','video','file','record','audio') ORDER BY q.slot",
+    )
+    .bind(event)
+    .bind(original)
+    .bind(quotes)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (slot, same) in quoted {
+        let source = match same {
+            Some(same) => serde_json::from_str(&same)?,
+            None => {
+                sqlx::query(
+                    "INSERT INTO media_sources(event,slot,segment,stage,kind,origin)
+                     SELECT event,slot,segment,stage,kind,origin FROM quoted_media WHERE event=? AND slot=?",
+                )
+                .bind(event)
+                .bind(slot)
+                .execute(&mut *conn)
+                .await?;
+                (event, slot)
+            }
+        };
+        now.push((slot, source));
+    }
     record(conn, event, previews).await?;
     sqlx::query("DELETE FROM media_handles WHERE event=?1 OR event IN(SELECT event FROM media_edits WHERE original=?1)")
         .bind(original)

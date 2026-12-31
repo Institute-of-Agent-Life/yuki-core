@@ -64,22 +64,27 @@ class Telegram:
         log = self.folder / "read.log"
         return log.read_text(encoding="utf-8").splitlines().count(name) if log.exists() else 0
 
-    def say(self, segments, accept=False, edits=None, nickname=None):
-        """A private message as the plugin hands it over; returns its event. `edits` is the one it is an edit of."""
+    def say(self, segments, accept=False, edits=None, nickname=None, **beside):
+        """A private message as the plugin hands it over; returns its event. `edits` is the one it is an edit of, and
+        `beside` what the plugin says of its files and of the message it answers."""
         number = next(self.numbers)
         native = edits or f"{PERSON}:{number}"
-        receipt = self.folder / "handed.json"
-        receipt.unlink(missing_ok=True)
         frame = {"source": native, "native_id": native, "sender": PERSON, "kind": "edit" if edits else "message",
                  "native_version": str(number) if edits else None, "accept": accept,
-                 "occurred": 1_700_000_000_000 + number, "segments": segments, "media_identity": self.application}
+                 "occurred": 1_700_000_000_000 + number, "segments": segments, "media_identity": self.application, **beside}
         if nickname:
             frame["sender_profile"] = {"nickname": nickname}
+        event = self.hand(frame)
+        self.native, self.frame = native, frame
+        return event
+
+    def hand(self, frame):
+        receipt = self.folder / "handed.json"
+        receipt.unlink(missing_ok=True)
         staged = self.folder / "frame.part"
         staged.write_text(json.dumps(frame, ensure_ascii=False), encoding="utf-8")
         staged.replace(self.folder / "frame.json")
         self.stage.o.until(receipt.exists)
-        self.native = native
         return json.loads(receipt.read_text(encoding="utf-8"))["result"]["event"]
 
     def ask(self, text):

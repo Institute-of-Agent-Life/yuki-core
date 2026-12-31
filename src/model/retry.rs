@@ -43,7 +43,7 @@ pub(crate) async fn interrupted(conn: &mut SqliteConnection, now: i64, reason: &
     let left = sqlx::query(
         "WITH live AS(SELECT x.id,r.work,t.interrupted,t.interrupted_answers,
            (SELECT count(*) FROM model_requests q JOIN model_attempts p ON p.logical=q.id
-             WHERE q.activation='main:'||x.id AND p.state='response') AS answers,
+             WHERE q.activation='main:'||x.id AND p.state IN('response','paired')) AS answers,
            (SELECT p.state FROM model_requests q LEFT JOIN model_attempts p ON p.logical=q.id
              WHERE q.activation='main:'||x.id ORDER BY q.ordinal DESC,p.ordinal DESC LIMIT 1) AS last
           FROM executions x JOIN main_turns t ON t.execution=x.id JOIN work_runs r ON r.execution=x.id JOIN work_nodes w ON w.id=r.work
@@ -52,7 +52,7 @@ pub(crate) async fn interrupted(conn: &mut SqliteConnection, now: i64, reason: &
            AND NOT EXISTS(SELECT 1 FROM work_waits a WHERE a.work=r.work AND a.state IN('armed','proposed'))
            AND NOT EXISTS(SELECT 1 FROM main_inputs i WHERE i.execution=x.id AND NOT i.consumed))
          SELECT id,work,answers,CASE WHEN interrupted_answers=answers THEN interrupted ELSE 0 END AS before
-          FROM live WHERE last IS NULL OR last='response'",
+          FROM live WHERE last IS NULL OR last IN('response','paired')",
     )
     .bind(now)
     .fetch_all(&mut *conn)
@@ -394,7 +394,7 @@ mod tests {
             // Its request was reserved and never sent, twice in a row; then one was answered.
             for (now, due, change) in [
                 (100_000, 102_000, ""),
-                (200_000, 210_000, "INSERT INTO model_attempts(id,logical,ordinal,state) VALUES('one','request',0,'response');"),
+                (200_000, 210_000, "INSERT INTO model_attempts(id,logical,ordinal,state) VALUES('one','request',0,'paired');"),
                 (300_000, 302_000, ""),
             ] {
                 sqlx::query("UPDATE work_nodes SET status='active' WHERE id='work-3'")
@@ -411,7 +411,7 @@ mod tests {
             // A request that may have been taken says itself what comes of it, and new words do not wait.
             for change in [
                 "UPDATE model_attempts SET state='dispatched'",
-                "UPDATE model_attempts SET state='response';
+                "UPDATE model_attempts SET state='paired';
                  INSERT INTO main_inputs(event,execution,consumed) VALUES(3,'turn-3',0)",
             ] {
                 sqlx::raw_sql("UPDATE work_nodes SET status='active' WHERE id='work-3'; UPDATE main_turns SET ready_after=0 WHERE execution='turn-3'")

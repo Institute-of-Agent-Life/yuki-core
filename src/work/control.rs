@@ -541,7 +541,7 @@ async fn update(
         .execute(&mut *conn)
         .await?;
     let mut told = tree::detail(conn, s, id).await?;
-    if told["status"] == "active" {
+    if matches!(told["status"].as_str(), Some("queued" | "waiting_external")) {
         // The Work this turn is in: it is running, as its start said.
         told["status"] = json!("running");
     }

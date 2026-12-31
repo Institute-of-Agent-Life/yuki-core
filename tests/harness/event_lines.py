@@ -202,10 +202,11 @@ def files(ctx, room, asker):
                        native_id="filed")
     line, tail = rest(first, said)
     mark = "\n[本轮附件索引]\n"
+    place = "/inputs/media-cache/v1/%s/%d/" % (o.rows("SELECT entry_id FROM events WHERE id=?", first)[0][0], first)
     listed = json.loads(tail[len(mark):].split("\n")[0]) if tail.startswith(mark) else tail
     ctx.equal("a turn is given the files of its own message by the number view_file takes", listed,
               [{"source": "current", "event_id": first, "attachment": 0, "kind": "file", "filename": "report.csv",
-                "cache_status": "uncached"}])
+                "cache_status": "uncached", "cache_directory": place}])
     second, said = turn({"type": "reply", "native_id": "filed"}, words)
     ctx.equal("the next turn reads the message as its line alone, byte for byte",
               ([m for m in said[:-1] if "#%d" % first in m], "[本轮附件索引]" in "".join(said[:-1])), ([line], False))
@@ -213,7 +214,7 @@ def files(ctx, room, asker):
     listed = json.loads(tail[len(mark):].split("\n")[0]) if tail.startswith(mark) else tail
     ctx.equal("a turn that answers a message is given that message's files by its ID", listed,
               [{"source": "reply", "event_id": first, "attachment": 0, "kind": "file", "filename": "report.csv",
-                "cache_status": "uncached"}])
+                "cache_status": "uncached", "cache_directory": place}])
     third, said = turn({"type": "media", "kind": "record", "reference": "fixture-voice"}, words)
     line, tail = rest(third, said)
     ctx.check("a recording nobody transcribed is said to be unheard, and why, in upstream's words",

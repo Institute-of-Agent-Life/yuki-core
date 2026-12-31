@@ -13,10 +13,13 @@ CREATE VIEW event_reply_resolution AS
    AND old.entry_id=e.entry_id AND json_extract(old.envelope,'$.kind')!='edit'
  WHERE e.entry_id IS NOT NULL GROUP BY e.id;
 -- What a message quotes and this Host never stored was read from the platform with it, attachments included. Those are
--- kept with the reply: after its own, and numbered past its segments, since they are none of them.
+-- kept with the reply: after its own, and numbered past its segments, since they are none of them. Its own are counted here,
+-- as `media_positions` numbers them: that view would read every message for it.
 CREATE VIEW quoted_media AS
  SELECT e.id AS event,
-  coalesce((SELECT max(slot)+1 FROM media_positions WHERE event=e.id),0)+json_extract(m.value,'$.slot') AS slot,
+  (SELECT count(*) FROM json_each(e.envelope,'$.segments') s WHERE NOT(json_extract(s.value,'$.type') IN('text','mention','face','reply')
+    OR (json_extract(s.value,'$.type')='opaque' AND json_extract(s.value,'$.kind') IN('yuki_context','agent_target'))))
+   +json_extract(m.value,'$.slot') AS slot,
   json_array_length(e.envelope,'$.segments')+json_extract(m.value,'$.slot') AS segment,
   e.bot_stage AS stage,json_extract(m.value,'$.kind') AS kind,json_extract(m.value,'$.reference') AS origin,
   json_extract(m.value,'$.onebot') AS onebot

@@ -177,7 +177,10 @@ impl Gate {
         if self.plugin != id || self.generation != generation {
             return Err("different gateway generation".into());
         }
-        let mut proof = original(db, self.reader.as_ref(), self.event, self.slot).await?;
+        let mut proof = match original(db, self.reader.as_ref(), self.event, self.slot).await {
+            Ok(proof) => proof,
+            Err(refused) => self.other(db).await.ok_or(refused)?,
+        };
         if self.preview {
             proof = previews::proof(db, &proof).await?;
         }
@@ -189,6 +192,17 @@ impl Gate {
             return Err("original gateway media scope changed".into());
         }
         Ok(())
+    }
+    /// The original as another turn that waits for it may see it, when who began the download no longer may.
+    async fn other(&self, db: &mut SqliteConnection) -> Option<Value> {
+        let place = |key: &str| self.descriptor[key].as_i64();
+        let source = (place("source_event")?, place("attachment_index")?);
+        for (exec, actor, event, slot) in crate::media::wanted(source) {
+            if let Ok(proof) = handles::original(db, &exec, &actor, event, slot).await {
+                return Some(proof);
+            }
+        }
+        None
     }
     /// The message the picture came in.
     pub(super) fn source(&self) -> i64 {

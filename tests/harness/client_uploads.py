@@ -63,7 +63,7 @@ def run(ctx, wire, routes):
 
     # A browser upload can exceed the inline media/tool boundary without boxing its bytes in JSON.
     field = b"undisclosed binary payload\0\xff"
-    large = (field * (17 * 1024 * 1024 // len(field) + 1))
+    large = (field * (21 * 1024 * 1024 // len(field) + 1))
     picture = b"\x89PNG\r\n\x1a\nprivate fixture"
     with Recorder() as model:
         o.config(model)
