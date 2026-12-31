@@ -285,7 +285,7 @@ pub async fn prepare(
         material.context.push(work);
         // Child agents, plugin and extraction turns carry no layers. A layer that fails to render
         // costs this turn that layer, an audience that cannot be resolved both, never the turn.
-        let (layers, recent) = match origin_kind.as_deref() {
+        let layers = match origin_kind.as_deref() {
             Some("plugin" | "child" | "memory_extract") => Default::default(),
             _ => {
                 let conversation: String = turn.try_get("conversation")?;
@@ -297,9 +297,6 @@ pub async fn prepare(
                     })
             }
         };
-        if !recent.is_empty() {
-            material.context.push(json!({"episodes_recent":recent}));
-        }
         let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
         let slots =
             crate::tools::transient::live(conn, exec, crate::tools::transient::now()?).await?;

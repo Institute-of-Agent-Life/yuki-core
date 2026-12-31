@@ -4,9 +4,10 @@
 //! the resident core sets (a group's, and SELF's principles) and one episode index row per
 //! audience (a private chat's person root, or a group). Every row changes only through this
 //! module's `apply`, inside the single writer's transaction; each change compares the owner,
-//! revision and lock it was planned against. Rendering reads, never writes, and re-checks every
-//! listed fact, so a fact that is forgotten, superseded or whose evidence no longer fits the
-//! audience leaves the prompt at the next turn.
+//! revision and lock it was planned against. Rendering reads, never writes, and shows what the last
+//! finished Dream published (0085, upstream 0181): the list, row and title as they stood then, of facts
+//! unchanged since. It re-checks every listed fact, so one that is forgotten, superseded, contested or whose
+//! evidence no longer fits the audience leaves the prompt at the next turn; what replaces it waits for a Dream.
 use crate::{Result, store::Store};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,6 @@ const MAX_SET: usize = 10;
 const MAX_EXPLICIT: usize = 30;
 const RECENT: usize = 15;
 const MEMORABLE: usize = 10;
-const TAIL_LINES: usize = 20;
 /// Plans one write transaction applies; a plan over many audiences takes several.
 const BATCH: usize = 16;
 pub(super) const DEFAULT_ZONE: &str = "Asia/Shanghai";
@@ -96,7 +96,7 @@ pub enum Resident {
 #[derive(clap::Subcommand, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Episodes {
-    /// The index and the new episodes this entry's next turn renders.
+    /// The episode index this entry's next turn renders.
     Render {
         #[arg(long)]
         entry: String,
@@ -457,7 +457,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             if title.is_empty() {
                 return Err("an episode title needs text".into());
             }
-            let done = sqlx::query("UPDATE memory_facts SET title=? WHERE number=? AND status='active' AND id IN(SELECT fact FROM extract_fact_details WHERE kind='episode')")
+            let done = sqlx::query("UPDATE memory_facts SET prompt_before_title=coalesce(prompt_before_title,title,''),title=? WHERE number=? AND status='active' AND id IN(SELECT fact FROM extract_fact_details WHERE kind='episode')")
                 .bind(&title).bind(fact).execute(&mut *conn).await?;
             if done.rows_affected() != 1 {
                 return Err(format!("fact {fact} is no active episode").into());
@@ -496,8 +496,15 @@ pub(super) struct Fact {
     pub(super) scope: String,
     body: String,
     title: Option<String>,
+    /// The title the last publication shows; empty for one that had none then.
+    prompt_title: Option<String>,
     day: NaiveDate,
     active: bool,
+    /// A Dream has published and the fact's state has not changed since.
+    pub(super) published: bool,
+    /// Keeps the place the last publication gave it among the explicit facts although it is no longer shown: it
+    /// was active and undisputed then, and was not erased.
+    held: bool,
     pub(super) explicit: bool,
     /// Episode, active, unexpired, not a third party's: what an index row may keep listing.
     listable: bool,
@@ -558,7 +565,6 @@ pub(super) enum Scope {
     Persons(Vec<String>),
     Explicit(String),
     Episodes,
-    EpisodesAbove(Vec<i64>, i64),
     Candidates,
 }
 
@@ -567,41 +573,35 @@ pub(super) async fn load(
     zone: &str,
     scope: Scope,
 ) -> Result<HashMap<i64, Fact>> {
-    let (filter, list, bound): (String, String, i64) = match &scope {
+    let (filter, list): (String, String) = match &scope {
         Scope::Numbers(n) => (
             "f.number IN(SELECT value FROM json_each(?))".into(),
             serde_json::to_string(n)?,
-            0,
         ),
         Scope::Persons(roots) => (
             "f.status='active' AND f.kind='person' AND coalesce(p.current_root,p.id) IN(SELECT value FROM json_each(?))".into(),
             serde_json::to_string(roots)?,
-            0,
         ),
         Scope::Explicit(root) => (
             format!("f.person IN(SELECT id FROM persons WHERE coalesce(current_root,id)=?) AND {EXPLICIT}"),
             root.clone(),
-            0,
         ),
         Scope::Episodes => (
             "f.status='active' AND d.kind='episode' AND ?=?".into(),
             String::new(),
-            0,
-        ),
-        Scope::EpisodesAbove(n, through) => (
-            "d.kind='episode' AND (f.number IN(SELECT value FROM json_each(?)) OR f.number>?)".into(),
-            serde_json::to_string(n)?,
-            *through,
         ),
         Scope::Candidates => (
             "f.status='active' AND f.kind='group' AND coalesce(d.kind,'fact') IN('fact','preference') AND ?=?".into(),
             String::new(),
-            0,
         ),
     };
     let sql = format!(
-        "SELECT f.number,f.kind AS scope,f.status,f.title,f.space,f.visibility,coalesce(v.body,'') AS body,coalesce(d.kind,'fact') AS mkind,
+        "SELECT f.number,f.kind AS scope,f.status,f.title,coalesce(f.prompt_before_title,f.title) AS prompt_title,f.space,f.visibility,coalesce(v.body,'') AS body,coalesce(d.kind,'fact') AS mkind,
           strftime('%Y-%m-%dT%H:%M:%SZ',coalesce(d.valid_from,(SELECT created_at FROM memory_versions WHERE fact=f.id AND revision=1))) AS at,
+          (SELECT max(published_state_event_id) FROM memory_dream_runs) IS NOT NULL AS dreamed,
+          (SELECT e.was_active FROM memory_fact_state_events e WHERE e.fact=f.id
+            AND e.id>(SELECT max(published_state_event_id) FROM memory_dream_runs) ORDER BY e.id LIMIT 1) AS changed,
+          coalesce(d.valid_until IS NULL OR julianday(d.valid_until)>(SELECT max(julianday(published_at)) FROM memory_dream_runs),0) AS unexpired_then,
           (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,{EXPLICIT} AS explicit,
           NOT EXISTS(SELECT 1 FROM memory_conflict_flags c WHERE c.fact=f.id AND ((c.role='original' AND f.status='active') OR (c.role='alternative' AND f.status='retracted'))) AS clear,
           (f.person IS NULL OR (p.enabled AND r.enabled)) AS enabled,f.person AS subject,coalesce(p.current_root,p.id) AS subject_root,
@@ -613,9 +613,7 @@ pub(super) async fn load(
          WHERE {filter}"
     );
     let mut query = sqlx::query(&sql).bind(&list);
-    if matches!(scope, Scope::EpisodesAbove(..)) {
-        query = query.bind(bound);
-    } else if matches!(scope, Scope::Episodes | Scope::Candidates) {
+    if matches!(scope, Scope::Episodes | Scope::Candidates) {
         query = query.bind(String::new());
     }
     let tz = zone
@@ -638,20 +636,28 @@ pub(super) async fn load(
         let not_third = authority.as_deref() != Some("third_party");
         let listable = active && mkind == "episode" && unexpired && not_third;
         let person = matches!(scope.as_str(), "person" | "person_group");
+        let lasting = matches!(mkind.as_str(), "fact" | "preference")
+            && (!person || (not_third && enabled));
+        let dreamed: bool = row.try_get("dreamed")?;
+        // The first change since the last publication, by whether the fact was active and undisputed before it.
+        let changed: Option<bool> = row.try_get("changed")?;
         let fact = Fact {
             number: row.try_get("number")?,
             body: row.try_get("body")?,
             title: row.try_get("title")?,
+            prompt_title: row.try_get("prompt_title")?,
             day,
             active,
+            published: dreamed && changed.is_none(),
+            held: dreamed
+                && lasting
+                && row.try_get::<bool, _>("unexpired_then")?
+                && row.try_get::<String, _>("status")? != "erased"
+                && changed.unwrap_or(active && clear && !unexpired),
             explicit: row.try_get("explicit")?,
             listable,
             eligible: listable && clear && enabled,
-            resident: active
-                && clear
-                && unexpired
-                && matches!(mkind.as_str(), "fact" | "preference")
-                && (!person || (not_third && enabled)),
+            resident: active && clear && unexpired && lasting,
             subject: row.try_get("subject")?,
             subject_root: row.try_get("subject_root")?,
             space: row.try_get("space")?,
@@ -759,19 +765,21 @@ pub(super) async fn current(
     listed: &[i64],
     facts: &mut HashMap<i64, Fact>,
 ) -> Result<HashMap<i64, (i64, bool)>> {
-    Ok(chains(conn, zone, listed, facts)
+    Ok(chains(conn, zone, listed, facts, false)
         .await?
         .into_iter()
         .map(|(n, (to, same, _))| (n, (to, same)))
         .collect())
 }
 /// As `current`, with the numbers each chain passed on the way: the listed one first, the active one it
-/// ended at left out, so an active listed number walked nothing.
+/// ended at left out, so an active listed number walked nothing. For a prompt (`published`) a fact changed since
+/// the last publication is absent at every step: a merge into an old fact waits for the Dream like a new one.
 pub(super) async fn chains(
     conn: &mut SqliteConnection,
     zone: &str,
     listed: &[i64],
     facts: &mut HashMap<i64, Fact>,
+    published: bool,
 ) -> Result<HashMap<i64, (i64, bool, Vec<i64>)>> {
     let missing: Vec<i64> = listed
         .iter()
@@ -783,7 +791,11 @@ pub(super) async fn chains(
     }
     let mut resolved = HashMap::new();
     let mut frontier: HashMap<i64, (i64, bool, Vec<i64>)> = HashMap::new();
+    let waits = |f: Option<&Fact>| published && f.is_none_or(|f| !f.published);
     for &n in listed {
+        if waits(facts.get(&n)) {
+            continue;
+        }
         if facts.get(&n).is_some_and(|f| f.active) {
             resolved.insert(n, (n, true, vec![]));
         } else {
@@ -806,7 +818,7 @@ pub(super) async fn chains(
             let Some(&(following, rewrite)) = next.get(&at) else {
                 continue;
             };
-            if walked.contains(&following) {
+            if walked.contains(&following) || waits(facts.get(&following)) {
                 continue;
             }
             if facts.get(&following).is_some_and(|f| f.active) {
@@ -836,21 +848,33 @@ fn owner_label(owner: &Option<String>) -> String {
         .map_or_else(|| "self".into(), |s| format!("space:{s}"))
 }
 
-async fn load_set(conn: &mut SqliteConnection, owner: &Option<String>) -> Result<Value> {
-    let row = sqlx::query("SELECT fact_numbers,source,considered_through,revision,selected_at FROM memory_resident_sets WHERE owner_kind=? AND coalesce(owner_space,'')=?")
+/// A core set as its owner and Dream read it, and as the last publication shows it.
+async fn stored_set(
+    conn: &mut SqliteConnection,
+    owner: &Option<String>,
+) -> Result<Option<(Value, Vec<i64>)>> {
+    let row = sqlx::query("SELECT fact_numbers,coalesce(prompt_before,fact_numbers) AS prompt,source,considered_through,revision,selected_at FROM memory_resident_sets WHERE owner_kind=? AND coalesce(owner_space,'')=?")
         .bind(if owner.is_some() { "space" } else { "self" }).bind(owner.clone().unwrap_or_default())
         .fetch_optional(&mut *conn).await?;
-    Ok(match row {
-        None => Value::Null,
-        Some(r) => {
+    row.map(|r| {
+        Ok((
             json!({"fact_ids":serde_json::from_str::<Value>(r.try_get("fact_numbers")?)?,"source":r.try_get::<String,_>("source")?,
-            "considered_through":r.try_get::<i64,_>("considered_through")?,"revision":r.try_get::<i64,_>("revision")?,"selected_at":r.try_get::<Option<String>,_>("selected_at")?})
-        }
+            "considered_through":r.try_get::<i64,_>("considered_through")?,"revision":r.try_get::<i64,_>("revision")?,"selected_at":r.try_get::<Option<String>,_>("selected_at")?}),
+            serde_json::from_str(r.try_get("prompt")?)?,
+        ))
     })
+    .transpose()
 }
-async fn listed_set(conn: &mut SqliteConnection, owner: &Option<String>) -> Result<Vec<i64>> {
-    let set = load_set(conn, owner).await?;
-    Ok(serde_json::from_value(set["fact_ids"].clone()).unwrap_or_default())
+async fn load_set(conn: &mut SqliteConnection, owner: &Option<String>) -> Result<Value> {
+    Ok(stored_set(conn, owner)
+        .await?
+        .map_or(Value::Null, |(set, _)| set))
+}
+async fn published_set(conn: &mut SqliteConnection, owner: &Option<String>) -> Result<Vec<i64>> {
+    Ok(stored_set(conn, owner)
+        .await?
+        .map(|(_, prompt)| prompt)
+        .unwrap_or_default())
 }
 
 /// Validate in the writer, then write: at most 10 distinct facts the owner owns, each meeting the
@@ -906,13 +930,13 @@ async fn write_set(
                 return Err("resident_set_locked_by_owner".into());
             }
             // The list or its holder: an owner taking the set over is a change even with the same list.
-            let changed = held != source
-                || serde_json::from_str::<Vec<i64>>(r.try_get("fact_numbers")?)? != wanted;
-            sqlx::query("UPDATE memory_resident_sets SET fact_numbers=?,source=?,revision=revision+?,considered_through=coalesce(?,considered_through),selected_at=?,updated_at=? WHERE owner_kind=? AND coalesce(owner_space,'')=?")
-                .bind(&list).bind(source).bind(i64::from(changed)).bind(through).bind(&at).bind(&at).bind(kind).bind(&space).execute(&mut *conn).await?;
+            let relisted = serde_json::from_str::<Vec<i64>>(r.try_get("fact_numbers")?)? != wanted;
+            let changed = held != source || relisted;
+            sqlx::query("UPDATE memory_resident_sets SET prompt_before=CASE WHEN ? THEN coalesce(prompt_before,fact_numbers) ELSE prompt_before END,fact_numbers=?,source=?,revision=revision+?,considered_through=coalesce(?,considered_through),selected_at=?,updated_at=? WHERE owner_kind=? AND coalesce(owner_space,'')=?")
+                .bind(relisted).bind(&list).bind(source).bind(i64::from(changed)).bind(through).bind(&at).bind(&at).bind(kind).bind(&space).execute(&mut *conn).await?;
         }
         None => {
-            sqlx::query("INSERT INTO memory_resident_sets(owner_kind,owner_space,fact_numbers,source,considered_through,revision,selected_at,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?,?)")
+            sqlx::query("INSERT INTO memory_resident_sets(owner_kind,owner_space,fact_numbers,prompt_before,source,considered_through,revision,selected_at,created_at,updated_at) VALUES(?,?,?,'[]',?,?,1,?,?,?)")
                 .bind(kind).bind(owner).bind(&list).bind(source).bind(through.unwrap_or(0)).bind(&at).bind(&at).bind(&at).execute(&mut *conn).await?;
         }
     }
@@ -924,14 +948,14 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
     let mut explicit = vec![];
     let mut facts = HashMap::new();
     if let Audience::Space(space) = aud {
-        lists.push(("[本群]", listed_set(conn, &Some(space.clone())).await?));
+        lists.push(("[本群]", published_set(conn, &Some(space.clone())).await?));
     }
-    let principles = listed_set(conn, &None).await?;
+    let principles = published_set(conn, &None).await?;
     if let Audience::Private(root) = aud {
         let found = load(conn, DEFAULT_ZONE, Scope::Explicit(root.clone())).await?;
         explicit = found
             .values()
-            .filter(|f| f.resident && f.explicit)
+            .filter(|f| f.explicit && ((f.resident && f.published) || f.held))
             .map(|f| f.number)
             .collect();
         explicit.sort();
@@ -939,10 +963,10 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
     }
     lists.push(("[我自己的原则]", principles));
     let all: Vec<i64> = lists.iter().flat_map(|(_, l)| l.iter().copied()).collect();
-    let current = current(conn, DEFAULT_ZONE, &all, &mut facts).await?;
+    let current = chains(conn, DEFAULT_ZONE, &all, &mut facts, true).await?;
     let wanted: Vec<i64> = current
         .values()
-        .map(|(n, _)| *n)
+        .map(|(n, _, _)| *n)
         .chain(explicit.iter().copied())
         .collect();
     let evidence = origins(conn, wanted).await?;
@@ -950,12 +974,16 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
     let mut sections: Vec<(&str, Vec<i64>, usize, String)> = vec![];
     let mut omitted = 0;
     if matches!(aud, Audience::Private(_)) {
-        let shown: Vec<i64> = explicit
+        // A fact withdrawn since the publication leaves its place empty: the overflow moves up at the next Dream.
+        let places: Vec<i64> = explicit
             .iter()
             .copied()
             .filter(|n| fits(&facts[n]))
             .collect();
-        omitted = shown.len().saturating_sub(MAX_EXPLICIT);
+        let (first, rest) = places.split_at(places.len().min(MAX_EXPLICIT));
+        let live = |n: &&i64| facts[*n].resident && facts[*n].published;
+        let shown: Vec<i64> = first.iter().filter(live).copied().collect();
+        omitted = rest.iter().filter(live).count();
         let note = if omitted > 0 {
             format!("（另有 {omitted} 条明确记忆未常驻，可用 search_memory 查）")
         } else {
@@ -966,7 +994,7 @@ async fn render_resident(conn: &mut SqliteConnection, aud: &Audience) -> Result<
     for (title, list) in &lists {
         let picked = list
             .iter()
-            .filter_map(|n| current.get(n).map(|(c, _)| *c))
+            .filter_map(|n| current.get(n).map(|(c, _, _)| *c))
             .filter(|c| {
                 let f = &facts[c];
                 match (title.starts_with("[本群"), aud) {
@@ -1227,7 +1255,7 @@ async fn load_rows(conn: &mut SqliteConnection) -> Result<BTreeMap<Audience, Ind
     }
     Ok(rows)
 }
-/// The tail's start for an audience without a row: the newest finished run's snapshot.
+/// Where Dream starts reading for an audience without a row: the newest finished run's snapshot.
 async fn watermark(conn: &mut SqliteConnection) -> Result<i64> {
     Ok(sqlx::query_scalar("SELECT coalesce((SELECT snapshot FROM memory_dream_runs WHERE status IN('completed','partial_failed') ORDER BY completed_at DESC,rowid DESC LIMIT 1),0)")
         .fetch_one(&mut *conn).await?)
@@ -1240,101 +1268,92 @@ async fn max_number(conn: &mut SqliteConnection) -> Result<i64> {
     )
 }
 
+/// What an index row shows a prompt, kept in the row from its first edit after a publication to the next one.
+#[derive(Serialize, Deserialize)]
+struct Published {
+    window: Vec<i64>,
+    memorable: Vec<Memorable>,
+    months: BTreeMap<String, i64>,
+    through: i64,
+    as_of: Option<String>,
+}
+impl From<IndexRow> for Published {
+    fn from(r: IndexRow) -> Self {
+        Published {
+            window: r.window().to_vec(),
+            memorable: r.memorable,
+            months: r.months,
+            through: r.through,
+            as_of: r.as_of,
+        }
+    }
+}
+/// None for an audience without a row, or whose row was created since the last publication.
+async fn published_row(conn: &mut SqliteConnection, aud: &Audience) -> Result<Option<Published>> {
+    let Some(row) =
+        sqlx::query("SELECT * FROM memory_episode_indexes WHERE owner_kind=? AND owner_id=?")
+            .bind(aud.kind())
+            .bind(aud.id())
+            .fetch_optional(&mut *conn)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(match row.try_get::<Option<String>, _>("prompt_before")? {
+        Some(saved) => serde_json::from_str(&saved)?,
+        None => Some(decode(&row)?.into()),
+    })
+}
+
+#[derive(Default)]
 struct Rendered {
     index_text: String,
-    recent_text: String,
     memorable: Vec<i64>,
     window: Vec<i64>,
-    recent: Vec<i64>,
     through: i64,
 }
 impl Rendered {
     fn json(&self) -> Value {
-        json!({"index_text":self.index_text,"recent_text":self.recent_text,"memorable":self.memorable,"window":self.window,"recent":self.recent,"through":self.through})
+        json!({"index_text":self.index_text,"memorable":self.memorable,"window":self.window,"through":self.through})
     }
 }
 
+/// The published index. A listed episode changed since is hidden, not replaced: its successor, like a new
+/// episode, is listed by the next Dream.
 async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -> Result<Rendered> {
-    let row = load_row(conn, aud).await?;
-    let through = match &row {
-        Some(r) => r.through,
-        None => watermark(conn).await?,
+    let Some(row) = published_row(conn, aud).await? else {
+        return Ok(Rendered::default());
     };
-    let memorable: Vec<i64> = row
-        .iter()
-        .flat_map(|r| r.memorable.iter().map(|m| m.fact_id))
-        .collect();
-    let window: Vec<i64> = row
-        .as_ref()
-        .map(|r| r.window().to_vec())
-        .unwrap_or_default();
-    let mut listed = memorable.clone();
-    listed.extend(window.iter().copied().filter(|n| !memorable.contains(n)));
-    let mut facts = load(conn, zone, Scope::EpisodesAbove(listed.clone(), through)).await?;
-    let current = current(conn, zone, &listed, &mut facts).await?;
-    let wanted: Vec<i64> = current
-        .values()
-        .map(|(n, _)| *n)
-        .chain(
-            facts
-                .values()
-                .filter(|f| f.number > through)
-                .map(|f| f.number),
-        )
-        .collect();
-    let evidence = origins(conn, wanted).await?;
-    let roots = Roots::load(conn, through).await?;
-    let shown = |n: i64| {
-        facts.get(&n).is_some_and(|f| {
-            f.eligible
+    let mut kept: Vec<i64> = row.memorable.iter().map(|m| m.fact_id).collect();
+    let mut recent_kept = row.window;
+    let listed: Vec<i64> = kept.iter().chain(&recent_kept).copied().collect();
+    let facts = load(conn, zone, Scope::Numbers(listed.clone())).await?;
+    let evidence = origins(conn, listed).await?;
+    let shown = |n: &i64| {
+        facts.get(n).is_some_and(|f| {
+            f.published
+                && f.eligible
                 && f.owners().contains(aud)
-                && evidence_fits(aud, evidence.get(&n).map_or(&[][..], |e| e))
+                && evidence_fits(aud, evidence.get(n).map_or(&[][..], |e| e))
         })
     };
-    let mut kept: Vec<i64> = vec![];
-    for n in &memorable {
-        if let Some(&(c, _)) = current.get(n)
-            && shown(c)
-            && !kept.contains(&c)
-        {
-            kept.push(c);
-        }
-    }
-    let mut recent_kept: Vec<i64> = vec![];
-    for n in &window {
-        if let Some(&(c, same)) = current.get(n)
-            && same
-            && shown(c)
-            && !kept.contains(&c)
-            && !recent_kept.contains(&c)
-        {
-            recent_kept.push(c);
-        }
-    }
+    kept.retain(shown);
+    recent_kept.retain(shown);
     let by_key = |list: &mut Vec<i64>| list.sort_by_key(|n| facts[n].key());
     by_key(&mut kept);
     by_key(&mut recent_kept);
-    let indexed: HashSet<i64> = kept.iter().chain(&recent_kept).copied().collect();
-    // New since the watermark by the episode it started from: a rewrite of an archived episode is not new.
-    let mut tail: Vec<i64> = facts
-        .values()
-        .filter(|f| roots.of(f.number) > through && !indexed.contains(&f.number))
-        .map(|f| f.number)
-        .filter(|n| shown(*n))
-        .collect();
-    by_key(&mut tail);
     let tz = zone
         .parse::<chrono_tz::Tz>()
         .map_err(|e| format!("time zone {zone}: {e}"))?;
     let as_of = row
-        .as_ref()
-        .and_then(|r| r.as_of.as_deref())
+        .as_of
+        .as_deref()
         .and_then(|a| DateTime::parse_from_rfc3339(a).ok())
         .map(|a| a.with_timezone(&tz).date_naive());
     let line = |n: &i64, year: Option<i32>| {
         let f = &facts[n];
         let title = f
-            .title
+            .prompt_title
             .as_deref()
             .map(super::metadata::normalize)
             .filter(|t| !t.is_empty())
@@ -1346,15 +1365,7 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
         };
         format!("- {day} {title}（fact:{n}）")
     };
-    let months: Vec<(String, i64)> = row
-        .iter()
-        .flat_map(|r| {
-            r.months
-                .iter()
-                .filter(|(_, c)| **c > 0)
-                .map(|(m, c)| (m.clone(), *c))
-        })
-        .collect();
+    let months: Vec<(&String, &i64)> = row.months.iter().filter(|(_, c)| **c > 0).collect();
     let mut index = vec![];
     if !kept.is_empty() || !recent_kept.is_empty() || !months.is_empty() {
         let year = as_of.map(|d| chrono::Datelike::year(&d));
@@ -1375,39 +1386,25 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
             index.extend(months.iter().map(|(m, c)| format!("- {m}：共 {c} 条")));
         }
     }
-    let listed_tail = &tail[tail.len().saturating_sub(TAIL_LINES)..];
-    let mut recent = vec![];
-    if !listed_tail.is_empty() {
-        recent.push("今天新记下的经历（还没进入目录）".to_string());
-        if tail.len() > listed_tail.len() {
-            recent.push(format!(
-                "（另有 {} 条，可用 search_memory 查）",
-                tail.len() - listed_tail.len()
-            ));
-        }
-        recent.extend(listed_tail.iter().map(|n| line(n, None)));
-    }
     Ok(Rendered {
         index_text: index.join("\n"),
-        recent_text: recent.join("\n"),
         memorable: kept,
         window: recent_kept,
-        recent: listed_tail.to_vec(),
-        through,
+        through: row.through,
     })
 }
 
-/// The segments of one Main turn: the system tail (resident segment, then the index) and the new
-/// episodes for the current inputs. P1 and P2.1 render and degrade separately; only the audience
-/// they share fails both. Every fact shown is bound to the turn as a tool read binds it, its sources
-/// and the version shown, in the writer transaction that keeps its request, so erasing the fact by
-/// any path cleans that request.
+/// The segments of one Main turn: the system tail, the resident segment and then the index. What is written
+/// between two Dreams reaches Main only through search_memory. P1 and P2.1 render and degrade separately; only
+/// the audience they share fails both. Every fact shown is bound to the turn as a tool read binds it, its
+/// sources and the version shown, in the writer transaction that keeps its request, so erasing the fact by any
+/// path cleans that request.
 pub(crate) async fn turn(
     conn: &mut SqliteConnection,
     exec: &str,
     entry: &str,
     zone: &str,
-) -> Result<(String, String)> {
+) -> Result<String> {
     let aud = audience(conn, entry).await?;
     let mut shown: Vec<i64> = vec![];
     let resident = match render_resident(conn, &aud).await {
@@ -1420,14 +1417,14 @@ pub(crate) async fn turn(
             String::new()
         }
     };
-    let (index, recent) = match render_index(conn, &aud, zone).await {
+    let index = match render_index(conn, &aud, zone).await {
         Ok(r) => {
-            shown.extend(r.memorable.iter().chain(&r.window).chain(&r.recent));
-            (r.index_text, r.recent_text)
+            shown.extend(r.memorable.iter().chain(&r.window));
+            r.index_text
         }
         Err(e) => {
             eprintln!("memory_episode_index_render_failed: {e}");
-            Default::default()
+            String::new()
         }
     };
     let ids: Vec<String> = sqlx::query_scalar(
@@ -1443,7 +1440,7 @@ pub(crate) async fn turn(
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect();
-    Ok((tail.join("\n\n"), recent))
+    Ok(tail.join("\n\n"))
 }
 
 /// Every active episode and, per audience, the ones it shows (sorted by date, then number) and the
@@ -1518,9 +1515,10 @@ fn content(
 }
 async fn write_row(conn: &mut SqliteConnection, aud: &Audience, c: &Content) -> Result<i64> {
     let at = now();
-    sqlx::query("INSERT INTO memory_episode_indexes(owner_kind,owner_id,recent,memorable,months,through,locked,revision,as_of,created_at,updated_at) VALUES(?,?,?,?,?,?,?,1,?,?,?)
-        ON CONFLICT(owner_kind,owner_id) DO UPDATE SET recent=excluded.recent,memorable=excluded.memorable,months=excluded.months,through=excluded.through,locked=excluded.locked,revision=revision+1,as_of=excluded.as_of,updated_at=excluded.updated_at")
-        .bind(aud.kind()).bind(aud.id()).bind(serde_json::to_string(&c.recent)?).bind(serde_json::to_string(&c.memorable)?).bind(serde_json::to_string(&c.months)?)
+    let before: Option<Published> = load_row(conn, aud).await?.map(Published::from);
+    sqlx::query("INSERT INTO memory_episode_indexes(owner_kind,owner_id,prompt_before,recent,memorable,months,through,locked,revision,as_of,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,1,?,?,?)
+        ON CONFLICT(owner_kind,owner_id) DO UPDATE SET prompt_before=coalesce(memory_episode_indexes.prompt_before,excluded.prompt_before),recent=excluded.recent,memorable=excluded.memorable,months=excluded.months,through=excluded.through,locked=excluded.locked,revision=revision+1,as_of=excluded.as_of,updated_at=excluded.updated_at")
+        .bind(aud.kind()).bind(aud.id()).bind(serde_json::to_string(&before)?).bind(serde_json::to_string(&c.recent)?).bind(serde_json::to_string(&c.memorable)?).bind(serde_json::to_string(&c.months)?)
         .bind(c.through).bind(c.locked).bind(&at).bind(&at).bind(&at).execute(&mut *conn).await?;
     Ok(load_row(conn, aud)
         .await?
@@ -1875,10 +1873,10 @@ fn unmoved<'a>(
     base: &Base,
 ) -> std::result::Result<&'a Plan, &'static str> {
     let plan = plan.ok_or("owner_gone")?;
-    if plan.locked() != base.locked {
-        Err("lock_changed")
-    } else if plan.revision() != base.revision {
+    if plan.revision() != base.revision {
         Err("revision_changed")
+    } else if plan.locked() != base.locked {
+        Err("lock_changed")
     } else if inputs(vis, plan) != base.inputs {
         Err("pool_changed")
     } else {
@@ -1983,8 +1981,9 @@ async fn hold_watermark(conn: &mut SqliteConnection, aud: &Audience, through: i6
     Ok(())
 }
 
-/// Finish in one transaction: record the call's choices, then publish what the run's bases and the facts as
-/// they are now allow, then end the run. Readers see all of it or, before this and after a refusal or a failed
+/// Finish in one transaction: record the call's choices, then derive what the run's bases and the facts as
+/// they are now allow, show prompts every edit made since the last publication, and end the run, which moves the
+/// facts' own boundary (0080). Readers see all of it or, before this and after a refusal or a failed
 /// run, none of it. Nothing derived is taken from an earlier step.
 async fn dream_finish(
     conn: &mut SqliteConnection,
@@ -2002,6 +2001,17 @@ async fn dream_finish(
         let mut profiles = super::profiles::finish(conn, run).await?;
         profiles["proposals"] = recorded["profiles"].clone();
         done["profiles"] = profiles;
+        for (table, column) in [
+            ("memory_resident_sets", "prompt_before"),
+            ("memory_episode_indexes", "prompt_before"),
+            ("memory_facts", "prompt_before_title"),
+        ] {
+            sqlx::query(&format!(
+                "UPDATE {table} SET {column}=NULL WHERE {column} IS NOT NULL"
+            ))
+            .execute(&mut *conn)
+            .await?;
+        }
     }
     sqlx::query("DELETE FROM memory_dream_sets WHERE run=?")
         .bind(run)
