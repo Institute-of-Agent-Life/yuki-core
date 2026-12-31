@@ -46,6 +46,8 @@ pub struct Config {
 fn ttl() -> u32 {
     600
 }
+/// The connection id of a policy without a connection of its own: each Agent profile searches with its model.
+pub(crate) const FROM_MODELS: &str = "model-profiles";
 impl Config {
     pub fn bridge(&self) -> bool {
         matches!(self.mode, Mode::Native | Mode::Both)

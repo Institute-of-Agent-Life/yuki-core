@@ -228,12 +228,113 @@ pub(super) fn validate_profiles(catalog: &Catalog) -> Result<()> {
     Ok(())
 }
 
+/// The protocol and address where a connection's own key searches the web (oracle vendor_policy.py). None where the
+/// provider offers no search, or where the path of a gateway does not tell its place.
+fn search_endpoint(provider: &str, protocol: &str, base: &str) -> Option<(&'static str, String)> {
+    match protocol {
+        "gemini" => return Some(("gemini", base.to_owned())),
+        "anthropic_messages" => return Some(("anthropic_messages", base.to_owned())),
+        "responses" if provider != "deepseek" => return Some(("responses", base.to_owned())),
+        _ => {}
+    }
+    let mut address = reqwest::Url::parse(base).ok()?;
+    if ["groq", "mistral", "siliconflow", "together", "fake"].contains(&provider)
+        || !address.username().is_empty()
+        || address.password().is_some()
+        || address.query().is_some()
+    {
+        return None;
+    }
+    let place = address.path().trim_end_matches('/');
+    let (known, protocol, path) = match provider {
+        "deepseek" => (
+            matches!(place, "" | "/v1"),
+            "anthropic_messages",
+            "/anthropic/v1",
+        ),
+        "zhipu" => (place == "/api/paas/v4", "responses", "/api/v1"),
+        _ => return Some(("responses", base.to_owned())),
+    };
+    if !known {
+        return None;
+    }
+    address.set_path(path);
+    address.set_fragment(None);
+    Some((protocol, address.to_string()))
+}
+
+/// The file as it runs: an Agent profile that names no search connection gets one with its own model and key
+/// (oracle search_defaults.py). It is never written to the file.
+fn with_search(catalog: &Catalog) -> Result<Catalog> {
+    let (mut public, mut raw) = (catalog.public.clone(), catalog.raw.clone());
+    for task in ["chat_agent", "plugin_agent_session"] {
+        let Some(id) = catalog.public["routes"][task].as_str() else {
+            continue;
+        };
+        let profile = public["profiles"][id].clone();
+        if !profile.is_object()
+            || profile["search_connection"].is_string()
+            || public["search_connection"].is_string()
+            || matches!(profile["search_mode"].as_str(), Some("native" | "disabled"))
+        {
+            continue;
+        }
+        let used = resolve(&profile)?;
+        let text = |field: &str| used[field].as_str().unwrap_or_default();
+        let provider = text("provider").to_ascii_lowercase();
+        let protocol = used["protocol"].as_str().unwrap_or("chat_completions");
+        let Some((protocol, base)) = search_endpoint(&provider, protocol, text("base_url")) else {
+            continue;
+        };
+        let mut name = format!("{id}_search");
+        let mut number = 2;
+        while public["profiles"].get(&name).is_some() {
+            name = format!("{id}_search_{number}");
+            number += 1;
+        }
+        for document in [&mut public, &mut raw] {
+            let mut search = document["profiles"][id].clone();
+            let fields = search.as_object_mut().ok_or("validation_error")?;
+            for field in [
+                "wire_options",
+                "search_mode",
+                "search_connection",
+                "thinking_mode",
+                "reasoning_effort",
+                "reasoning_effort_env",
+                "base_url_env",
+            ] {
+                fields.remove(field);
+            }
+            fields.insert("protocol".into(), json!(protocol));
+            fields.insert("base_url".into(), json!(base));
+            fields.insert("thinking_enabled".into(), json!(false));
+            fields.insert("capabilities".into(), json!(["native_web_search"]));
+            document["profiles"][&name] = search;
+        }
+        public["profiles"][id]["search_connection"] = json!(name);
+    }
+    Ok(Catalog {
+        original: catalog.original.clone(),
+        public,
+        raw,
+        fallbacks: catalog.fallbacks.clone(),
+    })
+}
+
 pub(super) fn compile(
     service: &Service,
     catalog: &Catalog,
     keys: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, Config>> {
     validate_profiles(catalog)?;
+    let derived;
+    let catalog = if service.own_search && service.baseline.bridge_search {
+        derived = with_search(catalog)?;
+        &derived
+    } else {
+        catalog
+    };
     let mut profiles = BTreeMap::new();
     for id in catalog.public["profiles"]
         .as_object()
@@ -254,6 +355,10 @@ pub(super) fn compile(
                 .search_profile = Some(Box::new(
                 original.get(name).ok_or("validation_error")?.clone(),
             ));
+        } else if service.own_search {
+            // Its provider offers no search, so the Agent is not told of one.
+            cfg.bridge_search = false;
+            cfg.bridge_search_limit = None;
         }
     }
     let mut routes = BTreeMap::new();
@@ -612,6 +717,8 @@ pub(crate) async fn search(
         ready(store, &mut profile)?;
         cfg.connection = Some(profile);
         cfg.validate()?;
+    } else if cfg.connection_id.as_deref() == Some(crate::model::search::FROM_MODELS) {
+        return Err("search_profile_unavailable".into());
     }
     Ok(cfg)
 }
@@ -741,6 +848,75 @@ mod tests {
         );
         let missing = json!({"base_url":shown,"base_url_env":"YUKI_NO_SUCH_ADDRESS"});
         assert!(address(&missing).is_err());
+    }
+
+    // Upstream: test_native_setup_commits_provider_search_without_tavily, for what the setup's model file runs with.
+    #[test]
+    fn an_agent_searches_with_its_own_model_where_its_provider_does() {
+        for (provider, protocol, base, wanted) in [
+            (
+                "deepseek",
+                "responses",
+                "https://api.deepseek.com/v1",
+                Some((
+                    "anthropic_messages",
+                    "https://api.deepseek.com/anthropic/v1",
+                )),
+            ),
+            (
+                "deepseek",
+                "chat_completions",
+                "https://api.deepseek.com/v1",
+                Some((
+                    "anthropic_messages",
+                    "https://api.deepseek.com/anthropic/v1",
+                )),
+            ),
+            (
+                "gemini",
+                "gemini",
+                "https://gemini.example/v1beta",
+                Some(("gemini", "https://gemini.example/v1beta")),
+            ),
+            (
+                "zhipu",
+                "chat_completions",
+                "https://open.bigmodel.cn/api/paas/v4",
+                Some(("responses", "https://open.bigmodel.cn/api/v1")),
+            ),
+            (
+                "qwen",
+                "chat_completions",
+                "https://a.example/v1",
+                Some(("responses", "https://a.example/v1")),
+            ),
+            ("zhipu", "chat_completions", "https://a.example/v1", None),
+            ("groq", "chat_completions", "https://a.example/v1", None),
+        ] {
+            let text = format!(
+                "schema_version = 3\n[profiles.agent]\nprovider = \"{provider}\"\nprotocol = \"{protocol}\"\nbase_url = \"{base}\"\nmodel = \"m\"\napi_key_env = \"KEY\"\ntimeout_seconds = 600.0\nmax_retries = 2\ndefault_temperature = 0.7\ndefault_max_output_tokens = 32768\nthinking_mode = \"enabled\"\nsearch_mode = \"bridge\"\ncapabilities = [\"tools\"]\n[routes]\nchat_agent = \"agent\"\nmemory_self_reflection = \"agent\"\nmemory_dream = \"agent\"\nplugin_agent_session = \"agent\"\n"
+            );
+            let catalog = Catalog::parse(&text).unwrap();
+            let derived = with_search(&catalog).unwrap();
+            assert_eq!(derived.original.to_string(), text);
+            let agent = &derived.public["profiles"]["agent"];
+            let Some((protocol, base)) = wanted else {
+                assert_eq!(derived.public, catalog.public);
+                continue;
+            };
+            assert_eq!(agent["search_connection"], "agent_search");
+            assert_eq!(
+                agent["protocol"],
+                catalog.public["profiles"]["agent"]["protocol"]
+            );
+            let search = &derived.public["profiles"]["agent_search"];
+            assert_eq!(search["protocol"], protocol, "{provider}");
+            assert_eq!(search["base_url"], base, "{provider}");
+            assert_eq!(search["model"], "m");
+            assert_eq!(search["api_key_env"], "KEY");
+            assert_eq!(search["capabilities"], json!(["native_web_search"]));
+            assert!(search.get("search_mode").is_none() && search.get("thinking_mode").is_none());
+        }
     }
 
     fn profile(id: &str, model: &str, port: u16, temperature: f64) -> Config {
