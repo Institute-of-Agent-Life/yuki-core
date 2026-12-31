@@ -239,13 +239,10 @@ pub(super) async fn logs(call: &Call<'_>, rest: &str) -> Result<String> {
     .bind((page - 1) * PAGE)
     .fetch_all(call.store.readers())
     .await?;
-    let reported: Option<String> =
-        sqlx::query_scalar("SELECT category FROM watchdog_reports ORDER BY rowid DESC LIMIT 1")
-            .fetch_optional(call.store.readers())
-            .await?;
+    let watchdog = call.store.active_turns.watchdog.status();
     let mut lines = vec![format!(
-        "看门狗最近报告的错误：{}",
-        reported.as_deref().unwrap_or("无记录")
+        "看门狗最近检查错误：{}",
+        watchdog["last_error_category"].as_str().unwrap_or("无记录")
     )];
     for row in rows.iter().take(PAGE as usize) {
         lines.push(format!(

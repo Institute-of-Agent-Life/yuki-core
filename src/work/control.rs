@@ -71,10 +71,15 @@ pub(super) async fn halt(
     reason: &str,
     every_run: bool,
 ) -> Result<Value> {
-    let nodes:Vec<String>=sqlx::query_scalar("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT id FROM branch ORDER BY depth DESC,id").bind(id).fetch_all(&mut *conn).await?;
+    let branch:Vec<(String,bool)>=sqlx::query_as("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT b.id,w.status='failed' FROM branch b JOIN work_nodes w ON w.id=b.id ORDER BY b.depth DESC,b.id").bind(id).fetch_all(&mut *conn).await?;
     let mut out = json!({"work_id":id,"status":status});
-    for node in &nodes {
-        let closing = if node == id { status } else { "cancelled" };
+    for (node, failed) in &branch {
+        // A failed Work is given up only by name; under another one it stays failed.
+        let closing = match (node == id, *failed) {
+            (true, _) => status,
+            (false, true) => "failed",
+            (false, false) => "cancelled",
+        };
         if super::delegation::is_record(conn, node).await? {
             let key = if node == id {
                 format!("{exec}:{op}")
@@ -98,6 +103,7 @@ pub(super) async fn halt(
         .await?;
         tree::terminal(conn, node, exec, &format!("{op}:{node}"), closing, reason).await?;
     }
+    let nodes: Vec<&String> = branch.iter().map(|(node, _)| node).collect();
     // An end the Work decided itself is a result its parent reads; one decided for it is not. What the
     // stopped turns held above them may commit.
     let own = super::bound(conn, exec).await?.as_deref() == Some(id);
@@ -168,13 +174,6 @@ async fn pause(conn: &mut SqliteConnection, s: &Scope, id: Option<&str>) -> Resu
     let current = s.work.as_deref();
     let id = id.or(current).ok_or("no_active_work")?;
     tree::authorize(conn, s, id).await?;
-    if super::delegation::is_record(conn, id).await? {
-        return Err(super::delegation::Refused::new(
-            "pause_unavailable",
-            "编码 Agent 子任务不能暂停；用 cancel 取消，或用 release 交还会话",
-        )
-        .into());
-    }
     if current == Some(id) {
         return Ok(
             json!({"work_id":id,"proposal":"suspended","settlement":"after_original_batch"}),
@@ -190,6 +189,9 @@ async fn pause(conn: &mut SqliteConnection, s: &Scope, id: Option<&str>) -> Resu
         return Err("precondition_failed".into());
     }
     suspend(conn, id).await?;
+    if super::delegation::is_record(conn, id).await? {
+        return super::delegation::unchanged(conn, id, "suspended", Vec::new()).await;
+    }
     Ok(json!({"work_id":id,"status":"suspended"}))
 }
 struct Assignment<'a> {
@@ -364,6 +366,13 @@ async fn start(
         .into());
     }
     let queued = s.work.is_some();
+    if event.is_none()
+        && let Some(id) = &s.work
+        && unnamed(conn, id, requested).await?
+    {
+        update(conn, s, exec, None, Some(nonblank(goal, "goal")?), None).await?;
+        return Ok(json!({"work_id":id,"attached":true,"queued":false,"status":"running"}));
+    }
     if event.is_none() && (queued || requested.is_some() || !inputs.is_empty()) {
         return Err(super::delegation::Refused::new(
             "work_already_active_use_update",
@@ -387,6 +396,25 @@ async fn start(
     }
     Ok(json!({"work_id":id,"attached":!queued,"queued":queued}))
 }
+/// The goal of a Work the Host admitted, until the model names one.
+fn admitted_goal(event: i64) -> String {
+    format!("完成本人私聊请求 event:{event}")
+}
+/// Whether the Host admitted this Work for the request and nobody has named its goal. Upstream lets
+/// the model's own start name it then, instead of refusing or accepting a second Work.
+async fn unnamed(conn: &mut SqliteConnection, id: &str, requested: Option<i64>) -> Result<bool> {
+    let found: Option<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT a.event,w.goal FROM work_accept_sources a JOIN work_nodes w ON w.id=a.work
+         WHERE a.work=? AND a.admission='host'",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.is_some_and(|(event, goal)| {
+        requested.is_none_or(|want| want == event)
+            && goal.as_deref() == Some(admitted_goal(event).as_str())
+    }))
+}
 /// #577: the Host admits a private request into a Work before its first batch that does more than
 /// send, in the writer that pairs the batch. The Work, its root and its occurrence stay the
 /// original input's through any crash and redelivery.
@@ -398,7 +426,7 @@ pub(crate) async fn admit(
     event: i64,
 ) -> Result<String> {
     let s = tree::scope(conn, exec, actor, true).await?;
-    let goal = format!("完成本人私聊请求 event:{event}");
+    let goal = admitted_goal(event);
     let id = tree::create(conn, cfg, exec, &s, &goal, None, false).await?;
     sqlx::query("INSERT INTO work_accept_sources(event,work,admission) VALUES(?,?,'host')")
         .bind(event)
@@ -638,6 +666,15 @@ pub async fn run(
         },
         _ => false,
     };
+    if let Request::Stop {
+        id: Some(id),
+        cancel: true,
+        ..
+    }
+    | Request::Resume { id: Some(id), .. } = request
+    {
+        super::abandon::unchanged(conn, exec, id).await?;
+    }
     match request {
         Request::Get {
             id,

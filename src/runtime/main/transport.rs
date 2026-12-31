@@ -90,7 +90,7 @@ impl Dispatch {
             if let Some(code) = code {
                 let refusal = crate::tools::contract::Refusal::new(
                     code,
-                    "主动私聊只向当前收件人报告，未执行此操作。",
+                    "这次主动私聊只汇报，不执行操作；对方同意后会在普通对话里处理。",
                 );
                 return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
             }
@@ -888,6 +888,7 @@ pub async fn run(
                 .map(|d| d.intents)
                 .unwrap_or_else(|_| json!([]))
                 .to_string();
+            let answered = attempt_id.clone();
             attempt::invoke(
                 store,
                 Action::Response {
@@ -898,6 +899,17 @@ pub async fn run(
                 },
             )
             .await?;
+            // The watchdog reads this row, so it looks once the answer is stored.
+            let replaced: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM model_attempts a JOIN model_attempts head ON head.logical=a.logical AND head.hop=0
+                  WHERE a.id=? AND a.hop>0 AND head.refusal IN('model_unavailable','authentication'))",
+            )
+            .bind(answered)
+            .fetch_one(store.readers())
+            .await?;
+            if replaced {
+                store.active_turns.watchdog.check();
+            }
             #[cfg(test)]
             crate::store::tests::commit_barrier("profile-paid-response").await;
             #[cfg(test)]

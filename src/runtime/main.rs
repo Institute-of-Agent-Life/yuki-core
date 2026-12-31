@@ -4,6 +4,7 @@ mod domain;
 #[cfg(test)]
 pub(crate) use domain::admit_human;
 pub(crate) use domain::{human_text as event_text, window};
+mod observed;
 pub(crate) mod quiet;
 mod self_report;
 mod step;
@@ -335,7 +336,7 @@ pub enum Change {
     Defer(i64, i64),
     Wait(String, i64),
     Schedule(i64, i64),
-    Watchdog(String, String),
+    Watchdog(watchdog::Step),
     /// Her own timed wake: the person whose private route it runs in, and its slot.
     Wakeup(String, String),
     Prepare(String, String, Option<std::collections::BTreeSet<i64>>),
@@ -356,7 +357,7 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
             crate::work::schedule::due::reconcile(conn, cfg, *id, *now).await?;
             Ok(Value::Null)
         }
-        Change::Watchdog(failure, person) => watchdog::admit(conn, cfg, failure, person).await,
+        Change::Watchdog(step) => watchdog::apply(conn, cfg, step).await,
         Change::Wakeup(person, slot) => wakeup::admit(conn, cfg, person, slot).await,
         Change::Operator(cmd) => {
             if matches!(cmd,Action::Register{id,..}|Action::Trigger{id,..} if id.starts_with("proactive:") || id.starts_with("wakeup:"))
@@ -438,7 +439,6 @@ pub fn start(
         opened: false,
         tasks: tokio::task::JoinSet::new(),
         schedules_last: None,
-        watchdog_last: None,
         wake_last: None,
     };
     Ok(Some(tokio::spawn(runner.serve())))
@@ -461,7 +461,6 @@ struct Runner {
     opened: bool,
     tasks: tokio::task::JoinSet<String>,
     schedules_last: Option<std::time::Instant>,
-    watchdog_last: Option<std::time::Instant>,
     /// The last slot of her own wake this process saw.
     wake_last: Option<String>,
 }
@@ -573,28 +572,6 @@ impl Runner {
             }
             self.opened = true;
         }
-        let watch = crate::settings::get().work.watchdog_interval;
-        if !watch.is_zero()
-            && self
-                .watchdog_last
-                .is_none_or(|last| last.elapsed() >= watch)
-        {
-            self.watchdog_last = Some(std::time::Instant::now());
-            // Scheduling a report never changes the Work or blocks normal admission.
-            match watchdog::discover(self.store.readers()).await {
-                Ok(items) => {
-                    for (failure, person) in items {
-                        if write(&self.store, &self.cfg, Change::Watchdog(failure, person))
-                            .await
-                            .is_err()
-                        {
-                            eprintln!("Watchdog report admission failed");
-                        }
-                    }
-                }
-                Err(_) => eprintln!("Watchdog discovery failed"),
-            }
-        }
         self.wake(timestamp).await?;
         let started = std::time::Instant::now();
         let schedules = self.settle_schedules(timestamp).await;
@@ -646,7 +623,8 @@ impl Runner {
         let mut children = self.active.values().filter(|job| job.child).count();
         let rows=sqlx::query(&format!("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground,EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND w.parent IS NOT NULL) AS child FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
           AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
-          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)) AND t.conversation NOT IN({}) ORDER BY t.rowid LIMIT 32",crate::commands::wishes::OWED))
+          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)
+            AND NOT EXISTS(SELECT 1 FROM work_runs q JOIN work_nodes n ON n.id=q.work WHERE q.execution=p.id AND n.status='queued' AND prior.ready_after>?1)) AND t.conversation NOT IN({}) ORDER BY t.rowid LIMIT 32",crate::commands::wishes::OWED))
           .bind(timestamp).bind(children>=most).fetch_all(self.store.readers()).await?;
         for row in rows {
             let exec: String = row.try_get("id")?;
@@ -696,6 +674,9 @@ impl Runner {
                 let _live = store.active_turns.enter(&id, foreground);
                 if let Err(error) =
                     transport::run(&store, &cfg, &client, &data, &id, rx, &hub).await
+                    // A paused Work keeps its run where it is: the resume goes on with it, so nothing it was
+                    // told or answered is lost (upstream retires the worker's lease and keeps its checkpoint).
+                    && !error.is::<crate::runtime::effects::Suspended>()
                 {
                     let reason = if error.is::<crate::tools::registry::Retired>() {
                         "tool_contract_retired"

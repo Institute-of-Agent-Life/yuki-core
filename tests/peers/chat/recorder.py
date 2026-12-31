@@ -16,6 +16,8 @@ class Recorder:
         # A case may answer a binding call itself: binding_reply(call) returns the body.
         self.binding_reply = None
         self.header_shapes = []
+        # Whose request each one says it is, in order: x-session-id, or None.
+        self.sessions = []
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -33,7 +35,8 @@ class Recorder:
                     recorder.header_shapes[-1]["google_key"] = True
                 if "x-client-label" in self.headers:
                     recorder.header_shapes[-1]["client_label"] = self.headers["x-client-label"]
-                status = 200
+                recorder.sessions.append(self.headers.get("x-session-id"))
+                status, told = 200, {}
                 if self.path == "/binding":
                     status = binding_status
                     call = json.loads(raw)
@@ -57,7 +60,8 @@ class Recorder:
                         self.close_connection = True
                         return
                     body, missing = result[:2]
-                    if len(result)==3: status=result[2]
+                    if len(result) > 2: status = result[2]
+                    if len(result) > 3: told = result[3]
                 raw = (
                     body
                     if isinstance(body, bytes)
@@ -70,6 +74,8 @@ class Recorder:
                     if isinstance(body, bytes)
                     else "application/json",
                 )
+                for name, value in told.items():
+                    self.send_header(name, value)
                 self.send_header("Content-Length", str(len(raw) + missing))
                 self.end_headers()
                 try:

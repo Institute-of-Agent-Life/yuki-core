@@ -128,7 +128,7 @@ def fault_cases(ctx):
     return observations
 
 
-# Above the tool declarations and the system text of every request here (about 29k), and below them together with
+# Above the tool declarations and the system text of every request here (about 20k), and below them together with
 # one LARGE signature (about 31k more).
 NATIVE_LIMIT = 40_000
 LARGE = 92_000
@@ -372,12 +372,12 @@ def run(ctx):
             reply(q)
             o.finished(probe)
             # Keep the recorded P-2 and P-3 inputs byte-identical across tool revisions.
-            # The wire checks below still require both prefixes to fit and the send to cross 96k.
-            seed = "original-public-marker " + "公" * 31_248
-            # Each record is one real Windows CLI invocation, below its UTF-16
-            # argument limit. Together the two original events form the public prefix.
-            midpoint = len(seed) // 2
-            for portion in (seed[:midpoint], seed[midpoint:]):
+            # The wire checks below still require every prefix to fit and the send to cross 96k.
+            seed = "original-public-marker " + "公" * 72_000
+            # Each record is one CLI invocation, below the length of one argument.
+            # Together the three original events form the public prefix.
+            third = len(seed) // 3 + 1
+            for portion in (seed[:third], seed[third:2 * third], seed[2 * third:]):
                 event = o.human(portion)
                 before, q = o.wire(http)
                 ctx.check(

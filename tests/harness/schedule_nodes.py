@@ -61,14 +61,14 @@ def instant(text):
     return round(datetime.fromisoformat(text).timestamp() * 1000)
 
 
-def calendar(ctx, helpers, model):
+def calendar(ctx, helpers, model, name="schedule-nodes"):
     """CORE-018's scene over a store of its own, with the turns, the runs and the requests kept apart."""
     answer, result = helpers["answer"], helpers["result"]
 
     class Calendar(helpers["Scene"]):
         def __init__(self):
             self.ctx, self.model = ctx, model
-            self.svc = Service(ctx, ctx.working / "schedule-nodes")
+            self.svc = Service(ctx, ctx.working / name)
             previous_schema(ctx, self.svc.data, 17)
             (self.svc.data / "SOUL.md").write_text("Yuki", encoding="utf-8")
             self.svc.command("migrate")
@@ -567,7 +567,12 @@ def accepted(ctx, s):
         if trigger is HOURLY:
             s.one(s.a, schedule("run_now", id=target))
         work = s.waiting(goal, 1)
-        q = s.woken(work)
+        again, q = s.take(lambda body: work in json.dumps(body["messages"]))
+        found, = origins(again, target)
+        run, = s.runs(target)
+        ctx.equal(f"{kind}: the woken Work is told the run it came from",
+                  [found["occurrence"], found["definition_version"], instant(found["scheduled_for"])],
+                  [run[0], run[2], run[3]])
         original = s.rows("SELECT * FROM work_nodes WHERE id=?", work)
         done = s.one(s.a, schedule(action, id=target))
         name = f"{kind}: the accepted Work is not touched"
@@ -762,6 +767,16 @@ def lifecycle(ctx, s, target):
     answers = s.turn(s.a, bad)[0]
     ctx.equal("a field the query does not have is refused, never ignored",
               [item.get("error") for item in answers], ["tool_input_validation_failed"] * len(bad))
+    # What the model reads is the kernel's code in both (upstream validate_call_result runs before the tool service).
+    ctx.witness(TOOLS + "test_query_and_manage_use_original_task_version_owner_and_receipts",
+                "one schedule keeps its number and its owner through a new version, a pause and a resume",
+                "a run asked for is queued and is no run yet",
+                "a schedule cancelled twice is cancelled, stays listed and never ran",
+                "a field the query does not have is refused, never ignored")
+    for at in range(4):
+        ctx.witness("tests/unit/test_automation_tool_parameters.py::"
+                    f"test_query_no_longer_silently_ignores_inactive_fields[arguments{at}]",
+                    "a field the query does not have is refused, never ignored")
 
 
 def caps(ctx, s, idle, busy):

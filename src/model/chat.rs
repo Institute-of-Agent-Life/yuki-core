@@ -95,19 +95,7 @@ pub fn decode(raw: &str, task: Option<&Task>) -> Result<Turn> {
     if (finish == "tool_calls") == calls.is_empty() {
         return Err("tool calls disagree with finish reason".into());
     }
-    let content = match &message["content"] {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        // Some vendors answer in blocks. Only their text is the answer (oracle OpenAICompatibleProvider).
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| matches!(block["type"].as_str(), Some("text" | "output_text")))
-            .filter_map(|block| block["text"].as_str())
-            .collect::<String>()
-            .trim()
-            .to_owned(),
-        _ => return Err("unsupported assistant content".into()),
-    };
+    let content = said(&message["content"]).ok_or("unsupported assistant content")?;
     let mut seen = HashSet::new();
     let mut intents = Vec::new();
     let mut emitted = None;
@@ -156,9 +144,28 @@ pub fn decode(raw: &str, task: Option<&Task>) -> Result<Turn> {
     })
 }
 
+/// The words of an assistant message. Some vendors answer in blocks, and only their text is the
+/// answer (oracle OpenAICompatibleProvider).
+pub(super) fn said(content: &Value) -> Option<String> {
+    match content {
+        Value::Null => Some(String::new()),
+        Value::String(words) => Some(words.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter(|block| matches!(block["type"].as_str(), Some("text" | "output_text")))
+                .filter_map(|block| block["text"].as_str())
+                .collect::<String>()
+                .trim()
+                .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
 /// The answer as the turn keeps it: its text apart from its thinking, and the pages it cites. The
 /// vendor's own message is what a later request replays.
-fn read(message: &Value, content: String) -> Value {
+pub(super) fn read(message: &Value, content: String) -> Value {
     let mut result = message.clone();
     if let Some(blocks) = message["content"].as_array() {
         let thought: Vec<&str> = blocks

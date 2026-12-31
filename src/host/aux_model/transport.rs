@@ -133,6 +133,7 @@ pub(super) async fn run(
                 unbilled_before_model: false,
                 body,
                 usage,
+                retry_after: None,
             }
         } else if if let Some(jev) = &route.jev {
             jev.result(&body).is_err()

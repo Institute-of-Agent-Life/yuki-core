@@ -12,7 +12,8 @@ pub fn now() -> Result<i64> {
 }
 pub async fn display(conn: &mut SqliteConnection, event: i64) -> Result<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT h.slot,h.source,h.event,s.segment,s.kind,s.state,s.expires,s.digest,t.platform,t.summary
+        "SELECT h.slot,h.source,EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own,
+          s.segment,s.kind,s.state,s.expires,s.digest,t.platform,t.summary
          FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
          LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
          WHERE h.event=? AND s.state!='erased' ORDER BY h.slot",
@@ -36,7 +37,7 @@ pub async fn display(conn: &mut SqliteConnection, event: i64) -> Result<Vec<Valu
                     item["summary"] = json!(summary);
                 }
                 // Where the collection keeps its tags once it has it. Nothing says that it does yet.
-                if source == r.get::<i64, _>("event")
+                if r.get::<bool, _>("own")
                     && let Some(digest) = r.get::<Option<String>, _>("digest")
                 {
                     let id = crate::model::drawing::url_uuid(&format!(

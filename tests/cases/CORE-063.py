@@ -1306,7 +1306,7 @@ def v63_compacted_turn(ctx):
             ctx.check("before the long call the paid request is still a normal tool turn",
                       PUBLIC_COMPACT not in prompt and PRIVATE_COMPACT not in prompt
                       and "read_chat" in wire_names(normal))
-            reply(answer, calls=[call("v63-long", "read_chat", {"query": "升级前的长查询 " + "长" * 14_000})])
+            reply(answer, calls=[call("v63-long", "read_chat", {"query": "升级前的长查询 " + "长" * 28_000})])
             death.result()
         execution = owner.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
         ctx.equal("the paid v63 turn stops with its call paired and nothing more bought",

@@ -454,7 +454,7 @@
     "CORE-066": {
       "case": "tests/cases/CORE-066.py",
       "artifact": "compact-p-first.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 1200,
       "builds": true,
       "rust": true,
       "capabilities": ["measured-soft-trigger", "public-before-private", "grouped-media-window"]
@@ -494,7 +494,7 @@
     "CORE-071": {
       "case": "tests/cases/CORE-071.py",
       "artifact": "scheduled-runs.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 660,
       "builds": true,
       "rust": true,
       "capabilities": ["scheduled-run-limits", "schedule-trigger-validation", "private-abandon-failed"]

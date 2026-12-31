@@ -36,12 +36,12 @@
       }
     }
   ],
-  "original_request_tokens": 243,
+  "original_request_tokens": 239,
   "cases": [
     {
       "budget": null,
       "coverage": 9,
-      "request_tokens": 389,
+      "request_tokens": 297,
       "messages": [
         {
           "role": "system",
@@ -66,13 +66,13 @@
       ]
     },
     {
-      "budget": 200,
+      "budget": 100,
       "coverage": null
     },
     {
-      "budget": 294,
+      "budget": 203,
       "coverage": 3,
-      "request_tokens": 294,
+      "request_tokens": 203,
       "messages": [
         {
           "role": "system",
@@ -89,9 +89,9 @@
       ]
     },
     {
-      "budget": 320,
+      "budget": 229,
       "coverage": 5,
-      "request_tokens": 320,
+      "request_tokens": 229,
       "messages": [
         {
           "role": "system",
@@ -112,9 +112,9 @@
       ]
     },
     {
-      "budget": 389,
+      "budget": 297,
       "coverage": 9,
-      "request_tokens": 389,
+      "request_tokens": 297,
       "messages": [
         {
           "role": "system",

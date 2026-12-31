@@ -1,5 +1,5 @@
 //! What an upgrade brings about somebody already forgotten here, against a store with its real schema.
-use super::{arrive, text::MARKER};
+use super::{arrive, derived, text::MARKER};
 use crate::{Result, ingress::admit::Frame};
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
@@ -142,4 +142,31 @@ async fn an_imported_message_ends_as_one_that_arrived_and_a_second_run_changes_n
     db.close().await.unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     done.unwrap();
+}
+
+const READERS: &str = "INSERT INTO history_items(id,entry,outbound,kind) VALUES(1,'group',7,'outbound'),(2,'group',8,'outbound');
+ INSERT INTO history_public_rows(execution,operation,event,item) VALUES('drew','read',1,1),('other','read',1,2);
+ INSERT INTO drawings(id,execution,operation,logical,state,result) VALUES('a','drew','draw','la','failed','{}'),
+  ('b','told','draw','lb','failed','{}'),('c','other','draw','lc','failed','{}');
+ INSERT INTO drawing_views(execution,operation,run) VALUES('told','look','a'),('next','look','b'),('apart','look','c');";
+
+#[tokio::test]
+async fn who_was_told_of_a_drawing_read_what_it_was_made_from() -> Result<()> {
+    let data = std::env::temp_dir().join(format!("yuki-drawing-readers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data)?;
+    crate::store::bootstrap(&data).await?;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(data.join("core.sqlite"))
+        .foreign_keys(false);
+    let mut db = SqliteConnection::connect_with(&options).await?;
+    // `drew` read Yuki's own message through a page of history, `told` was shown its drawing and drew another, which
+    // `next` was shown. `apart` was shown a drawing of nobody who read the message.
+    sqlx::raw_sql(READERS).execute(&mut db).await?;
+    let readers = derived::readers(&mut db, "[]", "[7]").await?;
+    assert_eq!(
+        readers.into_iter().collect::<Vec<_>>(),
+        ["drew", "next", "told"]
+    );
+    Ok(())
 }
