@@ -6,6 +6,7 @@
 //! from that: `Import::admit` for messages, `Import::sources` for whatever was made from messages.
 mod chats;
 mod memories;
+mod notices;
 mod people;
 mod recalls;
 mod schedules;
@@ -99,6 +100,13 @@ impl Row {
     }
     fn time(&self, name: &str) -> Option<i64> {
         milliseconds(self.text(name)?)
+    }
+    /// A moment kept as seconds, not as a date.
+    fn moment(&self, name: &str) -> Option<i64> {
+        self.0
+            .get(name)?
+            .as_f64()
+            .map(|seconds| (seconds * 1000.0) as i64)
     }
     /// The row's own integer or text key.
     fn key(&self, name: &str) -> String {
@@ -418,6 +426,7 @@ impl Import {
         let dreams = self.layers(db).await?;
         self.skills(db).await?;
         self.schedules(db).await?;
+        self.notices(db).await?;
         self.numbers_given_out(db, found).await?;
         crate::privacy::scrub_imported(db).await?;
         // What the previous image read, reflected on or dreamt about is not paid for again.
