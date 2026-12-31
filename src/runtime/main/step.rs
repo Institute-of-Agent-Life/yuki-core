@@ -127,6 +127,31 @@ pub async fn prepare(
             state.as_deref(),
             Some("unknown" | "response_held" | "rejected" | "dispatched")
         ) {
+            // A Work waits out an outage; nothing was bought, so it asks again (oracle work_supervisor).
+            if let Some(work) = crate::work::bound(conn, exec).await?
+                && let Some(due) = crate::model::retry::due(conn, &logical).await?
+            {
+                // What is said meanwhile does not wait with it.
+                let told: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM main_inputs i JOIN events e ON e.id=i.event
+                     WHERE i.execution=? AND NOT i.consumed AND e.observed_at>=?)",
+                )
+                .bind(exec)
+                .bind(due.since)
+                .fetch_one(&mut *conn)
+                .await?;
+                if !told && super::now()? < due.at {
+                    return wait_out(conn, exec, &work, &due).await;
+                }
+                let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
+                if crate::model::retry::reserve(conn, &logical, &again).await? {
+                    sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
+                        .bind(exec)
+                        .execute(conn)
+                        .await?;
+                    return Ok(json!({"logical":again,"actor":actor,"task":material.structured}));
+                }
+            }
             hold(conn, exec, state.as_deref().unwrap()).await?;
             return Ok(Value::Null);
         }
@@ -577,6 +602,28 @@ async fn admit(
     crate::work::admit(conn, cfg, exec, actor, event).await?;
     Ok(true)
 }
+/// Leaves a Work queued until `due`: its turn comes back by itself then.
+async fn wait_out(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    work: &str,
+    due: &crate::model::retry::Due,
+) -> Result<Value> {
+    sqlx::query("UPDATE work_nodes SET status='queued' WHERE id=? AND status='active'")
+        .bind(work)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE main_turns SET ready_after=max(ready_after,?),diagnostic=? WHERE execution=?",
+    )
+    .bind(due.at)
+    .bind(due.reason)
+    .bind(exec)
+    .execute(conn)
+    .await?;
+    Ok(Value::Null)
+}
+
 pub async fn hold(conn: &mut SqliteConnection, exec: &str, diagnostic: &str) -> Result<Value> {
     sqlx::query("UPDATE executions SET state='held' WHERE id=? AND state IN ('pending','running')")
         .bind(exec)

@@ -181,6 +181,10 @@ pub enum Action {
         unbilled_before_model: bool,
         body: String,
         usage: String,
+        /// How many seconds the refusal asked its caller to wait (`retry::asked`).
+        #[arg(skip)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after: Option<f64>,
     },
     Response {
         attempt: String,
@@ -297,7 +301,8 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
         let unresolved: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM model_requests prior
              JOIN activations previous ON previous.id=prior.activation
-             WHERE previous.execution=? AND NOT EXISTS(SELECT 1 FROM closed_local_compacts c WHERE c.logical=prior.id) AND NOT EXISTS(
+             WHERE previous.execution=? AND NOT EXISTS(SELECT 1 FROM closed_local_compacts c WHERE c.logical=prior.id)
+             AND NOT EXISTS(SELECT 1 FROM model_requests again WHERE again.retry_of=prior.id) AND NOT EXISTS(
                 SELECT 1 FROM model_attempts t WHERE t.logical=prior.id AND
                 (t.state='paired' OR (t.state='response' AND NOT EXISTS(
                   SELECT 1 FROM model_tool_intents i WHERE i.logical=prior.id)))))",
@@ -365,6 +370,7 @@ async fn dispatch(
     let mut raw: String = meta.try_get("request_json")?;
     // A fallback's own paid bytes; the first attempt sends the logical request's.
     let mut sent = None;
+    let mut set_aside = None;
     let (ordinal, route) = match (previous, next) {
         (None, None) => {
             if continuation.is_some() {
@@ -460,11 +466,27 @@ async fn dispatch(
                 .checked_add(output)
                 .filter(|_| output >= 0)
                 .ok_or("invalid requested units")?;
-            let taken = sqlx::query(
-                "UPDATE root_budgets SET reserved_requests=reserved_requests+1, reserved_units=reserved_units+?
-                 WHERE root=? AND reserved_requests<max_requests AND reserved_units<=max_units-?",
+            // While no hop has sent anything, the request already reserved pays for this one, in this
+            // one's units (oracle executor: another request is reserved only `if physical`).
+            let unsent: Option<i64> = sqlx::query_scalar(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM model_attempts WHERE logical=r.id
+                     AND coalesce(refusal,'') NOT IN('not_sent','credential_missing')) THEN NULL
+                 ELSE coalesce((SELECT reserved_units FROM model_attempts WHERE logical=r.id ORDER BY ordinal DESC LIMIT 1),
+                     r.estimated_input+r.max_output) END FROM model_requests r WHERE r.id=?",
             )
-            .bind(units).bind(meta.try_get::<&str,_>("root")?).bind(units).execute(&mut *conn).await?;
+            .bind(logical)
+            .fetch_one(&mut *conn)
+            .await?;
+            let taken = sqlx::query(
+                "UPDATE root_budgets SET reserved_requests=reserved_requests+?1, reserved_units=reserved_units+?2
+                 WHERE root=?3 AND reserved_requests+?1<=max_requests AND reserved_units+?2<=max_units",
+            )
+            .bind(i64::from(unsent.is_none()))
+            .bind(units - unsent.unwrap_or(0))
+            .bind(meta.try_get::<&str, _>("root")?)
+            .execute(&mut *conn)
+            .await?;
+            set_aside = Some(units);
             if taken.rows_affected() != 1 {
                 return Err(Box::new(BudgetExhausted("root budget exhausted")));
             }
@@ -474,7 +496,7 @@ async fn dispatch(
             (row.try_get::<i64, _>("ordinal")? + 1, Route::from(hop))
         }
     };
-    sqlx::query("INSERT INTO model_attempts(id,logical,ordinal,state,hop,profile_id,provider,model,revision,hop_request) VALUES(?,?,?,'dispatched',?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO model_attempts(id,logical,ordinal,state,hop,profile_id,provider,model,revision,hop_request,reserved_units) VALUES(?,?,?,'dispatched',?,?,?,?,?,?,?)")
         .bind(attempt)
         .bind(logical)
         .bind(ordinal)
@@ -484,12 +506,34 @@ async fn dispatch(
         .bind(&route.model)
         .bind(&route.revision)
         .bind(&sent)
-        .execute(conn)
+        .bind(set_aside)
+        .execute(&mut *conn)
         .await?;
+    let told = session(conn, logical).await?;
     Ok(
-        json!({"attempt":attempt,"logical":logical,"ordinal":ordinal,"hop":route.hop,"profile_id":route.profile_id,"revision":route.revision,
+        json!({"attempt":attempt,"logical":logical,"session":told,"ordinal":ordinal,"hop":route.hop,"profile_id":route.profile_id,"revision":route.revision,
             "request_raw":raw,"continuation":continuation,"ask":meta.try_get::<Option<String>,_>("ask_json")?,"profile_contract":contract,"dispatch_now":true}),
     )
+}
+
+/// Whose request this is, as the provider's `x-session-id` tells it: the conversation, its session and
+/// the Work, all names the core drew at random (oracle `TurnExecution`, `StructuredTaskRunner` and
+/// `NativeSearchBridge`). Only a turn's requests have one: its own, a structured task's it runs and a
+/// native search's.
+pub(crate) async fn session(conn: &mut SqliteConnection, logical: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT 'yuki:'||t.conversation||':g'||t.window||':'||coalesce('work:'||w.work,'main')
+         FROM model_requests r JOIN activations a ON a.id=r.activation JOIN executions x ON x.id=a.execution
+         LEFT JOIN main_origins o ON o.ref=x.origin
+         JOIN main_turns t ON t.execution=CASE
+             WHEN EXISTS(SELECT 1 FROM main_turns own WHERE own.execution=x.id) THEN x.id
+             WHEN o.kind='child' OR o.kind='plugin' AND EXISTS(SELECT 1 FROM host_aux_requests h
+                 WHERE h.logical=r.id AND h.task IS NOT NULL) THEN o.parent END
+         LEFT JOIN work_runs w ON w.execution=t.execution WHERE r.id=?",
+    )
+    .bind(logical)
+    .fetch_optional(conn)
+    .await?)
 }
 
 /// The profile one physical attempt was sent with.
@@ -1052,6 +1096,7 @@ async fn inspect(conn: &mut SqliteConnection, logical: &str) -> Result<Value> {
         json!({"logical":logical,"activation":row.try_get::<String,_>("activation")?,"root":row.try_get::<String,_>("root")?,
       "request_kind":row.try_get::<Option<String>,_>("request_kind")?,"request_chain":row.try_get::<Option<String>,_>("request_chain")?,"physical_attempts":physical,
       "route_hops":chained.then_some(hops),"error":error,
+      "incomplete":raw.as_deref().and_then(super::partial::read),
       "execution":row.try_get::<String,_>("execution")?,"source":row.try_get::<Option<i64>,_>("source")?,"actor":row.try_get::<String,_>("original_actor")?,
       "original_work":row.try_get::<Option<String>,_>("original_work_id")?,"work":row.try_get::<Option<String>,_>("work_id")?,
       "profile_contract":row.try_get::<String,_>("profile_contract")?,"attempt":row.try_get::<Option<String>,_>("attempt")?,
@@ -1381,7 +1426,21 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
             unbilled_before_model,
             body,
             usage,
-        } => reject(conn, attempt, *status, *unbilled_before_model, body, usage).await,
+            retry_after,
+        } => {
+            let receipt =
+                reject(conn, attempt, *status, *unbilled_before_model, body, usage).await?;
+            if retry_after.is_some() {
+                sqlx::query(
+                    "UPDATE model_attempts SET retry_after=? WHERE id=? AND state='rejected'",
+                )
+                .bind(retry_after)
+                .bind(attempt)
+                .execute(conn)
+                .await?;
+            }
+            Ok(receipt)
+        }
         Action::Response {
             attempt,
             body,

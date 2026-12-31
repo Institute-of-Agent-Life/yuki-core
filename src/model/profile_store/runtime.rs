@@ -27,7 +27,7 @@ impl Binding {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Credentials {
     pub key: Option<String>,
     pub headers: BTreeMap<String, String>,

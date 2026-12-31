@@ -298,6 +298,14 @@ pub async fn admit_human(
             if p.try_get::<Option<String>, _>("work_id")?.is_some()
                 || p.try_get::<bool, _>("crossed")?
             {
+                // A Work waiting out an outage is asked at once when its person says something.
+                sqlx::query(
+                    "UPDATE main_turns SET ready_after=min(ready_after,?) WHERE execution=?",
+                )
+                .bind(now)
+                .bind(&id)
+                .execute(&mut *conn)
+                .await?;
                 target = Some(id);
             } else {
                 sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE id=?")
