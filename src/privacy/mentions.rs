@@ -625,11 +625,11 @@ async fn scrub_copies(db: &mut SqliteConnection, shown: &str, events: &str) -> R
         "UPDATE maintenance_extraction_details SET body=NULL WHERE preview IN(
           SELECT preview FROM maintenance_sources WHERE event IN(SELECT value FROM json_each(?2)))",
     ] {
-        sqlx::query(statement)
-            .bind(shown)
-            .bind(events)
-            .execute(&mut *db)
-            .await?;
+        let mut query = sqlx::query(statement).bind(shown);
+        if statement.contains("?2") {
+            query = query.bind(events);
+        }
+        query.execute(&mut *db).await?;
     }
     Ok(())
 }
