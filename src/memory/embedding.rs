@@ -7,7 +7,6 @@ use crate::{
 };
 use profile::Profile;
 pub use profile::{Config, Mode};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::sync::{Arc, LazyLock};
