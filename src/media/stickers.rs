@@ -1,9 +1,14 @@
 //! The original of a sticker somebody sent, for Yuki's own collection. Nobody has to have spoken to
 //! her: the picture is fetched from the account that received it and kept as every original is.
-use super::{Bound, Change, Snapshot, handles, mime, runtime, write};
+use super::{
+    Bound, Change, handles, mime_bytes, runtime,
+    streamed::{Arrived, Stored},
+    write,
+};
 use crate::{Result, gateway::qq::Hub, store::Store};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
+use std::io::Read;
 
 /// The original as it stands now, readable only while its message, its receiving account and its
 /// conversation are.
@@ -33,7 +38,7 @@ pub(crate) async fn proof(conn: &mut SqliteConnection, event: i64, slot: i64) ->
     )
 }
 
-pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) -> Result<Snapshot> {
+pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) -> Result<Stored> {
     let (found, hosted) = {
         let mut conn = store.readers().acquire().await?;
         (
@@ -42,17 +47,13 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
         )
     };
     if let Some(digest) = found["digest"].as_str() {
-        let bytes: Vec<u8> = sqlx::query_scalar("SELECT bytes FROM media_objects WHERE digest=?")
-            .bind(digest)
-            .fetch_one(store.readers())
-            .await?;
-        let kept = Snapshot::new(bytes)?;
-        if kept.digest != digest {
-            return Err("sticker_original_changed".into());
-        }
-        return Ok(kept);
+        return stored(store, digest).await;
     }
-    let mut found = found;
+    let _turn = super::fetching(event, slot).await;
+    let mut found = proof(&mut *store.readers().acquire().await?, event, slot).await?;
+    if let Some(digest) = found["digest"].as_str() {
+        return stored(store, digest).await;
+    }
     let data = if hosted {
         // A gateway that did not say which application received it hands out no original, ever.
         let bound: bool =
@@ -71,10 +72,10 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
         let bound = Bound::of("sticker");
         runtime(store)?.receive(store, hub, &found, bound).await?
     };
-    if !(mime(&data).starts_with("image/") || hosted && animation(&data.data)) {
+    if !(mime_bytes(&data.head).starts_with("image/") || hosted && animation(&data.head)) {
         return Err("sticker_not_an_image".into());
     }
-    let kept = Snapshot::new(data.data.clone())?;
+    let digest = data.digest.clone();
     write(
         store,
         Change::Original {
@@ -85,7 +86,13 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
         },
     )
     .await?;
-    Ok(kept)
+    stored(store, &digest).await
+}
+
+async fn stored(store: &Store, digest: &str) -> Result<Stored> {
+    Stored::find(store, digest)
+        .await?
+        .ok_or_else(|| "sticker_original_unavailable".into())
 }
 
 /// Telegram's animated and video stickers: gzipped Lottie, and WebM.
@@ -93,12 +100,42 @@ fn animation(data: &[u8]) -> bool {
     data.starts_with(&[0x1f, 0x8b]) || data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
 }
 
+/// What a Telegram animation says of itself. None when the bytes are no such animation, whatever they are called.
+pub(super) fn lottie(data: &[u8]) -> Option<Value> {
+    /// More than any real one unpacks to.
+    const MOST: u64 = 16 * 1024 * 1024;
+    #[derive(serde::Deserialize)]
+    struct Lottie {
+        #[serde(rename = "v")]
+        _version: serde::de::IgnoredAny,
+        #[serde(rename = "layers")]
+        _layers: serde::de::IgnoredAny,
+        #[serde(default)]
+        w: Value,
+        #[serde(default)]
+        h: Value,
+    }
+    if !data.starts_with(&[0x1f, 0x8b]) {
+        return None;
+    }
+    let unpacked = flate2::read::GzDecoder::new(data).take(MOST);
+    let found: Lottie = serde_json::from_reader(std::io::BufReader::new(unpacked)).ok()?;
+    let side = |value: Value| {
+        if value.is_number() {
+            value
+        } else {
+            Value::Null
+        }
+    };
+    Some(json!({"format":"TGS","width":side(found.w),"height":side(found.h)}))
+}
+
 pub(super) async fn keep(
     conn: &mut SqliteConnection,
     event: i64,
     slot: i64,
     proved: &Value,
-    data: &Snapshot,
+    data: &Arrived,
 ) -> Result<Value> {
     let mut proved = proved.clone();
     let gate = proved
@@ -122,10 +159,10 @@ pub(super) async fn keep(
     if current != proved {
         return Err("sticker_source_changed".into());
     }
-    handles::store_blob(conn, data).await?;
+    data.store(conn).await?;
     sqlx::query("UPDATE media_sources SET digest=?1,mime=?2,expires=min(coalesce(expires,?3),?3),acquired_via=?6,state='cached' WHERE event=?4 AND slot=?5 AND state='unprepared'")
         .bind(&data.digest)
-        .bind(mime(data))
+        .bind(mime_bytes(&data.head))
         .bind(handles::now()?.checked_add(handles::LIFETIME).ok_or("media expiry overflow")?)
         .bind(event)
         .bind(slot)
@@ -133,4 +170,32 @@ pub(super) async fn keep(
         .execute(conn)
         .await?;
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn an_animation_is_known_by_its_content() {
+        let packed = |text: &str| {
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gzip.write_all(text.as_bytes()).unwrap();
+            gzip.finish().unwrap()
+        };
+        let real = packed(r#"{"v":"5","fr":60,"w":512,"h":256,"layers":[{"w":1}]}"#);
+        assert_eq!(
+            lottie(&real),
+            Some(json!({"format":"TGS","width":512,"height":256}))
+        );
+        for other in [
+            packed("a plain log"),
+            packed(r#"{"v":"5"}"#),
+            b"\x1f\x8b\x08".to_vec(),
+            b"plain".to_vec(),
+        ] {
+            assert_eq!(lottie(&other), None);
+        }
+    }
 }

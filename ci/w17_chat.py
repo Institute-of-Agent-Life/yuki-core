@@ -158,6 +158,7 @@ class Trial:
         self.guard = guard
         self.failures = {}
         self.actions = {}
+        self.nodes = {}  # upstream nodeid -> what the scene that answers it saw
 
     def observe(self, name, layer, **observed):
         self.actions.setdefault(name, []).append(dict(layer=layer, **observed))
@@ -2451,6 +2452,330 @@ token_env="CLI_CHAT_QQ"
                           switch=state, membership_check=probed)
 
 
+# The extension's Manager on its own store, as the setup starts it but without a container.
+_MANAGER = """
+import asyncio, sys
+from pathlib import Path
+from yuki.sandbox.persistent import PersistentManager
+from yuki.workspace.store import WorkspaceStore
+
+async def main(folder, socket):
+    (folder / "home").mkdir()
+    manager = PersistentManager(folder / "manager", WorkspaceStore(folder / "artifacts"), "image", "egress", "",
+                                folder / "home", testing=True)
+    manager.files.root.mkdir(parents=True, exist_ok=True)
+    manager.ready, manager.container_id = True, "fixture"
+    async with await asyncio.start_unix_server(manager.serve, socket):
+        print(manager.files.root, flush=True)
+        await asyncio.Event().wait()
+
+asyncio.run(main(Path(sys.argv[1]), sys.argv[2]))
+"""
+
+
+def png(red, green, blue):
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return struct.pack("!I", len(body)) + kind + body + struct.pack("!I", zlib.crc32(kind + body))
+    rows = (b"\0" + bytes((red, green, blue)) * 8) * 8
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class Room:
+    """A OneBot gateway that gives its pictures, confirms what is sent, and keeps both."""
+
+    def __init__(self, port, token):
+        import threading
+        from peer import Peer
+        self.peer, self.pictures, self.fetched, self.sent = Peer(f"127.0.0.1:{port}", "100", token), {}, [], []
+        self.number = 4000
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        import base64
+        try:
+            while (frame := self.peer.receive()) is not None:
+                action, params, data = frame["action"], frame["params"], {}
+                if action == "get_image":
+                    self.fetched.append(params["file"])
+                    data = dict(base64=base64.b64encode(self.pictures[params["file"]]).decode())
+                elif action.startswith("send_"):
+                    self.sent.append(params["message"])
+                    data = dict(message_id=90000 + len(self.sent))
+                self.peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=data))
+        except (OSError, ValueError):
+            pass  # closed below, while it was reading
+
+    def say(self, *segments):
+        self.number += 1
+        self.peer.send(dict(self_id=100, post_type="message", message_type="private", user_id=200, sub_type="friend",
+                            message_id=self.number, time=1700000000 + self.number, sender={"nickname": "Alice"},
+                            message=list(segments)))
+        return str(self.number)
+
+    def close(self):
+        import socket
+        self.peer.socket.shutdown(socket.SHUT_RDWR)
+        self.thread.join(timeout=5)
+        self.peer.close()
+
+
+@contextmanager
+def seeing_model():
+    """A chat model that sees. The scene answers each turn; a request to describe a sticker is kept and refused."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import queue
+    import threading
+    turns, described = queue.Queue(), []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "为共享表情图片建立检索资料" in json.dumps(body, ensure_ascii=False):
+                described.append(body)
+                return self.send_error(400)
+            answer = queue.Queue()
+            turns.put((body, answer))
+            calls = answer.get(timeout=60)
+            message = dict(role="assistant", content=None if calls else "好")
+            if calls:
+                message["tool_calls"] = calls
+            raw = json.dumps(dict(choices=[dict(message=message, finish_reason="tool_calls" if calls else "stop")],
+                                  usage=dict(prompt_tokens=9, completion_tokens=3))).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1/chat/completions", turns, described
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def collection(trial, scene, ext):
+    """Yuki's stickers with both repositories' own code: the Host, the extension's sticker plugin, its Manager and the
+    index tool her terminal has. The gateway and the model are stand-ins."""
+    import tomllib
+    from backend_lifecycle import wait
+    from backend_personal_checks import result, tool
+
+    host, python = scene.host, ext / "plugins/env/python"
+    libs = host.work / "libs"
+    # The locked packages the extension's own case of this plugin uses, by their digests.
+    subprocess.run([sys.executable, "-B", "-m", "pip", "--isolated", "--disable-pip-version-check", "install", "--no-deps",
+                    "--require-hashes", "--only-binary=:all:", "--no-compile", "--target", str(libs), "--index-url",
+                    "https://pypi.tuna.tsinghua.edu.cn/simple",
+                    "-r", str(ext / "plugins/client/python/requirements-linux-amd64.txt"),
+                    "-r", str(ext / "plugins/media/inspection-requirements.txt")],
+                   check=True, capture_output=True, timeout=300)
+    wheel, = (ext / "compat/stable-1.4").glob("yuki_plugin_sdk-*.whl")
+    with zipfile.ZipFile(wheel) as packed:
+        packed.extractall(libs)
+    paths = [str(python / "src"), str(libs)]
+    spec, = [row for row in tomllib.loads((python / "deploy/yuki-plugins.toml").read_text())["plugins"]
+             if row["id"] == "stickers"]
+    check(spec["args"] == ["-P", "-m", "yuki.emoji.host_bridge"], "the image starts another sticker plugin")
+    start = f"import sys; sys.path[:0]={paths!r}; from yuki.emoji.host_bridge import main; main()"
+    spec.update(program=sys.executable, args=["-I", "-B", "-c", start], erasure_args=["-I", "-B", "-c", start])
+    declared, = spec.pop("tools")
+    check(declared["schema"] == {"type": "object"}, "the image offers the sticker tool in another form")
+    host.env["COLLECTION_QQ"] = key()
+
+    with tempfile.TemporaryDirectory(prefix="w17-") as short, seeing_model() as (url, turns, described):
+        socket = str(Path(short) / "m.sock")
+        env = dict(host.env, PYTHONPATH=os.pathsep.join(paths), PYTHONDONTWRITEBYTECODE="1")
+        manager = subprocess.Popen([sys.executable, "-B", "-c", _MANAGER, str(host.work), socket], env=env,
+                                   stdout=subprocess.PIPE, text=True)
+        try:
+            workspace = Path(manager.stdout.readline().strip())
+            check(workspace.is_dir(), "the Manager did not start")
+            host.env["YUKI_ENV_MANAGER_SOCKET"] = socket
+            host.config.write_text(host.base + f"""
+[main]
+endpoint="{url}"
+model="fixture"
+name="Yuki"
+merge_ms=2000
+root_slots=60
+max_output=1000
+max_input_units=4000000
+vision_input=true
+[qq]
+namespace="compact"
+designated_ingress="100"
+[[qq.bots]]
+self_id="100"
+stage={json.dumps(scene.bot)}
+token_env="COLLECTION_QQ"
+[[plugins]]
+""" + "".join(f"{name}={json.dumps(value)}\n" for name, value in spec.items()) + f"""[[plugins.tools]]
+name="{declared["name"]}"
+description="{declared["description"]}"
+parallel_read=false
+cacheable=false
+schema={{type="object"}}
+""")
+            with host.running():
+                room = Room(host.port, host.env["COLLECTION_QQ"])
+                try:
+                    wait(lambda: scene.rows("SELECT 1 FROM host_installations WHERE plugin='stickers' AND online"),
+                         "sticker plugin offline")
+                    wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
+                    collected(trial, scene, room, turns, described, workspace, env, python, result, tool, wait)
+                finally:
+                    room.close()
+        finally:
+            manager.terminate()
+            manager.wait(timeout=10)
+            manager.stdout.close()
+
+
+def collected(trial, scene, room, turns, described, workspace, env, python, result, tool, wait):
+    nodes = "tests/integration/test_sticker_"
+    library = "tests/unit/test_sticker_library.py::"
+    files, index = workspace / "stickers/qq/files", workspace / "stickers/qq/index"
+    files.mkdir(parents=True)
+
+    def terminal(*arguments):
+        """The index tool, as Yuki runs it in her terminal."""
+        ran = subprocess.run([sys.executable, "-B", str(python / "src/yuki/emoji/sticker_index.py"), "--workspace",
+                              str(workspace), *arguments], env=env, capture_output=True, text=True, timeout=30)
+        check(ran.returncode == 0, "the index tool refused " + arguments[0])
+        return json.loads(ran.stdout)
+
+    def picture(name, content, **marks):
+        room.pictures[name] = content
+        return dict(type="image", data=dict(file=name, **marks))
+
+    def turn(*segments):
+        """The message's event, the turn's first request and what answers it."""
+        mid = room.say(*segments)
+        body, answer = turns.get(timeout=30)
+        event, = scene.rows("SELECT event_id FROM event_locators WHERE native_id=?", mid)[0]
+        return event, body, answer
+
+    def step(answer, identity, name, **arguments):
+        answer.put([tool(name, identity, **arguments)])
+        body, answer = turns.get(timeout=30)
+        said = result(body, identity)
+        return said.get("data", said), answer
+
+    def text(words):
+        return dict(type="text", data=dict(text=words))
+
+    def outcome(event):
+        return wait(lambda: scene.rows("SELECT state FROM sticker_sources WHERE event=? AND state!='queued'", event),
+                    "sticker not collected")[0][0]
+
+    def entry(content):
+        """Where the index has this picture."""
+        found = [path for path in index.glob("*.json") if json.loads(path.read_text())["sha256"] == sha(content)]
+        check(len(found) == 1, "not one index entry")
+        return found[0], json.loads(found[0].read_text())
+
+    with trial.run("sticker saved by hand"):
+        content = png(200, 10, 10)
+        event, _, answer = turn(picture("by-hand", content, sub_type=0), text("收藏这张"))
+        saved, answer = step(answer, "save-original", "copy_file", event_id=event, attachment=0,
+                             destination="stickers/qq/files/主动收藏.png")
+        answer.put([])
+        original = files / "主动收藏.png"
+        check(original.read_bytes() == content and "error" not in saved, "the original was not saved")
+        check(not index.exists() or not list(index.glob("*.json")), "saving a file made an index entry")
+        asset = terminal("update", "stickers/qq/files/主动收藏.png", "--tag", "开心", "--tag", "反应")["asset"]
+        check(asset["relative_path"] == "stickers/qq/files/主动收藏.png" and asset["tags"] == ["开心", "反应"], "wrong tags")
+        check(entry(content)[1]["tags"] == ["开心", "反应"], "tags not written")
+        check([one["id"] for one in terminal("search", "--platform", "qq", "开心")["items"]] == [asset["id"]], "not found")
+        check(room.fetched == ["by-hand"] and not described, "the picture was fetched again or looked at")
+        trial.nodes[nodes + "active_collection.py::test_save_original_then_terminal_update_collects_without_inspection"] = \
+            dict(asset=asset["id"], fetched=1)
+
+    with trial.run("sticker sent after it was saved"):
+        check(entry(content)[1]["is_sticker"] is False, "a saved picture is called a sticker")
+        paths = sorted(files.iterdir())
+        event, _, answer = turn(picture("by-hand-again", content, sub_type=1, summary="[别的]"), text("看"))
+        check(outcome(event) == "collected", "not collected")
+        answer.put([])
+        now = entry(content)[1]
+        check(now["id"] == asset["id"] and now["is_sticker"] is True and now["tags"] == ["开心", "反应"], "tags changed")
+        check(sorted(files.iterdir()) == paths and not described, "copied again or looked at")
+        trial.nodes[library + "test_native_repeat_updates_only_real_sticker_fact"] = dict(asset=asset["id"], described=0)
+
+    with trial.run("sticker found from the turn and the history"):
+        old, photo, new = png(1, 100, 1), png(1, 1, 100), png(100, 100, 1)
+        (files / "previous-name.png").write_bytes(old)
+        terminal("update", "stickers/qq/files/previous-name.png")
+        before, told, events = len(list(files.iterdir())), {}, {}
+        for name, content, marks in (("old", old, dict(sub_type=1)), ("photo", photo, dict(sub_type=0)),
+                                     ("new", new, dict(sub_type=1))):
+            existed = [path for path in index.glob("*.json") if json.loads(path.read_text())["sha256"] == sha(content)]
+            check(bool(existed) == (name == "old"), "wrong index before the message")
+            event, body, answer = turn(picture("found-" + name, content, **marks), text("看看 " + name))
+            said = json.dumps(body["messages"][-1], ensure_ascii=False)
+            told[name], events[name] = said, event
+            if name != "photo":
+                check(outcome(event) == "collected", "not collected")
+            if name == "new":
+                fetched = list(room.fetched)
+                page, answer = step(answer, "read-history", "read_chat")
+                check(room.fetched == fetched, "reading the chat fetched a picture")
+            answer.put([])
+        for name, content in (("old", old), ("new", new)):
+            path, facts = entry(content)
+            place = "/workspace/" + str(path.relative_to(workspace))
+            check(place in told[name], "the turn does not say where the sticker is")
+            history, = [one for one in page["events"] if one["event_id"] == events[name]]
+            check(history["attachments"][0]["sticker_index_candidate"] == place, "the history says something else")
+            check((workspace / facts["relative_path"]).read_bytes() == content, "not the original")
+        check(entry(old)[1]["relative_path"] == "stickers/qq/files/previous-name.png", "a known file got another name")
+        check("sticker_index_candidate" not in told["photo"], "a photo is called a sticker")
+        history, = [one for one in page["events"] if one["event_id"] == events["photo"]]
+        check("sticker_index_candidate" not in history["attachments"][0], "a photo is called a sticker in the history")
+        check(len(list(files.iterdir())) == before + 1, "more or fewer files than the one new sticker")
+        trial.nodes[nodes + "collection_source.py::test_native_collection_discoverable_from_turn_and_one_history_page"] = \
+            dict(events=events)
+
+    with trial.run("sticker whose file is gone"):
+        import base64
+        loud = png(250, 200, 0)
+        (files / "loud.png").write_bytes(loud)
+        terminal("update", "stickers/qq/files/loud.png", "--tag", "大笑")
+
+        def illustrate(words):
+            event, _, answer = turn(text(words))
+            said, answer = step(answer, "send-" + str(event), "send", text=words, sticker=dict(goal="大笑"))
+            answer.put([])
+            done = """SELECT i.state,i.error FROM social_images i JOIN executions x ON x.id=i.namespace
+                      WHERE x.source=? AND i.state NOT IN('pending','chosen','sending')"""
+            return wait(lambda: scene.rows(done, event), "sticker not settled")[0]
+
+        def pictures():
+            return [base64.b64decode(part["data"]["file"].removeprefix("base64://")) for message in room.sent
+                    if isinstance(message, list) for part in message if part["type"] == "image"]
+        check(illustrate("来一个")[0] == "confirmed" and pictures() == [loud], "not the chosen sticker")
+        versions = "SELECT v.id,b.bytes FROM media_versions v JOIN media_objects b ON b.digest=v.digest WHERE v.digest=?"
+        published = scene.rows(versions, sha(loud))
+        check(len(published) == 1 and published[0][1] == loud, "nothing was published")
+        (files / "loud.png").unlink()
+        check(illustrate("再来一个") == ("failed", "emoji_no_candidate") and pictures() == [loud], "chose a missing file")
+        check(scene.rows(versions, sha(loud)) == published, "what was published changed")
+        trial.nodes[library + "test_missing_file_cannot_be_selected_but_published_original_survives"] = \
+            dict(version=published[0][0])
+
+
 def skills(trial, binary, ext, folder):
     # Only principal/source fixture methods are needed. Reject delegated mock writes.
     sys.path.insert(0, str(ext / "tools/yuki-setup"))
@@ -2547,6 +2872,7 @@ def scenarios(root, source, lease):
                            ("plugins", plugins), ("stickers", stickers), ("work", work),
                            ("groups", groups), ("forget", forget),
                            ("night", lambda t, s: night(t, s, root / "ext")),
+                           ("collection", lambda t, s: collection(t, s, root / "ext")),
                            ("memory", lambda t, s: memory(t, s, False)),
                            ("admin-memory", lambda t, s: memory(t, s, True))):
             with trial.run(name):
@@ -2579,7 +2905,7 @@ def scenarios(root, source, lease):
                                  file=path, sha256=digest, scope=actions[0]["layer"])
     check(len(results) + len(pending) == 279, "incomplete chat ledger")
     emit(OUT / "chat-summary.json", dict(**pin, preflights=len(policies), effects=len(trial.actions),
-         verified=len(results), pending=pending, authority_gaps=gaps, failures=trial.failures,
+         verified=len(results), pending=pending, authority_gaps=gaps, failures=trial.failures, upstream_nodes=trial.nodes,
          status="FAILED" if trial.failures else "PREPARATION_ONLY" if pending or gaps else "PASS"))
     check(not trial.failures, "one or more chat scenarios failed")
     emit(OUT / "chat-results.json", dict(**pin, results=results))

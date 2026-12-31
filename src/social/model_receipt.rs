@@ -46,20 +46,43 @@ async fn receipt_scope(db: &mut SqliteConnection, exec: &str, actor: &str) -> Re
     ))
 }
 
-/// What the send's own receipt said of its picture. The picture's later outcome is its own
-/// receipt's; one the model has already read never changes.
-async fn sticker(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<Option<Value>> {
-    let said: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT json_extract(result,'$.sticker') FROM operations WHERE namespace=? AND operation_id=?",
-    )
-    .bind(exec)
-    .bind(op)
-    .fetch_optional(db)
-    .await?;
-    Ok(said
-        .flatten()
-        .map(|view| serde_json::from_str(&view))
-        .transpose()?)
+/// Adds what the send's own receipt said of its picture and of whom it mentions. The picture's later
+/// outcome is its own receipt's; one the model has already read never changes.
+async fn own_words(
+    db: &mut SqliteConnection,
+    exec: &str,
+    op: &str,
+    data: &mut Value,
+) -> Result<()> {
+    let said: Option<Option<String>> =
+        sqlx::query_scalar("SELECT result FROM operations WHERE namespace=? AND operation_id=?")
+            .bind(exec)
+            .bind(op)
+            .fetch_optional(db)
+            .await?;
+    let Some(said) = said.flatten() else {
+        return Ok(());
+    };
+    let said: Value = serde_json::from_str(&said)?;
+    for field in ["sticker", "mentioned_accounts", "unresolved_mentions"] {
+        if !said[field].is_null() {
+            data[field] = said[field].clone();
+        }
+    }
+    Ok(())
+}
+
+/// The words of a message that is nothing but text and mentions, each mention as it was written.
+fn words(body: &Value) -> Option<String> {
+    let segments = body["message"].as_array().filter(|all| !all.is_empty())?;
+    segments
+        .iter()
+        .map(|segment| match segment["type"].as_str() {
+            Some("text") => segment["data"]["text"].as_str(),
+            Some("at") => segment["mention"]["text"].as_str(),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) async fn confirmed_text(
@@ -78,7 +101,8 @@ pub(crate) async fn confirmed_text(
          LEFT JOIN assignments dst ON dst.id=p.recipient_stage
          WHERE p.namespace=? AND p.operation_id=? AND o.action='external' AND o.target='send' AND o.state='confirmed'
          AND s.state='confirmed' AND s.wire_action IN('send_private_msg','send_group_msg')
-         AND json_array_length(s.params,'$.message')=1 AND json_extract(s.params,'$.message[0].type')='text'
+         AND json_array_length(s.params,'$.message')>0 AND NOT EXISTS(SELECT 1 FROM json_each(s.params,'$.message') m
+          WHERE json_extract(m.value,'$.type')<>'text' AND (json_extract(m.value,'$.type')<>'at' OR json_type(m.value,'$.mention') IS NULL))
          AND NOT EXISTS(SELECT 1 FROM social_parts n WHERE n.namespace=p.namespace AND n.operation_id=p.operation_id AND n.ordinal>0)"
     ).bind(exec).bind(op).fetch_optional(&mut *db).await? else {return Ok(None)};
     let Some(subject) = r.try_get::<Option<String>, _>("subject")? else {
@@ -91,16 +115,14 @@ pub(crate) async fn confirmed_text(
     let scope = receipt_scope(db, exec, actor).await?;
     let live: Option<String> = if scope.permits(entry, stage) {
         sqlx::query_scalar(
-            "SELECT json_extract(l.body,'$.message[0].data.text') FROM personal_live_deliveries l
+            "SELECT l.body FROM personal_live_deliveries l
              JOIN history_public_events h ON h.event=l.event AND h.outbound=l.id AND h.entry=l.entry
              JOIN social_parts s ON s.child=l.child AND s.namespace=l.namespace
              JOIN entries e ON e.id=l.entry AND e.closed_at IS NULL
              JOIN assignments b ON b.id=l.stage AND b.status='active'
              LEFT JOIN main_windows w ON w.conversation=l.entry
              WHERE l.namespace=? AND s.operation_id=? AND l.event=? AND l.entry=? AND l.stage=?
-             AND coalesce(w.generation,1)=? AND json_array_length(l.body,'$.message')=1
-             AND json_extract(l.body,'$.message[0].type')='text'
-             AND json_type(l.body,'$.message[0].data.text')='text'",
+             AND coalesce(w.generation,1)=?",
         )
         .bind(exec)
         .bind(op)
@@ -113,6 +135,10 @@ pub(crate) async fn confirmed_text(
     } else {
         None
     };
+    let live = live
+        .map(|body| serde_json::from_str::<Value>(&body))
+        .transpose()?
+        .and_then(|body| words(&body));
     let mut data = json!({"operation_id":op,"action":"send_message","status":"succeeded",
       "target":{"kind":if r.try_get::<&str,_>("scope")?=="private" {"person"} else {"space"},"id":subject},
       "presence_id":stage,"event_id":live.as_ref().map(|_|event),"original_event_id":event,
@@ -125,9 +151,7 @@ pub(crate) async fn confirmed_text(
             .await?;
         data["delivered_text"] = json!(text);
     }
-    if let Some(sticker) = sticker(db, exec, op).await? {
-        data["sticker"] = sticker;
-    }
+    own_words(db, exec, op, &mut data).await?;
     Ok(Some(json!({"ok":true,"data":data,"retryable":false,"mutation_committed":true,"provider_id":"core","tool_name":"send"}).to_string()))
 }
 
@@ -233,13 +257,7 @@ pub(crate) async fn confirmed_parts(
                 sent_file = true;
             }
             Some(body) if !uploaded => {
-                let Some([segment]) = body["message"].as_array().map(Vec::as_slice) else {
-                    return Ok(None);
-                };
-                let Some(text) = segment["data"]["text"]
-                    .as_str()
-                    .filter(|_| segment["type"] == "text")
-                else {
+                let Some(text) = words(&body) else {
                     return Ok(None);
                 };
                 child["text_planned"] = json!(true);
@@ -262,9 +280,7 @@ pub(crate) async fn confirmed_parts(
             .await?;
     }
     data["parts"] = json!(parts);
-    if let Some(sticker) = sticker(db, exec, op).await? {
-        data["sticker"] = sticker;
-    }
+    own_words(db, exec, op, &mut data).await?;
     Ok(Some(
         json!({"ok":true,"data":data,"retryable":false,"mutation_committed":true,
         "provider_id":"core","tool_name":"send"})

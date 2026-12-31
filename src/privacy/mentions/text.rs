@@ -484,6 +484,9 @@ pub(super) fn redact_sent(body: &mut Value, names: &BTreeSet<String>, known: boo
             clean_run(&mut run, names);
             run.clear();
             part["data"] = json!({"qq":MARKER});
+            if let Some(part) = part.as_object_mut() {
+                part.remove("mention");
+            }
             continue;
         }
         let kind = part["type"].as_str().unwrap_or_default().to_owned();

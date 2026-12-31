@@ -18,6 +18,7 @@ pub async fn prepare(
     exec: &str,
     soul: &str,
     audio: Option<&std::collections::BTreeSet<i64>>,
+    changed: &std::collections::HashMap<String, String>,
 ) -> Result<Value> {
     crate::model::profile_store::runtime::pin(conn, exec, cfg).await?;
     let actor = execution::eligible(conn, exec).await?;
@@ -375,9 +376,12 @@ pub async fn prepare(
                 .bind(&origin)
                 .fetch_one(&mut *conn)
                 .await?;
-            material
-                .context
-                .insert(0, json!({"source_kind":kind,"source_ref":origin}));
+            // A plugin's notice says itself what it is.
+            if !origin.starts_with("notification:") {
+                material
+                    .context
+                    .insert(0, json!({"source_kind":kind,"source_ref":origin}));
+            }
             origin_kind = Some(kind);
         }
         let mut work = crate::work::context(conn, exec).await?;
@@ -409,7 +413,12 @@ pub async fn prepare(
         let slots =
             crate::tools::transient::live(conn, exec, crate::tools::transient::now()?).await?;
         if !slots.is_empty() {
-            material.context.push(json!({"short_state":slots}));
+            // The occupied slots as they read, without how they are stored (upstream `project_short_state`).
+            let shown: Vec<Value> = slots
+                .iter()
+                .map(|slot| json!({"slot":slot["slot"],"text":slot["text"]}))
+                .collect();
+            material.context.push(json!({"short_state":shown}));
         }
         let layout = assemble::body(
             cfg,
@@ -447,6 +456,7 @@ pub async fn prepare(
             crate::context::compact_exec::adopt(conn, target, exec, logical, &mut body).await?;
         }
         loop {
+            crate::media::withhold(conn, exec, target.protocol, &mut body, changed).await?;
             if !media.carry(target, &mut body)? {
                 return hold(conn, exec, "media_request_budget_exceeded").await;
             }
@@ -471,6 +481,7 @@ pub async fn prepare(
             }
             break;
         }
+        crate::media::withhold(conn, exec, target.protocol, &mut body, changed).await?;
         if !media.carry(target, &mut body)? {
             return hold(conn, exec, "media_request_budget_exceeded").await;
         }

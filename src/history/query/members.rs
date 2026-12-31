@@ -50,6 +50,7 @@ pub(crate) async fn scope(
     effects::authorize(db, exec, actor, false).await?;
     if let Some((origin, entry, _)) = crate::host::participation::self_binding(db, exec).await? {
         return Ok(super::Scope {
+            whole: false,
             home: entry.clone(),
             entries: vec![entry],
             subject: origin,
@@ -59,6 +60,7 @@ pub(crate) async fn scope(
         .bind(exec).fetch_optional(&mut *db).await?;
     if let Some((origin, entry)) = registered {
         return Ok(super::Scope {
+            whole: false,
             home: entry.clone(),
             entries: vec![entry],
             subject: origin,

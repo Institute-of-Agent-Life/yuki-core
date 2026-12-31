@@ -339,7 +339,13 @@ pub enum Change {
     Watchdog(watchdog::Step),
     /// Her own timed wake: the person whose private route it runs in, and its slot.
     Wakeup(String, String),
-    Prepare(String, String, Option<std::collections::BTreeSet<i64>>),
+    /// The turn, its soul file, its transcribed audio, and the files it looked at that changed since.
+    Prepare(
+        String,
+        String,
+        Option<std::collections::BTreeSet<i64>>,
+        std::collections::HashMap<String, String>,
+    ),
     Hold(String, String),
     /// A paid send waits for its receiver: the turn sleeps until then, never held.
     Reconnect(String, i64),
@@ -380,8 +386,8 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
                 .bind(event).bind(until).execute(conn).await?;
             Ok(Value::Null)
         }
-        Change::Prepare(exec, soul, audio) => {
-            step::prepare(conn, cfg, exec, soul, audio.as_ref()).await
+        Change::Prepare(exec, soul, audio, changed) => {
+            step::prepare(conn, cfg, exec, soul, audio.as_ref(), changed).await
         }
         Change::Hold(exec, reason) => step::hold(conn, exec, reason).await,
         Change::Reconnect(exec, until) => {

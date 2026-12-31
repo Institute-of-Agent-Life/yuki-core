@@ -241,7 +241,6 @@ impl Dispatch {
             }
             request @ (Request::Members(_)
             | Request::Contacts(_)
-            | Request::Conversations(_)
             | Request::Status
             | Request::Manage(_)
             | Request::ShortNote(_)
@@ -729,7 +728,9 @@ pub async fn run(
             None
         };
         let soul = std::fs::read_to_string(&soul_file)?;
-        let step = write(store, cfg, Change::Prepare(exec.to_owned(), soul, audio)).await?;
+        let changed = crate::media::changed_files(store, exec).await?;
+        let next = Change::Prepare(exec.to_owned(), soul, audio, changed);
+        let step = write(store, cfg, next).await?;
         if step["audio_input_changed"] == true {
             continue;
         }

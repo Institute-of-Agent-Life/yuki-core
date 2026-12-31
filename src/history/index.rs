@@ -96,6 +96,9 @@ pub(crate) fn outbound(raw: &str) -> Result<String> {
     for seg in body["message"].as_array().into_iter().flatten() {
         match seg["type"].as_str() {
             Some("text") => text.push_str(seg["data"]["text"].as_str().unwrap_or("")),
+            Some("at") if seg["mention"]["text"].is_string() => {
+                text.push_str(seg["mention"]["text"].as_str().unwrap_or(""));
+            }
             Some("at") => {
                 text.push('@');
                 if let Some(target) = seg["data"]["qq"].as_str() {

@@ -10,8 +10,10 @@ pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
     frame::id(v)
 }
 mod projection;
+mod quote;
 mod recovery;
 mod snowluma;
+mod takeover;
 
 use crate::{Result, store::Store};
 use axum::{
@@ -176,6 +178,8 @@ struct Inner {
     /// The Bot came from the database, not from `[qq]`.
     adopted: bool,
     topology: tokio::sync::RwLock<()>,
+    /// One change of who answers a group at a time.
+    routing: tokio::sync::Mutex<()>,
     active: Mutex<HashMap<String, Peer>>,
     /// Connections a verified key switch replaced, by session: each settles only its own
     /// in-flight receipts until it closes or drains, and none of its events is accepted.
@@ -198,10 +202,11 @@ struct Peer {
     generation: u64,
     tx: mpsc::Sender<String>,
     cancel: watch::Sender<Phase>,
-    echoes: HashSet<String>,
+    /// Typing statuses told, each with who waits for its answer.
+    echoes: HashMap<String, tokio::sync::oneshot::Sender<Value>>,
     probes: HashMap<String, tokio::sync::oneshot::Sender<Value>>,
     matched: u64,
-    leases: HashMap<String, activity::Leases>,
+    leases: HashMap<String, activity::Lease>,
 }
 
 impl Hub {
@@ -309,7 +314,7 @@ impl Hub {
                 event,
                 lease,
                 begin,
-            } => activity::change(inner, event, lease, begin).await,
+            } => activity::change(inner, event, lease, begin, None).await,
             Action::Rotate { bot, file } => inner.credentials.stage(&bot, &file),
         }
     }
@@ -403,6 +408,7 @@ impl Inner {
             shared,
             adopted,
             topology: tokio::sync::RwLock::new(()),
+            routing: tokio::sync::Mutex::new(()),
             active: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashMap::new()),
             next: AtomicU64::new(first as u64),
@@ -562,8 +568,9 @@ fn answered(inner: &Inner, bot: &str, session: u64, echo: &str, packet: Value) {
     if let Some(peer) = peer {
         if let Some(probe) = peer.probes.remove(echo) {
             let _ = probe.send(packet);
-        } else if peer.echoes.remove(echo) {
+        } else if let Some(waiter) = peer.echoes.remove(echo) {
             peer.matched += 1;
+            let _ = waiter.send(packet);
         }
     }
 }
@@ -627,7 +634,7 @@ async fn connection(
                 generation,
                 tx,
                 cancel,
-                echoes: HashSet::new(),
+                echoes: HashMap::new(),
                 probes: HashMap::new(),
                 matched: 0,
                 leases: HashMap::new(),
@@ -658,6 +665,7 @@ async fn connection(
             tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
     };
+    takeover::changed(&inner);
     // Receipts and writes stop on their own: a write the peer never takes does not keep the
     // reader from settling a receipt that has arrived. At the drain deadline both stop, whatever
     // they are waiting on.
@@ -668,6 +676,7 @@ async fn connection(
         _ = drained(cancelled.clone()) => {}
         _ = snowluma::catchup(&inner, &bot, session, snow) => {}
         _ = snowluma::expired(&inner, &bot, session) => {}
+        () = activity::follow(&inner, &bot, session) => {}
         _ = inbound(&inner, &bot, &mut stream, session, generation, cancelled.clone()) => {}
         _ = outbound(&mut sink, cancelled.clone(), outgoing) => {}
     }
@@ -685,6 +694,7 @@ async fn connection(
         && let Some(peer) = active.remove(&bot)
     {
         inner.monitor.lost(&bot, &peer.health);
+        takeover::changed(&inner);
     }
     inner.retired.lock().unwrap().remove(&session);
 }
@@ -730,8 +740,6 @@ async fn inbound(
 ) {
     use futures_util::StreamExt;
     let mut controls = tokio::task::JoinSet::new();
-    let mut refresh = tokio::time::interval(Duration::from_secs(4));
-    refresh.tick().await;
     loop {
         tokio::select! {
             biased;
@@ -772,12 +780,28 @@ async fn inbound(
                             }
                             continue;
                         }
+                        if controls.len()<32 && quote::unknown(inner,bot,&packet).await {
+                            let hub=inner.clone();
+                            let name=bot.to_owned();
+                            // A connection that ends while it waits does not lose the message.
+                            let received=tokio::spawn(async move {
+                                let _handling=handling;
+                                quote::received(hub,name,session,packet).await
+                            });
+                            controls.spawn(async move { let _=received.await; });
+                            continue;
+                        }
                         match frame::receive(inner,bot,&packet).await {
                             Err(_) => break,
-                            Ok(None) if controls.len()<8 && !frame::ignored(&packet) && recovery::commanded(&packet,bot) => {
-                                controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));
+                            Ok(Some(_)) => {}
+                            Ok(None) if frame::ignored(&packet) => {}
+                            Ok(None) => {
+                                if controls.len()<32 && takeover::orphan(inner,bot,&packet).await {
+                                    controls.spawn(takeover::late(inner.clone(),bot.to_owned(),packet));
+                                } else if controls.len()<8 && recovery::commanded(&packet,bot) {
+                                    controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));
+                                }
                             }
-                            Ok(_) => {}
                         }
                     }else if let Some(echo)=packet["echo"].as_str(){
                         if let Some(child)=echo.strip_prefix("social:") && packet["retcode"].as_i64().is_some() {
@@ -799,7 +823,6 @@ async fn inbound(
                 _=>break,
             }},
             _=controls.join_next(), if !controls.is_empty()=>{},
-            _=refresh.tick()=>activity::refresh(inner,bot,session).await,
         }
     }
 }

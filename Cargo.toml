@@ -6,6 +6,7 @@ rust-version = "1.96"
 license = "AGPL-3.0-only"
 
 [dependencies]
+flate2 = "=1.1.10"
 base64 = "=0.22.1"
 axum = { version = "=0.8.6", features = ["ws"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
