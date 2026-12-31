@@ -118,7 +118,7 @@ def memory(number, event, text, scope, said=None, **columns):
                               "status": "active", "conflict_state": "clear", "created_at": moment(event),
                               "updated_at": moment(event), **columns}),
             ("memory_evidence", {"id": number, "fact_id": number, "event_id": event, "relation": "self_statement",
-                                 "excerpt": said or text, "authority": "self_report", "confidence": 0.9})]
+                                 "excerpt": text if said is None else said, "authority": "self_report", "confidence": 0.9})]
 
 
 def scene(who):
@@ -580,10 +580,12 @@ def left_behind(ctx):
         # A forget took who was mentioned, and left the name.
         message(34, ROOM[RED], ALICE, "@Label-canary moved out", segments_json=json.dumps(label)),
         *memory(25, 34, "label-canary has moved", "person", said="@Label-canary moved out", **rests),
-        # Expired, though nobody has marked it, and one whose words are in no message any more.
+        # Nothing proves that its words are not about whoever was taken out.
+        *memory(28, 34, "loose-canary", "person", said="", **rests),
+        # Expired, though nobody has marked it, and one that quotes what the message does not say.
         *memory(26, 1, "expired-canary", "person", said="I collect tangerine stamps",
                 valid_until="2026-05-01 09:00:00.000000", **rests),
-        *memory(27, 1, "unproven-canary", "person", said="quote-canary", **rests),
+        *memory(27, 1, "I collect a lot", "person", said="quote-canary", **rests),
         # Withdrawn, and under review.
         *memory(21, 11, "withdrawn-canary", "person", title="withdrawn-title-canary", category="withdrawn-category-canary",
                 status="invalidated", invalidated_reason="retracted", **rests),
@@ -656,7 +658,7 @@ def left_behind(ctx):
     gone = ("recalled-canary", "recalled-memory-canary", "withdrawn-canary", "withdrawn-title-canary",
             "withdrawn-category-canary", "review-canary", "tool-canary", "reason-canary", "line-canary",
             "stray-voice-canary", "skill-version-canary", "skill-canary", "other-bot-canary", "answer-canary",
-            "numbered-canary", "Label-canary", "label-canary", "expired-canary", "unproven-canary", "quote-canary")
+            "numbered-canary", "Label-canary", "label-canary", "expired-canary", "loose-canary", "quote-canary")
     stores = [line for name in STORES for line in dump(live, name)]
     ctx.equal("nothing that stays behind is in a stored row or the output",
               [word for word in gone if any(word in text for text in (*stores, output, receipt))], [])
@@ -707,10 +709,16 @@ def left_behind(ctx):
     ctx.equal("somebody who was forgotten is out of the message they were mentioned in", live.rows(
         "SELECT json_extract(envelope,'$.text'),json_extract(mentions,'$[0].original') FROM events WHERE id=34"),
         [(f"@{GONE} moved out", None)])
-    ctx.equal("a memory that expired, or whose words no message has, keeps its number and no word", live.rows(
+    ctx.equal("a memory that expired, or may have words of somebody who was forgotten, keeps its number and no word", live.rows(
         "SELECT f.number,f.status,max(v.body),(SELECT count(*) FROM memory_evidence e WHERE e.fact=f.id) FROM memory_facts f "
-        "JOIN memory_versions v ON v.fact=f.id WHERE f.number IN(25,26,27) GROUP BY f.number ORDER BY f.number"),
-        [(number, "retracted", None, 0) for number in (25, 26, 27)])
+        "JOIN memory_versions v ON v.fact=f.id WHERE f.number IN(25,26,28) GROUP BY f.number ORDER BY f.number"),
+        [(number, "retracted", None, 0) for number in (25, 26, 28)])
+    ctx.equal("a quotation that is not in the message costs the quotation and not the memory", live.rows(
+        "SELECT f.status,v.body,e.event,e.quote FROM memory_facts f JOIN memory_versions v ON v.fact=f.id "
+        "JOIN memory_evidence e ON e.fact=f.id WHERE f.number=27"), [("active", "I collect a lot", 1, None)])
+    ctx.equal("the report tells lost quotations from words that were kept back", (
+        report["memory_facts"]["first"]["also_lost_a_quotation_no_message_has"],
+        report["memory_facts"]["taken_over"]["also_kept_no_word_its_quotation_left_with_somebody_forgotten"]), (["27"], 2))
     ctx.equal("what a tool told was learnt where it was asked, not where it read", live.rows(
         "SELECT e.entry,e.author FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE f.number=23"),
         [(DM[ALICE], ALICE)])
@@ -757,6 +765,53 @@ def dream_copy(source):
         names = [row[0] for row in db.execute("SELECT name FROM pragma_table_info('memory_dream_runs')")]
     values = {"id": "2", "public_id": "'second'", "snapshot_max_fact_id": "40", "scheduled_slot": "NULL"}
     return ",".join(names), ",".join(values.get(name, name) for name in names)
+
+
+def quoted(ctx):
+    """Quotations as upstream took them: by the character's name, from a transcript, and none at all."""
+    source = lived_in(ctx, ctx.working / "quoted.db")
+    rests = {"canonical_subject_person_id": ALICE}
+    mention = [{"type": "mention", "data": {"kind": "yuki", "display_name": "Yuki", "presence_id": BOT, "account_id": uid(70),
+                                            "assignment_id": BOT, "text_start": 0, "text_end": 9,
+                                            "source": {"type": "at", "data": {"qq": "100"}}}},
+               {"type": "text", "data": {"text": " 记住我\n喜欢橘子"}}]
+    source.write(
+        message(12, DM[ALICE], ALICE, "[提及Agent] 记住我\n喜欢橘子", segments_json=json.dumps(mention)),
+        message(13, DM[ALICE], ALICE, "[语音]", segments_json=json.dumps([{"type": "record", "data": {"file": "voice"}}]),
+                audio_transcript=json.dumps([{"source": "current", "segment_index": 0, "text": "我也喜欢柚子"}])),
+        *memory(10, 12, "Alice likes tangerines", "person", said="@Mio 记住我 喜欢橘子", **rests),
+        *memory(11, 1, "Alice has many stamps", "person", said="", **rests),
+        *memory(12, 13, "Alice likes pomelos", "person",
+                said="[语音] [当前消息的语音转写（自动识别，可能有误）] 我也喜欢柚子", **rests))
+    with Recorder() as model:
+        live = Live(ctx, "upgrade-quoted", source, model)
+        report = live.report("memories are taken over however upstream quoted them")
+        ctx.equal("a quotation is kept as the message has it here, and one that is not there is none", live.rows(
+            "SELECT f.number,e.event,e.quote FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact "
+            "WHERE f.number IN(10,11,12) ORDER BY f.number"),
+            [(10, 12, "[提及Agent] 记住我\n喜欢橘子"), (11, 1, None), (12, 13, "[语音]\n我也喜欢柚子")])
+        ctx.equal("only the memory without a quotation is reported", (
+            report["memory_facts"]["first"]["also_lost_a_quotation_no_message_has"]), ["11"])
+        code, _, errors = live.start()
+        ctx.equal("the container starts the Host over them", (code, errors), (0, ""))
+        with live.host() as host, closing(Peer(host.address, "100", KEY, path=PATH)) as peer:
+            found = live.asks(peer, "what do I like", ALICE)[1]
+            ctx.equal("a search finds a memory with any of these quotations", [text for text in (
+                "Alice likes tangerines", "Alice has many stamps", "Alice likes pomelos") if text not in found], [])
+            for number, excerpts in ((10, ["[提及Agent] 记住我\n喜欢橘子"]), (11, []), (12, ["[语音]\n我也喜欢柚子"])):
+                shown = json.loads(live.asks(peer, f"why do you know {number}", ALICE, fact_id=number)[1])
+                text = json.dumps(shown, ensure_ascii=False)
+                ctx.equal(f"memory {number} is read with the quotation it has and hides none",
+                          ([row["excerpt"] for row in proofs(shown)], "evidence_hidden" in text), (excerpts, False))
+
+
+def proofs(value):
+    """The evidence of a memory, wherever in a tool's answer the memory is."""
+    if isinstance(value, dict):
+        if isinstance(value.get("evidence"), list):
+            return value["evidence"]
+        value = list(value.values())
+    return next((found for item in value if (found := proofs(item)) is not None), None) if isinstance(value, list) else None
 
 
 def broken_sources(ctx):
@@ -815,6 +870,7 @@ def scenes(ctx):
         used(ctx, live)
         changed(ctx, live, original)
     left_behind(ctx)
+    quoted(ctx)
     broken_sources(ctx)
     unproven(ctx)
     oldest(ctx)
