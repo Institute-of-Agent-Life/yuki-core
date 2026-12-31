@@ -108,6 +108,8 @@ pub(super) fn options(profile: &Value) -> Result<Value> {
         "openai" | "azure_openai" => {
             options["token_field"] = json!("max_completion_tokens");
             options["replay_reasoning"] = json!(false);
+            // The model sees the picture a tool gave, never the vendor's smaller copy.
+            options["tool_image_detail"] = json!("original");
         }
         "deepseek" => {
             options["reasoning"] = json!("thinking");
@@ -171,13 +173,18 @@ pub(super) fn validate_profiles(catalog: &Catalog) -> Result<()> {
         if let Some(options) = profile["wire_options"].as_object() {
             let (allowed, modes): (&[&str], &[&str]) =
                 match profile["protocol"].as_str().unwrap_or("chat_completions") {
-                    "responses" => return Err("validation_error".into()),
+                    "responses" => (&["tool_image_detail"], &[]),
                     "anthropic_messages" => (
                         &["reasoning", "thinking_budget_tokens"],
                         &["effort", "budget"],
                     ),
                     "gemini" => (
-                        &["reasoning", "thinking_budget_tokens", "send_temperature"],
+                        &[
+                            "reasoning",
+                            "thinking_budget_tokens",
+                            "send_temperature",
+                            "tool_image_media_resolution",
+                        ],
                         &["gemini", "budget"],
                     ),
                     _ => (
