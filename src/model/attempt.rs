@@ -1114,7 +1114,6 @@ pub(crate) async fn tool_receipt(
     exec: &str,
     actor: &str,
     id: &str,
-    transport_limit: Option<usize>,
 ) -> Result<Value> {
     effects::authorize(conn, exec, actor, false).await?;
     let row = sqlx::query(
@@ -1164,25 +1163,6 @@ pub(crate) async fn tool_receipt(
         }
         receipt
     };
-    let policy: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT page_budget,storage_quota FROM execution_tool_views WHERE execution=?",
-    )
-    .bind(exec)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let receipt = if let Some((budget, quota)) = policy {
-        crate::tools::results::present(
-            conn,
-            exec,
-            id,
-            receipt,
-            usize::try_from(budget)?.min(transport_limit.unwrap_or(usize::MAX)),
-            quota,
-        )
-        .await?
-    } else {
-        receipt
-    };
     Ok(receipt)
 }
 
@@ -1209,10 +1189,35 @@ async fn pair(conn: &mut SqliteConnection, logical: &str, ordinal: i64) -> Resul
             return Err("earlier tool result has not been paired".into());
         }
         // The model reads business data or the one failure shape, never the core receipt.
+        let action: &str = row.try_get("action")?;
+        let tool: &str = if action == "external" {
+            row.try_get("target")?
+        } else {
+            action
+        };
         let receipt = crate::tools::contract::model_payload(
             row.try_get("target")?,
-            &tool_receipt(conn, &exec, &actor, &id, None).await?,
+            &tool_receipt(conn, &exec, &actor, &id).await?,
         );
+        let policy: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT page_budget,storage_quota FROM execution_tool_views WHERE execution=?",
+        )
+        .bind(&exec)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let receipt = match policy {
+            Some((page, quota)) => {
+                let call = crate::tools::results::Call {
+                    exec: &exec,
+                    op: &id,
+                    tool,
+                    page: usize::try_from(page)?,
+                    quota,
+                };
+                crate::tools::results::present(conn, call, receipt).await?
+            }
+            None => receipt,
+        };
         sqlx::query("UPDATE model_tool_intents SET paired_receipt=? WHERE logical=? AND ordinal=?")
             .bind(receipt.to_string())
             .bind(logical)

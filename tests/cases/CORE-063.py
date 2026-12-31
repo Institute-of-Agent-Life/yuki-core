@@ -376,6 +376,8 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     wire, answer = owner.wire(model)
     seen, _ = results(wire, {c["id"] for c in calls})
     ctx.write("chain-results.json", {"results": seen, "search_requests": searched})
+    # Of a page over the budget, `data` holds the keys that still fit (capabilities/results.py:463-494).
+    seen["page-1"] = {**(seen["page-1"].get("data") or {}), **seen["page-1"]}
     first_page = seen["page-1"]
     ctx.check("a read_chat page returns its next_cursor as the string the next call takes",
               isinstance(first_page.get("next_cursor"), str) and first_page["next_cursor"] != "")
@@ -424,15 +426,17 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
               (seen["resume-neutral"].get("ok"), seen["resume-neutral"].get("error")),
               (False, "resume_requires_neutral_foreground"))
     long = seen["long"]
-    ctx.check("a truncated result offers read_more", long.get("truncated") is True and isinstance(long.get("read_more"), dict))
-    read_more = long.get("read_more") or {}
+    ctx.check("a truncated result offers read_more", long.get("truncated") is True and bool(long.get("read_more")))
+    # capabilities/results.py:398-402: a list, one read_result call for each place that goes on.
+    read_more = (long.get("read_more") or [{}])[0]
     ctx.check("read_more holds only read_result parameters",
-              set(read_more) <= {"handle", "path", "cursor"} and "handle" in read_more)
+              all(set(item) == {"handle", "path", "cursor"} and item["handle"] == long["artifact_handle"]
+                  for item in long.get("read_more") or [{}]))
     second = [call("page-2", "read_chat", {"limit": 1, "cursor": first_page.get("next_cursor")}),
               call("more", "read_result", read_more)]
     # Over the result budget, the around page is itself behind read_more: read its count there.
     if around.get("truncated") is True:
-        second.append(call("around-after", "read_result", {"handle": (around.get("read_more") or {}).get("handle"),
+        second.append(call("around-after", "read_result", {"handle": around.get("artifact_handle"),
                                                             "path": ["after"]}))
     reply(answer, calls=second)
     wire, answer = owner.wire(model)
@@ -440,10 +444,11 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     after = more["around-after"].get("value") if "around-after" in more else around.get("after")
     ctx.check("around with context returns the anchor's neighbours", isinstance(after, int) and after >= 1)
     ctx.write("chain-next.json", more)
+    more["page-2"] = {**(more["page-2"].get("data") or {}), **more["page-2"]}
     # Over the result budget a page shows only a preview; the cursor it hands on still moves.
     ctx.check("the next read_chat page continues from the cursor", more["page-2"].get("ok") is not False
-              and (more["page-2"].get("next_cursor"), more["page-2"].get("preview"), more["page-2"].get("events"))
-              != (first_page.get("next_cursor"), first_page.get("preview"), first_page.get("events")))
+              and (more["page-2"].get("next_cursor"), more["page-2"].get("events"))
+              != (first_page.get("next_cursor"), first_page.get("events")))
     ctx.check("read_result reads what read_more named", more["more"].get("ok") is not False)
     following = more["more"].get("next_cursor")
     if following is not None:
@@ -924,7 +929,7 @@ def image_result(ctx):
                                 "windows": ["茶单窗口 " + str(n) for n in range(80)]})
             wire, answer = owner.wire(model)
             shot = results(wire, {"shot"})[0]["shot"]
-            handle = (shot.get("read_more") or {}).get("handle")
+            handle = shot.get("artifact_handle")
             ctx.check("a screenshot result too large for its page is stored behind a handle", bool(handle))
             ctx.equal("the screenshot is shown to the request its call feeds", images(wire), [shown])
             reply(answer, "")

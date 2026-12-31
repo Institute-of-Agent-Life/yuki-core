@@ -79,7 +79,7 @@ def media_window(ctx):
             peer.answer(frame, {"images": [{"artifact_id": uploaded["artifact_id"], "version": uploaded["version"]}],
                                 "windows": ["茶单窗口 " + str(n) for n in range(80)]})
             wire, q = owner.wire(model)
-            handle = results(wire, {"shot"})[0]["shot"]["read_more"]["handle"]
+            handle = results(wire, {"shot"})[0]["shot"]["artifact_handle"]
             prefix = wire["messages"]
             ctx.equal("the original image is sent", len(images(wire)), 1)
             counts = []

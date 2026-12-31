@@ -1300,7 +1300,7 @@ def legacy_results(ctx, s):
         reply(q, calls=[call("big", "probe", {})])
         c.answer(c.take("the probe is called", name="probe"), {"report": "a long report line. " * 1500})
         body, q = s.wire("the long result reaches the model", o, b.model)
-        handle = (results(body, {"big"})["big"].get("read_more") or {}).get("handle")
+        handle = results(body, {"big"})["big"].get("artifact_handle")
         s.check("the long result is stored behind read_more", handle is not None)
         reply(q, "拿到了")
         s.until("the first request finishes", o, lambda: o.rows(

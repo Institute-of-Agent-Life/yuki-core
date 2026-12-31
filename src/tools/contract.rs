@@ -420,11 +420,25 @@ fn present(tool: &str, data: &mut Value) {
     if commands(builtin) {
         command_view(map);
     }
-    if builtin == Some(Builtin::ReadResult)
-        && let Some(offset) = map.remove("next_offset")
-        && let Some(n) = offset.as_u64()
-    {
-        map.insert("next_cursor".into(), json!(n.to_string()));
+    if builtin == Some(Builtin::ReadResult) {
+        let next = map.get("next_offset").and_then(Value::as_u64);
+        // The model reads pages by cursor; where the archive keeps them is not its concern.
+        map.retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "provider_id"
+                    | "tool_name"
+                    | "logical_root"
+                    | "offset"
+                    | "offset_unit"
+                    | "next_offset"
+                    | "available_operations"
+                    | "mode"
+            )
+        });
+        if let Some(n) = next {
+            map.insert("next_cursor".into(), json!(n.to_string()));
+        }
     }
     if let Some(cursor) = map.get_mut("next_cursor")
         && let Some(n) = cursor.as_i64()
