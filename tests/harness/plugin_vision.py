@@ -331,6 +331,8 @@ def scenes(ctx):
             media_inputs.rounds(ctx, stage, telegram)
             told = media_inputs.stickers(ctx, stage, telegram, eyes.asked)
             media_inputs.moving(ctx, stage, telegram, eyes.asked)
+            media_inputs.raw(ctx, stage, telegram)
+            media_inputs.unindexed(ctx, stage, telegram)
             media_inputs.together(ctx, stage, telegram)
             media_inputs.outlasting(ctx, stage, telegram)
             media_inputs.receivers(ctx, stage, telegram, other, told)
