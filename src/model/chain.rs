@@ -17,7 +17,7 @@ use crate::{
     store::Store,
 };
 use serde_json::Value;
-use std::{borrow::Cow, future::Future, time::Duration};
+use std::{borrow::Cow, future::Future, sync::LazyLock, time::Duration};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -37,6 +37,11 @@ pub(crate) enum Exchange {
     },
 }
 
+static CALLS: LazyLock<Option<tokio::sync::Semaphore>> = LazyLock::new(|| {
+    let most = crate::settings::get().limits.model_calls;
+    most.map(tokio::sync::Semaphore::new)
+});
+
 /// Sends one physical attempt. Only a failure before the connection exists proves the
 /// provider never saw the request; a failure after it may follow a paid acceptance.
 pub(crate) async fn send(client: &reqwest::Client, cfg: &Config, raw: &str) -> Exchange {
@@ -47,6 +52,11 @@ pub(crate) async fn send(client: &reqwest::Client, cfg: &Config, raw: &str) -> E
     let request = match prepare(&client, cfg, raw) {
         Ok(request) => request,
         Err(error) => return Exchange::NotSent("not_sent", error),
+    };
+    // GLOBAL_LLM_CONCURRENCY: held until the whole answer is read.
+    let _place = match CALLS.as_ref() {
+        Some(calls) => calls.acquire().await.ok(),
+        None => None,
     };
     let mut response = match request.send().await {
         Ok(response) => response,

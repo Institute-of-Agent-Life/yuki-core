@@ -49,10 +49,22 @@ pub(super) async fn configure(
     Ok(json!({"person":person,"entry":entry,"enabled":true}))
 }
 
+/// Reports to a person after this time keep the next one back.
+fn quiet_since() -> Result<i64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis();
+    Ok(match crate::settings::get().work.watchdog_pause {
+        Some(pause) => i64::try_from(now)? - pause,
+        None => i64::MAX,
+    })
+}
+
 pub(super) async fn discover(pool: &SqlitePool) -> Result<Vec<(String, String)>> {
     Ok(sqlx::query_as("SELECT c.failure,c.person FROM watchdog_candidates c
         WHERE NOT EXISTS(SELECT 1 FROM watchdog_reports r WHERE r.failure=c.failure AND r.recipient=c.person)
-        ORDER BY c.failure,c.person LIMIT 32").fetch_all(pool).await?)
+        AND NOT EXISTS(SELECT 1 FROM watchdog_reports r WHERE r.recipient=c.person AND r.reported_at>?)
+        ORDER BY c.failure,c.person LIMIT 32").bind(quiet_since()?).fetch_all(pool).await?)
 }
 
 pub(super) async fn admit(
@@ -64,10 +76,12 @@ pub(super) async fn admit(
     let candidate = sqlx::query(
         "SELECT entry,revision,category FROM watchdog_candidates c
         WHERE c.failure=? AND c.person=? AND NOT EXISTS(
-        SELECT 1 FROM watchdog_reports r WHERE r.failure=c.failure AND r.recipient=c.person)",
+        SELECT 1 FROM watchdog_reports r WHERE r.failure=c.failure AND r.recipient=c.person)
+        AND NOT EXISTS(SELECT 1 FROM watchdog_reports r WHERE r.recipient=c.person AND r.reported_at>?)",
     )
     .bind(failure)
     .bind(person)
+    .bind(quiet_since()?)
     .fetch_optional(&mut *db)
     .await?;
     let Some(candidate) = candidate else {
@@ -81,7 +95,7 @@ pub(super) async fn admit(
         .bind(entry)
         .execute(&mut *db)
         .await?;
-    sqlx::query("INSERT INTO watchdog_reports(origin,failure,recipient,route_revision,category) VALUES(?,?,?,?,?)")
+    sqlx::query("INSERT INTO watchdog_reports(origin,failure,recipient,route_revision,category,reported_at) VALUES(?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
         .bind(&origin).bind(failure).bind(person).bind(candidate.try_get::<&str,_>("revision")?).bind(category)
         .execute(&mut *db).await?;
     let issue = if category == "model_request_capacity" {

@@ -3,6 +3,7 @@ number is adopted, and nothing else is. Upstream's group variables and reply spl
 import http.client
 import json
 import os
+import queue
 import sqlite3
 import time
 from contextlib import closing
@@ -195,3 +196,65 @@ def scenes(ctx):
         ctx.rejects("the token of the example file adopts no Bot", ValueError,
                     lambda: example.connect(key="replace-with-a-long-random-token"))
     return {"bot": d.bots(), "refused": ["wrong token", "mismatch", "unverified", "second Bot", "two Bots", "example"]}
+
+
+def limits(ctx):
+    """Upstream's small limits on a deployment that sets them: who is told what, and what the model never sees."""
+    d = Deployment(ctx, "limited-deployment", ENABLED_GROUPS="700", MAX_INPUT_CHARACTERS="20",
+                   PER_USER_REQUESTS_PER_MINUTE="2", GLOBAL_LLM_CONCURRENCY="1", AUTOMATION_ENABLED="false",
+                   EXECUTION_TRACE_RETENTION_DAYS="14")
+    kept = "SELECT DISTINCT expires-created FROM control_trace_entries"
+
+    def told(peer):
+        frame = expect(peer, "send_private_msg")
+        ack(peer, frame, {"message_id": 92000 + d.mid})
+        return plain_text(frame["params"]["message"])
+
+    def nothing_asked(name):
+        try:
+            model.receive(timeout=0.5)
+        except queue.Empty:
+            ctx.check(name, True)
+        else:
+            ctx.check(name, False)
+
+    with Recorder() as model:
+        with (d.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:
+            config.write(MAIN % json.dumps(model.url))
+        with d.running(), closing(d.connect()) as peer:
+            prove(peer, "100")
+            d.until(lambda: d.state()[1]["online"])
+            peer.send(d.packet("长" * 21))
+            ctx.equal("a message over MAX_INPUT_CHARACTERS is answered by the Host", told(peer),
+                      "消息过长，请控制在 20 个字符以内。")
+            nothing_asked("the model never sees the overlong message")
+            peer.send(d.packet("每天提醒我"))
+            raw, private = model.receive(timeout=12)
+            ctx.check("a message within the limit reaches the model", "每天提醒我" in raw)
+            peer.send(d.packet("group question", 700, at="100"))
+            nothing_asked("GLOBAL_LLM_CONCURRENCY holds a second call back")
+            reply(private, calls=[call("plan", "manage_schedule", {
+                "action": "create", "goal": "提醒", "name": "提醒", "trigger": {"type": "after", "seconds": 1}})])
+            seen = []
+            for _ in range(2):
+                raw, answer = model.receive(timeout=12)
+                seen.append(raw)
+                reply(answer)
+            ctx.check("the held call goes out once the first has its answer",
+                      any("group question" in raw for raw in seen))
+            results = [json.loads(m["content"]) for raw in seen for m in json.loads(raw)["messages"]
+                       if m.get("tool_call_id") == "plan"]
+            ctx.check("AUTOMATION_ENABLED=false refuses a new task", len(results) == 1 and results[0].get("ok") is not True
+                      and "automation_disabled" in json.dumps(results))
+            ctx.equal("a refused task is not stored", d.rows("SELECT count(*) FROM schedules"), [(0,)])
+            peer.send(d.packet("third question"))
+            ctx.equal("a third message within the minute is answered by the Host", told(peer), "请求过于频繁，请稍后再试。")
+            nothing_asked("the model never sees the message over the rate")
+            d.until(lambda: d.rows("SELECT count(*) FROM limited_inputs WHERE reply_state='confirmed'") == [(2,)])
+            ctx.equal("each refused message is answered once",
+                      d.rows("SELECT count(*) FROM limited_inputs l JOIN executions x ON x.id=l.execution "
+                             "WHERE x.state='completed'"), [(2,)])
+            ctx.equal("trace entries are kept for EXECUTION_TRACE_RETENTION_DAYS", d.rows(kept), [(14 * 86400,)])
+        with d.running(EXECUTION_TRACE_RETENTION_DAYS="30"):
+            ctx.equal("entries already kept follow a changed retention", d.rows(kept), [(30 * 86400,)])
+    return {"limited": d.rows("SELECT notice,reply_state FROM limited_inputs ORDER BY event")}

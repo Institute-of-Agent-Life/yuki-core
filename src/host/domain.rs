@@ -326,6 +326,20 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             sqlx::query("UPDATE host_command_events SET reply_state=? WHERE event=? AND state='unavailable' AND reply_state IS NULL").bind(state).bind(event).execute(conn).await?;
             Ok(Value::Null)
         }
+        Change::LimitReported(event, state) => {
+            sqlx::query("UPDATE executions SET state='completed' WHERE state='pending' AND id=(SELECT execution FROM limited_inputs WHERE event=? AND reply_state IS NULL)")
+                .bind(event)
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query(
+                "UPDATE limited_inputs SET reply_state=? WHERE event=? AND reply_state IS NULL",
+            )
+            .bind(state)
+            .bind(event)
+            .execute(conn)
+            .await?;
+            Ok(Value::Null)
+        }
         Change::CommandDone(event, state) => {
             sqlx::query("UPDATE host_command_events SET state=? WHERE event=? AND state='queued'")
                 .bind(state)

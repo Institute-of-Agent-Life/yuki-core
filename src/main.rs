@@ -337,6 +337,11 @@ async fn execute(args: Args) -> Result<()> {
             let vectors = memory::embedding::start(&mut store, config.memory).await?;
             let extraction = memory::extract::start(store.clone(), config.extraction).await?;
             store.search = model::search::start(config.search)?;
+            store
+                .write(store::Mutation::TraceRetention(
+                    settings::get().logging.trace_days,
+                ))
+                .await?;
             let qq = gateway::qq::Hub::new(store.clone(), config.qq, &owner.data).await?;
             host::Hub::start(&mut store, config.plugins, &owner.data, qq.clone()).await?;
             let stop = Arc::new(Notify::new());
@@ -377,7 +382,8 @@ async fn execute(args: Args) -> Result<()> {
             let history = history::start(store.clone());
             if let Some(domain) = &store.control {
                 for name in ["work", "automation", "subagents"] {
-                    domain.worker(name, store.main.is_some(), runner.as_ref());
+                    let on = name != "automation" || settings::get().automation.enabled;
+                    domain.worker(name, on && store.main.is_some(), runner.as_ref());
                 }
                 domain.worker("history", true, Some(&history));
                 domain.worker("media", true, Some(&media));

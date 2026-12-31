@@ -64,6 +64,8 @@ pub enum Change {
     ActivityDispatch(activity::Gate, String, String),
     CommandDone(i64, String),
     Reported(i64, String),
+    /// The sender of a message the deployment's limits refused was told, with this outcome.
+    LimitReported(i64, String),
 }
 pub(crate) async fn write(store: &Store, change: Change) -> Result<Value> {
     store.write(Mutation::Host(Box::new(change))).await

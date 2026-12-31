@@ -366,6 +366,32 @@ pub(crate) async fn authorize_artifact(
     Ok(())
 }
 
+/// Entries already kept follow a changed time as new ones do.
+pub(crate) async fn retain(conn: &mut SqliteConnection, days: Option<i64>) -> Result<Value> {
+    let before: Option<i64> = sqlx::query_scalar("SELECT days FROM control_trace_retention")
+        .fetch_optional(&mut *conn)
+        .await?;
+    if before != days {
+        sqlx::query("DELETE FROM control_trace_retention")
+            .execute(&mut *conn)
+            .await?;
+        if let Some(days) = days {
+            sqlx::query("INSERT INTO control_trace_retention(id,days) VALUES(1,?)")
+                .bind(days)
+                .execute(&mut *conn)
+                .await?;
+        }
+        sqlx::query("UPDATE control_trace_entries SET expires=created+86400*?")
+            .bind(days.unwrap_or(30))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM control_trace_entries WHERE expires<=unixepoch()")
+            .execute(conn)
+            .await?;
+    }
+    Ok(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

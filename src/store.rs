@@ -119,6 +119,8 @@ pub enum Mutation {
     Entry(crate::identity::entry::Action),
     Assignment(crate::identity::assignment::Action),
     Person(crate::identity::person::Change),
+    /// Days a trace entry is kept, or the database's own time.
+    TraceRetention(Option<i64>),
     SetLabel(String),
     #[cfg(test)]
     Invalid,
@@ -334,6 +336,9 @@ impl Driver for SqliteDriver {
             Mutation::Search(c) => return crate::model::search::apply(self.connection(), c).await,
             Mutation::Model(action) => {
                 return crate::model::attempt::apply(self.connection(), action).await;
+            }
+            Mutation::TraceRetention(days) => {
+                return crate::operator::domain::trace::retain(self.connection(), *days).await;
             }
             Mutation::SetLabel(value) => value.as_str(),
             #[cfg(test)]
