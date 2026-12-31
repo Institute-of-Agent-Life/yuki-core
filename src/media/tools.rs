@@ -428,7 +428,8 @@ pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<S
     .bind(exec)
     .fetch_all(store.readers())
     .await?;
-    let (mut now, mut changed) = (HashMap::<String, _>::new(), HashMap::new());
+    let mut now: HashMap<String, std::result::Result<String, String>> = HashMap::new();
+    let mut changed = HashMap::new();
     for (op, target, payload, digest) in rows {
         let Ok(crate::tools::lower::Request::View(View::Path(path))) =
             crate::tools::lower::stored(&target, &payload)

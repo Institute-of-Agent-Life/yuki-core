@@ -820,14 +820,14 @@ mod tests {
                 "model":"fixture","name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128,
                 "max_input_tokens":20000}))?;
             const READ: &str = "SELECT count(*) FROM work_consumption WHERE work='work-3' AND watermark=(SELECT max(id) FROM work_mail)";
-            assert_eq!(prepare(db, &cfg, "turn-3", "", None).await?, Value::Null);
+            assert_eq!(prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?, Value::Null);
             assert_eq!(sqlx::query_scalar::<_, i64>(READ).fetch_one(&mut *db).await?, 0);
             // Once it fits, the instruction is still in it.
             sqlx::raw_sql(r#"UPDATE model_requests SET request_json='{"messages":[{"role":"user","content":"x"}]}';
                  UPDATE executions SET state='running' WHERE id='turn-3';"#)
                 .execute(&mut *db)
                 .await?;
-            let step = prepare(db, &cfg, "turn-3", "", None).await?;
+            let step = prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?;
             let sent: String = sqlx::query_scalar("SELECT request_json FROM model_requests WHERE id=?")
                 .bind(step["logical"].as_str())
                 .fetch_one(&mut *db)
@@ -845,12 +845,12 @@ mod tests {
             sqlx::raw_sql(ANSWERED).execute(&mut *db).await?;
             let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9/v1/chat/completions",
                 "model":"fixture","name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128}))?;
-            let step = prepare(db, &cfg, "turn-3", "", None).await?;
+            let step = prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?;
             assert_eq!(step["pair"], "request");
             sqlx::query("UPDATE main_windows SET generation=2")
                 .execute(&mut *db)
                 .await?;
-            assert_eq!(prepare(db, &cfg, "turn-3", "", None).await?, Value::Null);
+            assert_eq!(prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?, Value::Null);
             let turn: (String, String) = sqlx::query_as(
                 "SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id WHERE x.id='turn-3'",
             )
