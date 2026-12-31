@@ -1,5 +1,6 @@
 mod boot;
 mod catalog;
+pub(crate) mod deployment;
 mod files;
 pub(crate) mod http;
 pub(crate) mod legacy;
