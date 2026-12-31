@@ -274,7 +274,6 @@ pub(crate) struct Import {
 /// The target for skills of an old deployment: one skill with every version, inside the import's own
 /// transaction. The same skill again is no change; another text under its name is refused, never
 /// overwritten. Nothing is published: the next Dream does that.
-#[allow(dead_code)] // The live import calls it once it carries skills.
 pub(crate) async fn import(conn: &mut SqliteConnection, old: &Import) -> Result<i64> {
     let last = old.versions.last().ok_or("skill_without_text")?;
     if name(&old.name).as_deref() != Some(&old.name) || !(old.common || old.teacher.is_some()) {

@@ -7,6 +7,24 @@ pub(super) struct Table {
     pub since: u32,
     pub required: bool,
 }
+/// What a live import leaves to the history file: keys, receipts and states of work, payments and
+/// deliveries that are not started again.
+pub(super) const WORK: [&str; 12] = [
+    "runtime_work",
+    "runtime_work_inputs",
+    "runtime_work_budgets",
+    "runtime_work_effects",
+    "runtime_work_journal",
+    "runtime_work_moves",
+    "runtime_work_recovery",
+    "runtime_delivery_intents",
+    "model_invocations",
+    "external_agent_sessions",
+    "external_agent_executions",
+    "client_update_operations",
+];
+/// Their columns that can repeat what somebody wrote.
+pub(super) const WORDS: [&str; 2] = ["reason", "exit_reason"];
 pub(super) const ALL: &[Table] = &[
     Table {
         name: "persons",
