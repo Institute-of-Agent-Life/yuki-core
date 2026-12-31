@@ -329,6 +329,7 @@ async fn a_correction_by_hand_makes_a_fact_the_persons_own() {
     assert!(!held(&mut *db).await);
     run_sql(db, "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
          SELECT 2,source_scope,'hand',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions FROM events WHERE id=1;
+        INSERT INTO accepted_sources VALUES(2);
         INSERT INTO executions(id,source,original_actor,state) VALUES('hand',2,'00000000-0000-4000-8000-000000000088','completed');
         INSERT INTO memory_command_events(event,execution) VALUES(2,'hand');
         INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('one',2,'likes black tea',0.9,'hand');
