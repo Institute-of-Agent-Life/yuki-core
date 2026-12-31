@@ -1,4 +1,5 @@
-"""What a new sticker shows, bought once from the model file's [vision] connection, on the real owner.
+"""What a new sticker shows, bought once from the model that reads pictures, on the real owner: the model file's
+[vision] connection while the chat model is blind, and the chat model once it sees.
 
 The vision model, the chat model, the sticker plugin, the QQ gateway and the Telegram gateway are local stand-ins."""
 
@@ -12,7 +13,7 @@ import zlib
 from contextlib import closing
 
 from tests.harness import sticker_previews
-from tests.harness.drawing import GREEN, RED, base, picture, profile
+from tests.harness.drawing import GREEN, RED, base, inline, picture
 from tests.harness.sticker_platforms import TGS, Telegram
 from tests.harness.stickers import QUIET, Stage, sticker
 from tests.peers.chat.recorder import Recorder
@@ -45,7 +46,7 @@ class Gallery:
 
     def __init__(self, stage, vision):
         self.stage, self.vision, self.o = stage, vision, stage.o
-        self.catalog = stage.folder / "catalog.json"
+        self.catalog, self.digests = stage.folder / "catalog.json", {}
 
     def give(self, name, data, user):
         self.stage.pictures[name] = data
@@ -57,10 +58,15 @@ class Gallery:
         def states():
             rows = self.o.rows(f"SELECT state FROM sticker_sources WHERE event IN({marks}) ORDER BY event", *events)
             return len(rows) == len(events) and all(row[0] != "queued" for row in rows) and rows
-        return [row[0] for row in self.o.until(states)]
+        states = [row[0] for row in self.o.until(states)]
+        self.digests.update(self.o.rows(f"SELECT event,digest FROM media_sources WHERE event IN({marks})", *events))
+        return states
 
     def bought(self, event):
-        rows = self.o.rows("SELECT state,error FROM sticker_descriptions WHERE event=?", event)
+        """What came of its picture's description. A forgotten message is found by the picture it had."""
+        rows = (self.o.rows("SELECT state,error FROM sticker_descriptions WHERE event=?", event)
+                or self.o.rows("SELECT state,error FROM sticker_descriptions WHERE digest=? AND event IS NULL",
+                               self.digests.get(event)))
         return rows[0] if rows else None
 
     def ended(self, event):
@@ -80,6 +86,14 @@ class Gallery:
     def tags(self, digest):
         return next((item["tags"] for item in json.loads(self.catalog.read_text(encoding="utf-8")).values()
                      if item["sha256"] == digest), None)
+
+    def kept(self, platform, digest):
+        """The collection's tags of a picture for one platform."""
+        return json.loads(self.catalog.read_text(encoding="utf-8"))[f"{platform}:{digest}"]["tags"]
+
+    def forget(self, event):
+        self.o.op("privacy", "erase", f"sticker-of-{event}", self.o.actor, json.dumps([event]),
+                  name="erase a message a sticker came in")
 
     def edit(self, change):
         items = json.loads(self.catalog.read_text(encoding="utf-8"))
@@ -154,6 +168,25 @@ def once(ctx, gallery):
     ctx.witness(LIBRARY + "test_duplicate_sticker_keeps_first_caption_without_reloading_original", repeat)
 
 
+def across(ctx, gallery, telegram):
+    """A purchase is one of a picture, not of a platform, and it is a paid request like any other."""
+    red = picture(RED)
+    (telegram.folder / "originals" / "red-too").write_bytes(red)
+    event = telegram.say([{"type": "media", "kind": "image", "reference": "red-too", "sticker": {"summary": "😂"}}])
+    states = gallery.collected(event)
+    gallery.o.until(lambda: gallery.kept("telegram", gallery.digest(event)) != ["😂"])
+    ctx.equal("a picture described for one platform is described for the next by the same purchase",
+              (states, gallery.kept("telegram", gallery.digest(event)), gallery.silent()),
+              (["collected"], ["大笑", "庆祝"], True))
+    paid = gallery.o.rows(
+        "SELECT r.route_task,t.provider,t.model,t.state,json_extract(t.usage_json,'$.output'),instr(r.request_json,'/9j/') "
+        "FROM model_attempts t JOIN model_requests r ON r.id=t.logical JOIN sticker_descriptions d ON d.logical=r.id "
+        "WHERE d.digest=?", gallery.digest(event))
+    ctx.equal("a description stands in the usage records as one paid request, without the picture",
+              [row[:3] + (row[3] in ("response", "paired"),) + row[4:] for row in paid],
+              [("vision", "vision", "fixture-vision", True, 3, 0)])
+
+
 def failing(ctx, gallery):
     """An answer that is no description, or never comes, is paid for once and leaves the sticker as it is."""
     refused = gallery.give("refused", noise(20, 8), 206)
@@ -167,7 +200,106 @@ def failing(ctx, gallery):
     ctx.equal("a description whose answer was lost is unknown and not asked for again",
               (gallery.ended(lost), gallery.silent(), gallery.tags(gallery.digest(lost))),
               (("unknown", None), True, ["[原来的]"]))
+    slow = gallery.give("slow", noise(22, 8), 211)
+    _, _, answer = gallery.asked()
+    answer.put(({"error": {"message": "gateway timeout"}}, 0, 504))
+    ctx.equal("a description whose gateway stopped waiting may be paid for: it is unknown and not asked for again",
+              (gallery.ended(slow), gallery.silent()), (("unknown", None), True))
     return lost
+
+
+def forgotten(ctx, gallery, telegram):
+    """A collected sticker is Yuki's own file. A message that goes takes only what was still to come of it."""
+    o = gallery.o
+
+    def left(platform, digest):
+        folder = gallery.stage.studio.workspace / f"stickers/{platform}/files"
+        return gallery.catalog.read_bytes(), {path.name: path.read_bytes() for path in folder.iterdir()
+                                              if path.name.startswith(digest)}
+
+    late = gallery.give("late-answer", noise(41, 8), 214)
+    gallery.collected(late)
+    digest = gallery.digest(late)
+    _, _, answer = gallery.asked()
+    gallery.forget(late)
+    before = left("qq", digest)
+    answer.put(seen(["太迟"]))
+    ended = gallery.ended(late)
+    (telegram.folder / "originals" / "late-too").write_bytes(noise(41, 8))
+    again = telegram.say([{"type": "media", "kind": "image", "reference": "late-too", "sticker": {}}])
+    ctx.equal("a description that comes after its only message was forgotten is dropped and not bought again",
+              (ended, len(before[1]), gallery.tags(digest), gallery.collected(again), gallery.silent(), o.rows(
+                  "SELECT event,result FROM sticker_descriptions WHERE digest=?", digest),
+               o.rows("SELECT count(*) FROM model_attempts WHERE response LIKE '%太迟%'")),
+              (("skipped", "sticker_source_removed"), 1, ["[原来的]"], ["collected"], True, [(None, None)], [(0,)]))
+
+    (telegram.folder / "originals" / "edited-away").write_bytes(noise(42, 8))
+    event = telegram.say([{"type": "media", "kind": "image", "reference": "edited-away", "sticker": {}}])
+    native = telegram.native
+    gallery.collected(event)
+    digest = gallery.digest(event)
+    _, _, answer = gallery.asked()
+    answer.put(seen(["留着"]))
+    gallery.ended(event)
+    before = left("telegram", digest)
+    telegram.say([{"type": "text", "text": "sticker removed"}], edits=native)
+    time.sleep(1.5)
+    ctx.equal("editing a collected sticker out of its message leaves Yuki's own file and its description",
+              (left("telegram", digest) == before, len(before[1]), gallery.tags(digest)), (True, 1, ["留着", "庆祝"]))
+
+    # As upstream's test_forget_keeps_shared_sticker_files_without_gallery_provenance: the whole person goes.
+    person = "00000000-0000-4000-8000-0000000000f1"
+    o.op("person", "create", person)
+    o.op("account", "open", "qq", "compact", "212", 1, "--person", person, "--start", 1, name="open account 212")
+    event = gallery.give("shared", noise(40, 8), 212)
+    gallery.collected(event)
+    digest = gallery.digest(event)
+    _, _, answer = gallery.asked()
+    answer.put(seen(["大笑"], description="共享的大笑图片"))
+    described = gallery.ended(event)
+    before = left("qq", digest)
+    o.op("privacy", "forget", "forget-sticker-sender", person)
+    time.sleep(1.5)
+    ctx.equal("forgetting a person leaves the sticker they sent and what is written down about it, byte for byte",
+              (described, left("qq", digest) == before, len(before[1]), gallery.tags(digest)),
+              (("described", None), True, 1, ["大笑", "庆祝"]))
+    ctx.equal("the forgotten person is gone, the other one is not, and nothing refers to what is missing",
+              (o.rows("SELECT name,enabled FROM persons WHERE id=?", person),
+               o.rows("SELECT enabled FROM persons WHERE id=?", o.actor), o.rows("PRAGMA foreign_key_check")),
+              ([("", 0)], [(1,)], []))
+    ctx.equal("nothing says which picture the forgotten message had",
+              (o.rows("SELECT summary,state,digest FROM sticker_sources WHERE event=?", event),
+               o.rows("SELECT event FROM sticker_descriptions WHERE digest=?", digest)),
+              ([("", "collected", None)], [(None,)]))
+
+
+def itself(ctx, gallery):
+    """A chat model that reads pictures describes them on its own route, and the [vision] connection is not asked."""
+    http = gallery.stage.http
+    event = gallery.give("seen-by-main", noise(50, 8), 215)
+    path, raw, answer = http.wires.get(timeout=12)
+    body = json.loads(raw)
+    answer.put(seen(["自己看"]))
+    ctx.equal("the chat model describes a sticker itself when it reads pictures",
+              (path, body["model"], [data[:3] for data in inline(body)], "共享表情图片" in raw.decode(),
+               gallery.ended(event), gallery.silent(), http.wires.empty(), gallery.tags(gallery.digest(event)),
+               gallery.o.rows("SELECT r.route_task,t.model FROM model_attempts t JOIN model_requests r ON r.id=t.logical "
+                              "JOIN sticker_descriptions d ON d.logical=r.id WHERE d.event=?", event)),
+              ("/v1/chat/completions", "vendor-model", [b"\xff\xd8\xff"], True, ("described", None), True, True,
+               ["自己看", "庆祝"], [("vision", "vendor-model")]))
+
+    open_one = gallery.give("queue-open", noise(51, 8), 216)
+    _, _, answer = http.wires.get(timeout=12)
+    waits, over = gallery.give("queue-waits", noise(52, 8), 217), gallery.give("queue-over", noise(53, 8), 218)
+    gallery.collected(waits, over)
+    states = gallery.bought(waits), gallery.bought(over)
+    answer.put(seen(["第一"]))
+    _, _, answer = http.wires.get(timeout=12)
+    answer.put(seen(["第二"]))
+    ctx.equal("only so many stickers wait to be described: one more is kept undescribed and the others go on",
+              (states, gallery.ended(open_one), gallery.ended(waits), gallery.ended(over)),
+              ((("queued", None), ("skipped", "queue_full")), ("described", None), ("described", None),
+               ("skipped", "queue_full")))
 
 
 def animated(ctx, gallery, telegram):
@@ -191,7 +323,8 @@ def changed(ctx, gallery, event, fresh):
             size, = db.execute("SELECT size FROM media_objects WHERE digest=?", (name,)).fetchone()
             db.execute("UPDATE media_objects SET bytes=? WHERE digest=?", (noise(77, 64)[:size], name))
         db.execute("UPDATE sticker_descriptions SET at=at-120000")  # the sender's minute is over
-        db.execute("UPDATE sticker_descriptions SET state='queued',error=NULL WHERE digest=?", (digest,))
+        db.execute("UPDATE sticker_descriptions SET state='queued',error=NULL,at=? WHERE digest=?",
+                   (time.time_ns() // 1_000_000, digest))
         db.execute("DELETE FROM sticker_descriptions WHERE digest=?", (other,))
         db.execute("UPDATE sticker_sources SET state='queued',error=NULL WHERE event=?", (fresh,))
         db.commit()
@@ -203,10 +336,10 @@ def scenes(ctx):
     with Recorder() as http, Recorder() as vision:
         stage = Stage(ctx, http, "described-stickers")
         telegram = Telegram(stage, "described-telegram")
-        main = {"main": profile(base(http), "openai_compatible")}
-        stage.studio.profiles(main, extra=["[vision]", "enabled = true", 'protocol = "chat_completions"',
-                                           f"base_url = {json.dumps(base(vision))}", 'model = "fixture-vision"',
-                                           'api_key_env = "DRAW_FIXTURE_KEY"', "timeout_seconds = 20.0"])
+        connection = ["[vision]", "enabled = true", 'protocol = "chat_completions"',
+                      f"base_url = {json.dumps(base(vision))}", 'model = "fixture-vision"',
+                      'api_key_env = "DRAW_FIXTURE_KEY"', "timeout_seconds = 20.0"]
+        stage.studio.profiles({"main": stage.blind()}, extra=connection)
         stage.env.update(VISION_PER_USER_REQUESTS_PER_MINUTE=str(PER_SENDER),
                          VISION_MAX_DOWNLOAD_BYTES=str(READ_CAP))
         gallery = Gallery(stage, vision)
@@ -216,7 +349,9 @@ def scenes(ctx):
             once(ctx, gallery)
             lost = failing(ctx, gallery)
             animated(ctx, gallery, telegram)
-            sticker_previews.described(ctx, gallery, telegram, seen)
+            across(ctx, gallery, telegram)
+            stills = sticker_previews.described(ctx, gallery, telegram, seen)
+            forgotten(ctx, gallery, telegram)
             cut = gallery.give("cut", picture(GREEN), 208)
             gallery.asked()
         damaged, unread = changed(ctx, gallery, events[2], events[3])
@@ -249,5 +384,11 @@ def scenes(ctx):
             ctx.equal("a message withdrawn before its sticker was described buys nothing",
                       (gallery.ended(first), gallery.ended(waiting), gallery.silent()),
                       (("described", None), ("skipped", "sticker_source_removed"), True))
+        stage.sees(connection)
+        stage.env["VISION_QUEUE_MAX_PENDING"] = "1"
+        with stage.running():
+            telegram.online()
+            itself(ctx, gallery)
+            sticker_previews.looked(ctx, stage, telegram, *stills)
         return {"vision": "stand-in", "requests": len(vision.header_shapes), "descriptions": stage.o.rows(
-            "SELECT platform,state,error,count(*) FROM sticker_descriptions GROUP BY 1,2,3 ORDER BY 1,2,3")}
+            "SELECT state,error,count(*) FROM sticker_descriptions GROUP BY 1,2 ORDER BY 1,2")}

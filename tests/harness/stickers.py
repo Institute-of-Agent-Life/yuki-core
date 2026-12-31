@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import queue
 import socket
 import sqlite3
 import subprocess
@@ -103,7 +104,18 @@ def pictured(params):
     return any(segment["type"] == "image" for segment in params.get("message", []))
 
 
+class Chat(queue.Queue):
+    """A chat model's requests without those to describe a sticker, each of which is refused at once."""
+
+    def put(self, item, *args, **kwargs):
+        if "为共享表情图片建立检索资料".encode() in item[1]:
+            return item[2].put(({"error": {"message": "not here"}}, 0, 400))
+        super().put(item, *args, **kwargs)
+
+
 class Stage:
+    """The chat model reads no pictures, so that nothing is described, until `sees`."""
+
     def __init__(self, ctx, http, name="stickers"):
         self.ctx, self.http = ctx, http
         self.folder = ctx.working / (name + "-plugin")
@@ -116,7 +128,7 @@ class Stage:
                   + "\nargs=" + json.dumps(argv) + '\ngrants=["tool.call","forget.owner"]\n'
                   '[[plugins.tools]]\nname="sticker_catalog"\ndescription="Collect a sticker or pick one."\n'
                   'parallel_read=false\ncacheable=false\nschema={type="object"}\n')
-        self.studio = Studio(ctx, name, http, {"main": profile(base(http), "openai_compatible")},
+        self.studio = Studio(ctx, name, http, {"main": self.blind()},
                              schema=66, extra=plugin)
         self.o = self.studio.o
         with self.o.svc.running():
@@ -131,6 +143,13 @@ class Stage:
         self.env = {**os.environ, "STICKER_QQ_KEY": KEY, "STICKER_OTHER_KEY": OTHER_KEY}
         self.native, self.calls = count(83001), count(1)
         self.pictures, self.gateway = {}, None
+
+    def blind(self):
+        return profile(base(self.http), "openai_compatible", capabilities=["tools"])
+
+    def sees(self, extra=()):
+        """From the next start the chat model reads pictures."""
+        self.studio.profiles({"main": profile(base(self.http), "openai_compatible")}, extra=extra)
 
     @contextmanager
     def connected(self):
@@ -451,7 +470,17 @@ def outcomes(ctx, stage):
     time.sleep(0.8)
     ctx.equal("a sticker whose receipt is lost stays unknown and is not sent again",
               (lost["state"], stage.receipts(execution), len(gateway.sent) - sent), ("unknown", [("unknown",)], 0))
-    gateway.fate = None
+    gateway.fate = lambda params: None if pictured(params) else {}
+    execution, _ = stage.once("回执迟到", HAPPY)
+    waited = stage.settled(execution)["state"]
+    sent = len(gateway.sent)
+    gateway.release()
+    o.until(lambda: stage.image(execution)["state"] == "confirmed")
+    image = stage.image(execution)
+    ctx.equal("a receipt that comes after its sticker was given up as unknown settles the sticker, and nothing is sent again",
+              (waited, o.rows("SELECT state FROM operations WHERE namespace=? AND operation_id IN(?,?)", execution,
+                              image["child"], image["delivery"]), len(gateway.sent) - sent),
+              ("unknown", [("confirmed",)] * 2, 0))
 
     # Four callers of one operation.
     execution = stage.ask("一起发")

@@ -268,6 +268,9 @@ UNPROVEN = {
     "an address": (429, {"error": {"code": "rate_limit_exceeded"}, "images": [{"url": "http://127.0.0.1:1/a.png"}]}),
     "a success": (529, {"status": "succeeded"}),
     "no JSON": (503, b"<html>busy</html>"),
+    "a picture inside it": (429, {"error": {"code": "insufficient_quota", "data": [{"b64_json": "YQ=="}]}}),
+    "a success beside it": (200, {"status": "succeeded", "error": {"code": "insufficient_quota"}}),
+    "status 200 and no JSON": (200, b"<html>ok</html>"),
 }
 # T4537: a failed answer that was worked on, its named error, and its (input tokens, reported cost).
 SPENT = {
@@ -578,6 +581,24 @@ def references(ctx, evidence):
                              [row["state"] for row in studio.attempts(gone.result)]),
                       ("image_download_failed", True, True, ["response"]))
             ctx.witness(E2E + "test_a_result_by_address_is_fetched_at_once_and_named_by_its_bytes", by_bytes, kept)
+            signed = address + "?Expires=1&Signature=what%2Fopens%2Bit"
+            given = studio.draw({"prompt": "一片草地"}, (http, ({"data": [{"url": signed}]}, 0)))
+            ctx.equal("a signed address of a paid picture is given whole, so that it can still be saved",
+                      (given.result.get("error"), signed in given.result["message"]), ("image_download_failed", True))
+            told = {}
+            for case, repeats in (("its key", address + "?key=draw-key-synthetic"),
+                                  ("its key encoded", address + "?key=draw%2Dkey%2dsynthetic"),
+                                  ("a user", address.replace("://", "://somebody:word@"))):
+                got = studio.draw({"prompt": "一片草地"}, (http, ({"data": [{"url": repeats}]}, 0)))
+                told[case] = got.result.get("error"), "/files/a.png" in got.result["message"]
+            ctx.equal("an address that repeats the deployment's key, or names a user, is not given",
+                      told, dict.fromkeys(told, ("image_download_failed", False)))
+            ctx.equal("no stored result holds the deployment's key",
+                      studio.o.rows("SELECT (SELECT count(*) FROM drawings WHERE instr(lower(result),'draw-key')"
+                                    " OR instr(lower(result),'draw%2d'))+(SELECT count(*) FROM model_attempts"
+                                    " WHERE instr(lower(response),'draw-key') OR instr(lower(response),'draw%2d'))"
+                                    "+(SELECT count(*) FROM operations WHERE instr(lower(result),'draw-key')"
+                                    " OR instr(lower(result),'draw%2d'))"), [(0,)])
             studio.close()
 
         studio.profiles({"main": profile(base(http), "minimax")})
@@ -1056,6 +1077,7 @@ def in_flight(ctx, evidence):
                       (120, True, True))
             time.sleep(0.5)
             ctx.check("a cancelled drawing is told to nobody", http.wires.empty())
+            cancelled = studio.event, path
 
         # The process dies with the request at the vendor.
         svc = studio.o.svc
@@ -1104,6 +1126,16 @@ def in_flight(ctx, evidence):
                       (got.result["id"], [blue], True, before, files))
             ctx.witness(E2E + "test_the_same_call_twice_pays_once", same)
             studio.close()
+
+            # The files belong to what asked for them, whichever process drew them. One Yuki changed since is hers.
+            studio.file(cancelled[1]).write_bytes(picture(GREEN))
+            path = again["images"][0]["path"]
+            for event in (cancelled[0], studio.event):
+                studio.o.op("privacy", "erase", f"drawn-for-{event}", studio.o.actor, json.dumps([event]),
+                            name="erase a message that asked for a drawing")
+            studio.o.until(lambda: not studio.o.rows("SELECT 1 FROM drawing_files WHERE doomed"))
+            ctx.equal("a forgotten message takes its drawing out of the workspace, and nothing Yuki wrote over one",
+                      (studio.file(path).exists(), studio.file(cancelled[1]).read_bytes() == picture(GREEN)), (False, True))
         evidence["in_flight"] = {"cancelled": row, "killed": told["error"]}
 
 

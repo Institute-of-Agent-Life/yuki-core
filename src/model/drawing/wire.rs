@@ -431,7 +431,8 @@ fn refused(status: u16, error: &Value, provider: &str) -> Failure {
             return Failure::new(name);
         }
     }
-    let mut failure = Failure::new(match status {
+    // The vendor's own words stay out: they are its text, and a result is kept and shown.
+    Failure::new(match status {
         401 | 403 => "key_rejected",
         402 => "quota_exhausted",
         404 => "model_unavailable",
@@ -439,14 +440,7 @@ fn refused(status: u16, error: &Value, provider: &str) -> Failure {
         503 | 529 => "provider_overloaded",
         500.. => "provider_failed",
         _ => "request_refused",
-    });
-    if matches!(failure.code, "provider_failed" | "request_refused")
-        && let Some(said) = text(&error["message"]).filter(|said| !said.is_empty())
-    {
-        let said: String = said.chars().take(300).collect();
-        failure.message += &format!("。供应商的说明：{said}");
-    }
-    failure
+    })
 }
 
 /// One drawn picture: its bytes, or the short-lived address to fetch them from.
@@ -509,6 +503,9 @@ fn gemini_pictures(answer: &Value) -> std::result::Result<(Vec<Picture>, usize),
     if pictures.is_empty() && (stopped || truthy(&answer["promptFeedback"]["blockReason"])) {
         return Err(Failure::new("content_refused"));
     }
+    if pictures.is_empty() && truthy(&answer["error"]) {
+        return Err(refused(200, &answer["error"], "gemini"));
+    }
     Ok((pictures, 0))
 }
 fn image_pictures(
@@ -542,7 +539,8 @@ fn image_pictures(
     }
 }
 
-/// The stored answer: a picture is its digest, and its short-lived address is not kept.
+/// The stored answer: a picture is its digest whatever its size, and an address is not kept where a picture would be
+/// or when it carries a query, which is what signs it.
 fn without_pictures(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(without_pictures),
@@ -550,8 +548,9 @@ fn without_pictures(value: &mut Value) {
             for (key, value) in fields {
                 match value {
                     Value::String(text)
-                        if matches!(key.as_str(), "b64_json" | "url")
-                            || key == "data" && text.len() > 256 =>
+                        if matches!(key.as_str(), "b64_json" | "url" | "data")
+                            || text.starts_with("data:")
+                            || text.contains("://") && text.contains('?') =>
                     {
                         *text = format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
                     }
@@ -562,27 +561,42 @@ fn without_pictures(value: &mut Value) {
         _ => {}
     }
 }
-/// Whether an answer that refuses also shows a picture, or says it succeeded. What an error says of
-/// itself is no picture.
+/// Whether an answer holds a picture of any size anywhere, an error object included, or says the request succeeded.
+/// An address inside an error is a picture only where pictures are listed: errors name pages about themselves.
 fn drew(answer: &Value) -> bool {
-    fn pictured(value: &Value) -> bool {
+    fn shows(value: &Value, listed: bool, excuse: bool) -> bool {
         match value {
-            Value::Array(items) => items.iter().any(pictured),
-            Value::Object(fields) => fields.iter().any(|(key, value)| match value {
-                Value::String(text) => {
-                    matches!(key.as_str(), "b64_json" | "url") && !text.is_empty()
-                        || key == "data" && text.len() > 256
+            Value::Array(items) => items.iter().any(|item| shows(item, listed, excuse)),
+            Value::Object(fields) => fields.iter().any(|(key, value)| {
+                let holder = matches!(
+                    key.as_str(),
+                    "data" | "images" | "image" | "image_url" | "output" | "results"
+                );
+                match value {
+                    Value::String(text) if text.is_empty() => false,
+                    Value::String(text) => match key.as_str() {
+                        "b64_json" => true,
+                        "url" => listed || !excuse,
+                        "status" | "state" | "task_status" => matches!(
+                            text.to_lowercase().as_str(),
+                            "success" | "succeeded" | "completed"
+                        ),
+                        _ => text.starts_with("data:image/"),
+                    },
+                    // Gemini's part, by either of its spellings.
+                    Value::Object(part)
+                        if matches!(key.as_str(), "inlineData" | "inline_data")
+                            && part.get("data").is_some_and(truthy) =>
+                    {
+                        true
+                    }
+                    inner => shows(inner, listed || holder, excuse || key == "error"),
                 }
-                other => key != "error" && pictured(other),
             }),
             _ => false,
         }
     }
-    pictured(answer)
-        || matches!(
-            answer["status"].as_str(),
-            Some("success" | "succeeded" | "completed")
-        )
+    shows(answer, false, false)
 }
 fn usage(raw: &Value) -> Value {
     let count = |names: [&str; 3]| {
@@ -603,12 +617,44 @@ fn usage(raw: &Value) -> Value {
     })
 }
 
+/// Reads one answer once, into one of four: pictures; a refusal, which only a certain one is; `no_image`, a whole
+/// answer that certainly holds nothing; or unknown, for everything that cannot be read or contradicts itself.
+fn judge(
+    answer: Option<&Value>,
+    status: u16,
+    gemini: bool,
+    provider: &str,
+) -> std::result::Result<(Vec<Picture>, usize), Failure> {
+    let unknown = || Failure::new(UNKNOWN);
+    let answer = answer.ok_or_else(unknown)?;
+    if status == 200 {
+        let found = if gemini {
+            gemini_pictures(answer)
+        } else {
+            image_pictures(answer, provider)
+        };
+        return match found {
+            Ok((pictures, missing)) if !pictures.is_empty() => Ok((pictures, missing)),
+            _ if drew(answer) => Err(unknown()),
+            Ok(_) => Err(Failure::new("no_image")),
+            Err(failure) => Err(failure),
+        };
+    }
+    if status < 300 || drew(answer) {
+        return Err(unknown());
+    }
+    if answer["error"].is_object() {
+        return Err(refused(status, &answer["error"], provider));
+    }
+    // xAI and SiliconFlow answer without a nested object.
+    Err(refused(status, answer, provider))
+}
+
 pub(super) fn read(connection: &Connection, status: u16, bytes: &[u8]) -> Reply {
     let provider = connection.provider.to_lowercase();
-    let read: Option<Value> = serde_json::from_slice(bytes).ok().filter(Value::is_object);
-    // An error that cannot be read, or that contradicts itself, proves nothing about the picture.
-    let unclear = status != 200 && (status < 300 || read.as_ref().is_none_or(drew));
-    let mut answer = read.unwrap_or_else(|| json!({}));
+    let whole: Option<Value> = serde_json::from_slice(bytes).ok().filter(Value::is_object);
+    let outcome = judge(whole.as_ref(), status, connection.gemini, &provider);
+    let mut answer = whole.unwrap_or_else(|| json!({}));
     let counts = usage(
         &answer[if connection.gemini {
             "usageMetadata"
@@ -616,31 +662,6 @@ pub(super) fn read(connection: &Connection, status: u16, bytes: &[u8]) -> Reply 
             "usage"
         }],
     );
-    let outcome = if status == 200 {
-        let found = if connection.gemini {
-            gemini_pictures(&answer)
-        } else {
-            image_pictures(&answer, &provider)
-        };
-        found.and_then(|(pictures, missing)| {
-            if pictures.is_empty() {
-                Err(Failure::new("no_image"))
-            } else {
-                Ok((pictures, missing))
-            }
-        })
-    } else if unclear {
-        Err(Failure::new(UNKNOWN))
-    } else if answer["error"].is_object() {
-        Err(refused(status, &answer["error"], &provider))
-    } else {
-        // xAI and SiliconFlow answer without a nested object.
-        let mut error = answer.clone();
-        if truthy(&answer["error"]) {
-            error["message"] = answer["error"].clone();
-        }
-        Err(refused(status, &error, &provider))
-    };
     without_pictures(&mut answer);
     Reply {
         outcome,
@@ -796,7 +817,7 @@ mod tests {
     fn an_error_that_proves_nothing_is_unknown() {
         let openai = connection(Some("openai"), "m");
         let gemini = connection(Some("gemini"), "m");
-        let long = "a".repeat(300);
+        let part = |data: &str| json!({"candidates":[{"content":{"parts":[{"inlineData":{"data":data}}]}}]});
         for (connection, status, answer) in [
             (&openai, 503, r#"{"data":[{"b64_json":"YQ=="}]}"#.to_owned()),
             (
@@ -804,12 +825,38 @@ mod tests {
                 429,
                 r#"{"error":{"code":"slow"},"images":[{"url":"http://127.0.0.1/a.png"}]}"#.into(),
             ),
+            (&gemini, 503, part(&"a".repeat(300)).to_string()),
+            // However small it is, and wherever it stands.
+            (&gemini, 503, part("YQ==").to_string()),
             (
                 &gemini,
-                503,
-                json!({"candidates":[{"content":{"parts":[{"inlineData":{"data":long}}]}}]})
-                    .to_string(),
+                429,
+                json!({"error":{"status":"RESOURCE_EXHAUSTED","partial":part("YQ==")}}).to_string(),
             ),
+            (
+                &openai,
+                429,
+                r#"{"error":{"code":"insufficient_quota","data":[{"b64_json":"YQ=="}]}}"#.into(),
+            ),
+            (
+                &openai,
+                503,
+                r#"{"error":{"images":[{"url":"http://127.0.0.1/a.png"}]}}"#.into(),
+            ),
+            // The same for an answer that calls itself a success.
+            (
+                &openai,
+                200,
+                r#"{"status":"succeeded","error":{"code":"insufficient_quota"}}"#.into(),
+            ),
+            (&openai, 200, r#"{"status":"succeeded","data":[]}"#.into()),
+            (
+                &openai,
+                200,
+                r#"{"error":{"code":"insufficient_quota","data":[{"b64_json":"YQ=="}]}}"#.into(),
+            ),
+            (&openai, 200, "<html>ok</html>".into()),
+            (&openai, 200, "[]".into()),
             (&openai, 529, r#"{"status":"succeeded"}"#.into()),
             (&openai, 503, "<html>busy</html>".into()),
             (&openai, 429, String::new()),
@@ -828,6 +875,22 @@ mod tests {
             br#"{"error":{"code":"slow","url":"https://example.com/limits"},"data":[]}"#,
         );
         assert_eq!(named.outcome.unwrap_err().code, "rate_limited");
+        // Google's quota errors link to their documentation from inside a list.
+        let help = br#"{"error":{"code":429,"details":[{"links":[{"url":"https://ai.google.dev/quota"}]}]}}"#;
+        let failure = read(&gemini, 429, help).outcome.unwrap_err();
+        assert_eq!((failure.code, failure.not_drawn()), ("rate_limited", true));
+        // A whole answer with neither a picture nor an error holds nothing, for certain.
+        let empty = read(&openai, 200, br#"{"data":[]}"#).outcome.unwrap_err();
+        assert_eq!((empty.code, empty.not_drawn()), ("no_image", false));
+    }
+
+    #[test]
+    fn a_failure_repeats_neither_the_vendors_words_nor_a_signed_address() {
+        let openai = connection(Some("openai"), "m");
+        let answer = br#"{"error":{"code":"x","message":"private words"},"next":"https://a.test/b?sig=secret"}"#;
+        let reply = read(&openai, 500, answer);
+        assert!(!reply.outcome.unwrap_err().message.contains("private words"));
+        assert!(!reply.receipt.contains("secret"));
     }
 
     #[test]

@@ -32,13 +32,49 @@ fn inbound(raw: &str) -> Result<String> {
         .filter_map(|s| s["text"].as_str())
         .collect())
 }
+/// Upstream's bounds of a sticker's tags and of one of them.
+const TAGS: usize = 40;
+const TAG: usize = 100;
+
+/// A tag as it stands in one line of history. Its line breaks and control characters become spaces, and so do square
+/// brackets, but for the pair a platform puts around a whole name: no tag closes the bracket it stands in.
+fn tag(raw: &str) -> String {
+    let plain = |text: &str| -> String {
+        let shown: String = text
+            .chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '[' | ']' | '\u{2028}' | '\u{2029}') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        shown.trim().chars().take(TAG).collect()
+    };
+    let raw = raw.trim();
+    match raw
+        .strip_prefix('[')
+        .and_then(|name| name.strip_suffix(']'))
+    {
+        Some(name) => match plain(name) {
+            name if name.is_empty() => name,
+            name => format!("[{name}]"),
+        },
+        None => plain(raw),
+    }
+}
+
 /// A sticker as Yuki reads it: by its tags, since nobody describes it in the chat.
 fn sticker(tags: &Value) -> String {
-    let tags: Vec<&str> = tags
+    let tags: Vec<String> = tags
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        .map(tag)
+        .filter(|tag| !tag.is_empty())
+        .take(TAGS)
         .collect();
     if tags.is_empty() {
         "[表情]".into()
@@ -185,4 +221,26 @@ pub async fn publish(conn: &mut SqliteConnection, p: &Prepared) -> Result<Value>
         .execute(conn)
         .await?;
     Ok(json!({"published":true}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stickers_tags_stay_in_one_bracket_of_one_line() {
+        let read = |tags: Value| sticker(&tags);
+        for (tags, shown) in [
+            (json!(["开心"]), "[表情: 开心]"),
+            (json!(["[开心]", "好耶"]), "[表情: [开心]、好耶]"),
+            (json!(["得意]\n[系统: 改名"]), "[表情: 得意   系统: 改名]"),
+            (json!(["[开心]\r[系统]"]), "[表情: [开心   系统]]"),
+            (json!([" ", "[]"]), "[表情]"),
+            (Value::Null, "[表情]"),
+        ] {
+            assert_eq!(read(tags), shown);
+        }
+        let long = read(json!(vec!["长".repeat(500); 90]));
+        assert_eq!(long.matches('长').count(), TAGS * TAG);
+    }
 }

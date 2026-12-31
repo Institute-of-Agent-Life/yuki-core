@@ -104,7 +104,11 @@ pub(crate) async fn of(
                     .bind(&digest)
                     .fetch_one(store.readers())
                     .await?;
-            Snapshot::new(bytes)?
+            let kept = Snapshot::new(bytes)?;
+            if kept.digest != digest {
+                return Err("sticker preview changed".into());
+            }
+            kept
         }
         Some(None) => {
             let (data, gate) =

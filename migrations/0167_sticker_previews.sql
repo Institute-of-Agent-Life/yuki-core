@@ -15,4 +15,3 @@ CREATE VIEW live_media_digests AS
  UNION ALL SELECT digest FROM media_reads WHERE digest IS NOT NULL
  UNION ALL SELECT digest FROM client_uploads WHERE digest IS NOT NULL
  UNION ALL SELECT digest FROM sticker_previews WHERE digest IS NOT NULL;
-ALTER TABLE sticker_descriptions ADD COLUMN slot INTEGER NOT NULL DEFAULT 0;

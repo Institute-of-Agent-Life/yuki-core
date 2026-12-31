@@ -10,11 +10,15 @@ CREATE TRIGGER erase_chosen_image AFTER UPDATE OF state ON social_images WHEN NE
  UPDATE social_images SET chosen=NULL WHERE namespace=NEW.namespace AND operation_id=NEW.operation_id AND chosen IS NOT NULL;
 END;
 
+-- `digest` names the collected picture for as long as its message is there. `described` says that nothing is left to
+-- write down about the picture for this platform.
 CREATE TABLE sticker_sources(
  event INTEGER NOT NULL,slot INTEGER NOT NULL,platform TEXT NOT NULL,summary TEXT NOT NULL,
  state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN('queued','collected','failed','erased')),
- error TEXT,PRIMARY KEY(event,slot),FOREIGN KEY(event,slot) REFERENCES media_sources(event,slot)
+ error TEXT,digest TEXT,described INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(event,slot),FOREIGN KEY(event,slot) REFERENCES media_sources(event,slot)
 );
+CREATE INDEX sticker_sources_digest ON sticker_sources(digest) WHERE digest IS NOT NULL;
 CREATE INDEX sticker_sources_queued ON sticker_sources(event) WHERE state='queued';
 CREATE TRIGGER queue_sticker AFTER INSERT ON media_sources WHEN NEW.kind='image'
  AND EXISTS(SELECT 1 FROM events WHERE id=NEW.event AND json_type(envelope,'$.segments['||NEW.segment||'].sticker')='object') BEGIN
@@ -22,8 +26,8 @@ CREATE TRIGGER queue_sticker AFTER INSERT ON media_sources WHEN NEW.kind='image'
  SELECT NEW.event,NEW.slot,a.platform,coalesce(json_extract(e.envelope,'$.segments['||NEW.segment||'].sticker.summary'),'')
  FROM events e JOIN accounts a ON a.id=e.account_id WHERE e.id=NEW.event;
 END;
--- Forgetting a message takes what it said about the picture and any collection still to come. A
--- sticker already collected is Yuki's file, like any other she saved.
+-- Forgetting a message takes what it said about the picture, that it had it, and any collection still to come. A
+-- sticker already collected is Yuki's file, like any other she saved, with what is written down about it.
 CREATE TRIGGER erase_sticker_source AFTER INSERT ON invalidated_sources BEGIN
- UPDATE sticker_sources SET summary='',state=CASE state WHEN 'queued' THEN 'erased' ELSE state END WHERE event=NEW.source;
+ UPDATE sticker_sources SET summary='',digest=NULL,state=CASE state WHEN 'queued' THEN 'erased' ELSE state END WHERE event=NEW.source;
 END;

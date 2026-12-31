@@ -1,6 +1,10 @@
 //! Which profiles draw pictures: the operator's `image_generation` route, else a key that is
 //! already there (upstream model_runtime/image_routes.py).
-use super::{Service, catalog::Catalog, runtime::Credentials};
+use super::{
+    Service,
+    catalog::Catalog,
+    runtime::{Binding, Credentials},
+};
 use crate::{
     Result,
     model::drawing::{Connection, Route, vendors},
@@ -14,7 +18,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) const TASK: &str = "image_generation";
 pub(super) const STORED: &str = "model-image-route";
-/// The connection that describes new stickers, or null.
+/// The connection that describes new stickers for a main model that sees nothing, or null.
 const SIGHT: &str = "model-vision-connection";
 /// Vendors keep a drawing request open for up to ten minutes; one given up on is still billed.
 const TIMEOUT_SECONDS: f64 = 600.0;
@@ -157,6 +161,38 @@ pub(crate) struct Sight {
     pub model: String,
     pub timeout_seconds: f64,
     pub credential: String,
+}
+
+impl Sight {
+    /// This connection as a profile of its own, under what the main model's settings allow.
+    pub(crate) fn over(self, main: &Config, credentials: Arc<Credentials>) -> Config {
+        let mut cfg = main.clone();
+        cfg.profile_task = None;
+        cfg.protocol = crate::model::wire::Protocol::Chat;
+        cfg.endpoint = self.endpoint;
+        cfg.model = self.model;
+        cfg.key_env = None;
+        cfg.tool_choice = None;
+        cfg.reasoning_effort = None;
+        cfg.messages_thinking = false;
+        cfg.thinking_budget = None;
+        cfg.gemini_mixed_tools = false;
+        cfg.native_web_search = false;
+        cfg.vision_input = true;
+        cfg.max_input_tokens = None;
+        cfg.context_window = None;
+        cfg.max_output = 8192;
+        cfg.pinned_contract = None;
+        cfg.credentials = Some(credentials);
+        cfg.profile_binding = Some(Binding {
+            id: "vision".into(),
+            profile: serde_json::json!({"id":"vision","provider":"vision","model":cfg.model,"timeout_seconds":self.timeout_seconds}),
+            credential_hash: self.credential,
+            search_profile: None,
+            fallbacks: vec![],
+        });
+        cfg
+    }
 }
 
 /// None unless it is switched on, complete, and its key is there.

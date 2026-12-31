@@ -49,6 +49,9 @@ def give(telegram, name, still=None, text=None):
 
 
 def taken(stage, event):
+    """How the collecting ended, once nothing waits to be described either."""
+    stage.o.until(lambda: stage.o.rows("SELECT 1 FROM sticker_sources WHERE event=? AND state!='queued'", event))
+    stage.o.until(lambda: not stage.o.rows("SELECT 1 FROM sticker_descriptions WHERE state IN('queued','sent','answered')"))
     return stage.o.until(lambda: (rows := stage.o.rows("SELECT state,error FROM sticker_sources WHERE event=? "
                                                        "AND state!='queued'", event)) and rows[0])
 
@@ -186,8 +189,8 @@ def uploaded(ctx, stage, device):
 
 
 def described(ctx, gallery, telegram, seen):
-    """A description of an animated sticker is bought for its still picture, which the model's own look shares."""
-    stage, o = gallery.stage, gallery.o
+    """A description of an animated sticker is bought for its still picture. Returns what `looked` goes on with."""
+    stage, shared = gallery.stage, None
     for name, text, node in (("shared", None, "test_cache_inspection_and_optional_caption_share_real_preview"
                                               "[attachment_tools0]"),
                              ("captioned", "贴纸图注", "test_captioned_sticker_cache_and_collection_share_parent_preview")):
@@ -204,25 +207,38 @@ def described(ctx, gallery, telegram, seen):
                   (("described", None), 1, True, True, ["好笑", "庆祝"], 1, 1))
         original = f"the collection keeps the {name} animation itself, not its still picture"
         ctx.equal(original, (kept(stage, data), kept(stage, still), held(stage, data)), (True, False, [True]))
-        proofs = [once, original]
         if text is None:
-            ends = o.rows("SELECT expires FROM media_sources WHERE event=?", event)
-            looks = [view(stage, telegram, event, f"look-{index}")[1] for index in range(2)]
-            o.op("media", "gc")
-            shares = "looking at a described sticker shows that same still picture and fetches nothing again"
-            ctx.equal(shares, (looks, telegram.read(name), telegram.read(f"still-{name}"), held(stage, data, still),
-                               o.rows("SELECT expires FROM media_sources WHERE event=?", event) == ends),
-                      ([[still], [still]], 1, 1, [True, True], True))
-            proofs.append(shares)
+            shared = (name, event, data, still, (PREVIEWS + node, once, original))
             ctx.witness("tests/unit/test_sticker_library.py::test_tgs_real_preview_caption_never_replaces_original",
                         once, original)
-        ctx.witness(PREVIEWS + node, *proofs)
+        else:
+            ctx.witness(PREVIEWS + node, once, original)
 
     change(stage, "UPDATE sticker_descriptions SET at=at-120000")
     event, data = give(telegram, "stillborn")
     alone = "an animated sticker whose still picture cannot be fetched is collected, and no vision model is asked"
     ctx.equal(alone, (gallery.collected(event), gallery.ended(event), kept(stage, data), gallery.silent()),
               (["collected"], ("failed", "sticker_preview_unavailable"), True, True))
+    return shared, (event, data, alone)
+
+
+def looked(ctx, stage, telegram, shared, stillborn):
+    """The model's own look at stickers `described` left, once the chat model reads pictures."""
+    o = stage.o
+    name, event, data, still, (node, *proofs) = shared
+    ends = o.rows("SELECT expires FROM media_sources WHERE event=?", event)
+    looks = [view(stage, telegram, event, f"look-{index}")[1] for index in range(2)]
+    o.op("media", "gc")
+    shares = "looking at a described sticker shows that same still picture and fetches nothing again"
+    ctx.equal(shares, (looks, telegram.read(name), telegram.read(f"still-{name}"), held(stage, data, still),
+                       o.rows("SELECT expires FROM media_sources WHERE event=?", event) == ends),
+              ([[still], [still]], 1, 1, [True, True], True))
+    ctx.witness(node, *proofs, shares)
+    change(stage, "UPDATE media_objects SET bytes=? WHERE digest=?", bytes(len(still)), digest(still))
+    said, pictures = view(stage, telegram, event, "look-at-damaged-still")
+    ctx.equal("a kept still picture that is no longer what it was is not shown",
+              ("resource_unavailable" in said, pictures), (True, []))
+    event, data, alone = stillborn
     said, pictures = view(stage, telegram, event, "look-without-still")
     honest = "looking at it says the picture is unavailable and leaves the original"
     ctx.equal(honest, ("resource_unavailable" in said, pictures, held(stage, data)), (True, [], [True]))

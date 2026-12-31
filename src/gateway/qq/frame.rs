@@ -163,10 +163,11 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
     Ok(segments)
 }
 
-/// An image the platform marked as a sticker: by its emoji or package, or by its sub_type.
+/// An image the platform marked as a sticker: by its emoji or package, or by its sub_type. Blank and "0" are how some
+/// gateways write that it has neither.
 fn sticker(data: &Value) -> Option<admit::Sticker> {
     let named = |key: &str| match &data[key] {
-        Value::String(value) => !value.is_empty(),
+        Value::String(value) => !matches!(value.trim(), "" | "0"),
         Value::Number(value) => value.as_f64() != Some(0.0),
         _ => false,
     };
@@ -382,5 +383,28 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     match admit::record_scoped(&inner.store, frame, accept, shared.map(|s| s.image.clone())).await {
         Err(error) if error.is::<crate::ingress::group_recovery::Closed>() => Ok(()),
         recorded => recorded.map(|_| ()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_photo_with_a_blank_or_zero_emoji_is_no_sticker() {
+        for none in [
+            json!(""),
+            json!(" "),
+            json!("0"),
+            json!(" 0 "),
+            json!(0),
+            Value::Null,
+        ] {
+            let photo = json!({"file":"p","sub_type":0,"emoji_id":none,"emoji_package_id":none});
+            assert!(sticker(&photo).is_none(), "{photo}");
+        }
+        assert!(sticker(&json!({"emoji_id":"native"})).is_some());
+        assert!(sticker(&json!({"emoji_package_id":231})).is_some());
+        assert!(sticker(&json!({"sub_type":1,"emoji_id":"0"})).is_some());
     }
 }

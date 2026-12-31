@@ -6,6 +6,8 @@ What the real Telegram plugin does with a sticker is proven by the extension rep
 import gzip
 import hashlib
 import json
+import os
+import signal
 import sys
 import time
 import uuid
@@ -16,7 +18,7 @@ from tests.harness import sticker_previews
 from tests.harness.compact import call, reply
 from tests.harness.drawing import BLUE, GREEN, RED, answer_of, picture
 from tests.harness.sticker_recovery import quiet
-from tests.harness.stickers import PLATFORMS, QUIET, RECOVERY, SOCIAL, Stage, sticker, wire
+from tests.harness.stickers import PLATFORMS, QUIET, RECOVERY, SOCIAL, Chat, Stage, sticker, wire
 from tests.peers.chat.recorder import Recorder
 
 APP = "tests/unit/test_app_stickers.py::"
@@ -325,8 +327,37 @@ def resumed(ctx, stage, telegram, execution, tools, before):
         stage.close()
         same = "an owner started again offers the model the same tools, sending and reading a chat among them"
         ctx.equal(same, (again, {"send", "read_chat"} <= set(again)), (tools, True))
+        absent(ctx, stage, telegram)
     ctx.witness("tests/integration/test_sticker_container_assembly.py::"
                 "test_offline_container_starts_freezes_tools_and_closes_sticker_resources", stopped, goes, same)
+
+
+def absent(ctx, stage, telegram):
+    """The gateway a sticker came through is gone for longer than an original that cannot be read is tried."""
+    o, hold, data = stage.o, telegram.folder / "hold-absent", picture((7, 70, 170))
+    hold.touch()
+    (telegram.folder / "originals" / "absent").write_bytes(data)
+    event = telegram.say([{"type": "media", "kind": "image", "reference": "absent", "sticker": {}}])
+    o.until(lambda: telegram.read("absent"))
+    os.kill(int((telegram.folder / "pid").read_text()), signal.SIGKILL)
+    o.until(lambda: not o.rows("SELECT 1 FROM host_installations WHERE plugin='telegram-stand-in' AND online"))
+    hold.unlink()
+
+    def state(event=event):
+        return o.rows("SELECT state,error FROM sticker_sources WHERE event=?", event)[0]
+
+    # A QQ sticker nobody has the picture of uses up its tries meanwhile, some ten seconds.
+    unreadable = stage.say([sticker("never-there", sub_type=1)], QUIET)
+    given_up = time.monotonic() + 40
+    while state(unreadable)[0] == "queued" and time.monotonic() < given_up:
+        time.sleep(0.2)
+    ctx.equal("an original that cannot be read is given up", state(unreadable)[0], "failed")
+    away = state()
+    o.op("host", "restart", "telegram-stand-in")
+    telegram.online()
+    o.until(lambda: state()[0] != "queued")
+    ctx.equal("a sticker waits for the gateway it came through, and is collected when that is back",
+              (away, state()), (("queued", None), ("collected", None)))
 
 
 def scenes(ctx):
@@ -337,6 +368,8 @@ def scenes(ctx):
             telegram.online()
             received(ctx, stage, telegram)
             execution, sent = telling(ctx, stage, telegram)
+        stage.sees()
+        http.wires = Chat()
         with stage.running():
             telegram.online()
             time.sleep(1.5)

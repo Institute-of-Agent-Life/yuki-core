@@ -221,6 +221,36 @@ pub(crate) async fn picture_elsewhere(
     picture(conn, (exec, id, actor), place, img, 1 << 20, spoken).await
 }
 
+/// A sticker goes exactly where the send that asked for it went: the same receiver, conversation, person and window.
+/// Any other send may go anywhere its own route says.
+pub(crate) async fn follows(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    id: &str,
+    (stage, entry, window): (&str, &str, i64),
+    recipient: Option<&str>,
+    native: &str,
+) -> Result<()> {
+    let same: Option<bool> = sqlx::query_scalar(
+        "SELECT p.stage=?3 AND p.entry=?4 AND p.window=?5 AND p.recipient_stage IS ?6 AND p.native_target=?7
+         FROM social_images i JOIN social_plans p ON p.namespace=i.namespace AND p.operation_id=i.operation_id
+         WHERE i.namespace=?1 AND i.delivery=?2",
+    )
+    .bind(exec)
+    .bind(id)
+    .bind(stage)
+    .bind(entry)
+    .bind(window)
+    .bind(recipient)
+    .bind(native)
+    .fetch_optional(conn)
+    .await?;
+    if same == Some(false) {
+        return Err(super::destination::Refused("emoji_route_changed").into());
+    }
+    Ok(())
+}
+
 pub async fn inspect(
     conn: &mut SqliteConnection,
     exec: &str,
@@ -274,6 +304,9 @@ pub async fn next(
             return Err("original frozen social route changed".into());
         }
     } else {
+        let native = route.target.to_string();
+        let at = (route.stage.as_str(), route.entry.as_str(), route.window);
+        follows(conn, exec, id, at, route.private_stage.as_deref(), &native).await?;
         if let Some(event) = source {
             sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
                 .bind(exec)

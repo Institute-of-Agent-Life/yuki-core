@@ -376,6 +376,7 @@ impl Hub {
             end.clone(),
         ));
         stickers::serve(&hub, store, &qq, &end);
+        tokio::spawn(crate::media::drawings::serve(store.clone(), end.clone()));
         tokio::spawn(commands::serve(hub.clone(), store.clone(), qq, end));
         let mut pending = hub.installed();
         if grants::stable_base() {
@@ -531,7 +532,7 @@ impl Hub {
             .to_owned();
         let slot = self.slot(&r.plugin)?;
         let session = slot.session.lock().await.clone();
-        let (method, params, generation) = if opened["send"] == true {
+        let (method, mut params, generation) = if opened["send"] == true {
             (
                 r.method.clone(),
                 opened["params"].clone(),
@@ -551,7 +552,7 @@ impl Hub {
             .await?;
             return Err("original plugin generation unavailable".into());
         };
-        if personal::device_link::reaches(store, &r).await? {
+        if personal::device_link::reaches(store, &r, &handle).await? {
             return personal::device_link::run(store, &r, &generation, &handle).await;
         }
         if command_secrets::named(&r) {
@@ -563,7 +564,9 @@ impl Hub {
             && personal::devices_api::managed()
             && let Some(manager) = personal::devices_api::manager().await
         {
-            // Known before it leaves: no other Manager can say later that there was no such command.
+            // Known before it leaves, and sent along: no other Manager starts it, and none can say later
+            // that there was no such command.
+            params["arguments"]["manager"] = json!(manager);
             let handle = handle.clone();
             let towards = terminal_work::Found::Towards { handle, manager };
             write(store, Change::CommandFound(towards)).await?;

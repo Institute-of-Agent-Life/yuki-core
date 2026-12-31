@@ -191,6 +191,15 @@ impl Hub {
             group: row.try_get::<&str, _>("scope")? == "group",
             window,
         };
+        crate::social::send::follows(
+            &mut tx,
+            exec,
+            operation,
+            (&place.stage, &place.entry, place.window),
+            place.recipient.as_deref(),
+            &place.native,
+        )
+        .await?;
         let selected = if let Some(id) = call.artifact().map(String::as_str) {
             if !grants.iter().any(|g| g == "media.open") {
                 return Err(Refused("gateway_media_read_not_granted").into());

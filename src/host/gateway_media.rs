@@ -96,9 +96,30 @@ pub(crate) struct Gate {
     generation: String,
     descriptor: Value,
 }
+/// The gateway that received the original is not connected now. Nothing was asked of it.
+#[derive(Debug)]
+pub(crate) struct Away;
+impl std::fmt::Display for Away {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("original gateway offline")
+    }
+}
+impl std::error::Error for Away {}
+
 async fn descriptor(db: &mut SqliteConnection, proof: &Value) -> Result<(String, String, Value)> {
     let source = proof["source"].as_i64().ok_or("missing source")?;
-    let r=sqlx::query("SELECT o.*,i.generation FROM gateway_media_origins o JOIN host_installations i ON i.plugin=o.plugin AND i.revision=o.revision AND i.platform=o.platform AND i.namespace=o.namespace AND i.bot_stage=o.stage JOIN core_meta a ON a.key='plugin-approval:'||i.plugin AND json_extract(a.value,'$.deployment')=o.deployment WHERE o.event=? AND o.stage=? AND i.enabled AND i.online AND EXISTS(SELECT 1 FROM host_ingress h WHERE h.plugin=o.plugin AND h.event=o.event)").bind(source).bind(proof["stage"].as_str()).fetch_one(&mut *db).await?;
+    let r=sqlx::query("SELECT o.*,i.generation FROM gateway_media_origins o JOIN host_installations i ON i.plugin=o.plugin AND i.revision=o.revision AND i.platform=o.platform AND i.namespace=o.namespace AND i.bot_stage=o.stage JOIN core_meta a ON a.key='plugin-approval:'||i.plugin AND json_extract(a.value,'$.deployment')=o.deployment WHERE o.event=? AND o.stage=? AND i.enabled AND i.online AND EXISTS(SELECT 1 FROM host_ingress h WHERE h.plugin=o.plugin AND h.event=o.event)").bind(source).bind(proof["stage"].as_str()).fetch_optional(&mut *db).await?;
+    let Some(r) = r else {
+        let away: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM gateway_media_origins o JOIN host_installations i ON i.plugin=o.plugin AND i.revision=o.revision WHERE o.event=? AND i.enabled AND NOT i.online)")
+            .bind(source)
+            .fetch_one(db)
+            .await?;
+        return Err(if away {
+            Away.into()
+        } else {
+            sqlx::Error::RowNotFound.into()
+        });
+    };
     let plugin: String = r.get("plugin");
     let generation: String = r.get("generation");
     super::domain::active(db, &plugin, &generation, "gateway.media").await?;
@@ -197,18 +218,14 @@ async fn transfer(
         let mut tx = store.readers().begin().await?;
         Gate::new(&mut tx, reader, event, slot, preview).await?
     };
-    let install = store
-        .host
-        .as_ref()
-        .ok_or("original gateway offline")?
-        .slot(&gate.plugin)?;
+    let install = store.host.as_ref().ok_or(Away)?.slot(&gate.plugin)?;
     let session = install
         .session
         .lock()
         .await
         .clone()
         .filter(|s| s.generation == gate.generation)
-        .ok_or("original gateway generation offline")?;
+        .ok_or(Away)?;
     let transfer = super::personal::credentials::random::<24>()?;
     let contract = &super::grants::methods()["methods"]["gateway.media"];
     let params = jsonschema::validator_for(&contract["params"])?;

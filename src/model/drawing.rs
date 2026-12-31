@@ -76,6 +76,14 @@ pub enum Change {
         result: Value,
         pictures: Vec<(String, Arc<Snapshot>)>,
     },
+    /// A picture is about to be written into the workspace under one of these names.
+    Keeping {
+        run: String,
+        names: [String; 2],
+        digest: String,
+    },
+    /// A forgotten drawing's file is gone.
+    Tidied { run: String, name: String },
     /// Settles a draw or read_command call from the run as it stands.
     Show {
         exec: String,
@@ -329,6 +337,33 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             result,
             pictures,
         } => finish(conn, run, state, result, pictures).await,
+        Change::Keeping { run, names, digest } => {
+            let (exec, source): (String, Option<i64>) = sqlx::query_as("SELECT d.execution,x.source FROM drawings d JOIN executions x ON x.id=d.execution WHERE d.id=?")
+                .bind(run)
+                .fetch_one(&mut *conn)
+                .await?;
+            let erased = crate::privacy::source::execution_erased(conn, &exec, source).await?;
+            for name in names {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO drawing_files(run,name,digest,doomed) VALUES(?,?,?,?)",
+                )
+                .bind(run)
+                .bind(name)
+                .bind(digest)
+                .bind(erased)
+                .execute(&mut *conn)
+                .await?;
+            }
+            Ok(Value::Null)
+        }
+        Change::Tidied { run, name } => {
+            sqlx::query("DELETE FROM drawing_files WHERE run=? AND name=? AND doomed")
+                .bind(run)
+                .bind(name)
+                .execute(conn)
+                .await?;
+            Ok(Value::Null)
+        }
         Change::Show {
             exec,
             actor,
@@ -342,8 +377,11 @@ async fn write(store: &Store, change: Change) -> Result<Value> {
 }
 
 /// Any picture as the JPEG every vision model takes, or a fixed code when it cannot be one.
-pub(crate) fn readable_picture(data: &[u8]) -> std::result::Result<Vec<u8>, &'static str> {
-    picture::prepare(data).map_err(|(code, _)| code)
+pub(crate) fn readable_picture(
+    data: &[u8],
+    most: usize,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    picture::prepare(data, most).map_err(|(code, _)| code)
 }
 
 /// A request that outlived its process has no result to wait for, and it is never sent again.
@@ -492,40 +530,106 @@ async fn request(store: &Store, job: &Job) -> Result<Drawn> {
     }
 }
 
-fn drawn_but(code: &'static str, problem: &str, address: &str) -> Failure {
+fn drawn_but(code: &'static str, problem: &str, address: Option<&str>) -> Failure {
     let mut message = format!("图已经画好并计费，但{problem}；不要直接重画，先告诉对方");
-    if !address.is_empty() {
+    if let Some(address) = address {
         message += &format!("。原图临时地址，可用 run_command 下载：{address}");
     }
     Failure { code, message }
 }
 
+/// Whether an address may be repeated: whole, since what signs it is what opens it, but not when it carries a
+/// credential of this deployment, as it stands or encoded, or names a user.
+fn repeatable(address: &str, secrets: &[String]) -> bool {
+    let Ok(url) = reqwest::Url::parse(address) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let mut plain = Vec::with_capacity(address.len());
+    let mut rest = address.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let byte = (first == b'%')
+            .then(|| after.get(..2))
+            .flatten()
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        plain.push(byte.unwrap_or(first));
+        rest = if byte.is_some() { &after[2..] } else { after };
+    }
+    let plain = String::from_utf8_lossy(&plain);
+    !secrets
+        .iter()
+        .any(|secret| address.contains(secret.as_str()) || plain.contains(secret.as_str()))
+}
+
+/// The keys the run's connections send, those kept in a header of the deployment's own included.
+fn secrets(store: &Store, job: &Job) -> Vec<String> {
+    let secret = |name: &str| {
+        let name = name.to_lowercase();
+        ["auth", "key", "token", "secret"]
+            .iter()
+            .any(|word| name.contains(word))
+    };
+    let mut found = vec![];
+    for connection in &job.connections {
+        let Some(held) = images::credentials(store, connection) else {
+            continue;
+        };
+        found.extend(held.key.clone());
+        for (name, value) in &held.headers {
+            if secret(name) {
+                // What follows "Bearer" is the credential.
+                found.extend(value.split_whitespace().next_back().map(str::to_owned));
+            }
+        }
+    }
+    found.retain(|secret| !secret.is_empty());
+    found
+}
+
 async fn keep(
     store: &Store,
-    run: &str,
+    job: &Job,
     number: usize,
     drawn: Picture,
 ) -> std::result::Result<(Value, (String, Arc<Snapshot>)), Failure> {
+    let run = job.run.as_str();
     let (data, address) = match drawn {
-        Picture::Bytes(data) => (data, String::new()),
-        Picture::Url(address) => match drawings::fetch(store, &address).await {
-            Ok(data) => (data, address),
-            Err(_) => {
-                return Err(drawn_but("image_download_failed", "没能下载下来", &address));
+        Picture::Bytes(data) => (data, None),
+        Picture::Url(address) => {
+            let data = drawings::fetch(store, &address).await;
+            let told = repeatable(&address, &secrets(store, job)).then_some(address);
+            match data {
+                Ok(data) => (data, told),
+                Err(_) => {
+                    let problem = "没能下载下来";
+                    return Err(drawn_but("image_download_failed", problem, told.as_deref()));
+                }
             }
-        },
+        }
     };
     let read = tokio::task::spawn_blocking(move || (picture::facts(&data), data)).await;
     let Ok((Some((format, width, height)), data)) = read else {
         return Err(Failure::new("invalid_image"));
     };
-    let lost = || drawn_but("image_not_stored", "没能存进工作区", &address);
+    let lost = || drawn_but("image_not_stored", "没能存进工作区", address.as_deref());
     let name = |run: &str| {
         let suffix = if format == "jpeg" { "jpg" } else { format };
         format!("{run}-{number}.{suffix}")
     };
     let data = Arc::new(Snapshot::new(data).map_err(|_| lost())?);
-    let (name, path) = drawings::keep(store, name(&run[..8]), name(run), data.clone())
+    let names = [name(&run[..8]), name(run)];
+    // Noted first, so that a file written just before the process died is still found when its source is forgotten.
+    let keeping = Change::Keeping {
+        run: run.into(),
+        names: names.clone(),
+        digest: data.digest.clone(),
+    };
+    write(store, keeping).await.map_err(|_| lost())?;
+    let [short, full] = names;
+    let (name, path) = drawings::keep(store, short, full, data.clone())
         .await
         .map_err(|_| lost())?;
     Ok((
@@ -543,7 +647,7 @@ async fn draw(store: &Store, job: &Job) -> Result<()> {
         Ok((drawn, missing)) => {
             let (mut images, mut pictures, mut lost) = (vec![], vec![], vec![]);
             for (n, picture) in drawn.into_iter().enumerate() {
-                match keep(store, &job.run, n + 1, picture).await {
+                match keep(store, job, n + 1, picture).await {
                     Ok((image, kept)) => {
                         images.push(image);
                         pictures.push(kept);
@@ -572,7 +676,6 @@ async fn draw(store: &Store, job: &Job) -> Result<()> {
             }
         }
     };
-    let names: Vec<String> = pictures.iter().map(|(name, _)| name.clone()).collect();
     let ended = write(
         store,
         Change::Finish {
@@ -584,9 +687,7 @@ async fn draw(store: &Store, job: &Job) -> Result<()> {
     )
     .await?;
     if ended["erased"] == true {
-        for name in names {
-            drawings::discard(store, &name).await?;
-        }
+        drawings::tidy(store).await?;
     }
     Ok(())
 }
@@ -668,7 +769,9 @@ async fn begin(
                 Some(refusal) => unusable(&refusal.error, &refusal.message),
                 None => unusable("reference_unavailable", "暂时读不到"),
             })?;
-        let prepared = tokio::task::spawn_blocking(move || picture::prepare(&data)).await?;
+        let prepared =
+            tokio::task::spawn_blocking(move || picture::prepare(&data, picture::MAX_PREPARED))
+                .await?;
         references.push(prepared.map_err(|(code, reason)| unusable(code, reason))?);
         sources.push(source.clone());
     }

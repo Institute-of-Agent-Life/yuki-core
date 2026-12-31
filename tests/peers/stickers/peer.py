@@ -60,8 +60,14 @@ def collect(args):
         known = stored()
         known[key] = {"id": "sticker-" + args["sha256"][:12], "path": "/workspace/" + relative,
                       "sha256": args["sha256"], "mime": mime, "tags": [args["summary"]] if args["summary"] else []}
-        catalog.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+        keep(known)
     return {"received": len(held)}
+
+
+def keep(known):
+    whole = folder / "catalog.part"  # a scene that reads the catalog sees it whole
+    whole.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+    whole.replace(catalog)
 
 
 def held(goal):
@@ -97,7 +103,7 @@ def answer(args):
             item = known.get(args["platform"] + ":" + args["sha256"])
             if item:
                 item["tags"] = args["tags"]
-                catalog.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+                keep(known)
         return {"annotated": item is not None}
     platforms = sorted({key.partition(":")[0] for key in stored()})
     counts = [sum(key.startswith(p + ":") for key in stored()) for p in platforms]
