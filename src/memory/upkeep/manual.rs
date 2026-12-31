@@ -681,6 +681,9 @@ pub(crate) async fn back(db: &mut SqliteConnection, what: &str, id: &str) -> Res
         return Err(refused(match result["reason"].as_str() {
             Some("already_rolled_back") => "没有可回滚的 operation：它已经回滚过。",
             Some("changed_since") => "没有回滚：它改过的记忆后来又变了。先处理后来的改动。",
+            Some("no_place") => {
+                "没有回滚：常驻记忆或经历目录已经满了，放不回原来的条目。先取下几条再回滚。"
+            }
             _ => "没有回滚：原来的文字已经不在。",
         }));
     }
@@ -714,13 +717,15 @@ pub(crate) async fn back(db: &mut SqliteConnection, what: &str, id: &str) -> Res
         text += &format!(
             "停在 operation {}：{}，更早的也没有动。",
             step["operation"],
-            if step["reason"] == "changed_since" {
-                "它改过的记忆后来又变了"
-            } else {
-                "原来的文字已经不在"
+            match step["reason"].as_str() {
+                Some("changed_since") => "它改过的记忆后来又变了",
+                Some("no_place") => "常驻记忆或经历目录已经满了，放不回原来的条目",
+                _ => "原来的文字已经不在",
             }
         );
     }
+    // As upstream: an undo restores memories, not what a run chose from them.
+    text += "\n只恢复记忆和它们原来的位置。这次另外挑选的常驻记忆、经历目录和人物画像不还原，下一次 Dream 会重新挑选。";
     Ok(Done {
         text,
         changed: done > 0,
