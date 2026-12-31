@@ -53,6 +53,16 @@ pub(super) async fn answered(
     model: &Value,
 ) -> Result<()> {
     let Ok(answer) = serde_json::from_str::<Value>(text) else {
+        if found.family.name == "environment" {
+            let made = Record {
+                command: &found.title(),
+                target: text.split(' ').nth(1).unwrap_or_default(),
+                before: Value::Null,
+                after: json!("已提交"),
+                detail: json!({"request":who.request()}),
+            };
+            record(conn, who, &made).await?;
+        }
         return Ok(());
     };
     let (change, result) = (&answer["change"], &answer["result"]);

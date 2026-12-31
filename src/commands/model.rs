@@ -3,7 +3,7 @@
 use super::{
     Caller, NO_MESSAGE, Ran, Way,
     catalog::{self, Command, Family, Found, Who, word},
-    changes, local, preferences, run, secrets,
+    changes, local, ops, preferences, run, secrets,
     skills::{self, Asker, Review},
 };
 use crate::{
@@ -201,6 +201,9 @@ pub(crate) async fn prepare(
     if lookup_word(line).is_some() {
         return Ok(Value::Null);
     }
+    if word(line).0.eq_ignore_ascii_case("manual") {
+        return Ok(Value::Null);
+    }
     let found = parse(line)?;
     let who = asker(&mut *store.readers().acquire().await?, exec, actor).await?;
     admit(&who, &found)?;
@@ -289,6 +292,9 @@ pub(crate) async fn execute(
         };
         return Ok(json!({"output":text}));
     }
+    if let ("manual", about) = (word(line).0.to_lowercase().as_str(), word(line).1) {
+        return Ok(json!({"output":ops::manual(about).map_err(undone)?}));
+    }
     let found = parse(line)?;
     if let Some(text) = prepared["text"].as_str() {
         // It ran under the rights its person had then; what it changed is recorded whatever came since.
@@ -338,7 +344,7 @@ async fn search(conn: &mut SqliteConnection, who: &Asker, about: &str) -> Result
     if lookup::pieces(about).is_empty() {
         return Err(refused("usage", "用法：search <词或句子>"));
     }
-    let commands = catalog::search(about);
+    let commands = super::find(about);
     let skills: Vec<String> = skills::matching(conn, who, about)
         .await?
         .iter()

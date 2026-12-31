@@ -70,7 +70,7 @@ fn current(found: &stored::Effective) -> String {
 }
 
 /// Names that share most of their letter pairs with a word, the closest first.
-fn near<'a>(asked: &str, names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+pub(super) fn near<'a>(asked: &str, names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let pairs = |text: &str| -> Vec<(char, char)> {
         let text = text.to_lowercase();
         text.chars().zip(text.chars().skip(1)).collect()

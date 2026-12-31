@@ -499,6 +499,9 @@ pub async fn run(
         Request::Resume { id: Some(id), text } if record => {
             super::delegation::resume(conn, s, exec, op, id, text.as_deref()).await
         }
+        Request::Agents { device } => {
+            crate::host::personal::chat::agents(conn, &s.principal, device.as_deref()).await
+        }
         Request::List {
             parent,
             status,

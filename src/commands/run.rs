@@ -142,6 +142,7 @@ pub(super) async fn impact(
         return Ok((affects, Some(line)));
     }
     let affects = match title.as_str() {
+        "environment restore" => super::ops::restore_impact(&call, &found.rest).await?,
         "person forget" => {
             if first.is_empty() {
                 return Err(said("删除自己的全部数据请发 /ai forgetme。"));
@@ -256,6 +257,8 @@ pub(super) async fn run(
         "work" => work(&call, name, rest).await,
         "plugin" => plugin(&call, name, rest).await,
         "memory" => memory(&call, name, rest).await,
+        "environment" => super::ops::environment(&call, name, rest).await,
+        "logs" => super::ops::logs(&call, rest).await,
         "model" | "usage" => usage(&call, rest).await,
         "status" => match name {
             "" => Ok(status(store).await),
@@ -795,7 +798,7 @@ async fn plugin(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
                 .await?;
             return pretty(&result);
         }
-        "outbox" => return Err(unavailable()),
+        "outbox" => return super::ops::outbox(call, rest).await,
         "retry" => {
             let id = need(first, "通知分段编号")?;
             let before = call.read("plugin.outbox.get", json!({"id":id})).await?;

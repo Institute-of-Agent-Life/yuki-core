@@ -10,6 +10,7 @@ mod changes;
 mod local;
 pub(crate) mod model;
 mod models;
+mod ops;
 mod preferences;
 mod run;
 pub(crate) mod secrets;
@@ -413,7 +414,10 @@ fn plan(line: &str, who: &Caller) -> Plan {
             return Plan::Say(catalog::help(ADMIN, about));
         }
         if name.eq_ignore_ascii_case("search") {
-            return Plan::Say(catalog::search(about));
+            return Plan::Say(find(about));
+        }
+        if name.eq_ignore_ascii_case("manual") {
+            return Plan::Say(ops::manual(about).unwrap_or_else(|e| refusal(e.as_ref())));
         }
         if starts(rest, &["session", "stop"]) {
             return Plan::Own("stop", String::new());
@@ -453,6 +457,13 @@ fn plan(line: &str, who: &Caller) -> Plan {
         }
         None => Plan::Say("未知命令，请使用 /ai help 查看帮助。".into()),
     }
+}
+
+/// Commands and handbook pages for the same words.
+fn find(about: &str) -> String {
+    let mut lines = ops::pages(about);
+    lines.push(catalog::search(about));
+    lines.join("\n")
 }
 
 fn managed(line: &str, who: &Caller, prefix: &'static str) -> Plan {

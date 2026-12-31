@@ -38,6 +38,10 @@ pub enum Request {
         limit: Option<i64>,
         cursor: Option<String>,
     },
+    /// The person's own computers and the agents on them, or one of the computers.
+    Agents {
+        device: Option<String>,
+    },
     Start {
         goal: String,
         event_id: Option<i64>,
