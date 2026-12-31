@@ -92,6 +92,7 @@ pub(super) fn word(text: &str) -> (&str, &str) {
 
 /// A command found in a line, with everything after its name.
 #[cfg_attr(test, derive(Debug))]
+#[derive(Clone)]
 pub(super) struct Found {
     pub family: &'static Family,
     pub command: &'static Command,

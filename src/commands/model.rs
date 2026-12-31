@@ -82,6 +82,7 @@ async fn caller(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<Cal
         private: turn.private,
         entry: turn.entry,
         confirmed: false,
+        seen: super::Preview::default(),
     })
 }
 
@@ -239,12 +240,10 @@ fn undone(error: super::Failure) -> super::Failure {
 /// comes back with its answer and the change to record.
 async fn elsewhere(store: &Store, who: &Caller, found: Found) -> Result<Value> {
     if found.command.irreversible {
-        let (affects, line) = run::impact(store, who, &found).await.map_err(undone)?;
-        let written = format!("{} {}", found.title(), found.rest);
-        let line = line.unwrap_or_else(|| format!("admin {}", written.trim()));
-        return Ok(json!({"affects":affects,"line":line}));
+        return preview(store, who, &found).await;
     }
     match super::way(store, who, found, "").await {
+        Way::Ask(found) => preview(store, who, &found).await,
         Way::Inside => Ok(Value::Null),
         Way::Outside(result, ran) => {
             let text = result.map_err(undone)?;
@@ -254,6 +253,14 @@ async fn elsewhere(store: &Store, who: &Caller, found: Found) -> Result<Value> {
             Ok(json!({"text":text,"ran":ran}))
         }
     }
+}
+
+async fn preview(store: &Store, who: &Caller, found: &Found) -> Result<Value> {
+    let shown = run::impact(store, who, found).await.map_err(undone)?;
+    let line = shown
+        .line
+        .unwrap_or_else(|| super::written(&found.title(), &found.rest));
+    Ok(json!({"affects":shown.affects,"line":line,"seen":shown.preview}))
 }
 
 /// Settings a command changed are read again once its receipt is committed.
@@ -306,7 +313,12 @@ pub(crate) async fn execute(
             let detail = &prepared["ran"]["detail"];
             changes::answered(conn, &who, &parse(line)?, text, detail).await?;
         }
-        return Ok(json!({"output":text}));
+        // What it answers is only for who may still ask. A refusal here would take the record back.
+        return Ok(if admit(&who, &found).is_ok() {
+            json!({"output":text})
+        } else {
+            json!({"output":"命令已经执行。对方现在没有查看结果的权限，结果不显示。"})
+        });
     }
     // Whoever asked may have lost the role since the command was prepared.
     admit(&who, &found)?;
@@ -319,7 +331,8 @@ pub(crate) async fn execute(
             (prepared["affects"].as_str(), prepared["line"].as_str())
         {
             let event = who.event.ok_or("state_mismatch")?;
-            wait(conn, exec, event, line, Some(line)).await?;
+            let seen = prepared["seen"].to_string();
+            wait(conn, exec, event, line, Some((line, &seen))).await?;
             let shown = line.strip_prefix("admin ").unwrap_or(line);
             return Ok(waiting(event, shown, affects));
         }
@@ -395,7 +408,7 @@ async fn wait(
     exec: &str,
     event: i64,
     line: &str,
-    kept: Option<&str>,
+    kept: Option<(&str, &str)>,
 ) -> Result<()> {
     let earlier: Option<Option<String>> = sqlx::query_scalar(
         "SELECT CASE WHEN c.state='asked' THEN coalesce(c.line,r.line) END FROM chat_commands c
@@ -411,11 +424,13 @@ async fn wait(
         ));
     }
     sqlx::query(
-        "INSERT INTO chat_commands(event,execution,state,line) VALUES(?,?,'asked',?) ON CONFLICT(event) DO NOTHING",
+        "INSERT INTO chat_commands(event,execution,state,line,seen) VALUES(?,?,'asked',?,?)
+         ON CONFLICT(event) DO UPDATE SET seen=excluded.seen WHERE state='asked'",
     )
     .bind(event)
     .bind(exec)
-    .bind(kept)
+    .bind(kept.map(|(line, _)| line))
+    .bind(kept.map(|(_, seen)| seen))
     .execute(conn)
     .await?;
     Ok(())

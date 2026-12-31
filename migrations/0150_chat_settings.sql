@@ -26,13 +26,15 @@ CREATE TABLE chat_changes(
 CREATE INDEX chat_changes_by_target ON chat_changes(target,id);
 CREATE INDEX chat_changes_by_actor ON chat_changes(actor,id);
 CREATE TRIGGER erase_chat_changes AFTER INSERT ON forgotten_people BEGIN
- UPDATE chat_commands SET line=NULL WHERE event IN(SELECT id FROM events WHERE raw_actor=NEW.person);
+ UPDATE chat_commands SET line=NULL,seen=NULL WHERE event IN(SELECT id FROM events WHERE raw_actor=NEW.person);
  DELETE FROM config_overrides WHERE scope='user' AND scope_id=NEW.person;
  DELETE FROM chat_changes WHERE actor=NEW.person OR target=NEW.person OR json_extract(detail,'$.scope_id')=NEW.person;
 END;
 -- An irreversible command Yuki was asked for in an ordinary message. The message is no command, so its line is
 -- kept here until its sender confirms it.
 ALTER TABLE chat_commands ADD COLUMN line TEXT;
+-- What its preview was made from: identifiers and versions the write compares, never a name or a text.
+ALTER TABLE chat_commands ADD COLUMN seen TEXT CHECK(json_valid(seen));
 -- A paid trial of a model, recorded before it is sent. One request tries a model once, whatever becomes of it.
 CREATE TABLE chat_trials(
  source TEXT NOT NULL,

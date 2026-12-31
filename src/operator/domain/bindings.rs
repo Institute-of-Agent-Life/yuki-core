@@ -138,6 +138,7 @@ pub(super) async fn write(
         }
         let existing=sqlx::query("SELECT a.id,a.original_person,p.current_root FROM assignments a JOIN accounts c ON c.id=a.account_id LEFT JOIN persons p ON p.id=a.original_person WHERE c.platform=? AND c.namespace=? AND c.native=? AND a.status<>'ended'")
             .bind(platform).bind(&namespaces[0]).bind(native).fetch_optional(&mut *db).await?;
+        let created = existing.is_none();
         let binding = if let Some(row) = existing {
             let owner: Option<String> = row.try_get("original_person")?;
             let current: Option<String> = row.try_get("current_root")?;
@@ -147,7 +148,7 @@ pub(super) async fn write(
             row.try_get::<String, _>("id")?
         } else {
             let now = crate::host::personal::credentials::now()? * 1000;
-            let created = assignment::apply(
+            let opened = assignment::apply(
                 db,
                 &Action::Open {
                     platform: platform.into(),
@@ -163,7 +164,7 @@ pub(super) async fn write(
                 .bind(root)
                 .execute(&mut *db)
                 .await?;
-            created["assignment"]
+            opened["assignment"]
                 .as_str()
                 .ok_or("precondition_failed")?
                 .to_owned()
@@ -174,7 +175,7 @@ pub(super) async fn write(
             .execute(&mut *db)
             .await?;
         let state = read(db, "binding.get", &json!({"id":binding})).await?;
-        json!({"success":true,"resource_id":binding,"revision":state["revision"],"audit_id":operation(body)?,"effective_state":{"binding_id":binding,"person_id":root,"platform":platform,"status":state["status"],"revision":state["revision"]},"operation":null})
+        json!({"success":true,"resource_id":binding,"revision":state["revision"],"audit_id":operation(body)?,"effective_state":{"binding_id":binding,"created":created,"person_id":root,"platform":platform,"status":state["status"],"revision":state["revision"]},"operation":null})
     } else {
         let before = read(db, "binding.get", &json!({"id":id})).await?;
         if method != "binding.transfer" && body["expected_revision"] != before["revision"] {
