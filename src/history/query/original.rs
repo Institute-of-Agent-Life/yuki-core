@@ -1,4 +1,5 @@
 //! Original v4 query contract over the same canonical events exposed by personal clients.
+mod forwards;
 mod receipts;
 mod rows;
 use super::{Kind, Matcher, Mode, Order, Query, Scope, index, reach};
@@ -449,8 +450,10 @@ fn strip(value: &mut Value) {
         _ => {}
     }
 }
+/// `hub` is what a model's call reads merged forwards through; the operator's query asks no platform.
 pub async fn run(
     store: &Store,
+    hub: Option<&crate::gateway::qq::Hub>,
     exec: &str,
     actor: &str,
     q: Request,
@@ -477,9 +480,16 @@ pub async fn run(
             index::prepare_batch(store, item_cutoff).await?;
             continue;
         }
-        let result = select(&mut tx, &q, &s, cutoff).await?;
+        let mut result = select(&mut tx, &q, &s, cutoff).await?;
         if let Some(key) = operation {
+            let asked = match hub {
+                Some(hub) => forwards::asked(&mut tx, &result).await?.map(|a| (hub, a)),
+                None => None,
+            };
             drop(tx);
+            if let Some((hub, asked)) = asked {
+                forwards::read(store, hub, (exec, actor), asked, &mut result).await?;
+            }
             store
                 .write(Mutation::History(Box::new(Change::PublicAnchor {
                     exec: exec.into(),
@@ -490,11 +500,11 @@ pub async fn run(
                 })))
                 .await?;
         } else {
-            let mut result = result;
             strip(&mut result);
             return Ok(result);
         }
     }
 }
+pub(crate) use forwards::number;
 pub(crate) use receipts::anchor;
 pub(crate) use receipts::material;

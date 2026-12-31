@@ -436,6 +436,7 @@ async fn index(conn: &mut SqliteConnection, id: i64) -> Result<String> {
          JOIN events e ON e.id=s.event LEFT JOIN media_objects b ON b.digest=s.digest
          LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
          WHERE h.event=? AND s.state!='erased'
+           AND NOT EXISTS(SELECT 1 FROM forward_media f WHERE f.event=h.source AND f.slot=h.source_slot)
            AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=h.source) ORDER BY own DESC,h.slot",
     )
     .bind(id)

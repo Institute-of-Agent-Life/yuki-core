@@ -377,7 +377,9 @@ impl Frame {
                     account, native, ..
                 } => account.is_some() || native.is_some(),
                 Segment::Opaque { card, .. } => card.is_some(),
-                Segment::Media { reference, .. } => !reference.is_empty(),
+                Segment::Media {
+                    kind, reference, ..
+                } => kind == "forward" || !reference.is_empty(),
                 Segment::Face { id, .. } => !id.is_empty(),
                 Segment::Reply { native_id, .. } => !native_id.is_empty(),
             })

@@ -225,11 +225,24 @@ impl Dispatch {
                 .await?
             }
             Request::Chat(q) => {
-                if let Err(error) =
-                    crate::history::query::original::run(store, exec, actor, q, Some(id.as_str()))
-                        .await
+                if let Err(error) = crate::history::query::original::run(
+                    store,
+                    Some(&hub),
+                    exec,
+                    actor,
+                    q,
+                    Some(id.as_str()),
+                )
+                .await
                 {
-                    crate::tools::reject(store, exec, actor, id, error.to_string()).await?;
+                    match error.downcast_ref::<crate::tools::contract::Refusal>() {
+                        Some(refusal) => {
+                            crate::tools::refuse(store, exec, actor, id, refusal).await?;
+                        }
+                        None => {
+                            crate::tools::reject(store, exec, actor, id, error.to_string()).await?;
+                        }
+                    }
                 }
             }
             request @ (Request::Members(_)
