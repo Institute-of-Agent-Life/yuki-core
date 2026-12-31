@@ -16,10 +16,11 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::sync::Notify;
 
 /// Where SnowLuma connects to.
 pub(crate) const PATH: &str = "/onebot/v11/snowluma/ws";
@@ -147,6 +148,8 @@ pub(super) struct Health {
     stale_after: Duration,
     /// Its peer sends heartbeats, so their absence says something.
     beats: bool,
+    /// Told each time it is well again after it said that it was not.
+    recovered: Arc<Notify>,
 }
 
 impl Health {
@@ -168,6 +171,7 @@ impl Health {
             beat: Instant::now(),
             stale_after: Duration::from_secs(75),
             beats: false,
+            recovered: Arc::default(),
         }
     }
 }
@@ -176,7 +180,9 @@ impl Health {
 struct Activity {
     in_flight: usize,
     last: Option<Instant>,
-    disconnected: HashMap<String, i64>,
+    /// Since when messages can be missing. None: since the last one before this process, which no connection has
+    /// caught up on yet.
+    disconnected: HashMap<String, Option<i64>>,
 }
 
 pub(super) struct Monitor {
@@ -212,7 +218,13 @@ impl Monitor {
             .unwrap()
             .disconnected
             .entry(bot.to_owned())
-            .or_insert(at);
+            .or_insert(Some(at));
+    }
+
+    /// Until it is through, a connection that ends does not make what came before it older than it was.
+    fn begin(&self, bot: &str) {
+        let mut activity = self.activity.lock().unwrap();
+        activity.disconnected.entry(bot.to_owned()).or_default();
     }
 
     fn state(&self, inner: &Inner) -> Value {
@@ -298,11 +310,14 @@ fn beat(inner: &Inner, bot: &str, session: u64, status: &Value) {
     let mut active = inner.active.lock().unwrap();
     if let Some(peer) = active.get_mut(bot).filter(|p| p.session == session) {
         let h = &mut peer.health;
+        let well = h.online && h.good;
         h.beat = Instant::now();
         h.online = status["online"].as_bool().unwrap_or(h.online);
         h.good = status["good"].as_bool().unwrap_or(h.good);
         if !h.online || !h.good {
             inner.monitor.disconnected(bot);
+        } else if !well {
+            h.recovered.notify_one();
         }
     }
 }
@@ -318,6 +333,13 @@ pub(super) fn observe(inner: &Inner, bot: &str, session: u64, packet: &Value) ->
         }
         drop(active);
         beat(inner, bot, session, &packet["status"]);
+        return None;
+    }
+    if packet["post_type"] == "notice" && packet["notice_type"] == "bot_status" {
+        let said = &packet["sub_type"];
+        if said == "online" || said == "offline" {
+            beat(inner, bot, session, &json!({"online":said == "online"}));
+        }
         return None;
     }
     let active = inner.active.lock().unwrap();
@@ -342,13 +364,10 @@ pub(super) fn now_millis() -> i64 {
 }
 
 struct Target {
-    /// None for a conversation that is only known from what an unproven connection missed.
-    entry: Option<String>,
     /// How many of its last messages are asked for.
     count: usize,
     id: i64,
     group: bool,
-    generation: i64,
     since: i64,
 }
 
@@ -363,6 +382,9 @@ impl Target {
             .as_i64()
             .is_some_and(|t| (self.since..=until).contains(&t))
             && sender != bot
+            // Upstream's `_coerce_message_event` leaves out what does not agree with itself.
+            && packet["sender"].get("user_id").is_none_or(|v| frame::user(v).as_ref() == Some(&sender))
+            && (packet["font"].is_null() || packet["font"] == "" || whole(&packet["font"]).is_some())
             && packet
                 .get("self_id")
                 .is_none_or(|v| frame::user(v).as_deref() == Some(bot))
@@ -374,9 +396,96 @@ impl Target {
     }
 }
 
+/// A whole number, or one written as text.
+fn whole(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+/// The messages a platform's history answer holds, in the shapes upstream's `_extract_history_items` reads.
+fn listed(data: &Value) -> Option<&Vec<Value>> {
+    data.as_array().or_else(|| {
+        ["messages", "message_list", "list", "data"]
+            .iter()
+            .find_map(|key| {
+                let found = &data[*key];
+                found
+                    .as_array()
+                    .or_else(|| found["messages"].as_array())
+                    .or_else(|| found["list"].as_array())
+            })
+    })
+}
+
+/// A message of the history with what it leaves out: its conversation is the one that was asked for, its sender may
+/// stand in `sender` alone, and its text in `raw_message`.
+fn filled(mut item: Value, target: &Target) -> Value {
+    if !item.is_object() {
+        return item;
+    }
+    if item.get("user_id").is_none() {
+        item["user_id"] = item["sender"]["user_id"].clone();
+    }
+    if target.group && item.get("group_id").is_none() {
+        item["group_id"] = json!(target.id);
+    }
+    if item["message"].is_null() {
+        item["message"] = match &item["raw_message"] {
+            Value::String(text) => json!(text),
+            _ => json!(""),
+        };
+    }
+    if let Some(at) = item["time"].as_f64().filter(|_| !item["time"].is_i64()) {
+        item["time"] = json!(at as i64);
+    }
+    item
+}
+
+/// Whether it asks to be forgotten, which upstream never does again from the history.
+fn forgets(item: &Value) -> bool {
+    let text = match &item["message"] {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["data"]["text"].as_str())
+            .collect(),
+        _ => return false,
+    };
+    crate::commands::command(&text).is_some_and(|line| crate::commands::starts(line, &["forgetme"]))
+}
+
+/// The groups this Bot hears, whether or not anything was ever said to it in them.
+async fn groups(inner: &Inner, bot: &str) -> Result<BTreeSet<i64>> {
+    let routes: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT native_group,stage,enabled AND NOT paused FROM recovered_groups WHERE namespace=?",
+    )
+    .bind(&inner.namespace)
+    .fetch_all(inner.store.readers())
+    .await?;
+    let designated = bot == inner.designated;
+    let mut heard: BTreeSet<&str> = inner
+        .groups
+        .iter()
+        .filter(|(_, policy)| designated && !matches!(policy, super::GroupPolicy::Paused))
+        .map(|(group, _)| group.as_str())
+        .collect();
+    for (group, pin, open) in &routes {
+        let ours = match pin {
+            Some(stage) => *stage == inner.bots[bot].stage,
+            None => designated && inner.groups.contains_key(group),
+        };
+        if *open && ours {
+            heard.insert(group);
+        } else {
+            heard.remove(group.as_str());
+        }
+    }
+    Ok(heard.iter().filter_map(|g| g.parse().ok()).collect())
+}
+
 async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
-    use crate::ingress::group_recovery::Group;
-    use sqlx::Row;
     let stage = &inner.bots[bot].stage;
     let lost = inner
         .monitor
@@ -385,7 +494,8 @@ async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
         .unwrap()
         .disconnected
         .get(bot)
-        .copied();
+        .copied()
+        .flatten();
     let anchor: Option<i64> = match lost {
         Some(n) => Some(n),
         None => {
@@ -404,17 +514,22 @@ async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
     let since = anchor
         .saturating_sub(30)
         .max(until.saturating_sub(inner.monitor.max_age));
-    let rows = sqlx::query(
-        "SELECT d.id,d.space,a.native,coalesce(w.generation,1) AS generation,
-           (SELECT max(x.observed_at)/1000 FROM events x JOIN session_starts c ON x.id=c.event
-            WHERE x.entry_id=d.id) AS reset_time
-         FROM entries d JOIN events e ON e.entry_id=d.id AND e.bot_stage=?1
+    let mut result: Vec<Target> = groups(inner, bot)
+        .await?
+        .into_iter()
+        .map(|id| Target {
+            count: 20,
+            id,
+            group: true,
+            since,
+        })
+        .collect();
+    let people: Vec<String> = sqlx::query_scalar(
+        "SELECT a.native FROM entries d JOIN events e ON e.entry_id=d.id AND e.bot_stage=?1
          JOIN accepted_sources ok ON ok.event_id=e.id
-         LEFT JOIN assignments s ON s.id=d.actor_stage AND s.status='active'
-         LEFT JOIN accounts a ON a.id=s.account_id
-         LEFT JOIN main_windows w ON w.conversation=d.id
-         WHERE d.closed_at IS NULL AND d.topic IS NULL AND (d.scope='group' OR
-             (d.bot_stage=?1 AND a.platform='qq' AND a.namespace=?2))
+         JOIN assignments s ON s.id=d.actor_stage AND s.status='active'
+         JOIN accounts a ON a.id=s.account_id AND a.platform='qq' AND a.namespace=?2
+         WHERE d.closed_at IS NULL AND d.topic IS NULL AND d.scope='private' AND d.bot_stage=?1
          AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
          GROUP BY d.id ORDER BY max(e.id) DESC",
     )
@@ -422,50 +537,19 @@ async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
     .bind(&inner.namespace)
     .fetch_all(inner.store.readers())
     .await?;
-    let mut result = Vec::new();
-    let mut private = 0;
-    for row in rows {
-        let space: Option<String> = row.try_get("space")?;
-        let group = space.is_some();
-        let native = if let Some(space) = space {
-            let Ok(Some(g)) = Group::parse(&space, "qq", &inner.namespace) else {
-                continue;
-            };
-            if g.namespace != inner.namespace || !inner.groups.contains_key(&g.native) {
-                continue;
-            }
-            // Without an activation timestamp for a switched group we cannot
-            // prove which historical messages arrived while it was paused.
-            if switched(inner, g.native.parse()?).await?
-                || bot != inner.designated
-                || matches!(inner.groups[&g.native], super::GroupPolicy::Paused)
-            {
-                continue;
-            }
-            g.native
-        } else {
-            if private >= 50 {
-                continue;
-            }
-            private += 1;
-            row.try_get("native")?
-        };
-        let Ok(id) = native.parse::<i64>() else {
-            continue;
-        };
-        if id <= 0 || native != id.to_string() {
-            continue;
-        }
-        let reset: Option<i64> = row.try_get("reset_time")?;
-        result.push(Target {
-            entry: Some(row.try_get("id")?),
-            count: 20,
-            generation: row.try_get("generation")?,
-            id,
-            group,
-            since: reset.map_or(since, |t| since.max(t + 1)),
-        });
-    }
+    // Only a number can be asked about, so nothing else takes a place among the fifty.
+    let numbers = people.iter().filter_map(|native| {
+        native
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0 && *native == id.to_string())
+    });
+    result.extend(numbers.take(50).map(|id| Target {
+        count: 20,
+        id,
+        group: false,
+        since,
+    }));
     Ok(result)
 }
 
@@ -527,12 +611,11 @@ async fn page(
     if reply["status"] != "ok" || reply["retcode"] != 0 {
         return Err("history unavailable".into());
     }
-    let mut items = reply["data"]
-        .get("messages")
-        .and_then(Value::as_array)
-        .or_else(|| reply["data"].as_array())
+    let mut items: Vec<Value> = listed(&reply["data"])
         .ok_or("invalid history")?
-        .clone();
+        .iter()
+        .map(|item| filled(item.clone(), target))
+        .collect();
     items.sort_by_key(|v| v["time"].as_i64());
     Ok(items)
 }
@@ -546,12 +629,16 @@ async fn history(
     until: i64,
 ) -> Result<()> {
     let place = Place::of(inner, bot, (target.group, target.id)).await?;
+    let mut end = Ok(());
     for item in page(inner, bot, session, target, None).await? {
-        if target.accepts(&item, bot, until) {
-            take(inner, bot, session, target, &place, item).await?;
+        // One that cannot be taken in keeps none after it from coming in.
+        if target.accepts(&item, bot, until)
+            && let Err(error) = take(inner, bot, session, target, &place, item).await
+        {
+            end = Err(error);
         }
     }
-    Ok(())
+    end
 }
 
 /// A conversation as admission stores it.
@@ -596,7 +683,7 @@ async fn take(
     item["post_type"] = json!("message");
     item["message_type"] = json!(if target.group { "group" } else { "private" });
     item["self_id"] = json!(bot);
-    if super::recovery::command(&item, bot).is_some() {
+    if super::recovery::command(&item, bot).is_some() || forgets(&item) {
         return Ok(None);
     }
     let _route = inner.topology.read().await;
@@ -614,24 +701,19 @@ async fn take(
     let eligible: bool = sqlx::query_scalar(
         "WITH here AS(SELECT d.id,d.closed_at FROM entries d LEFT JOIN assignments s ON s.id=d.actor_stage
             LEFT JOIN accounts a ON a.id=s.account_id
-           WHERE d.topic IS NULL AND CASE WHEN ?7 IS NULL
-             THEN d.scope='private' AND d.bot_stage=?3 AND a.platform='qq' AND a.namespace=?5 AND ltrim(a.native,'0')=?6
-             ELSE d.scope='group' AND d.space IN(SELECT value FROM json_each(?7)) END)
+           WHERE d.topic IS NULL AND CASE WHEN ?5 IS NULL
+             THEN d.scope='private' AND d.bot_stage=?1 AND a.platform='qq' AND a.namespace=?3 AND ltrim(a.native,'0')=?4
+             ELSE d.scope='group' AND d.space IN(SELECT value FROM json_each(?5)) END)
          SELECT NOT EXISTS(SELECT 1 FROM event_locators l JOIN events e ON e.id=l.event_id
              JOIN accounts a ON a.id=e.account_id
-            WHERE l.receiver=?3 AND l.native_id=?4 AND json_extract(e.envelope,'$.kind')='message'
-             AND json_extract(e.envelope,'$.topic') IS NULL AND CASE WHEN ?7 IS NULL
-              THEN json_extract(e.envelope,'$.space') IS NULL AND ltrim(a.native,'0')=?6
-              ELSE json_extract(e.envelope,'$.space') IN(SELECT value FROM json_each(?7)) END)
-          AND CASE WHEN ?1 IS NOT NULL THEN EXISTS(SELECT 1 FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id
-               WHERE d.id=?1 AND d.closed_at IS NULL AND coalesce(w.generation,1)=?2
-               AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE ?7 IS NOT NULL AND namespace=?5 AND native_group=?6 AND switched))
-            ELSE NOT EXISTS(SELECT 1 FROM here WHERE closed_at>=?8)
-             AND NOT EXISTS(SELECT 1 FROM main_controls c JOIN events x ON x.id=c.event JOIN here ON here.id=x.entry_id
-               WHERE c.command='/ai new' AND coalesce(x.occurred_at,x.observed_at)>?8) END",
+            WHERE l.receiver=?1 AND l.native_id=?2 AND json_extract(e.envelope,'$.kind')='message'
+             AND json_extract(e.envelope,'$.topic') IS NULL AND CASE WHEN ?5 IS NULL
+              THEN json_extract(e.envelope,'$.space') IS NULL AND ltrim(a.native,'0')=?4
+              ELSE json_extract(e.envelope,'$.space') IN(SELECT value FROM json_each(?5)) END)
+          AND NOT EXISTS(SELECT 1 FROM here WHERE closed_at>=?6)
+          AND NOT EXISTS(SELECT 1 FROM session_starts c JOIN events x ON x.id=c.event JOIN here ON here.id=x.entry_id
+               WHERE coalesce(x.occurred_at,x.observed_at)>?6)",
     )
-    .bind(&target.entry)
-    .bind(target.generation)
     .bind(&inner.bots[bot].stage)
     .bind(frame::id(&item["message_id"]))
     .bind(&inner.namespace)
@@ -652,9 +734,23 @@ async fn take(
 /// probe and never completes a later connection's catch-up.
 pub(super) async fn catchup(inner: &Inner, bot: &str, session: u64, snow: bool) {
     const SETTLE: Duration = Duration::from_secs(2);
-    let mut usual = snow && inner.monitor.max_age > 0;
+    let again = snow && inner.monitor.max_age > 0;
+    let recovered = {
+        let active = inner.active.lock().unwrap();
+        active
+            .get(bot)
+            .filter(|p| p.session == session)
+            .map(|p| p.health.recovered.clone())
+    };
+    let Some(recovered) = recovered else {
+        return std::future::pending().await;
+    };
+    if again {
+        inner.monitor.begin(bot);
+    }
+    let mut usual = again;
     let mut noted = inner.monitor.missed.watch();
-    let until = now();
+    let mut until = now();
     if usual || !inner.monitor.missed.of(bot).is_empty() {
         tokio::time::sleep(SETTLE).await;
     }
@@ -666,9 +762,17 @@ pub(super) async fn catchup(inner: &Inner, bot: &str, session: u64, snow: bool) 
         if std::mem::take(&mut usual) {
             known(inner, bot, session, until).await;
         }
-        // Another connection of this Bot can be refused while this one serves it.
-        if noted.changed().await.is_err() {
-            return std::future::pending().await;
+        tokio::select! {
+            // Another connection of this Bot can be refused while this one serves it.
+            changed = noted.changed() => if changed.is_err() {
+                return std::future::pending().await;
+            },
+            // QQ was away behind a connection that stayed.
+            () = recovered.notified(), if again => {
+                inner.monitor.begin(bot);
+                usual = true;
+                until = now();
+            }
         }
         tokio::time::sleep(SETTLE).await;
     }
@@ -706,11 +810,9 @@ async fn missed(inner: &Inner, bot: &str, session: u64, place: early::Place, gap
             return Err::<(), crate::Error>("the group was switched".into());
         }
         let target = Target {
-            entry: None,
             count: (gap.len() + 20).min(PAGE),
             id: place.1,
             group: place.0,
-            generation: 1,
             since: i64::MIN,
         };
         let here = Place::of(inner, bot, place).await?;
@@ -825,11 +927,9 @@ mod tests {
     #[test]
     fn age_and_destination_are_both_checked_before_replay() {
         let target = Target {
-            entry: Some("conversation".into()),
             count: 20,
             id: 200,
             group: false,
-            generation: 1,
             since: 400,
         };
         let mut item = json!({"user_id":200,"message_id":500,"time":400});
@@ -845,10 +945,68 @@ mod tests {
             ("self_id", json!(101)),
             ("message_type", json!("group")),
             ("post_type", json!("message_sent")),
+            ("sender", json!({"user_id":201})),
+            ("font", json!("bad")),
         ] {
             let mut bad = item.clone();
             bad[key] = value;
             assert!(!target.accepts(&bad, "100", 4000));
         }
+    }
+
+    #[test]
+    fn a_history_is_read_in_every_shape_and_forgetting_is_never_repeated() {
+        let target = Target {
+            count: 20,
+            id: 700,
+            group: true,
+            since: 0,
+        };
+        let said =
+            json!({"message_id":-5,"time":10.5,"sender":{"user_id":200},"raw_message":"hello"});
+        for data in [
+            json!([said]),
+            json!({"messages":[said]}),
+            json!({"data":{"list":[said]}}),
+        ] {
+            let item = filled(listed(&data).unwrap()[0].clone(), &target);
+            assert!(target.accepts(&item, "100", 20));
+            assert_eq!(
+                (&item["message"], &item["time"], &item["group_id"]),
+                (&json!("hello"), &json!(10), &json!(700))
+            );
+        }
+        assert!(listed(&json!({"messages":"none"})).is_none());
+        for (text, asks) in [
+            ("/ai forgetme", true),
+            (" /AI ForgetMe 确认 3", true),
+            ("/ai forgetmenot", false),
+            ("forgetme", false),
+        ] {
+            assert_eq!(forgets(&json!({"message":text})), asks);
+            let parts = json!({"message":[{"type":"text","data":{"text":text}}]});
+            assert_eq!(forgets(&parts), asks);
+        }
+    }
+
+    #[test]
+    fn an_interrupted_first_connection_leaves_the_window_open() {
+        let monitor = Monitor::new();
+        let since = |bot: &str| {
+            monitor
+                .activity
+                .lock()
+                .unwrap()
+                .disconnected
+                .get(bot)
+                .copied()
+        };
+        monitor.begin("100");
+        monitor.disconnected_at("100", 50);
+        assert_eq!(since("100"), Some(None));
+        monitor.disconnected_at("101", 50);
+        monitor.begin("101");
+        monitor.disconnected_at("101", 90);
+        assert_eq!(since("101"), Some(Some(50)));
     }
 }

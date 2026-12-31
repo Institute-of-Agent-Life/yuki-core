@@ -20,8 +20,8 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
-                           message_views, outcome, plugin_vision, route_takeover, separate_pictures, social_delivery,
-                           sticker_descriptions, sticker_platforms, sticker_recovery, tool_settings)
+                           message_views, outcome, plugin_vision, reconnection, route_takeover, separate_pictures,
+                           social_delivery, sticker_descriptions, sticker_platforms, sticker_recovery, tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -1180,6 +1180,30 @@ def control_replay(s):
         ctx.equal("a disable under the enable's native message is a conflict", s.replied(peer),
                   SWITCH_CONFLICT)
         ctx.equal("the conflicting replay leaves the group open", s.route("706"), [(None, 1)])
+        # Another platform's gateway is no part of what the switch depends on, there or gone.
+        def relay():
+            return s.rows("SELECT online FROM host_installations WHERE plugin='relay' AND enabled")
+
+        def receipts():
+            return s.rows("SELECT count(*) FROM group_recovery_receipts WHERE native_group='706'")[0][0]
+
+        for gone in (False, True):
+            s.until(lambda: relay() == [(1,)])
+            peer.send(s.packet(OFF, group="706", user="200"))
+            ctx.equal("the superuser closes the group beside another platform", s.replied(peer), switched_off("706"))
+            before, on = receipts(), s.packet(ON, group="706", user="200")
+            peer.send(on)
+            probe = expect(peer, "get_group_member_info")
+            if gone:
+                s.op("host", "enable", "relay", "false")
+                s.until(lambda: not relay())
+            ack(peer, probe, {"user_id": int(BOT), "group_id": 706})
+            name = "a group opens by its own platform's connection alone: another platform's is " + ("gone" if gone else "there")
+            ctx.equal(name, (s.replied(peer), s.route("706"), receipts() - before, s.event(on["message_id"])),
+                      (SWITCHED_ON, [(None, 1)], 1, []))
+            ctx.witness("tests/unit/test_group_route_recovery.py::"
+                        "test_group_recovery_depends_only_on_its_actual_platform_connection[%s]" % gone, name)
+        s.op("host", "enable", "relay", "true")
     return {"same_action": SWITCH_REPEATED, "other_action": SWITCH_CONFLICT}
 
 
@@ -1776,6 +1800,8 @@ def run(ctx):
              ("delivery", social_delivery.scenes, "social-delivery.json"),
              ("views", message_views.scenes, "message-view-counts.json"),
              ("names", group_names.messages, "group-names.json"),
+             ("window", reconnection.windows, "history-windows.json"),
+             ("boundaries", reconnection.boundaries, "history-boundaries.json"),
              ("adoption", adopted_bot.scenes, "adopted-bot.json"),
              ("called", adopted_bot.called, "called-by-name.json"),
              ("limits", adopted_bot.limits, "deployment-limits.json"),
