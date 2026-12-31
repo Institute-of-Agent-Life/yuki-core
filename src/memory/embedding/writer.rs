@@ -466,6 +466,7 @@ pub async fn settle(
                 &attempt::Action::NotSent {
                     attempt,
                     refusal: "connect_failed".into(),
+                    diagnostic: None,
                 },
             )
             .await?;

@@ -66,6 +66,14 @@ def said(wire):
     return spoken[:-2], spoken[-2]["content"], spoken[-1]
 
 
+def wakeup(wire):
+    """What a notice's turn is told of its conversation beside the state of its Work, and the notice itself."""
+    _, told, current = said(wire)
+    materials = json.loads(told.split("<runtime_context>")[1].split("</runtime_context>")[0])["materials"]
+    lead, _, body = current["content"].partition("\n")
+    return [m for m in materials if "state_scope" not in m], lead, json.loads(body)
+
+
 def scene(told, entry):
     ctx, o = told.ctx, told.o
     hello = o.human("hello")
@@ -78,6 +86,13 @@ def scene(told, entry):
     name = "a notice's turn reads the conversation so far, each side in its own role"
     ctx.equal(name, ([(m["role"], m["content"].rsplit(">", 1)[-1]) for m in history], current["role"]),
               ([("user", "hello"), ("assistant", "ordinary yuki reply")], "user"))
+    facts, lead, body = wakeup(wire)
+    name = "a notice's private turn is told that it is a private chat and on which platform, and of no person"
+    ctx.equal(name, facts, [{"scene": "私聊", "platform": "qq"}])
+    ctx.witness(EXTERNAL + "test_private_wakeup_targets_the_person_without_an_actor", name)
+    ctx.equal("a notice's turn is given the notice as what woke it", (lead, body), ("External event wakeup", {
+        "kind": "external_event_wakeup", "source": told.params["external_source"], "event_type": told.params["event_type"],
+        "occurred_at": told.params["occurred_at"], "summary": "first source", "agent_intent": "comment briefly"}))
     reads(told, entry, q)
     parts = told.send(told.q, "first proactive part", "second proactive part")
     told.ended(execution)
@@ -116,10 +131,10 @@ def scene(told, entry):
     o.finished(thanks)
     grouped = [(m["role"], [int(n) for n in re.findall(r"^#(\d+)", m["content"], re.MULTILINE)]) for m in history]
     name = "what she sent for one notice is one message, and apart from her replies and from any other notice"
-    ctx.equal(name, grouped, [("user", [hello]), ("assistant", [ordinary]), ("assistant", parts), ("assistant", episode),
-                              ("assistant", legacy)])
+    ctx.equal(name, grouped, [("user", [hello]), ("assistant", [ordinary]), ("user", [told.clip]), ("assistant", parts),
+                              ("assistant", episode), ("assistant", legacy)])
     named = "a proactive message says which notice made it, or that this is not known, by nothing but its ID"
-    ctx.equal(named, [bool(re.fullmatch(pattern, m["content"])) for m, pattern in zip(history[2:], (
+    ctx.equal(named, [bool(re.fullmatch(pattern, m["content"])) for m, pattern in zip(history[3:], (
         CLOCK + r"主动消息｜由外部事件 #%d 触发\]\n#%d>first proactive part\n#%d>second proactive part" % (first, *parts),
         CLOCK + r"主动消息｜由外部事件 #%d 触发\]\n#%d>other proactive episode" % (other, *episode),
         CLOCK + r"主动消息｜历史来源未知\]\n#%d>legacy proactive body" % legacy[0]), strict=True)], [True] * 3)
@@ -142,6 +157,7 @@ def reads(told, entry, q):
         "occurred": 900, "observed": 900, "segments": [
             {"type": "opaque", "kind": "unknown"}, {"type": "media", "kind": "video", "reference": "clip"},
             {"type": "text", "text": "release clip"}]}))["event"]
+    told.clip = clip
     before = o.rows("SELECT count(*) FROM social_outbound")
     queries = ({"limit": 1}, {"around": clip}, {"query": "release"}, {"has": ["video"]})
     reply(q, calls=[call("read-%d" % n, "read_chat", query) for n, query in enumerate(queries)])

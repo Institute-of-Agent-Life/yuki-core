@@ -2,6 +2,7 @@ mod abandon;
 mod control;
 pub mod delegation;
 mod evidence;
+pub(crate) mod failed;
 pub mod legacy;
 mod mailbox;
 pub(crate) mod management;
@@ -13,6 +14,7 @@ pub mod schedule;
 pub mod signal;
 mod tree;
 pub(crate) use tree::Scope;
+pub(crate) mod unnamed;
 pub(crate) mod wait;
 use crate::{
     Result,
@@ -173,7 +175,13 @@ pub async fn bound(conn: &mut SqliteConnection, exec: &str) -> Result<Option<Str
 }
 pub async fn context(conn: &mut SqliteConnection, exec: &str) -> Result<Value> {
     let Some(id) = bound(conn, exec).await? else {
-        return Ok(json!({"state":"no_active_work","state_scope":"current_activation"}));
+        let mut idle = json!({"state":"no_active_work","state_scope":"current_activation"});
+        if let Value::Object(recent) = unnamed::recent(conn, exec).await? {
+            for (name, fact) in recent {
+                idle[name] = fact;
+            }
+        }
+        return Ok(idle);
     };
     let row=sqlx::query("SELECT w.id,w.root,w.parent,w.goal,w.note,w.status,r.kind FROM work_nodes w JOIN work_runs r ON r.work=w.id WHERE r.execution=? AND w.goal IS NOT NULL")
         .bind(exec).fetch_one(&mut *conn).await?;

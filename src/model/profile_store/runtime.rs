@@ -458,8 +458,7 @@ pub(super) fn compile_connection(
         reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| "validation_error")?;
         reqwest::header::HeaderValue::from_str(value).map_err(|_| "validation_error")?;
     }
-    // Bounds only the connect phase, never past the whole request (oracle #697). The fixed
-    // v4 profile document has no such field, so it is read from the profile's own TOML.
+    // Bounds only the connect phase, never past the whole request (oracle #697).
     if let Some(connect) = catalog.raw["profiles"][id].get("connect_timeout_seconds") {
         let connect = connect
             .as_f64()
