@@ -29,13 +29,14 @@ pub(super) async fn open(
         return Err("server terminal scope is supplied by the Host".into());
     }
     if let Some(device) = r.args.get("device_id") {
-        // A command on the requester's own computer runs through the connection this plugin
-        // holds to it, never in a server Work; the device's owner is checked at dispatch.
+        // A command on the requester's own computer runs through the connection this plugin or
+        // the Host holds to it, never in a server Work; the device's owner is checked at dispatch.
         let device = device.as_str().ok_or("device_id must be a string")?;
-        if r.name != "terminal_exec"
-            || !crate::host::personal::connector::live(db, &r.plugin, device).await?
+        if !crate::host::personal::device_link::linked(db, device).await?
+            && (r.name != "terminal_exec"
+                || !crate::host::personal::connector::live(db, &r.plugin, device).await?)
         {
-            return Err("the plugin holds no open connection to this computer".into());
+            return Err("no open connection to this computer".into());
         }
         return Ok(());
     }

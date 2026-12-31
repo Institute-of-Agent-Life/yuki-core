@@ -254,6 +254,36 @@ impl Dispatch {
             Request::Sandbox(method, mut wire) => {
                 use crate::tools::contract::Method;
                 let provider = effect.provider(method.rpc()).await?;
+                if matches!(method, Method::Read | Method::Control)
+                    && provider.is_some()
+                    && let Some(run) = wire["run_id"].as_str().map(str::to_owned)
+                {
+                    // A command started on a person's computer is read and controlled there.
+                    let device = crate::host::personal::device_link::run_device(
+                        &mut *store.readers().acquire().await?,
+                        &run,
+                    )
+                    .await?;
+                    if let Some(device) = device {
+                        wire["device_id"] = json!(device);
+                    }
+                }
+                if matches!(method, Method::Computer | Method::Browser) && provider.is_some() {
+                    let refusal = screen_refusal(store, exec, method, &wire).await?;
+                    if let Some(refusal) = refusal {
+                        return crate::tools::refuse(store, exec, actor, id, &refusal).await;
+                    }
+                    let work: Option<String> =
+                        sqlx::query_scalar("SELECT work_id FROM executions WHERE id=?")
+                            .bind(exec)
+                            .fetch_one(store.readers())
+                            .await?;
+                    // Whose tabs and input these are, and the picture's final size: the
+                    // environment produces it and nothing here rescales it.
+                    wire["owner"] = json!(work);
+                    wire["max_dimension"] = json!(SCREENSHOT_MAX_DIMENSION);
+                    wire["max_pixels"] = json!(SCREENSHOT_MAX_PIXELS);
+                }
                 // A sandbox tool runs as its Manager method from an installed plugin, or at the
                 // configured effect peer that stands in for one.
                 if provider.is_some() || cfg.binding_endpoint.is_some() {
@@ -284,17 +314,19 @@ impl Dispatch {
                 if matches!(method, Method::Exec | Method::Read | Method::Control)
                     && let Some(device) = wire["device_id"].as_str()
                 {
-                    let reached = match (&provider, method) {
-                        (Some(plugin), Method::Exec) => {
-                            crate::host::personal::connector::live(
-                                &mut *store.readers().acquire().await?,
-                                plugin,
-                                device,
-                            )
-                            .await?
+                    let mut db = store.readers().acquire().await?;
+                    let reached = match &provider {
+                        Some(plugin) => {
+                            crate::host::personal::device_link::linked(&mut db, device).await?
+                                || method == Method::Exec
+                                    && crate::host::personal::connector::live(
+                                        &mut db, plugin, device,
+                                    )
+                                    .await?
                         }
-                        _ => false,
+                        None => false,
                     };
+                    drop(db);
                     if !reached {
                         return effect.unavailable(tool).await;
                     }
@@ -329,6 +361,42 @@ impl Dispatch {
         Ok(())
     }
 }
+/// Upstream's defaults of COMPUTER_SCREENSHOT_MAX_DIMENSION and COMPUTER_SCREENSHOT_MAX_PIXELS.
+const SCREENSHOT_MAX_DIMENSION: u32 = 1568;
+const SCREENSHOT_MAX_PIXELS: u32 = 1_150_000;
+
+/// A screen action refused before anything is sent (upstream _screen_action).
+async fn screen_refusal(
+    store: &Store,
+    exec: &str,
+    method: crate::tools::contract::Method,
+    wire: &Value,
+) -> Result<Option<crate::tools::contract::Refusal>> {
+    use crate::tools::contract::{Method, Refusal};
+    if method != Method::Computer {
+        return Ok(None);
+    }
+    let action = wire["action"].as_str().unwrap_or_default();
+    if wire.get("device_id").is_some()
+        && matches!(action, "paste" | "wake" | "sleep" | "snapshot" | "restore")
+    {
+        return Ok(Some(Refusal::new(
+            "device_not_supported",
+            "paste、wake、sleep、snapshot、restore 只作用于 Yuki 自己的电脑，省略 device",
+        )));
+    }
+    if matches!(action, "snapshot" | "restore")
+        && !crate::host::devices::administrator(&mut *store.readers().acquire().await?, exec)
+            .await?
+    {
+        return Ok(Some(Refusal::new(
+            "permission_denied",
+            "整机快照与还原仅限超级管理员",
+        )));
+    }
+    Ok(None)
+}
+
 /// One effect handed to its provider: an installed plugin tool, or else the configured peer.
 struct Effect {
     store: Store,

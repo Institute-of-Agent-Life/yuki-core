@@ -520,6 +520,9 @@ impl Hub {
             .await?;
             return Err("original plugin generation unavailable".into());
         };
+        if personal::device_link::reaches(store, &r).await? {
+            return personal::device_link::run(store, &r, &generation, &handle).await;
+        }
         let result = session
             .call(store, &method, params, Some(handle.clone()))
             .await;

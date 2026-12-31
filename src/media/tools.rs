@@ -1,4 +1,4 @@
-use super::{Change, Snapshot, acquire, handles, runtime, write};
+use super::{Change, Snapshot, acquire, handles, write};
 use crate::{
     Result,
     gateway::qq::Hub,
@@ -10,7 +10,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
-fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
+pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
     if content_type == "text/plain" {
         let text = std::str::from_utf8(&data.data).expect("verified text");
         let mut chars = text.chars();
@@ -105,9 +105,7 @@ async fn inspect(
         let v = if let Some(v) = super::existing(store, exec, op, &basis).await? {
             v
         } else {
-            let root = runtime(store)?.inputs.clone();
-            let relative = path.to_owned();
-            let data = tokio::task::spawn_blocking(move || root.snapshot(&relative)).await??;
+            let data = super::environment_snapshot(store, path).await?;
             let kind = if super::mime(&data).starts_with("image/") {
                 "image"
             } else {

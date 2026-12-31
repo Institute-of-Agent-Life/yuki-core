@@ -145,6 +145,7 @@ impl Session {
             }
             return Err("method not supported by this base".into());
         }
+        let patience = patience(method, &params);
         let id = Id::Text(format!(
             "host-{}",
             NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -201,7 +202,7 @@ impl Session {
             return Err("plugin outbound queue unavailable".into());
         }
         let timeout = if let Some(handle) = &handle {
-            sqlx::query_scalar::<_,f64>("SELECT json_extract(contract,'$.request_timeout_seconds') FROM code_parents WHERE handle=?").bind(handle).fetch_optional(store.readers()).await?.unwrap_or(12.0)
+            sqlx::query_scalar::<_,f64>("SELECT json_extract(contract,'$.request_timeout_seconds') FROM code_parents WHERE handle=?").bind(handle).fetch_optional(store.readers()).await?.unwrap_or(patience)
         } else if method == "plugin.observe" {
             5.0
         } else {
@@ -214,6 +215,25 @@ impl Session {
                 Err("plugin did not complete the original request".into())
             }
         }
+    }
+}
+
+/// Seconds a call may take before its session counts as lost. A Manager method has its Manager's own
+/// bounded wait inside it: waking the desktop, a read that waits for output, a copy of a large file.
+fn patience(method: &str, params: &Value) -> f64 {
+    use crate::tools::contract::Method;
+    let tool = params["name"]
+        .as_str()
+        .filter(|_| method == "tool.call")
+        .and_then(Method::from_rpc);
+    match tool {
+        None => 12.0,
+        Some(Method::Exec | Method::Control | Method::Environment) => 30.0,
+        Some(Method::Read) => {
+            let wait = params["arguments"]["wait_seconds"].as_f64().unwrap_or(0.0);
+            30.0 + wait.clamp(0.0, 86_400.0)
+        }
+        Some(Method::Computer | Method::Browser | Method::Copy | Method::MediaRead) => 300.0,
     }
 }
 

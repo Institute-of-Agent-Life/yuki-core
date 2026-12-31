@@ -13,6 +13,10 @@
 !sdk/
 !sdk/rust/
 !sdk/rust/**
+!sdk/python/
+!sdk/python/yuki_plugin_sdk/
+!sdk/python/yuki_plugin_sdk/**
+**/__pycache__
 !protocol/
 !protocol/plugin/
 !protocol/plugin/gateway/
