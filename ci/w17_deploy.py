@@ -4,8 +4,8 @@ python3 -B ci/w17_deploy.py --preparation --out artifacts/ci/w17-deploy-01
 
 The Mac packs committed sources, the locked upstream files and hash-pinned wheels. The guest builds
 the candidate Host and deployment bundle, runs them, and compares each item with upstream 704dd0bb.
-An item passes only when every proof is equal and one of them exercises its consumer. A template line
-alone stays pending. Something upstream has and the candidate refuses or never reads is a gap.
+An item passes only when every proof is equal and one of them exercises its consumer. An environment
+variable whose template line or Compose expansion alone was compared stays pending. Something upstream has and the candidate refuses or never reads is a gap.
 """
 import argparse
 import ast
@@ -386,10 +386,12 @@ def compose_items(ledger, installed, release, wanted):
         refs = [f"{row['file']}#L{row['line']}" for row in upstream_rows]
         common = dict(candidate=dict(artifact="deployment bundle", at=where), upstream=refs,
                       scope="Compose interpolation of the packaged file by this driver, no Docker Engine")
+        # Reaching the service definition satisfies the Compose item. The env item still needs its reader.
         for item in ("compose/" + name, "env/" + name):
             ledger.prove(item, given=dict(variable=name, cases=list(actual)), actual=actual, expected=expected,
-                         **common)
-        ledger.prove("env/" + name, given=dict(variable=name, env_file=".env.example"),
+                         consumer=item.startswith("compose/"), **common)
+        ledger.pend("env/" + name, "consumer not exercised: only the Compose service definition was compared")
+        ledger.prove("env/" + name, consumer=False, given=dict(variable=name, env_file=".env.example"),
                      actual=compare(ours, installed, name, {**REQUIRED, **template_ours}),
                      expected=compare(theirs, release, name, {**REQUIRED, **template_theirs}), **common)
     return ours, theirs
@@ -628,7 +630,8 @@ def gateway_items(ledger, root, yuki, installed, work, host):
                   upstream=[where, "src/yuki/deployment_setup/service.py#L270-L286"])
     for item in ("arg/yuki setup/setup_action/snowluma", "arg/yuki setup/--deployment-root", "arg/yuki setup/--image",
                  "env/SNOWLUMA_IMAGE", "env/SNOWLUMA_VNC_HOST"):
-        ledger.prove(item, **enable)
+        # Setup writes these two values. Compose and the display route are what read them.
+        ledger.prove(item, consumer=item.startswith("arg/"), **enable)
     for options in ([], ["--image", ""]):
         code, same = setup(text, *options)
         ledger.prove("arg/yuki setup/--image", given=options or "omitted", candidate=source,
@@ -1286,7 +1289,8 @@ def absent_readers(ledger, root, interfaces, review, compose_names):
             relative = path.relative_to(root / folder)
             if path.is_file() and path.suffix in {".rs", ".py", ".sh", ".toml", ".json"} and "tests" not in relative.parts:
                 text[f"{label}/{relative}"] = path.read_text(errors="replace")
-    check(len(text) > 100, "candidate sources missing")
+    check(len(text) > 100 and "ext:plugins/memory-maintenance/python/workflow.py" in text,
+          "candidate sources missing")
     for item in ledger.items:
         kind, _, name = item.partition("/")
         if kind != "env" or name in compose_names or name == "TAVILY_API_KEY":
