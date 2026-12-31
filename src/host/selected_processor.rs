@@ -155,11 +155,12 @@ pub(crate) async fn receipt<'a>(
     if !presentable(db, exec, op).await? {
         return Ok(r#"{"unavailable":true,"reason":"selected_processor_scope_changed"}"#.into());
     }
-    if let Some(text) = crate::social::model_receipt::confirmed_text(db, exec, op).await? {
-        return Ok(text.into());
-    }
-    if let Some(receipt) = crate::social::model_receipt::confirmed_parts(db, exec, op).await? {
-        return Ok(receipt.into());
+    crate::social::model_receipt::depend(db, exec, op).await?;
+    // A send paired before its receipt was the model's own view of it.
+    if original.contains("\"public_delivery_confirmed\"")
+        && let Some(view) = crate::social::model_receipt::view(db, exec, op).await?
+    {
+        return Ok(view.to_string().into());
     }
     if let Some(read) = crate::memory::tools::replayed(db, exec, op, original).await? {
         return Ok(read.into());

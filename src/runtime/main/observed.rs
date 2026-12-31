@@ -138,14 +138,15 @@ async fn ordinary(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
 
 /// What was said in the group, to Yuki or not, since the turn's own message and is not in it yet, as (event, line):
 /// the messages its history would show it, commands among them. What came after a stop that has not been carried out is
-/// left out. Nothing is marked: the request that carries it may not go out.
+/// left out. So is what another turn of hers wrote there, under her own name (upstream `reference_message`). Nothing is
+/// marked: the request that carries it may not go out.
 pub(super) async fn read(
     conn: &mut SqliteConnection,
     exec: &str,
     zone: &str,
 ) -> Result<Vec<(i64, String)>> {
-    let events: Vec<i64> = sqlx::query_scalar(
-        "SELECT e.id FROM main_turns t JOIN executions x ON x.id=t.execution
+    let events: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT e.id AS event,NULL AS posted FROM main_turns t JOIN executions x ON x.id=t.execution
          JOIN entries d ON d.id=t.conversation AND d.scope='group'
          JOIN main_windows w ON w.conversation=t.conversation AND w.generation=t.window
          LEFT JOIN work_talk k ON k.execution=x.id
@@ -158,14 +159,31 @@ pub(super) async fn read(
           AND h.id>coalesce((SELECT j.last_item FROM compact_views c JOIN compact_jobs j ON j.id=c.checkpoint WHERE c.execution=x.id),0)
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
           AND NOT EXISTS(SELECT 1 FROM stops_waiting s WHERE s.entry=t.conversation AND s.event<e.id)
-         ORDER BY e.id",
+         UNION ALL
+         SELECT o.event,h.id FROM main_turns t JOIN executions x ON x.id=t.execution
+         JOIN entries d ON d.id=t.conversation AND d.scope='group'
+         JOIN main_windows w ON w.conversation=t.conversation AND w.generation=t.window
+         LEFT JOIN work_talk k ON k.execution=x.id
+         JOIN personal_live_deliveries o ON o.entry=t.conversation AND o.event>coalesce(x.source,k.after_event) AND o.namespace<>x.id
+         JOIN history_items h ON h.outbound=o.id AND h.visible
+         WHERE x.id=?1 AND (x.origin IS NULL OR k.execution IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM work_runs a JOIN work_runs b ON b.work=a.work WHERE a.execution=x.id AND b.execution=o.namespace)
+          AND NOT EXISTS(SELECT 1 FROM exec_public_tails WHERE execution=x.id AND first_event=o.event AND last_event=o.event)
+          AND NOT EXISTS(SELECT 1 FROM compact_view_items v WHERE v.execution=x.id AND v.item=h.id)
+          AND h.id>coalesce((SELECT j.last_item FROM compact_views c JOIN compact_jobs j ON j.id=c.checkpoint WHERE c.execution=x.id),0)
+          AND NOT EXISTS(SELECT 1 FROM stops_waiting s WHERE s.entry=t.conversation AND s.event<o.event)
+         ORDER BY event",
     )
     .bind(exec)
     .fetch_all(&mut *conn)
     .await?;
     let mut said = Vec::with_capacity(events.len());
-    for event in events {
-        said.push((event, crate::context::event::line(conn, event, zone).await?));
+    for (event, posted) in events {
+        let line = match posted {
+            Some(item) => crate::context::compact_public::history::posted(conn, item, zone).await?,
+            None => Some(crate::context::event::line(conn, event, zone).await?),
+        };
+        said.extend(line.map(|line| (event, line)));
     }
     Ok(said)
 }
@@ -262,6 +280,17 @@ pub(super) async fn sent(
             .bind(event)
             .execute(&mut *conn)
             .await?;
+        // Her line from another turn goes when what that turn rested on is forgotten, as in the history.
+        sqlx::query(
+            "INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,e.id FROM personal_deliveries d
+             JOIN social_outbound o ON o.id=d.outbound JOIN executions x ON x.id=o.namespace
+             JOIN events e ON e.id=x.source OR e.id IN(SELECT event FROM main_dependencies WHERE execution=x.id)
+             WHERE d.event=?2 AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)",
+        )
+        .bind(exec)
+        .bind(event)
+        .execute(&mut *conn)
+        .await?;
         sqlx::query("INSERT OR IGNORE INTO exec_public_tails(execution,first_event,last_event,message) VALUES(?1,?2,?2,?3)")
             .bind(exec)
             .bind(event)

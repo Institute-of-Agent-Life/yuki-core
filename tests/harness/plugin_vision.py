@@ -151,7 +151,7 @@ def unread(ctx, looker):
         bodies.append(studio.body)
     looker.stage.close()
     stands = "a click stays in its receipt when the model cannot read its picture, and the receipt says so"
-    ctx.equal(stands, [(one["data"]["action"], one["data"]["x"], one["media_read"], one["media_error"]) for one in told],
+    ctx.equal(stands, [(one["action"], one["x"], one["media_read"], one["media_error"]) for one in told],
               [("click", 10, False, "image_capability_unavailable")] * 2)
     nothing = "no picture and no observation reaches a model that reads no pictures"
     ctx.equal(nothing, [(inline(body), "[Host 工具媒体观察：call_id=" in json.dumps(body, ensure_ascii=False))

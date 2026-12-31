@@ -127,6 +127,15 @@ pub(super) async fn current(
         at,
     }))
 }
+/// One line of hers as a running turn reads it, when another turn wrote it.
+pub(crate) async fn posted(
+    conn: &mut SqliteConnection,
+    item: i64,
+    zone: &str,
+) -> Result<Option<String>> {
+    let shown = current(conn, item, zone).await?;
+    Ok(shown.and_then(|line| line.message["content"].as_str().map(str::to_owned)))
+}
 pub(super) async fn bind(conn: &mut SqliteConnection, exec: &str, f: &Fragment) -> Result<()> {
     if let Some(event) = f.event {
         // What nobody addressed to Yuki is only in her view: she acts for nobody by it, and its erasure

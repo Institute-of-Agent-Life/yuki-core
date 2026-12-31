@@ -346,8 +346,8 @@ def illustrating(ctx, stage):
     execution = stage.ask("配个表情")
     said = stage.send(HAPPY)
     at_once = "a send returns with its text delivered while its sticker is still being chosen"
-    ctx.equal(at_once, (said.get("status"), said.get("delivered_text"), said.get("sticker"), gateway.texts(),
-                        gateway.images()), ("succeeded", "正文先到", {"status": "accepted"}, ["正文先到"], []))
+    ctx.equal(at_once, (said.get("status"), "delivered_text" in said, said.get("sticker"), gateway.texts(),
+                        gateway.images()), ("succeeded", False, {"status": "accepted"}, ["正文先到"], []))
     stage.close()
     ended = "the turn ends without waiting for its sticker"
     ctx.equal(ended, (stage.image(execution)["state"], stage.http.wires.empty()), ("pending", True))

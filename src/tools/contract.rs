@@ -311,6 +311,14 @@ pub fn model_payload(tool: &str, receipt: &Value) -> Value {
     {
         return told;
     }
+    let own = Builtin::from_name(tool).is_none();
+    let inside;
+    let receipt = if own {
+        inside = opened(receipt);
+        &inside
+    } else {
+        receipt
+    };
     let mut data = payload(receipt);
     if receipt["state"] == "confirmed" {
         present(tool, &mut data);
@@ -321,6 +329,37 @@ pub fn model_payload(tool: &str, receipt: &Value) -> Value {
         detail.remove("manager");
     }
     data
+}
+/// A plugin's own tool answers in its envelope, {"ok","data","error"}; the model reads what is inside: the data
+/// itself, or beside what went wrong (upstream results.py `model_payload`).
+fn opened(receipt: &Value) -> Value {
+    let mut out = receipt.clone();
+    let Some(map) = receipt["result"].as_object().filter(|map| {
+        map.get("ok").is_some_and(Value::is_boolean)
+            && map
+                .keys()
+                .all(|k| matches!(k.as_str(), "ok" | "data" | "error"))
+    }) else {
+        return out;
+    };
+    let data = map.get("data").cloned().unwrap_or(Value::Null);
+    if map["ok"] == true && receipt["state"] == "confirmed" {
+        out["result"] = data;
+    } else if receipt["state"] != "confirmed" {
+        let mut told = match data {
+            Value::Object(fields) => fields,
+            Value::Null => Map::new(),
+            Value::String(text) if text.is_empty() => Map::new(),
+            other => Map::from_iter([("result".to_owned(), other)]),
+        };
+        told.remove("ok");
+        told.insert(
+            "error".into(),
+            map.get("error").cloned().unwrap_or(Value::Null),
+        );
+        out["result"] = Value::Object(told);
+    }
+    out
 }
 /// Command receipt bookkeeping the model never reads (upstream _COMMAND_INTERNAL).
 const COMMAND_INTERNAL: [&str; 12] = [
@@ -613,10 +652,24 @@ mod tests {
         );
         let copied = json!({"state":"confirmed","result":{"ok":true,"data":{"size":1}}});
         assert_eq!(model_payload("copy_file", &copied), json!({"size":1}));
-        // A plugin's own tool keeps its envelope.
+        // So does a plugin's own tool: its data, a list by name, and nothing said as nothing but ok.
+        assert_eq!(model_payload("tea_lookup", &copied), json!({"size":1}));
+        for (data, shown) in [
+            (json!([1, 2]), json!({"result":[1,2]})),
+            (json!({"a":null}), json!({"ok":true})),
+            (Value::Null, json!({"ok":true})),
+            (
+                json!({"ok":false,"next_cursor":3}),
+                json!({"ok":false,"next_cursor":"3"}),
+            ),
+        ] {
+            let receipt = json!({"state":"confirmed","result":{"ok":true,"data":data}});
+            assert_eq!(model_payload("tea_lookup", &receipt), shown);
+        }
+        let refused = json!({"state":"failed","result":{"ok":false,"error":"no_tea","data":{"left":0,"message":"没有茶了"}}});
         assert_eq!(
-            model_payload("tea_lookup", &copied),
-            json!({"ok":true,"data":{"size":1}})
+            model_payload("tea_lookup", &refused),
+            json!({"ok":false,"error":"no_tea","message":"没有茶了","left":0})
         );
     }
 
