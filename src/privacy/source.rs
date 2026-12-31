@@ -464,9 +464,9 @@ pub(super) async fn redact_executions(db: &mut SqliteConnection, list: &str) -> 
     Ok(())
 }
 
-pub async fn scrub(conn: &mut SqliteConnection, event: i64) -> Result<()> {
+pub async fn scrub(conn: &mut SqliteConnection, event: i64, family: Option<&str>) -> Result<()> {
     crate::host::plugin_sessions::scrub_inactive(conn).await?;
-    crate::social::send::erase(conn, event).await?;
+    crate::social::send::erase(conn, event, family).await?;
     crate::history::query::scrub(conn, event).await?;
     sqlx::query("UPDATE events SET envelope='{}',mentions='[]' WHERE id=?")
         .bind(event)

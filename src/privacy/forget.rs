@@ -85,6 +85,7 @@ async fn reach(
     due: &mentions::Due,
 ) -> Result<()> {
     mentions::scrub(db, family, mark, due).await?;
+    crate::social::send::withdraw_kept(db, mark).await?;
     super::source::scrub_participation_mentions(db, mark).await?;
     let reached = owner_erasure::reached(db, mark).await?;
     crate::host::plugin_sessions::erase_sources(db, &reached).await?;
