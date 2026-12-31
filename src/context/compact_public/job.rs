@@ -149,7 +149,7 @@ async fn valid(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
         return Ok(false);
     }
     for row in rows {
-        let Some(f) = history::current(conn, row.try_get("item")?, "UTC").await? else {
+        let Some(f) = history::current(conn, row.try_get("item")?, "UTC", "").await? else {
             return Ok(false);
         };
         if f.revision != row.try_get::<i64, _>("revision")?
@@ -348,10 +348,9 @@ pub async fn consider(
         .iter()
         .filter(|r| r.get::<i64, _>("item") > last)
         .collect();
-    let items: Vec<Value> = rows
-        .iter()
-        .map(|r| serde_json::from_str(r.get("message")))
-        .collect::<std::result::Result<_, _>>()?;
+    // A message may hold several rows: `ends` says how many are behind each message's end.
+    let (items, ends): (Vec<Value>, Vec<usize>) =
+        history::shown(rows.iter().copied())?.into_iter().unzip();
     let p = shape.protocol;
     let mut opaque = wire::opaque(p, body);
     // What only its provider can read back never moves behind another prefix: as with a private compaction, the
@@ -460,7 +459,7 @@ pub async fn consider(
         // A cut that cannot fit even with an empty summary goes to E.
         let mut following = next.unwrap_or_else(|| body.clone());
         let before = actual.unwrap_or_default();
-        let mut after = vec![checkpoint("", rows[cut - 1].try_get("item")?)];
+        let mut after = vec![checkpoint("", rows[ends[cut - 1] - 1].try_get("item")?)];
         after.extend_from_slice(&items[cut..]);
         if wire::replace(&mut following, shape.protocol, &before, &after).is_err()
             || wire::estimate(shape, &following) >= trigger
@@ -468,7 +467,7 @@ pub async fn consider(
             return Ok(None);
         }
     }
-    let selected = &rows[..cut];
+    let selected = &rows[..ends[cut - 1]];
     let stamp = json!([
         entry,
         generation,
@@ -593,11 +592,15 @@ async fn carried(
             row.try_get("summary")?,
             row.try_get("coverage")?,
         )];
-        for item in fragments {
-            if item.try_get::<i64, _>("item")? > last {
-                prefix.push(serde_json::from_str(item.try_get("message")?)?);
-            }
-        }
+        let kept: Vec<_> = fragments
+            .iter()
+            .filter(|row| row.get::<i64, _>("item") > last)
+            .collect();
+        prefix.extend(
+            history::shown(kept)?
+                .into_iter()
+                .map(|(message, _)| message),
+        );
         if holds(&prefix) {
             return Ok(Some(prefix));
         }
@@ -726,10 +729,15 @@ async fn head_and_items(
             row.try_get("coverage")?,
         ));
     }
-    let recorded:Vec<String>=sqlx::query_scalar("SELECT message FROM compact_view_items WHERE execution=? AND message IS NOT NULL ORDER BY ordinal").bind(exec).fetch_all(conn).await?;
-    for raw in recorded {
-        original.push(serde_json::from_str(&raw)?);
-    }
+    let recorded = sqlx::query("SELECT item,message FROM compact_view_items WHERE execution=? AND message IS NOT NULL ORDER BY ordinal")
+        .bind(exec)
+        .fetch_all(conn)
+        .await?;
+    original.extend(
+        history::shown(&recorded)?
+            .into_iter()
+            .map(|(message, _)| message),
+    );
     Ok(original)
 }
 
