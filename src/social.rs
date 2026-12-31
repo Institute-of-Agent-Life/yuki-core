@@ -198,6 +198,28 @@ impl std::fmt::Display for Offline {
     }
 }
 impl std::error::Error for Offline {}
+/// Refuses a send that is not planned yet while its receiver is away, before anything is prepared for it.
+pub(crate) async fn reachable(
+    store: &Store,
+    hub: &Hub,
+    exec: &str,
+    id: &str,
+    actor: &str,
+) -> Result<()> {
+    let mut tx = store.readers().begin().await?;
+    let planned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM social_plans WHERE namespace=? AND operation_id=?)",
+    )
+    .bind(exec)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !planned {
+        let route = destination::select(&mut tx, exec, actor, id).await?.0;
+        hub.session(&route.stage).ok_or(Offline)?;
+    }
+    Ok(())
+}
 pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str) -> Result<Value> {
     let mut paused = true;
     loop {
