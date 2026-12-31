@@ -54,13 +54,13 @@ UPDATE accounts SET native=(SELECT CASE WHEN p.place=1 THEN p.number WHEN p.nati
   FROM qq_account_places p WHERE p.account=accounts.id)
  WHERE id IN(SELECT account FROM qq_account_places);
 
--- The account each other spelling stands for. A message stored under one of them is found when it arrives again:
--- `one` says the two are one person's, so that a private message is the same one as well.
+-- The account each other spelling stands for. A message stored under one of them is found when it arrives again.
+-- That it was the same person's, or the same Bot's, is asked of the assignment it was stored with.
 CREATE TABLE qq_account_spellings(account TEXT PRIMARY KEY REFERENCES accounts(id),
- stands_for TEXT NOT NULL REFERENCES accounts(id),one INTEGER NOT NULL CHECK(one IN(0,1)));
+ stands_for TEXT NOT NULL REFERENCES accounts(id));
 CREATE INDEX qq_account_spelled ON qq_account_spellings(stands_for);
 INSERT INTO qq_account_spellings
- SELECT p.account,o.account,NOT p.shared FROM qq_account_places p JOIN qq_account_places o
+ SELECT p.account,o.account FROM qq_account_places p JOIN qq_account_places o
   ON o.namespace=p.namespace AND o.number=p.number AND o.place=1 WHERE p.place>1;
 
 -- Closed for new messages: every other spelling of a number two people have, every other spelling of a Bot's, and

@@ -27,7 +27,8 @@ pub(super) enum Control {
 }
 
 pub(super) fn command(packet: &Value, bot: &str) -> Option<Control> {
-    if packet["post_type"] != "message" {
+    // The same words in private are a command like any other, which says where a switch belongs.
+    if packet["post_type"] != "message" || packet["message_type"] != "group" {
         return None;
     }
     let text = match &packet["message"] {

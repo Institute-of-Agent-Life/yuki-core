@@ -1,25 +1,25 @@
 //! Whether a group message was said to the Bot: a mention, a command, AI_PREFIX, a reply to something
 //! the Bot said, or a call by its name.
-use super::{admit::Segment, group_recovery};
+use super::{
+    admit::{Frame, Segment},
+    group_recovery,
+    reading::Shown,
+};
 use crate::Result;
 use sqlx::SqliteConnection;
 
-/// `place` is the group and the topic the message is in.
-pub(crate) async fn is(
-    conn: &mut SqliteConnection,
-    stage: &str,
-    place: (&str, Option<&str>),
-    segments: &[Segment],
-    text: &str,
-) -> Result<bool> {
-    let command = text
-        .split_whitespace()
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("/ai"));
-    if command || crate::settings::get().conversation.calls(text) {
+pub(crate) async fn is(conn: &mut SqliteConnection, frame: &Frame) -> Result<bool> {
+    let shown = Shown::of(frame, true);
+    let text = shown.text();
+    if crate::commands::command(&text).is_some() || crate::settings::get().conversation.calls(&text)
+    {
         return Ok(true);
     }
-    for segment in segments {
+    let place = (
+        frame.space.as_deref().unwrap_or_default(),
+        frame.topic.as_deref(),
+    );
+    for segment in &frame.segments {
         let said = match segment {
             Segment::Mention {
                 account: Some(account),
@@ -32,22 +32,18 @@ pub(crate) async fn is(
                 .fetch_one(&mut *conn)
                 .await?
             }
-            Segment::Reply { native_id, .. } => answers(conn, stage, place, native_id).await?,
+            Segment::Reply { native_id, .. } => {
+                answers(conn, &frame.bot_stage, place, native_id).await?
+            }
             _ => false,
         };
         if said {
             return Ok(true);
         }
     }
-    let spans = segments.iter().filter_map(|segment| match segment {
-        Segment::Mention {
-            span: Some(span), ..
-        } => Some((span.start, span.end)),
-        _ => None,
-    });
     Ok(calls(
-        text,
-        spans,
+        &text,
+        shown.spans(),
         &crate::operator::domain::names(conn).await?,
     ))
 }

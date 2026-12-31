@@ -155,12 +155,12 @@ pub(crate) type Command = (String, String, bool, Option<String>);
 
 /// The plugin command this text calls.
 pub(crate) async fn command(conn: &mut SqliteConnection, text: &str) -> Result<Option<Command>> {
-    let mut words = text.split_whitespace();
-    let token = words.next().unwrap_or("");
+    let token = text.split_whitespace().next().unwrap_or("");
     if !token.starts_with('/') {
         return Ok(None);
     }
-    let alias = (token == "/ai" && words.next() == Some("trace") && words.next() == Some("export"))
+    let alias = crate::commands::command(text)
+        .is_some_and(|line| crate::commands::starts(line, &["trace", "export"]))
         .then_some("/ai/trace/export");
     Ok(sqlx::query_as("SELECT c.path,c.plugin,i.online AND i.enabled,i.generation FROM host_commands c JOIN host_installations i ON i.plugin=c.plugin WHERE (c.path=?1 OR substr(?1,1,length(c.path)+1)=c.path||'/' OR c.path=?2) AND EXISTS(SELECT 1 FROM json_each(i.grants) WHERE value='command.invoke') ORDER BY length(c.path) DESC LIMIT 1")
         .bind(token).bind(alias).fetch_optional(&mut *conn).await?)
