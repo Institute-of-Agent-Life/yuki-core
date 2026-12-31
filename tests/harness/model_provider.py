@@ -14,8 +14,9 @@ from urllib.request import Request, urlopen
 
 from tests.harness.compact import call
 from tests.harness.drawing import base
-from tests.harness.model_fallback import E2E, KEYLESS, NATIVE, Vendor, chat, hop, refused_url, responses, spare, spoken
-from tests.harness.model_wire import BOUNDS, START, WIRE, Wire, claude, gemini, text
+from tests.harness.model_fallback import (E2E, HOLD, KEYLESS, NATIVE, Vendor, chat, hop, refused_url, responses, spare,
+                                          spoken)
+from tests.harness.model_wire import BOUNDS, START, WIRE, Wire, claude, gemini, plain, text
 
 QUOTAS = "tests/integration/test_provider_quota_exhaustion_e2e.py::"
 OPERATOR = "fixture-model-provider-000000000000000000"
@@ -35,6 +36,9 @@ OPENAI_QUOTA = {"error": {"code": "credit_balance_exhausted", "message": "You ha
 DEEPSEEK_402 = {"error": {"message": "Insufficient Balance", "type": "unknown_error", "param": None,
                           "code": "invalid_request_error"}}
 QUOTA, RATE = "quota_exhausted", "rate_limited"
+CONFIGURED = "tests/unit/test_model_health_configuration.py::"
+# What a Work that is not asked again fails with, by the kind of its refusal.
+REASONS = {QUOTA: "LLMQuotaExhaustedError", "rejected": "LLMError", "invalid_request": "LLMInvalidRequestError"}
 # case: (protocol, what the provider answers, the kind of failure, whether a Work asks again)
 REFUSALS = {
     "Q1_openai_429_quota_production": ("chat_completions", (429, OPENAI_QUOTA), QUOTA, False),
@@ -72,6 +76,12 @@ class Live(Wire):
             '[[operators]]\nprincipal_id="00000000-0000-4000-8000-000000000653"\ntoken_env="FALLBACK_READER"\n'
             'capabilities=["control.config.file.content.read","control.config.file.mutate"]\n')
         self.write({"head": spare(refused_url(), "head")})
+        # The model file says it all: [main] itself names neither an address nor a model.
+        settings = self.studio.data / "yuki.toml"
+        lines = settings.read_text().splitlines()
+        self.flat = [line for line in lines if line.startswith(("endpoint=", "model="))]
+        settings.write_text("\n".join(
+            line.split("=")[0] + '=""' if line in self.flat else line for line in lines) + "\n")
 
     def environment(self):
         return {**os.environ, "FALLBACK_READER": OPERATOR, "PROFILE_HEALTH_TEST_KEY": ENVIRONMENT_KEY}
@@ -111,6 +121,13 @@ class Live(Wire):
     def health(self):
         with urlopen(f"http://{self.o.svc.address}/healthz", timeout=5) as answer:
             return json.load(answer)
+
+    def work(self, execution):
+        """The Work of a turn as its operator reads it: its state and why."""
+        found, = self.o.rows("SELECT work FROM work_runs WHERE execution=?", execution)[0]
+        shown = self.o.op("control", "read", "work.get", json.dumps({"id": found}),
+                          name="command operator control read work.get succeeds")
+        return shown["state"], shown["reason"]
 
     def reserved(self, execution):
         """How many requests the budget of a turn's root is charged with."""
@@ -155,9 +172,22 @@ def health(ctx, live, seen):
             payload = live.health()
             told[source] = (payload["llm_configured"], any(
                 key in json.dumps(payload) for key in (ENVIRONMENT_KEY, "draw-key-synthetic")))
-        ctx.equal("health tells a model whose key is there from one whose key is missing, and shows no key", told,
-                  {"sidecar": (True, False), "environment": (True, False), "nowhere": (False, False)})
-        ctx.equal("health asks no model", vendor.requests, 0)
+        keys = "health tells a model whose key is there from one whose key is missing, and shows no key"
+        ctx.equal(keys, told, {"sidecar": (True, False), "environment": (True, False), "nowhere": (False, False)})
+        nobody = "health asks no model"
+        ctx.equal(nobody, vendor.requests, 0)
+        flat = "the settings beside that model file name an address and a model, both empty"
+        ctx.equal(flat, [line.split("=")[0] for line in live.flat], ["endpoint", "model"])
+        for source in ("environment", "sidecar"):
+            ctx.witness(f"{CONFIGURED}test_flat_values_can_be_empty_when_the_actual_profile_is_configured[{source}]",
+                        flat, keys, nobody)
+        execution, state = live.turn()
+        shown = live.inspected(execution)[0]
+        missing = "the first use of a model without its key fails unsent, and names the variable to its operator alone"
+        ctx.equal(missing, (state, live.result(execution), vendor.requests, shown["error"]["category"],
+                            [row["diagnostic"] for row in shown["physical_attempts"]]),
+                  ("held", None, 0, "credential_missing", [KEYLESS["api_key_env"]]))
+        ctx.witness(CONFIGURED + "test_missing_profile_key_shows_in_health_and_fails_at_first_use", keys, missing)
     seen["health"] = told
 
 
@@ -202,6 +232,11 @@ def refusal(ctx, live, vendor, case, seen):
     ctx.equal(named, (second["error"]["category"], len(second["physical_attempts"]), asked, status == "queued"),
               (category, 1, 2, again))
     names = [named]
+    if not again:
+        time.sleep(0.5)
+        names.append(f"a Work refused for good ({case}) has failed with that kind, and is not asked again")
+        ctx.equal(names[-1], (status, live.work(execution), vendor.requests),
+                  ("failed", ("failed", REASONS[category]), 2))
     if case.startswith("Q3"):
         names.append("a rate limit is not asked again before its Retry-After")
         ctx.check(names[-1], began + 20000 <= due <= began + 32000 and reason == category)
@@ -209,10 +244,16 @@ def refusal(ctx, live, vendor, case, seen):
         live.o.human("现在再试一次")
     if again:
         live.o.until(lambda: live.o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
-        ctx.equal(f"the Work ({case}) sends the refused request again as it was, and goes on",
-                  vendor.bodies[2] == vendor.bodies[1], True)
+        before, after = vendor.bodies[1], vendor.bodies[2]
+        same = after == before
+        if case.startswith("Q3"):
+            # With new words it is made again: the refused one as it was, and then they.
+            begun = len(before["messages"])
+            same = (plain(after["messages"][:begun]) == plain(before["messages"]) and after["tools"] == before["tools"]
+                    and "现在再试一次" in json.dumps(after["messages"][begun:], ensure_ascii=False))
+        ctx.equal(f"the Work ({case}) sends the refused request again as it was, and goes on", same, True)
     ctx.witness(f"{QUOTAS}test_refusal_category_per_provider[{case}]", *names)
-    if case.startswith("Q3"):
+    if case in ("Q1_openai_429_quota_production", "Q3_openai_429_rate_limit"):
         ctx.witness(f"{QUOTAS}test_work_activation_stops_on_quota_and_requeues_rate_limit[{case}]", *names)
     seen[case] = {"category": category, "status": status, "reason": reason}
 
@@ -314,7 +355,9 @@ SEARCHED = [{"id": "search-original", "query": "audit", "status": "completed"}]
 
 
 def searches(ctx, live, seen):
-    """T3730 to T3732, T3750 and T3725: what a provider's own search leaves behind."""
+    """A turn that only searched has nothing to say, and is not asked again (oracle `guard_native_response`).
+
+    T3730 to T3732, T3750 and T3725: what a provider's own search leaves behind."""
     kinds = [(protocol, kind, {}) for protocol, kind in KINDS.items() if protocol != "chat_completions"]
     kinds.append(("responses", "DeepSeekResponsesProvider", {"provider": "deepseek", "model": "deepseek-v4-pro"}))
     for protocol, kind, more in kinds:
@@ -325,8 +368,8 @@ def searches(ctx, live, seen):
             state, result, rows, execution = live.one(vendor, native(protocol))
             asked, shown = vendor.requests, live.inspected(execution)[0]
             whole = f"{kind}: an answer that is only its own search is a finished, empty one that calls nothing"
-            ctx.equal(whole, (state, result["text"], asked, rows[0][1]["total"], shown["searches"], shown["tools"],
-                              shown["incomplete"]), ("completed", "", 1, 13, SEARCHED, [], None))
+            ctx.equal(whole, (state, result, asked, rows[0][1]["total"], shown["searches"], shown["tools"],
+                              shown["incomplete"]), ("held", None, 1, 13, SEARCHED, [], None))
             before, after, _ = live.redirected(vendor, BEGIN[protocol], native(protocol), DONE[protocol])
             sent = json.dumps(after)
             back = f"{kind}: the search and its private state go back with the next request, which offers the same tools"
@@ -369,6 +412,119 @@ def searches(ctx, live, seen):
     seen["searches"] = [kind for _, kind, _ in kinds]
 
 
+def bounds(ctx, live, seen):
+    """T3733 and T3734: a Work whose paid or unknown request cannot be asked again fails, and says with what."""
+    head = "test_runner_preserves_paid_native_boundary_without_requeue_or_local_execution"
+    silent = responses({"type": "reasoning", "id": "reason-original", "summary": [],
+                        "encrypted_content": "original-opaque"})
+    for protocol, answer, node, ended, searched in (
+            ("gemini", native("gemini"), "False-False", ("failed", "LLMNativeToolError"), SEARCHED),
+            ("anthropic_messages", native("anthropic_messages", *SAME), "True-False",
+             ("failed", "LLMInvalidResponseError"), SEARCHED),
+            ("responses", silent, "False-True", ("completed", None), [])):
+        with Vendor(500) as vendor:
+            live.serve((vendor, {**spoken(protocol), "capabilities": NATIVE, "search_mode": "native", "max_retries": 3}))
+            *_, execution = live.one(vendor, BEGIN[protocol], answer, DONE[protocol])
+            time.sleep(0.5)
+            state, reason = live.work(execution)
+            shown = live.inspected(execution)[-1]
+            name = (f"{KINDS[protocol]}: a paid answer without a final word ({node}) is not bought again, runs nothing "
+                    "and is kept")
+            ctx.equal(name, ((state, reason if state == "failed" else None), vendor.requests,
+                             len(live.receipts(execution)), shown["searches"], shown["response"] == answer),
+                      (ended, 2, 1, searched, True))
+            ctx.witness(f"{BOUNDS}{head}[False-{KINDS[protocol]}-{node}]", name)
+    paid = {**native("gemini"), "error": {"message": "synthetic server failure"}}
+    for searching in (True, False):
+        fields = {**spoken("gemini"), "timeout_seconds": 2.0, "max_retries": 3 if searching else 0}
+        if searching:
+            fields.update(capabilities=NATIVE, search_mode="native")
+        with Vendor(500) as vendor:
+            live.serve((vendor, fields))
+            for failure, step, reason, kept in (
+                    ("timeout", HOLD, "LLMTimeoutError", ("unknown", None)),
+                    ("authentication", 401, "LLMAuthenticationError", ("rejected", None)),
+                    ("unavailable_with_usage", (503, paid), "LLMUnavailableError", ("rejected", 13))):
+                if searching and failure != "authentication":
+                    reason = "LLMNativeToolError"
+                *_, execution = live.one(vendor, BEGIN["gemini"], step, DONE["gemini"])
+                time.sleep(0.5)
+                rows = [(row[2], (json.loads(row[5] or "null") or {}).get("total"))
+                        for row in live.attempts(execution)][1:]
+                name = (f"a Work whose request ended with {failure}, search {'offered' if searching else 'not offered'}, "
+                        "has failed with that and is not asked again")
+                ctx.equal(name, (live.work(execution), vendor.requests, len(live.receipts(execution)), rows),
+                          (("failed", reason), 2, 1, [kept]))
+                if failure != "unavailable_with_usage":
+                    ctx.witness(f"{BOUNDS}test_native_transport_unknown_fails_original_activation_without_automatic_"
+                                f"replay[{failure}-GeminiProvider-{searching}]", name)
+    seen["bounds"] = [failure for failure in ("timeout", "authentication", "unavailable_with_usage")]
+
+
+def signed(name, arguments):
+    """A Gemini call with the private state that only the profile which made it may be sent."""
+    return gemini({"functionCall": {"name": name, "args": arguments}, "thoughtSignature": "head-owned"})
+
+
+def renewed(ctx, live, seen):
+    """T0484: a Work whose own private state held it to a refusing profile begins a new chain; its child fails."""
+    goal, marker, asked, over = "只由主任务开始的分项", "只给分项的材料", [], []
+
+    def head(_, body):
+        said = json.dumps(body["contents"], ensure_ascii=False)
+        if over:
+            return 401
+        if marker in said and '"start_subtask"' not in said:
+            asked.append("child")
+            return 401 if "functionResponse" in said else signed("yuki", {"command": "help"})
+        asked.append("root")
+        return (signed("manage_task", START), signed("start_subtask", {"goal": goal, "context": marker}),
+                HOLD)[min(asked.count("root"), 3) - 1]
+
+    with Vendor(reply=head) as refusing, Vendor(DONE["gemini"]) as fallback:
+        live.serve((refusing, spoken("gemini")), (fallback, spoken("gemini")))
+        event = live.o.human("分项核对资料")
+        answer = refusing.held.get(timeout=12)
+        execution, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+        root, = live.o.rows("SELECT work FROM work_runs WHERE execution=?", execution)[0]
+        child, run = live.o.until(lambda: live.o.rows(
+            "SELECT n.id,r.execution FROM work_nodes n JOIN work_runs r ON r.work=n.id "
+            "WHERE n.parent=? AND n.status='failed'", root))[0]
+        below = "a child whose profile refuses what it holds has failed, and no other profile is asked for it"
+        ctx.equal(below, (live.work(run), asked.count("child"), fallback.requests, live.o.rows(
+            "SELECT count(*) FROM work_runs WHERE work=?", child)), (("failed", "LLMAuthenticationError"), 2, 0, [(1,)]))
+        over.append(True)
+        answer.put(({"error": {"message": "synthetic unauthorized"}}, 0, 401))
+        again, reason = live.o.until(lambda: live.o.rows(
+            "SELECT r.execution,t.diagnostic FROM work_runs r JOIN main_turns t ON t.execution=r.execution "
+            "JOIN work_nodes n ON n.id=r.work WHERE r.work=? AND r.execution<>? AND n.status='queued'", root, execution))[0]
+        queued = "the Work above it is queued with the same refusal, for a run that begins a new chain"
+        ctx.equal(queued, (reason, fallback.requests), ("authentication", 0))
+        live.o.until(lambda: live.o.rows("SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", root))
+        hops = [[(row["profile_id"], row["outcome"]) for row in one["route_hops"]] for one in live.inspected(again)]
+        ctx.equal("that run asks the refusing profile first and then its fallback, which answers",
+                  hops[0], [("head", "failed_not_accepted"), ("fallback", "success")])
+        ctx.check("what the refusing profile made itself is not sent to the other",
+                  "head-owned" not in json.dumps(fallback.bodies))
+    ctx.witness("tests/integration/test_chatgpt_plan_e2e.py::test_child_work_is_not_requeued_by_the_same_refusal",
+                below, queued)
+    seen["renewed"] = hops
+
+
+def markup(ctx, live, seen):
+    """The first half of T3745: a call that DeepSeek writes as text stays text."""
+    written = ('<｜｜DSML｜｜tool_calls><｜｜DSML｜｜invoke name="inspect"><｜｜DSML｜｜parameter name="query" string="true">evidence'
+               "</｜｜DSML｜｜parameter></｜｜DSML｜｜invoke></｜｜DSML｜｜tool_calls>")
+    with Vendor(500) as vendor:
+        live.serve((vendor, {"provider": "deepseek"}))
+        state, result, _, execution = live.one(vendor, chat(written))
+        shown = live.inspected(execution)[0]
+        ctx.equal("a call that DeepSeek writes as text is the text of the answer, and nothing runs",
+                  (state, written in result.values(), shown["tools"], live.receipts(execution), vendor.requests),
+                  ("completed", True, [], [], 1))
+    seen["markup"] = written
+
+
 def context(ctx, live, vendor):
     """T3750: Gemini's search stays before the call that followed it, and both before that call's result."""
     kind = "GOOGLE_SEARCH_WEB"
@@ -400,4 +556,7 @@ def run(ctx):
         refusals(ctx, live, seen)
         sessions(ctx, live, seen)
         searches(ctx, live, seen)
+        bounds(ctx, live, seen)
+        renewed(ctx, live, seen)
+        markup(ctx, live, seen)
     ctx.write("model-provider.json", seen)
