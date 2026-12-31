@@ -113,6 +113,7 @@ pub async fn propose(
                 if key.is_empty() {
                     return Err("owned run required".into());
                 }
+                let drawing = crate::model::drawing::of_work(conn, work, key).await?;
                 let known:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w WHERE w.parent=?1 AND (w.id=?2 OR EXISTS(SELECT 1 FROM work_runs r WHERE r.work=w.id AND r.execution=?2)))").bind(work).bind(key).fetch_one(&mut *conn).await?;
                 if super::delegation::is_record(conn, key).await? {
                     tree::authorize(conn, s, key).await?;
@@ -140,7 +141,7 @@ pub async fn propose(
                     if watched.rows_affected() == 0 {
                         return Err("delegation wait unavailable or repeated".into());
                     }
-                } else if !known {
+                } else if !known && !drawing {
                     return Err("run is not owned by this Work".into());
                 }
                 if known {
@@ -261,7 +262,9 @@ async fn candidate(
                  WHERE w.parent=?1 AND NOT EXISTS(
                    SELECT 1 FROM work_delegation_watches WHERE wait=?3 AND work=?2)
                    AND ((w.id=?2 AND w.status IN('completed','cancelled','failed'))
-                     OR (r.execution=?2 AND x.state IN('completed','held'))) LIMIT 1",
+                     OR (r.execution=?2 AND x.state IN('completed','held')))
+                 UNION ALL
+                 SELECT 'run:'||d.id||':'||d.state FROM drawings d WHERE d.id=?2 AND d.state!='running' LIMIT 1",
             )
             .bind(work)
             .bind(key)
