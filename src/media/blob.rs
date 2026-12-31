@@ -158,7 +158,8 @@ impl Root {
         }
         platform::rename(&self.0, staged, destination)
     }
-    /// Gives a staged file this name too, unless the name is taken: false. The staged name stays until it is unlinked.
+    /// Gives a staged file this name too, unless the name is taken: false. The staged name is to be unlinked then; a
+    /// mount without second names has moved it.
     pub fn publish(&self, staged: &str, destination: &str) -> Result<bool> {
         if components(staged)?.len() != 1 || components(destination)?.len() != 1 {
             return Err("invalid replacement name".into());
@@ -264,10 +265,21 @@ mod platform {
         Ok(rustix::fs::renameat(parent, staged, parent, destination)?)
     }
     pub fn link(parent: &File, staged: &str, destination: &str) -> Result<bool> {
-        use rustix::fs::{AtFlags, linkat};
+        use rustix::{
+            fs::{AtFlags, linkat, statat},
+            io::Errno,
+        };
         match linkat(parent, staged, parent, destination, AtFlags::empty()) {
             Ok(()) => Ok(true),
-            Err(rustix::io::Errno::EXIST) => Ok(false),
+            Err(Errno::EXIST) => Ok(false),
+            // A mount without second names: the file moves there, once the name is seen to be free.
+            Err(Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {
+                match statat(parent, destination, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(_) => Ok(false),
+                    Err(Errno::NOENT) => rename(parent, staged, destination).map(|()| true),
+                    Err(e) => Err(e.into()),
+                }
+            }
             Err(e) => Err(e.into()),
         }
     }
