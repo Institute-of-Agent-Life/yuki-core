@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs::{File, OpenOptions, TryLockError},
     io::ErrorKind,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -46,20 +46,72 @@ pub(crate) fn location(data: &Path, configured: Option<&Path>) -> Result<PathBuf
 
 pub(crate) async fn pending(store: &Store) -> Result<Vec<String>> {
     Ok(
-        sqlx::query_scalar("SELECT person FROM pending_secret_erasures ORDER BY person")
+        sqlx::query_scalar("SELECT DISTINCT person FROM pending_secret_erasures ORDER BY person")
             .fetch_all(store.readers())
             .await?,
     )
 }
 
-/// A place as the database keeps it: from the data directory when it is in the same deployment, which may
+/// A path as the database keeps it: from the data directory when it is in the same deployment, which may
 /// be moved whole.
 fn kept(data: &Path, file: &Path) -> Result<String> {
-    let place = data
-        .parent()
-        .and_then(|deployment| file.strip_prefix(deployment).ok())
-        .map_or_else(|| file.to_owned(), |below| Path::new("..").join(below));
+    let deployment = data.parent().unwrap_or(data);
+    let below = file.strip_prefix(deployment).ok().or_else(|| {
+        let real = deployment.canonicalize().ok()?;
+        file.strip_prefix(real).ok()
+    });
+    let place = below.map_or_else(|| file.to_owned(), |below| Path::new("..").join(below));
     Ok(place.to_str().ok_or(UNAVAILABLE)?.to_owned())
+}
+
+/// The real path of a file whose folder may be missing: links are followed as far as there are any.
+fn real(file: &Path) -> PathBuf {
+    let (mut at, mut rest) = (file, Vec::new());
+    let mut path = loop {
+        if let Ok(found) = at.canonicalize()
+            && !rest.is_empty()
+        {
+            break found;
+        }
+        match (at.parent(), at.components().next_back()) {
+            (Some(above), Some(last)) => {
+                rest.push(last);
+                at = above;
+            }
+            _ => return file.to_owned(),
+        }
+    };
+    for part in rest.into_iter().rev() {
+        if part == Component::ParentDir {
+            path.pop();
+        } else {
+            path.push(part);
+        }
+    }
+    path
+}
+
+/// The place a file belongs to and the spelling given for it. Links and `..` lead to the one place their folder
+/// is. A folder that cannot be found is the place it was the last time under that spelling.
+async fn identity(store: &Store, file: &Path) -> Result<(String, String)> {
+    let data = store.data.as_deref().ok_or(UNAVAILABLE)?;
+    let spelling = kept(data, file)?;
+    if file
+        .parent()
+        .is_none_or(|folder| folder.canonicalize().is_err())
+    {
+        let known: Option<String> = sqlx::query_scalar(
+            "SELECT path FROM command_secret_places WHERE path=?1
+             UNION ALL SELECT place FROM command_secret_aliases WHERE spelling=?1",
+        )
+        .bind(&spelling)
+        .fetch_optional(store.readers())
+        .await?;
+        if let Some(place) = known {
+            return Ok((place, spelling));
+        }
+    }
+    Ok((kept(data, &real(file))?, spelling))
 }
 
 /// One place of the list.
@@ -71,20 +123,93 @@ struct Place {
     used: bool,
 }
 
-/// List a place. One that is found to be used may hold people forgotten long ago, so their forgets are open again.
+/// List a place under its real folder, and join to it the row its spelling had. One that is found to be used may
+/// hold people forgotten and names deleted long ago, so those are open again there.
 async fn note(store: &Store, file: &Path, used: bool) -> Result<String> {
-    let place = kept(store.data.as_deref().ok_or(UNAVAILABLE)?, file)?;
-    let known: Option<bool> =
-        sqlx::query_scalar("SELECT used FROM command_secret_places WHERE path=?")
-            .bind(&place)
-            .fetch_optional(store.readers())
-            .await?;
-    if known.is_none_or(|known| used && !known) {
+    let (place, spelling) = identity(store, file).await?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM command_secret_places WHERE path=?1 AND used>=?3)
+         AND (?1=?2 OR EXISTS(SELECT 1 FROM command_secret_aliases WHERE spelling=?2 AND place=?1))",
+    )
+    .bind(&place)
+    .bind(&spelling)
+    .bind(used)
+    .fetch_one(store.readers())
+    .await?;
+    if !known {
+        let place = place.clone();
         store
-            .write(Mutation::SecretPlace(place.clone(), used))
+            .write(Mutation::SecretPlace {
+                place,
+                spelling,
+                used,
+            })
             .await?;
     }
     Ok(place)
+}
+
+/// `note` in the writer. A place that becomes used here gets every open deletion too: whatever it holds is older
+/// than its first save through the Host. So the rows of a joined spelling are not needed any more.
+pub(crate) async fn list(
+    conn: &mut SqliteConnection,
+    place: &str,
+    spelling: &str,
+    used: bool,
+) -> Result<()> {
+    sqlx::query("DELETE FROM command_secret_aliases WHERE spelling=?")
+        .bind(place)
+        .execute(&mut *conn)
+        .await?;
+    let used: bool = sqlx::query_scalar(
+        "SELECT ?2 OR EXISTS(SELECT 1 FROM command_secret_places WHERE path=?1 AND used)",
+    )
+    .bind(spelling)
+    .bind(used)
+    .fetch_one(&mut *conn)
+    .await?;
+    let changed = sqlx::query(
+        "INSERT INTO command_secret_places(path,used) VALUES(?,?)
+         ON CONFLICT(path) DO UPDATE SET used=1 WHERE excluded.used AND NOT command_secret_places.used",
+    )
+    .bind(place)
+    .bind(used)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if used && changed == 1 {
+        sqlx::query("INSERT OR IGNORE INTO pending_secret_erasures(place,person) SELECT ?,person FROM forgotten_people")
+            .bind(place)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO pending_secret_deletes(place,person,name)
+             SELECT ?,person,name FROM pending_secret_deletes",
+        )
+        .bind(place)
+        .execute(&mut *conn)
+        .await?;
+    }
+    if spelling != place {
+        sqlx::query("UPDATE command_secret_aliases SET place=? WHERE place=?")
+            .bind(place)
+            .bind(spelling)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM command_secret_places WHERE path=?")
+            .bind(spelling)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "INSERT INTO command_secret_aliases(spelling,place) VALUES(?,?)
+             ON CONFLICT(spelling) DO UPDATE SET place=excluded.place",
+        )
+        .bind(spelling)
+        .bind(place)
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Whether credentials are or were being written there: the file, the writers' lock, which nothing removes, or a
@@ -139,7 +264,7 @@ async fn places(store: &Store) -> Result<Vec<Place>> {
             used,
         })
         .collect();
-    let present = kept(data, &current)?;
+    let (present, _) = identity(store, &current).await?;
     if places.iter().all(|place| place.kept != present) {
         places.push(Place {
             kept: present,
@@ -150,11 +275,12 @@ async fn places(store: &Store) -> Result<Vec<Place>> {
     Ok(places)
 }
 
-/// Mark the listed places that were used since they were last looked at.
+/// Mark the listed places that were used since they were last looked at, and join those that turn out to be one.
 async fn look(store: &Store) -> Result<()> {
     for place in places(store).await? {
-        if !place.used && traces(&place.file).unwrap_or(true) {
-            note(store, &place.file, true).await?;
+        let found = !place.used && traces(&place.file).unwrap_or(true);
+        if found || identity(store, &place.file).await?.0 != place.kept {
+            note(store, &place.file, place.used || found).await?;
         }
     }
     Ok(())
@@ -190,7 +316,7 @@ impl Removed {
 /// What was deleted in the present place.
 pub(crate) async fn removed(store: &Store) -> Result<Removed> {
     let current = store.command_secrets.clone().ok_or(UNAVAILABLE)?;
-    let place = kept(store.data.as_deref().ok_or(UNAVAILABLE)?, &current)?;
+    let (place, _) = identity(store, &current).await?;
     removed_at(store, &place).await
 }
 async fn removed_at(store: &Store, place: &str) -> Result<Removed> {
@@ -211,10 +337,12 @@ async fn removed_at(store: &Store, place: &str) -> Result<Removed> {
 /// What a delete means, found before its command's transaction.
 #[derive(Serialize, Deserialize)]
 pub struct Saves {
+    owners: Vec<String>,
+    name: String,
     /// The saves in the places that can be read.
     ids: Vec<String>,
-    /// Place, person and name for each used place that cannot.
-    unread: Vec<(String, String, String)>,
+    /// Those places.
+    read: Vec<String>,
 }
 
 /// What `owners` saved under one name, in every place. What was saved before ids were kept gets one now.
@@ -222,22 +350,17 @@ pub(crate) async fn saves(store: &Store, owners: &[String], name: &str) -> Resul
     look(store).await?;
     let fresh = crate::identity::new_id(&mut *store.readers().acquire().await?).await?;
     let places = places(store).await?;
-    let (owners, name) = (owners.to_vec(), name.to_owned());
+    let mut saves = Saves {
+        owners: owners.to_vec(),
+        name: name.to_owned(),
+        ids: Vec::new(),
+        read: Vec::new(),
+    };
     Ok(tokio::task::spawn_blocking(move || {
-        let mut saves = Saves {
-            ids: Vec::new(),
-            unread: Vec::new(),
-        };
         for place in places.into_iter().filter(|place| place.used) {
-            match named(&place.file, &owners, &name, &fresh) {
-                Ok(ids) => saves.ids.extend(ids),
-                Err(_) if valid_name(&name) => {
-                    for owner in &owners {
-                        let row = (place.kept.clone(), owner.clone(), name.clone());
-                        saves.unread.push(row);
-                    }
-                }
-                Err(_) => {}
+            if let Ok(ids) = named(&place.file, &saves.owners, &saves.name, &fresh) {
+                saves.ids.extend(ids);
+                saves.read.push(place.kept);
             }
         }
         saves
@@ -245,10 +368,7 @@ pub(crate) async fn saves(store: &Store, owners: &[String], name: &str) -> Resul
     .await?)
 }
 fn named(path: &Path, owners: &[String], name: &str, fresh: &str) -> Result<Vec<String>> {
-    if !traces(path)? {
-        return Err(UNAVAILABLE.into());
-    }
-    let _held = hold(&path.with_file_name(LOCK))?;
+    let _held = hold(path, false)?;
     let mut ids = Vec::new();
     rewrite(path, |entries| {
         let mut changed = false;
@@ -270,8 +390,8 @@ fn named(path: &Path, owners: &[String], name: &str, fresh: &str) -> Result<Vec<
     Ok(ids)
 }
 
-/// Delete saves, in the transaction of the command that asked. Says whether one was there until now, and
-/// whether a place is left that could not be read.
+/// Delete saves, in the transaction of the command that asked. The name stays open in every used place on the list
+/// now that was not read. Says whether one was there until now, and whether such a place is left.
 pub(crate) async fn delete(conn: &mut SqliteConnection, saves: &Saves) -> Result<(bool, bool)> {
     let deleted =
         sqlx::query("INSERT OR IGNORE INTO secret_removals SELECT value FROM json_each(?)")
@@ -280,19 +400,33 @@ pub(crate) async fn delete(conn: &mut SqliteConnection, saves: &Saves) -> Result
             .await?
             .rows_affected()
             > 0;
+    if !valid_name(&saves.name) {
+        return Ok((deleted, false));
+    }
+    let read = serde_json::to_string(&saves.read)?;
     sqlx::query(
         "INSERT OR IGNORE INTO pending_secret_deletes(place,person,name)
-         SELECT value->>0,value->>1,value->>2 FROM json_each(?)",
+         SELECT p.path,o.value,?3 FROM command_secret_places p,json_each(?2) o
+         WHERE p.used AND p.path NOT IN(SELECT value FROM json_each(?1))",
     )
-    .bind(serde_json::to_string(&saves.unread)?)
-    .execute(conn)
+    .bind(&read)
+    .bind(serde_json::to_string(&saves.owners)?)
+    .bind(&saves.name)
+    .execute(&mut *conn)
     .await?;
-    Ok((deleted, !saves.unread.is_empty()))
+    let unread = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM command_secret_places
+         WHERE used AND path NOT IN(SELECT value FROM json_each(?)))",
+    )
+    .bind(read)
+    .fetch_one(conn)
+    .await?;
+    Ok((deleted, unread))
 }
 
 /// Take every forgotten person's entries and every deleted save out of all places, also what was stored while the
-/// person was being forgotten, then settle the rows read before the files were. One place that cannot be cleared
-/// keeps them all.
+/// person was being forgotten. Each place settles the rows read before its file was; the ids of deleted saves stay
+/// until every used place was checked for them.
 pub(crate) async fn clear(store: &Store) -> Result<()> {
     match remaining(store).await?[..] {
         [] => Ok(()),
@@ -303,32 +437,34 @@ pub(crate) async fn clear(store: &Store) -> Result<()> {
 /// Clear every place, and name those that could not be.
 async fn remaining(store: &Store) -> Result<Vec<PathBuf>> {
     look(store).await?;
-    let settled = pending(store).await?;
-    let done: Vec<String> = removed(store).await?.ids.into_iter().collect();
-    let mut left = Vec::new();
+    let ids: Vec<String> = removed(store).await?.ids.into_iter().collect();
+    let (mut left, mut checked) = (Vec::new(), Vec::new());
     for place in places(store).await? {
-        if settle(store, &place).await.is_err() {
-            left.push(place.file);
+        match settle(store, &place).await {
+            Ok(()) if place.used => checked.push(place.kept),
+            Ok(()) => {}
+            Err(_) => left.push(place.file),
         }
     }
-    if left.is_empty() && !(settled.is_empty() && done.is_empty()) {
-        store.write(Mutation::SecretsErased(settled, done)).await?;
+    if left.is_empty() && !ids.is_empty() {
+        store
+            .write(Mutation::SecretsRemoved { ids, checked })
+            .await?;
     }
     Ok(left)
 }
 
 /// Clear one place.
 async fn settle(store: &Store, place: &Place) -> Result<()> {
-    if !traces(&place.file)? {
-        // It may only be unmounted, so what it held is not known.
-        return if place.used {
-            Err(UNAVAILABLE.into())
-        } else {
-            Ok(())
-        };
+    if !place.used {
+        let people = owed(store, &place.kept).await?;
+        if traces(&place.file)? {
+            return Err(UNAVAILABLE.into());
+        }
+        return settled(store, place, people, Vec::new()).await;
     }
-    let held = enter(&place.file).await?;
-    catch_up(store, &place.kept, &place.file).await?;
+    let held = enter(&place.file, false).await?;
+    catch_up(store, place).await?;
     let file = place.file.clone();
     tokio::task::spawn_blocking(move || {
         let done = abandoned(&file);
@@ -338,44 +474,73 @@ async fn settle(store: &Store, place: &Place) -> Result<()> {
     .await?
 }
 
-/// The writers' lock of a place.
-async fn enter(file: &Path) -> Result<File> {
-    let lock = file.with_file_name(LOCK);
-    tokio::task::spawn_blocking(move || hold(&lock)).await?
+/// The forgotten people a place was not checked for yet.
+async fn owed(store: &Store, place: &str) -> Result<Vec<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT person FROM pending_secret_erasures WHERE place=?")
+            .bind(place)
+            .fetch_all(store.readers())
+            .await?,
+    )
 }
 
-/// With the lock held: whatever is due in this place. The rows are read under the lock and a save comes here
-/// first, so a name on them is never one that was saved after its delete.
-async fn catch_up(store: &Store, place: &str, file: &Path) -> Result<()> {
-    let forgotten: HashSet<String> = sqlx::query_scalar("SELECT person FROM forgotten_people")
-        .fetch_all(store.readers())
-        .await?
-        .into_iter()
-        .collect();
-    let removed = removed_at(store, place).await?;
-    let names: Vec<_> = removed.names.iter().cloned().collect();
-    let file = file.to_owned();
-    tokio::task::spawn_blocking(move || erase(&file, &forgotten, &removed)).await??;
-    if !names.is_empty() {
+/// These rows are done in this place. For one that held nothing they are, unless it is used by now.
+async fn settled(
+    store: &Store,
+    place: &Place,
+    people: Vec<String>,
+    names: Vec<(String, String)>,
+) -> Result<()> {
+    if !(people.is_empty() && names.is_empty()) {
         store
-            .write(Mutation::SecretNamesGone(place.to_owned(), names))
+            .write(Mutation::SecretPlaceSettled {
+                place: place.kept.clone(),
+                used: place.used,
+                people,
+                names,
+            })
             .await?;
     }
     Ok(())
 }
 
-/// A place an operator says is gone for good, with everything it held. One that is there is cleared, never dropped.
-pub(super) async fn gone(store: &Store, path: &str) -> Result<Value> {
-    let file = std::path::absolute(path)?;
-    let place = places(store)
+/// The writers' lock of a place.
+async fn enter(file: &Path, begins: bool) -> Result<File> {
+    let file = file.to_owned();
+    tokio::task::spawn_blocking(move || hold(&file, begins)).await?
+}
+
+/// With the lock held: whatever is due in this place. The rows are read under the lock and a save comes here
+/// first, so a name on them is never one that was saved after its delete.
+async fn catch_up(store: &Store, place: &Place) -> Result<()> {
+    let people = owed(store, &place.kept).await?;
+    let forgotten: HashSet<String> = sqlx::query_scalar("SELECT person FROM forgotten_people")
+        .fetch_all(store.readers())
         .await?
         .into_iter()
-        .find(|place| place.file == file)
+        .collect();
+    let removed = removed_at(store, &place.kept).await?;
+    let names: Vec<_> = removed.names.iter().cloned().collect();
+    let file = place.file.clone();
+    tokio::task::spawn_blocking(move || erase(&file, &forgotten, &removed)).await??;
+    settled(store, place, people, names).await
+}
+
+/// A place an operator says is gone for good, with everything it held. One that is there is cleared, never dropped.
+pub(super) async fn gone(store: &Store, path: &str) -> Result<Value> {
+    look(store).await?;
+    let (named, spelling) = identity(store, &std::path::absolute(path)?).await?;
+    let places = places(store).await?;
+    let place = [named, spelling]
+        .iter()
+        .find_map(|name| places.iter().find(|place| place.kept == *name))
         .ok_or("not_found")?;
-    if traces(&file)? {
+    if traces(&place.file)? {
         return Err("secret_place_in_use".into());
     }
-    store.write(Mutation::SecretPlaceGone(place.kept)).await?;
+    store
+        .write(Mutation::SecretPlaceGone(place.kept.clone()))
+        .await?;
     Ok(json!({"removed":true}))
 }
 
@@ -402,11 +567,24 @@ pub(crate) async fn save(store: &Store, person: &str, name: &str, value: &str) -
         return Err("invalid_value".into());
     }
     let path = store.command_secrets.clone().ok_or(UNAVAILABLE)?;
-    let held = enter(&path).await.map_err(|_| "secret_unavailable")?;
+    look(store).await?;
+    let (named, _) = identity(store, &path).await?;
+    // Only a place that was never used may be empty. A used one without its files is away.
+    let begins = places(store)
+        .await?
+        .iter()
+        .all(|place| place.kept != named || !place.used);
+    let held = enter(&path, begins)
+        .await
+        .map_err(|_| "secret_unavailable")?;
     // Before the first byte: a stop after the write must not leave a place nobody clears.
-    let place = note(store, &path, true).await?;
+    let place = Place {
+        kept: note(store, &path, true).await?,
+        file: path.to_path_buf(),
+        used: true,
+    };
     let owners: Option<String> = sqlx::query_scalar(
-        "SELECT (SELECT json_group_array(id) FROM (SELECT id FROM persons WHERE id=r.id OR current_root=r.id ORDER BY id!=r.id,id))
+        "SELECT (SELECT json_group_array(id) FROM (SELECT id,id<>r.id AS child FROM persons WHERE id=r.id OR current_root=r.id ORDER BY child,id))
          FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id)
          WHERE p.id=? AND p.enabled AND r.enabled
          AND NOT EXISTS(SELECT 1 FROM forgotten_people f WHERE f.person IN(p.id,r.id))",
@@ -416,7 +594,7 @@ pub(crate) async fn save(store: &Store, person: &str, name: &str, value: &str) -
     .await?;
     let owners: Vec<String> = serde_json::from_str(&owners.ok_or("secret_owner_required")?)?;
     // An open deletion is of the value before this one.
-    catch_up(store, &place, &path)
+    catch_up(store, &place)
         .await
         .map_err(|_| "secret_unavailable")?;
     let id = crate::identity::new_id(&mut *store.readers().acquire().await?).await?;
@@ -467,10 +645,7 @@ fn put(path: &Path, owners: &[String], name: &str, saved: Value) -> Result<()> {
 /// Where the file is, whether every place is clear of forgotten people now, and which are not.
 pub(super) async fn check(store: &Store) -> Result<Value> {
     let path = store.command_secrets.clone().ok_or(UNAVAILABLE)?;
-    // A `yuki` of an earlier version writes the file itself and asks for this afterwards.
-    if traces(&path)? {
-        note(store, &path, true).await?;
-    }
+    // A `yuki` of an earlier version writes the file itself and asks for this afterwards; the look finds it.
     let left = remaining(store).await;
     let names: Vec<_> = left
         .iter()
@@ -649,8 +824,11 @@ fn select(
     if !folder.try_exists()? {
         return Err(missing(names.first().ok_or(UNAVAILABLE)?).into());
     }
+    if !traces(path)? {
+        return Err(missing(names.first().ok_or(UNAVAILABLE)?).into());
+    }
     let root = Root::open(&folder.canonicalize()?)?;
-    let _held = hold(&folder.join(LOCK))?;
+    let _held = hold(path, false)?;
     let mut entries: Map<String, Value> = match root.private_snapshot_optional(FILE)? {
         Some(current) if !current.data.is_empty() => {
             serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE)?
@@ -694,16 +872,36 @@ fn select(
     Ok(selected)
 }
 
-/// The writers' lock. They hold it for one read and one write of a small file.
-fn hold(path: &Path) -> Result<File> {
+/// The writers' lock of the place of `path`, held for one read and one write of a small file. Unless a place
+/// `begins` here, nothing makes the lock of one that shows no other trace: it would say that the place is back.
+fn hold(path: &Path, begins: bool) -> Result<File> {
+    let lock = path.with_file_name(LOCK);
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o660);
-    }
-    let file = options.open(path)?;
+    options.read(true).write(true).truncate(false);
+    let file = match options.open(&lock) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if !begins && !traces(path)? {
+                return Err(UNAVAILABLE.into());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o660);
+            }
+            let file = options.create(true).open(&lock)?;
+            // The place may have gone since it was looked at, and this lock be in the empty folder under it.
+            if !begins
+                && [FILE, STAGED]
+                    .iter()
+                    .all(|name| path.with_file_name(name).symlink_metadata().is_err())
+            {
+                std::fs::remove_file(&lock)?;
+                return Err(UNAVAILABLE.into());
+            }
+            file
+        }
+        file => file?,
+    };
     for _ in 0..50 {
         match file.try_lock() {
             Ok(()) => return Ok(file),
@@ -723,7 +921,7 @@ mod tests {
         if !traces(path)? {
             return Ok(false);
         }
-        let _held = hold(&path.with_file_name(LOCK))?;
+        let _held = hold(path, false)?;
         let before = std::fs::read(path).ok();
         super::erase(path, forgotten, removed)?;
         abandoned(path)?;
@@ -738,6 +936,159 @@ mod tests {
             ids: HashSet::new(),
             names: names.collect(),
         }
+    }
+
+    const ME: &str = "00000000-0000-4000-8000-000000000001";
+
+    /// A deployment with one person, whose credentials are beside `now/model_profiles.toml`.
+    struct Deployment {
+        root: PathBuf,
+        store: Store,
+        db: SqliteConnection,
+    }
+    impl Deployment {
+        async fn new(name: &str) -> Self {
+            let folder = format!("yuki-secret-{name}-{}", std::process::id());
+            let root = std::env::temp_dir().join(folder);
+            for below in ["data", "now", "former"] {
+                std::fs::create_dir_all(root.join(below)).unwrap();
+            }
+            let data = root.join("data");
+            crate::store::bootstrap(&data).await.unwrap();
+            let owner = crate::config::Owner::acquire(&data).unwrap();
+            let mut store = Store::open(&owner).await.unwrap();
+            store.command_secrets = Some(root.join("now").join(FILE).into());
+            store.data = Some(data.as_path().into());
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(data.join("core.sqlite"))
+                .foreign_keys(true);
+            let mut db = <SqliteConnection as sqlx::Connection>::connect_with(&options)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO persons(id) VALUES(?)")
+                .bind(ME)
+                .execute(&mut db)
+                .await
+                .unwrap();
+            Self { root, store, db }
+        }
+        fn file(&self, folder: &str) -> PathBuf {
+            self.root.join(folder).join(FILE)
+        }
+        async fn listed(&self) -> Vec<String> {
+            let places = places(&self.store).await.unwrap();
+            places.into_iter().map(|place| place.kept).collect()
+        }
+        fn end(self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_save_needs_its_used_place_back() {
+        let d = Deployment::new("save").await;
+        save(&d.store, ME, "KEY", "a value").await.unwrap();
+        std::fs::rename(d.root.join("now"), d.root.join("away")).unwrap();
+        std::fs::create_dir(d.root.join("now")).unwrap();
+        let refused = save(&d.store, ME, "KEY", "another").await.unwrap_err();
+        assert_eq!(refused.to_string(), "secret_unavailable");
+        assert!(!traces(&d.file("now")).unwrap());
+        std::fs::remove_dir(d.root.join("now")).unwrap();
+        std::fs::rename(d.root.join("away"), d.root.join("now")).unwrap();
+        save(&d.store, ME, "KEY", "another").await.unwrap();
+        d.end();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_spelling_of_a_folder_is_one_place() {
+        let d = Deployment::new("spelling").await;
+        let store = &d.store;
+        let (former, link) = (d.file("former"), d.file("link"));
+        // Listed under the link while that led nowhere, then found to be the folder.
+        std::os::unix::fs::symlink(d.root.join("former"), d.root.join("link")).unwrap();
+        std::fs::rename(d.root.join("former"), d.root.join("away")).unwrap();
+        note(store, &link, true).await.unwrap();
+        assert_eq!(d.listed().await.len(), 2);
+        std::fs::rename(d.root.join("away"), d.root.join("former")).unwrap();
+        std::fs::write(&former, "{}").unwrap();
+        let dots = d.root.join("data/../former").join(FILE);
+        for spelled in [&dots, &former, &link] {
+            note(store, spelled, true).await.unwrap();
+        }
+        let expected = [format!("../former/{FILE}"), format!("../now/{FILE}")];
+        assert_eq!(d.listed().await, expected);
+        // An operator may use any of them once it is away.
+        for spelled in [&link, &dots, &former] {
+            std::fs::rename(d.root.join("former"), d.root.join("away")).unwrap();
+            gone(store, spelled.to_str().unwrap()).await.unwrap();
+            assert_eq!(d.listed().await, expected[1..]);
+            std::fs::rename(d.root.join("away"), d.root.join("former")).unwrap();
+            note(store, &link, true).await.unwrap();
+            note(store, &dots, true).await.unwrap();
+        }
+        d.end();
+    }
+
+    #[tokio::test]
+    async fn a_place_given_up_meanwhile_gets_no_open_deletion() {
+        let mut d = Deployment::new("given-up").await;
+        let former = d.file("former");
+        note(&d.store, &former, true).await.unwrap();
+        let chosen = saves(&d.store, &[ME.to_owned()], "KEY").await.unwrap();
+        let open = "SELECT count(*) FROM pending_secret_deletes";
+        assert_eq!(delete(&mut d.db, &chosen).await.unwrap(), (false, true));
+        let rows: i64 = sqlx::query_scalar(open).fetch_one(&mut d.db).await.unwrap();
+        assert_eq!(rows, 1);
+        gone(&d.store, former.to_str().unwrap()).await.unwrap();
+        assert_eq!(delete(&mut d.db, &chosen).await.unwrap(), (false, false));
+        let rows: i64 = sqlx::query_scalar(open).fetch_one(&mut d.db).await.unwrap();
+        assert_eq!(rows, 0);
+        d.end();
+    }
+
+    #[tokio::test]
+    async fn a_cleaning_settles_only_the_place_it_checked() {
+        let d = Deployment::new("batch").await;
+        let forget = super::super::Action::Forget {
+            key: "forget".into(),
+            person: ME.into(),
+        };
+        super::super::invoke(&d.store, forget).await.unwrap();
+        assert!(pending(&d.store).await.unwrap().is_empty());
+        let first = Place {
+            kept: note(&d.store, &d.file("now"), true).await.unwrap(),
+            file: d.file("now"),
+            used: true,
+        };
+        let people = owed(&d.store, &first.kept).await.unwrap();
+        assert_eq!(people, [ME]);
+        // Another place turns out to be used while the first is being cleaned.
+        let second = note(&d.store, &d.file("former"), true).await.unwrap();
+        settled(&d.store, &first, people, Vec::new()).await.unwrap();
+        assert!(owed(&d.store, &first.kept).await.unwrap().is_empty());
+        assert_eq!(owed(&d.store, &second).await.unwrap(), [ME]);
+        d.end();
+    }
+
+    #[test]
+    fn a_used_place_that_is_away_gets_no_lock() {
+        let folder = std::env::temp_dir().join(format!("yuki-secret-away-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join(FILE);
+        let (me, wanted) = (["me".to_owned()], ["KEY".to_owned()]);
+        assert!(hold(&path, false).is_err());
+        assert!(named(&path, &me, "KEY", "1").is_err());
+        assert!(resolve(&path, &me, &wanted, "now", &Removed::default()).is_err());
+        assert!(!traces(&path).unwrap());
+        // Its own file, or a first save there, is another matter.
+        std::fs::write(&path, "{}").unwrap();
+        drop(hold(&path, false).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(folder.join(LOCK)).unwrap();
+        drop(hold(&path, true).unwrap());
+        assert!(traces(&path).unwrap());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

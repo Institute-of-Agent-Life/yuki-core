@@ -154,12 +154,24 @@ pub enum Mutation {
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     LimitSwitch(Box<crate::ingress::limits::Switch>),
     Privacy(crate::privacy::Action),
-    /// These people have no command secrets left, and these deleted ones are in no file.
-    SecretsErased(Vec<String>, Vec<String>),
-    /// A place of command credentials, and whether it was used.
-    SecretPlace(String, bool),
-    /// Deleted names, person and name, that are out of this place.
-    SecretNamesGone(String, Vec<(String, String)>),
+    /// Deleted saves that are in no file, if these are all the used places.
+    SecretsRemoved {
+        ids: Vec<String>,
+        checked: Vec<String>,
+    },
+    /// A place of command credentials, the spelling it was found under, and whether it was used.
+    SecretPlace {
+        place: String,
+        spelling: String,
+        used: bool,
+    },
+    /// Forgotten people and deleted names that are out of this place.
+    SecretPlaceSettled {
+        place: String,
+        used: bool,
+        people: Vec<String>,
+        names: Vec<(String, String)>,
+    },
     SecretPlaceGone(String),
     Search(Box<crate::model::search::Change>),
     Drawing(Box<crate::model::drawing::Change>),
@@ -393,55 +405,58 @@ impl Driver for SqliteDriver {
             Mutation::Privacy(action) => {
                 return crate::privacy::apply(self.connection(), action).await;
             }
-            Mutation::SecretsErased(people, deleted) => {
+            Mutation::SecretsRemoved { ids, checked } => {
                 sqlx::query(
-                    "DELETE FROM secret_removals WHERE id IN(SELECT value FROM json_each(?))",
+                    "DELETE FROM secret_removals WHERE id IN(SELECT value FROM json_each(?1))
+                     AND NOT EXISTS(SELECT 1 FROM command_secret_places
+                      WHERE used AND path NOT IN(SELECT value FROM json_each(?2)))",
                 )
-                .bind(serde_json::to_string(deleted)?)
+                .bind(serde_json::to_string(ids)?)
+                .bind(serde_json::to_string(checked)?)
                 .execute(self.connection())
                 .await?;
-                sqlx::query("DELETE FROM pending_secret_erasures WHERE person IN(SELECT value FROM json_each(?))")
-                    .bind(serde_json::to_string(people)?)
-                    .execute(self.connection())
-                    .await?;
                 return Ok(Value::Null);
             }
-            Mutation::SecretPlace(path, used) => {
-                let changed = sqlx::query("INSERT INTO command_secret_places(path,used) VALUES(?,?)
-                     ON CONFLICT(path) DO UPDATE SET used=1 WHERE excluded.used AND NOT command_secret_places.used")
-                    .bind(path)
-                    .bind(used)
-                    .execute(self.connection())
-                    .await?
-                    .rows_affected();
-                if *used && changed == 1 {
-                    sqlx::query("INSERT OR IGNORE INTO pending_secret_erasures SELECT person FROM forgotten_people")
-                        .execute(self.connection())
-                        .await?;
-                }
+            Mutation::SecretPlace {
+                place,
+                spelling,
+                used,
+            } => {
+                crate::privacy::secrets::list(self.connection(), place, spelling, *used).await?;
                 return Ok(Value::Null);
             }
-            Mutation::SecretNamesGone(place, rows) => {
+            Mutation::SecretPlaceSettled {
+                place,
+                used,
+                people,
+                names,
+            } => {
+                sqlx::query(
+                    "DELETE FROM pending_secret_erasures WHERE place=?1
+                     AND person IN(SELECT value FROM json_each(?2))
+                     AND (SELECT used FROM command_secret_places WHERE path=?1)<=?3",
+                )
+                .bind(place)
+                .bind(serde_json::to_string(people)?)
+                .bind(used)
+                .execute(self.connection())
+                .await?;
                 sqlx::query(
                     "DELETE FROM pending_secret_deletes WHERE place=? AND (person,name) IN(
                      SELECT value->>0,value->>1 FROM json_each(?))",
                 )
                 .bind(place)
-                .bind(serde_json::to_string(rows)?)
+                .bind(serde_json::to_string(names)?)
                 .execute(self.connection())
                 .await?;
                 return Ok(Value::Null);
             }
             Mutation::SecretPlaceGone(path) => {
-                for statement in [
-                    "DELETE FROM command_secret_places WHERE path=?",
-                    "DELETE FROM pending_secret_deletes WHERE place=?",
-                ] {
-                    sqlx::query(statement)
-                        .bind(path)
-                        .execute(self.connection())
-                        .await?;
-                }
+                // Its spellings and what was open there go with it.
+                sqlx::query("DELETE FROM command_secret_places WHERE path=?")
+                    .bind(path)
+                    .execute(self.connection())
+                    .await?;
                 return Ok(Value::Null);
             }
             Mutation::Search(c) => return crate::model::search::apply(self.connection(), c).await,
