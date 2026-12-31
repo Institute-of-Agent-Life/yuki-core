@@ -494,8 +494,18 @@ async fn request(store: &Store, job: &Job) -> Result<Drawn> {
 
 fn drawn_but(code: &'static str, problem: &str, address: &str) -> Failure {
     let mut message = format!("图已经画好并计费，但{problem}；不要直接重画，先告诉对方");
-    if !address.is_empty() {
-        message += &format!("。原图临时地址，可用 run_command 下载：{address}");
+    // The query of such an address is what opens it, so it stays out of anything that is kept.
+    if let Ok(mut bare) = reqwest::Url::parse(address) {
+        let signed =
+            bare.query().is_some() || !bare.username().is_empty() || bare.password().is_some();
+        bare.set_query(None);
+        bare.set_fragment(None);
+        let _ = (bare.set_username(""), bare.set_password(None));
+        message += &if signed {
+            format!("。原图的地址要带签名才打得开，签名没有保存：{bare}")
+        } else {
+            format!("。原图临时地址，可用 run_command 下载：{bare}")
+        };
     }
     Failure { code, message }
 }

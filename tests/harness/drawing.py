@@ -268,6 +268,9 @@ UNPROVEN = {
     "an address": (429, {"error": {"code": "rate_limit_exceeded"}, "images": [{"url": "http://127.0.0.1:1/a.png"}]}),
     "a success": (529, {"status": "succeeded"}),
     "no JSON": (503, b"<html>busy</html>"),
+    "a picture inside it": (429, {"error": {"code": "insufficient_quota", "data": [{"b64_json": "YQ=="}]}}),
+    "a success beside it": (200, {"status": "succeeded", "error": {"code": "insufficient_quota"}}),
+    "status 200 and no JSON": (200, b"<html>ok</html>"),
 }
 # T4537: a failed answer that was worked on, its named error, and its (input tokens, reported cost).
 SPENT = {
@@ -578,6 +581,15 @@ def references(ctx, evidence):
                              [row["state"] for row in studio.attempts(gone.result)]),
                       ("image_download_failed", True, True, ["response"]))
             ctx.witness(E2E + "test_a_result_by_address_is_fetched_at_once_and_named_by_its_bytes", by_bytes, kept)
+            signed = studio.draw({"prompt": "一片草地"}, (http, (
+                {"data": [{"url": address + "?signature=drawing-secret"}]}, 0)))
+            ctx.equal("a signed address is reported without what signs it and is kept nowhere",
+                      (signed.result.get("error"), address in signed.result["message"],
+                       "drawing-secret" in json.dumps(signed.result),
+                       studio.o.rows("SELECT (SELECT count(*) FROM drawings WHERE instr(result,'drawing-secret'))"
+                                     "+(SELECT count(*) FROM model_attempts WHERE instr(response,'drawing-secret'))"
+                                     "+(SELECT count(*) FROM operations WHERE instr(result,'drawing-secret'))")),
+                      ("image_download_failed", True, False, [(0,)]))
             studio.close()
 
         studio.profiles({"main": profile(base(http), "minimax")})
