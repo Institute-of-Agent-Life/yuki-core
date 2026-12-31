@@ -5,11 +5,14 @@ stand-in that records what reached it."""
 
 import json
 import os
+import signal
 import socket
 import sqlite3
 import subprocess
 import threading
 import time
+import urllib.request
+import uuid
 from contextlib import closing
 
 from tests.harness.compact import Owner, call, reply
@@ -31,6 +34,25 @@ OLD = {
     "pipe-keep": ({"command": "x", "on_finish": "keep"}, "confirmed", "run-keep"),
     "lost": ({"command": "x", "tty": False}, "unknown", None),
     "refused": ({"command": "x"}, "failed", None),
+    "over": ({"command": "x"}, "confirmed", "run-over"),
+    "seen": ({"command": "x"}, "confirmed", "run-seen"),
+    "failing": ({"command": "x"}, "failed", "run-failing"),
+    "unbound": ({"command": "x"}, "failed", None),
+}
+# What was stored as the answers to them, by call.
+TOLD = {
+    "over": {"ok": True, "data": {"run_id": "run-over", "status": "succeeded", "pending": False, "exit_code": 0}},
+    "seen": {"ok": True, "data": {"run_id": "run-seen", "status": "running", "pending": True}},
+    "look": {"ok": True, "data": {"run_id": "run-seen", "status": "failed", "pending": False, "exit_code": 7}},
+    "failing": {"ok": False, "error": "timeout",
+                "data": {"run_id": "run-failing", "status": "failed", "pending": False, "exit_code": -9}},
+    "unbound": {"ok": False, "error": "observation_failed", "data": {"run_id": "run-x", "status": "running", "pending": True}},
+}
+# Commands of that store on a computer had no record: the turn, the arguments, the answer.
+AWAY = {
+    "far-over": ("turn", {"command": "x"}, {"status": "succeeded", "pending": False, "exit_code": 0}),
+    "far-runs": ("turn", {"command": "x", "on_finish": "close"}, {"status": "running", "pending": True}),
+    "far-loose": ("loose", {"command": "x"}, {"status": "running", "pending": True}),
 }
 
 
@@ -55,26 +77,54 @@ def upgrade(ctx):
             INSERT INTO root_budgets(root,max_requests,max_units) VALUES('turn',2,400);
             INSERT INTO work_nodes(id,root,owner_execution,principal,entry,budget,profile,status,updated)
               VALUES('work','work','turn','{ACTOR}','private','turn','{{}}','active',1);
+            UPDATE executions SET work_id='work' WHERE id='turn';
+            INSERT INTO work_runs VALUES('turn','work','start','start');
+            INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+              VALUES(2,'scope','other','private','a','{ACTOR}','human','self',1,'{{}}','[]');
+            INSERT INTO accepted_sources VALUES(2);
+            INSERT INTO executions(id,source,original_actor,state) VALUES('loose',2,'{ACTOR}','held');
+            INSERT INTO device_origins VALUES('laptop','{ACTOR}');
+            INSERT INTO personal_devices(id,token_hash,purpose,label,created) VALUES('laptop','hash','connector','laptop',1);
             COMMIT;""")
-        for name, (args, state, run) in {**OLD, "read": ({"run_id": "run-tty"}, "confirmed", None)}.items():
+        for name, (args, state, run) in {**OLD, "read": ({"run_id": "run-tty"}, "confirmed", None),
+                                          "look": ({"run_id": "run-seen"}, "confirmed", None)}.items():
             db.execute("INSERT INTO operations(namespace,operation_id,action,target,payload,state,result)"
                        " VALUES('turn',?,'external','run_command','{}',?,'{}')", (name, state))
             db.execute("INSERT INTO host_calls(handle,plugin,revision,generation,execution,operation,method,args,state)"
                        " VALUES(?,'env','r1','g1','turn',?,'tool.call',?,?)", (name, name, json.dumps(args), state))
-            tool, launch = ("terminal_read", "tty") if name == "read" else ("terminal_exec", None)
+            if name in TOLD:
+                db.execute("UPDATE host_calls SET result=? WHERE handle=?", (json.dumps(TOLD[name]), name))
+            tool, launch = {"read": ("terminal_read", "tty"), "look": ("terminal_read", "seen")}.get(name, ("terminal_exec", None))
             db.execute("INSERT INTO terminal_work_calls(handle,work,plugin,deployment,tool,launch,run) VALUES(?,'work','env','d',?,?,?)",
                        (name, tool, launch, run))
+        for name, (turn, args, data) in AWAY.items():
+            db.execute("INSERT INTO operations(namespace,operation_id,action,target,payload,state,result)"
+                       " VALUES(?,?,'external','run_command','{}','confirmed','{}')", (turn, name))
+            db.execute("INSERT INTO host_calls(handle,plugin,revision,generation,execution,operation,method,args,state,result)"
+                       " VALUES(?,'env','r1','g1',?,?,'tool.call',?,'confirmed',?)",
+                       (name, turn, name, json.dumps({**args, "device_id": "laptop"}),
+                        json.dumps({"ok": True, "data": {"run_id": name, **data}})))
         db.commit()
         ctx.equal("the older store's commands have no foreign key violation",
                   db.execute("PRAGMA foreign_key_check").fetchall(), [])
     svc.command("migrate")
     with closing(sqlite3.connect(store.as_uri() + "?mode=ro", uri=True)) as db:
         kept = {r[0]: r[1:] for r in db.execute("SELECT handle,finish,stage,settled,run,launch FROM terminal_work_calls")}
+        ends = {r[0]: r[1:] for r in db.execute("SELECT handle,ended,exit_code FROM terminal_work_calls WHERE ended IS NOT NULL")}
+        places = dict(db.execute("SELECT handle,device FROM terminal_work_calls WHERE device IS NOT NULL"))
     ctx.equal("a command of an older store keeps what its own arguments say of its end", kept, {
         "tty": ("keep", "bound", 0, "run-tty", None), "tty-close": ("close", "bound", 0, "run-close", None),
         "pipe": ("wait", "bound", 0, "run-pipe", None), "pipe-keep": ("keep", "bound", 0, "run-keep", None),
         "lost": ("wait", "sent", 0, None, None), "refused": ("wait", "refused", 1, None, None),
-        "read": (None, None, 0, None, "tty")})
+        "read": (None, None, 0, None, "tty"),
+        "over": ("wait", "ended", 0, "run-over", None), "seen": ("wait", "ended", 0, "run-seen", None),
+        "failing": ("wait", "ended", 0, "run-failing", None), "unbound": ("wait", "sent", 0, None, None),
+        "look": (None, None, 0, None, "seen"),
+        "far-over": ("wait", "ended", 1, "far-over", None), "far-runs": ("close", "bound", 0, "far-runs", None)})
+    ctx.equal("an older command's end is the one its stored answers tell", ends, {
+        "over": ("succeeded", 0), "seen": ("failed", 7), "failing": ("failed", -9), "far-over": ("succeeded", 0)})
+    ctx.equal("an older command on a computer has a record only where its Work is proven", places,
+              {"far-over": "laptop", "far-runs": "laptop"})
     return kept
 
 
@@ -103,6 +153,15 @@ class Desk:
 
     def record(self, handle):
         return self.owner.rows("SELECT stage,run,ended,exit_code,settled FROM terminal_work_calls WHERE handle=?", handle)[0]
+
+    def doubt(self, handle):
+        return self.owner.rows("SELECT doubt FROM terminal_work_calls WHERE handle=?", handle)[0][0]
+
+    def later(self, handle, seconds=601):
+        """While the Host is stopped, that much time passes over a doubt."""
+        with closing(sqlite3.connect(self.owner.svc.data / "core.sqlite")) as db:
+            db.execute("UPDATE terminal_work_calls SET doubted=doubted-? WHERE handle=?", (seconds, handle))
+            db.commit()
 
     def work(self, handle):
         return self.owner.rows("SELECT w.id,w.status FROM terminal_work_calls t JOIN work_nodes w ON w.id=t.work"
@@ -263,6 +322,154 @@ def in_environment(ctx, manager):
             "pages": pages, "manager": sorted({f["method"] for f in jobs.frames})}
 
 
+def in_another_environment(ctx, manager):
+    """A Manager that knows which store of runs it is: only the one a command went to can say what became of it."""
+    owner = Owner(ctx, "command-managers", 63)
+    peer = manager(owner, ctx.working / "managers-peer")
+    secrets = owner.svc.data / "command.secrets.json"
+    secrets.write_text(json.dumps({owner.actor: {NAME: {"value": VALUE}}}))
+    secrets.chmod(0o600)
+
+    def answer(frame, body):
+        peer.seq += 1
+        out = peer.folder / f"cmd-{peer.seq}.json"
+        out.with_suffix(".tmp").write_text(json.dumps({"id": frame["id"], "reply": body}))
+        out.with_suffix(".tmp").replace(out)
+
+    with Recorder() as model, environment() as (address, jobs):
+        jobs.become("first")
+        env = {**os.environ, "YUKI_ENV_MANAGER_SOCKET": address}
+        owner.config(model, binding=False)
+        with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
+            cfg.write(peer.config(ctx, ["terminal_exec", "terminal_read", "terminal_control"], grants=GRANTS))
+        desk = Desk(ctx, owner, model)
+
+        def send(key):
+            reply(desk.answer, calls=[call(key, "run_command", {"command": "bounded fixture"})])
+            frame = peer.take()
+            return frame["params"]["handle"], frame
+
+        def looked(handle):
+            return [f for f in jobs.sent("get_code_run_by_request") if f["args"]["request_id"] == handle]
+
+        def private(key):
+            before = len(jobs.sent("terminal_exec_private"))
+            reply(desk.answer, calls=[call(key, "run_command", {"command": "true", "secrets": [NAME]})])
+            owner.until(lambda: len(jobs.sent("terminal_exec_private")) > before)
+            return jobs.sent("terminal_exec_private")[-1]["request_id"]
+
+        with owner.svc.running(environment=env):
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+
+            # Refusals whose code no list knows: the word that nothing was admitted closes the record.
+            desk.open("两条没有被接下的命令")
+            jobs.refusal = {"error": "a_code_of_tomorrow", "retryable": False, "admitted": False}
+            refused = private("refused")
+            shown = desk.told("refused")
+            jobs.refusal = None
+            turned, frame = send("turned")
+            answer(frame, {"ok": False, "error": "another_code", "data": {"admitted": False}})
+            again = desk.told("turned")
+            ctx.equal("a command that was not admitted is closed with its own answer",
+                      [desk.record(h) for h in (refused, turned)], [("refused", None, None, None, 1)] * 2)
+            ctx.equal("the model reads why, and no bookkeeping",
+                      [(s["ok"], s["error"], "admitted" in s) for s in (shown, again)],
+                      [(False, "a_code_of_tomorrow", False), (False, "another_code", False)])
+            desk.close()
+            owner.until(lambda: desk.work(turned)[1] == "completed")
+            ctx.equal("nobody looks for a command that was not admitted", looked(refused) + looked(turned), [])
+
+            # An exit that one Manager keeps is not acknowledged to another.
+            desk.open("环境换了一个")
+            read, frame = send("read")
+            ctx.equal("the record names the Manager before the command leaves",
+                      owner.rows("SELECT manager FROM terminal_work_calls WHERE handle=?", read), [("first",)])
+            jobs.end(read, "run-read")
+            first = jobs.become("second")
+            answer(frame, {"ok": True, "data": {"run_id": "run-read", "status": "succeeded", "pending": False,
+                                                "exit_code": 0, "output": "", "next_cursor": 0}})
+            desk.told("read")
+            time.sleep(4.5)
+            ctx.equal("another Manager's word settles no exit",
+                      (desk.record(read), jobs.sent("ack_code_completion")), (("ended", "run-read", "succeeded", 0, 0), []))
+            jobs.become(*first)
+            owner.until(lambda: desk.record(read)[4] == 1 and not jobs.outbox)
+
+            # A command whose answer was lost, while another Manager answers.
+            moved, frame = send("moved")
+            jobs.start(moved, "run-moved")
+            first = jobs.become("second")
+            answer(frame, {})
+            desk.told("moved")
+            desk.close()
+            owner.until(lambda: len(looked(moved)) > 3)
+            ctx.equal("a Manager that never had a command does not lose it",
+                      (desk.record(moved), desk.work(moved)[1]), (("sent", None, None, None, 0), "active"))
+            jobs.become(*first)
+            owner.until(lambda: desk.record(moved)[0] == "bound")
+            jobs.end(moved, "run-moved")
+            owner.until(lambda: desk.work(moved)[1] == "completed" and desk.record(moved)[4] == 1)
+            ctx.equal("its own Manager still tells its run and its exit", desk.record(moved),
+                      ("ended", "run-moved", "succeeded", 0, 1))
+
+            # The Host itself still hands a private command over when the plugin goes away.
+            desk.open("交接途中插件断了")
+            jobs.held = threading.Event()
+            try:
+                carried = private("carried")
+                gone = json.loads((peer.folder / "ready.json").read_bytes())["pid"]
+                os.kill(gone, signal.SIGKILL)
+                owner.until(lambda: owner.rows("SELECT state FROM host_calls WHERE handle=?", carried) == [("unknown",)])
+                # The Host waits seven seconds for this answer; its loop would have looked twice by now.
+                time.sleep(4.5)
+                ctx.equal("a command that is still being handed over is not looked for",
+                          (desk.record(carried), looked(carried)), (("sent", None, None, None, 0), []))
+            finally:
+                jobs.held.set()
+            owner.until(lambda: desk.record(carried)[0] == "ended")
+            ctx.equal("its late answer still ends its record", desk.record(carried)[:4],
+                      ("ended", "private-" + carried, "succeeded", 0))
+            desk.told("carried")
+            desk.close()
+            ctx.equal("it was handed over once",
+                      [f["request_id"] for f in jobs.sent("terminal_exec_private")].count(carried), 1)
+            ctx.check("the Manager is asked for its name once, not before every command", len(jobs.sent("manager_identity")) <= 1)
+
+        # The store a command went to never comes back.
+        (peer.folder / "ready.json").unlink()
+        with owner.svc.running(environment=env):
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            desk.open("旧环境不再回来")
+            orphan, frame = send("orphan")
+            jobs.become("second")
+            answer(frame, {})
+            desk.told("orphan")
+            desk.close()
+            owner.until(lambda: desk.doubt(orphan) == "untold")
+            ctx.equal("a replaced store is waited for at first", (desk.record(orphan)[0], desk.work(orphan)[1]), ("sent", "active"))
+        desk.later(orphan)
+        with owner.svc.running(environment=env):
+            owner.until(lambda: desk.record(orphan)[0] == "unknown")
+            ctx.equal("after a bounded time its command is unknown and holds its Work no longer; a late word still counts",
+                      (desk.record(orphan), desk.work(orphan)[1]), (("unknown", None, None, None, 0), "completed"))
+    return owner.rows("SELECT stage,settled,manager FROM terminal_work_calls ORDER BY rowid")
+
+
+def http(owner, path, token=None, body=None):
+    headers = {"Content-Type": "application/json", **({"Authorization": "Bearer " + token} if token else {})}
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request("http://" + owner.svc.address + path, data=data, headers=headers)
+    with urllib.request.urlopen(request, timeout=8) as response:
+        value = json.load(response)
+    return value.get("data", value)
+
+
+def pair_app(owner):
+    """The token of the person's own app."""
+    code = owner.op("personal", "issue", owner.actor, str(uuid.uuid4()), "chat")["code"]
+    return http(owner, "/client/v1/pair", body={"code": code, "device_label": "tea phone"})["token"]
+
+
 class Shell(Computer):
     """A Connector whose commands go on until they are told to stop; `runs` outlives its connection."""
 
@@ -271,6 +478,8 @@ class Shell(Computer):
         host, port = address.rsplit(":", 1)
         self.wire, self.runs, self.turn = Daemon((host, int(port)), paired["token"]), runs, threading.Lock()
         self.commands, self.acks, self.failure = [], [], None
+        # Whether a start gives no answer, and how many stops have an outcome nobody knows.
+        self.slow, self.unsure = False, 0
         self.send({"type": "hello", "protocol_version": 5, "device_id": paired["device_id"], "instances": [],
                    "device_capabilities": {}})
 
@@ -285,7 +494,9 @@ class Shell(Computer):
                     self.acks.append(frame["event_id"])
                 elif frame["type"] == "command":
                     self.commands.append(frame)
-                    self.send({"type": "response", "id": frame["id"], "result": self.answer(frame)})
+                    result = self.answer(frame)
+                    if result is not None:
+                        self.send({"type": "response", "id": frame["id"], "result": result})
         except (OSError, ValueError, KeyError) as error:
             self.failure = repr(error)
         finally:
@@ -298,13 +509,23 @@ class Shell(Computer):
     def answer(self, frame):
         run = frame["run_id"]
         match frame["resource"], frame["action"]:
+            case "terminal", "exec" if self.slow:
+                self.runs[run] = {"run_id": run, "status": "unknown", "pending": True,
+                                  "reason": "original_dispatch_not_confirmed"}
+                return None
             case "terminal", "exec":
                 self.runs[run] = {"run_id": run, "request_id": frame["id"], "admitted": True, "status": "running", "pending": True}
                 return self.runs[run]
             case "terminal", "get":
                 return self.runs.get(frame["arguments"]["operation_id"], {"status": "not_found"})
+            case "terminal", "read" if self.runs[run].get("reason") == "original_dispatch_not_confirmed":
+                # No process yet: a read alone cannot tell it from one whose owner is gone.
+                return {**self.runs[run], "reason": "process_owner_lost", "output": "", "next_cursor": 0}
             case "terminal", "read":
                 return {**self.runs[run], "output": "", "next_cursor": 0}
+            case "terminal", "close" | "cancel" if self.unsure:
+                self.unsure -= 1
+                return {"run_id": run, "status": "unknown", "pending": True}
             case "terminal", "close" | "cancel":
                 self.runs[run].update(status="cancelled", pending=False, exit_code=-9)
                 return self.runs[run]
@@ -412,6 +633,114 @@ def on_computer(ctx, manager, pair):
     return [c.did("exec", "get", "read", "close") for c in links]
 
 
+def on_changing_computer(ctx, manager, pair):
+    """The Connector's own words for a slow start and a lost observation (EXT-014 holds them against the package),
+    a stop with an unknown outcome, and an exit it never reports."""
+    owner = Owner(ctx, "computer-phases", 63)
+    peer = manager(owner, ctx.working / "computer-phases-peer")
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        with (owner.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
+            cfg.write(peer.config(ctx, ["terminal_exec", "terminal_read", "terminal_control"], grants=GRANTS))
+        desk, runs = Desk(ctx, owner, model), {}
+        with owner.svc.running():
+            started = time.monotonic()
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            paired = pair(owner, owner.actor)
+            app = pair_app(owner)
+
+            def connect():
+                before = owner.rows("SELECT connection FROM agent_links")
+                computer = Shell(owner.svc.address, paired, runs)
+                computer.start()
+                owner.until(lambda: owner.rows("SELECT connection FROM agent_links") not in ([], before))
+                return computer
+
+            def launch(key, finish):
+                return desk.ask(key, "run_command", {"command": "serve", "device": paired["device_id"], "on_finish": finish})["id"]
+
+            computer = connect()
+            desk.open("电脑上启动得很慢")
+            computer.slow = True
+            reply(desk.answer, calls=[call("slow", "run_command", {"command": "serve", "device": paired["device_id"]})])
+            owner.until(lambda: computer.did("exec"))
+            slow = computer.did("exec")[0][1]
+            computer.leave()
+            desk.told("slow")
+            desk.close()
+            computer = connect()
+            owner.until(lambda: len(computer.did("get")) > 3)
+            ctx.equal("a command that is only starting on the computer is not lost",
+                      (desk.record(slow), desk.work(slow)[1]), (("sent", None, None, None, 0), "active"))
+            ctx.equal("nor asked for in a way that would call it lost", computer.did("read"), [])
+            del runs[slow]["reason"]
+            runs[slow].update(status="running", admitted=True)
+            owner.until(lambda: desk.record(slow)[0] == "bound")
+            listed = http(owner, "/agents/v1/terminals", app)["items"]
+            ctx.equal("a run whose first answer never came is in its owner's list",
+                      [(r["run_id"], r["device_id"], r["status"], r["pending"]) for r in listed],
+                      [(slow, paired["device_id"], "running", True)])
+            runs[slow].update(status="unknown", reason="terminal_observation_lost")
+            computer.leave()
+            computer = connect()
+            owner.until(lambda: desk.record(slow)[0] == "unknown")
+            ctx.equal("a command whose observation broke off is unknown, and holds its Work no longer",
+                      (desk.record(slow)[1:], desk.work(slow)[1]), ((slow, None, None, 1), "completed"))
+
+            desk.open("电脑上两条，一条要关")
+            quiet, stubborn = launch("quiet", "wait"), launch("stubborn", "close")
+            desk.close()
+            desk.open("电脑上再来一条，用完就关")
+            last = launch("last", "close")
+            computer.unsure = 2
+            desk.close()
+            owner.until(lambda: desk.record(last)[0] == "ended")
+            asked = [c["id"] for c in computer.commands if c["action"] in ("close", "cancel") and c["run_id"] == last]
+            ctx.equal("a stop that was not accepted is asked again as the same request", asked, ["worker-close:" + last] * 3)
+
+            # Its report never comes, and the connection stays.
+            runs[quiet].update(status="succeeded", pending=False, exit_code=3)
+            ctx.equal("nothing told the Host of the exit yet", desk.record(quiet)[0], "bound")
+            deadline = time.monotonic() + 75
+            while desk.record(quiet)[0] != "ended" and time.monotonic() < deadline:
+                time.sleep(0.5)
+            ctx.equal("an exit without a report is found while the computer stays connected",
+                      (desk.record(quiet), computer.failure), (("ended", quiet, "succeeded", 3, 1), None))
+            owner.until(lambda: desk.record(stubborn)[0] == "ended")
+            ctx.equal("each command went to the computer once", sorted(r for a, r in computer.did("exec")),
+                      sorted((quiet, stubborn, last)))
+            desk.open("启动到一半就没有下文")
+            far = launch("far", "wait")
+            computer.slow = True
+            reply(desk.answer, calls=[call("cut", "run_command", {"command": "serve", "device": paired["device_id"]})])
+            cut = owner.until(lambda: [r for _, r in computer.did("exec") if r not in (quiet, stubborn, last, far)])[0]
+            computer.leave()
+            desk.told("cut")
+            desk.close()
+            computer = connect()
+            owner.until(lambda: desk.doubt(cut) == "untold" and desk.doubt(far) is None)
+            computer.leave()
+            owner.until(lambda: desk.doubt(far) == "away")
+            ctx.equal("a computer that left takes no doubt back and gives nothing up",
+                      (desk.doubt(cut), desk.record(cut)[0], desk.record(far)[0], desk.work(far)[1]),
+                      ("untold", "sent", "bound", "active"))
+            took = round(time.monotonic() - started, 1)
+        desk.later(cut)
+        desk.later(far, 8 * 24 * 3600)
+        with owner.svc.running():
+            owner.until(lambda: desk.record(far)[0] == "unknown")
+            ctx.equal("a computer that stays away for a week holds no Work by its command, and the shorter wait needs its word",
+                      (desk.record(far), desk.record(cut)[0]), (("unknown", far, None, None, 0), "sent"))
+            computer = Shell(owner.svc.address, paired, runs)
+            computer.start()
+            owner.until(lambda: desk.record(cut)[0] == "unknown")
+            ctx.equal("a start nobody can confirm is unknown after a bounded time, neither done nor refused",
+                      (desk.record(cut), desk.work(cut)[1]), (("unknown", None, None, None, 0), "completed"))
+            computer.leave()
+    return {"seconds": took, "listed": listed}
+
+
 def exercise(ctx, manager, pair):
     """`manager` makes the installed plugin's peer, `pair` pairs a Connector device for a person."""
-    return {"upgrade": upgrade(ctx), "environment": in_environment(ctx, manager), "computer": on_computer(ctx, manager, pair)}
+    return {"upgrade": upgrade(ctx), "environment": in_environment(ctx, manager), "computer": on_computer(ctx, manager, pair),
+            "managers": in_another_environment(ctx, manager), "phases": on_changing_computer(ctx, manager, pair)}

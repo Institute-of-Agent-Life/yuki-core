@@ -197,8 +197,9 @@ pub(super) async fn list(conn: &mut SqliteConnection, who: &Caller, rest: &str) 
 pub(super) struct Reverse {
     pub line: String,
     /// A read of the management domain and the values its answer must still have.
-    pub still: Option<(&'static str, Value, Vec<(&'static str, Value)>)>,
+    pub still: Option<Still>,
 }
+type Still = (&'static str, Value, Vec<(&'static str, Value)>);
 impl Reverse {
     fn line(line: String) -> Self {
         Self { line, still: None }

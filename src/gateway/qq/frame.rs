@@ -330,7 +330,8 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         _ if !targets.is_empty() => true,
         _ => {
             let mut reader = inner.store.readers().acquire().await?;
-            addressed::is(&mut reader, &inner.bots[bot].stage, &parts, &text).await?
+            let place = (own.as_deref().unwrap_or_default(), topic.as_deref());
+            addressed::is(&mut reader, &inner.bots[bot].stage, place, &parts, &text).await?
         }
     };
     // Ambiguous multi-target input has no implicit send route.

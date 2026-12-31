@@ -4,7 +4,11 @@ use super::{
 };
 use crate::{
     Result,
-    ingress::group_recovery::{self as domain, Disable, Recovery, Source},
+    ingress::{
+        group_recovery::{self as domain, Disable, Recovery, Source},
+        limits::{self, LATE, Switch},
+        reading,
+    },
     store::Mutation,
 };
 use serde_json::{Value, json};
@@ -16,7 +20,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// The short and long forms share the same native group authorization and replay checks.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Control {
     Enable,
     Disable,
@@ -48,20 +52,10 @@ pub(super) fn command(packet: &Value, bot: &str) -> Option<Control> {
         }
         _ => return None,
     };
-    let words: Vec<String> = text
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect();
-    match words
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        ["/ai", "on"] | ["/ai", "admin", "group", "current", "enable"] => Some(Control::Enable),
-        ["/ai", "off"] | ["/ai", "admin", "group", "current", "disable"] => Some(Control::Disable),
-        _ => None,
-    }
+    Some(match reading::switch(&text)? {
+        true => Control::Enable,
+        false => Control::Disable,
+    })
 }
 
 type Topology = BTreeMap<String, u64>;
@@ -257,6 +251,28 @@ async fn disable(inner: &Inner, s: Source) -> Result<&'static str> {
     })
 }
 
+/// None when the switch may go on; else what its sender is told, empty when they were told before.
+async fn allowed(inner: &Inner, s: &Source, control: Control) -> Result<Option<&'static str>> {
+    if !limits::counts() {
+        return Ok(None);
+    }
+    let asked = Switch {
+        source: s.clone(),
+        enable: control == Control::Enable,
+    };
+    let answer = inner
+        .store
+        .write(Mutation::LimitSwitch(Box::new(asked)))
+        .await?;
+    Ok(if answer["allowed"] == true {
+        None
+    } else if answer["first"] == true {
+        Some(LATE)
+    } else {
+        Some("")
+    })
+}
+
 pub(super) async fn handle(
     inner: Arc<Inner>,
     bot: String,
@@ -292,14 +308,22 @@ pub(super) async fn handle(
         occurred,
         session: session as i64,
     };
-    let (label, result) = match control {
-        Control::Enable => ("group recovery", recover(&inner, source).await),
-        Control::Disable => ("group control", disable(&inner, source).await),
+    let text = match allowed(&inner, &source, control).await {
+        Ok(None) => {
+            let (label, result) = match control {
+                Control::Enable => ("group recovery", recover(&inner, source).await),
+                Control::Disable => ("group control", disable(&inner, source).await),
+            };
+            let result = result.unwrap_or("unavailable");
+            if result == "not_ingest" {
+                return;
+            }
+            format!("{label}: {result}")
+        }
+        Ok(Some(refusal)) if !refusal.is_empty() => refusal.to_owned(),
+        // Refused and said so before, or not counted: nothing is switched.
+        _ => return,
     };
-    let result = result.unwrap_or("unavailable");
-    if result == "not_ingest" {
-        return;
-    }
     if let Some(peer) = inner
         .active
         .lock()
@@ -307,7 +331,7 @@ pub(super) async fn handle(
         .get(&bot)
         .filter(|p| p.session == session)
     {
-        let payload = json!({"action":"send_group_msg","params":{"group_id":group_id,"message":format!("{label}: {result}")},
+        let payload = json!({"action":"send_group_msg","params":{"group_id":group_id,"message":text},
             "echo":format!("control-{session}-{}",inner.next.fetch_add(1,Ordering::Relaxed))});
         let _ = peer.tx.try_send(payload.to_string());
     }

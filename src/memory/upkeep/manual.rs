@@ -402,7 +402,7 @@ pub(crate) async fn cancel(db: &mut SqliteConnection, id: &str) -> Result<Done> 
     .fetch_one(db)
     .await?;
     did(if out > 0 {
-        "Dream 任务已取消。已经发出的一次请求不会重发，resume 时读取它的结果。"
+        "Dream 任务已取消。已经发出的一次请求不会重发，它的结果会照常结算，resume 时才写入。"
     } else {
         "Dream 任务已取消。"
     })
@@ -615,6 +615,17 @@ pub(crate) async fn back(db: &mut SqliteConnection, what: &str, id: &str) -> Res
         let number = id
             .parse::<i64>()
             .map_err(|_| refused("operation 编号必须是数字，见 dream show。"))?;
+        let kind: Option<String> = sqlx::query_scalar(
+            "SELECT r.kind FROM memory_upkeep_operations o JOIN memory_upkeep_items i ON i.id=o.item JOIN memory_upkeep_runs r ON r.id=i.run WHERE o.id=?",
+        )
+        .bind(number)
+        .fetch_optional(&mut *db)
+        .await?;
+        if kind.is_some_and(|kind| kind != "dream") {
+            return Err(refused(
+                "这个 operation 属于 Self Reflection，不是 Dream，没有回滚。",
+            ));
+        }
         let result = super::rollback(db, None, None, Some(number))
             .await
             .map_err(|error| match crate::said(&*error).as_str() {

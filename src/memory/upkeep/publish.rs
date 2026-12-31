@@ -1,6 +1,6 @@
 //! The night's choices, kept apart until their run ends. The layers' own run begins and finishes here, in the one
 //! transaction that shows its result to everybody; nothing of a run that fails is ever shown.
-use super::{Run, material};
+use super::Run;
 use crate::{Result, memory::layers};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
@@ -170,7 +170,7 @@ pub(super) async fn publish(db: &mut SqliteConnection, run: &Run) -> Result<()> 
     for (kind, work, subject, fingerprint, held) in held {
         let held: Value = serde_json::from_str(&held)?;
         let subject: Value = serde_json::from_str(&subject)?;
-        if material::state(db, &held["used"]).await? != fingerprint
+        if !super::unchanged(db, "dream", &held, &fingerprint).await?
             || !still(&kind, &subject, &held["outcome"], &begun)
         {
             refuse(db, &run.id, &kind, &work, "facts_changed").await?;

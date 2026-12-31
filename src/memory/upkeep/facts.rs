@@ -2,7 +2,7 @@
 use crate::{Result, memory::scope};
 use serde_json::json;
 use sqlx::{Row, SqliteConnection};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
 pub(super) struct Fact {
@@ -23,6 +23,7 @@ pub(super) struct Fact {
     pub from: Option<String>,
     pub until: Option<String>,
     pub title: Option<String>,
+    /// A person asked for it, or corrected it with their own hand since, in chat or in the client: it is theirs.
     pub explicit: bool,
     /// On a list an owner wrote by hand. Not part of the signature: a pin set while a call is out is read when it
     /// is applied.
@@ -50,6 +51,23 @@ impl Fact {
     }
 }
 
+/// Whether a fact `f` rests on something that may not be read now: a closed conversation, an account that is no longer
+/// that person's, or a message that was taken back.
+const GONE: &str = "EXISTS(SELECT 1 FROM memory_evidence w JOIN entries wn ON wn.id=w.entry LEFT JOIN assignments ws ON ws.id=wn.actor_stage
+  LEFT JOIN events we ON we.id=w.event LEFT JOIN assignments wa ON wa.id=we.actor_stage WHERE w.fact=f.id
+   AND (wn.closed_at IS NOT NULL OR ws.status<>'active' OR wa.status<>'active' OR EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=we.id)))";
+/// Those of these facts for which that is so.
+pub(super) async fn gone(db: &mut SqliteConnection, numbers: &[i64]) -> Result<HashSet<i64>> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT f.number FROM memory_facts f WHERE f.number IN(SELECT value FROM json_each(?)) AND {GONE}"
+    ))
+    .bind(serde_json::to_string(numbers)?)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .collect())
+}
+
 /// The facts of these numbers that a Dream may read now, or every one. An unread episode is left to its distillation.
 pub(super) async fn load(
     db: &mut SqliteConnection,
@@ -67,11 +85,13 @@ async fn read(
     readable: bool,
 ) -> Result<HashMap<i64, Fact>> {
     let mine = crate::settings::get().reflection.self_memory;
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT f.id,f.number,f.kind,f.person,f.space,f.visibility,f.fact_key,f.revision,s.conflict_state,
           v.body,v.confidence,d.category,coalesce(d.kind,'fact') AS sort,coalesce(d.importance,3) AS importance,d.valid_from,d.valid_until,f.title,
           coalesce(a.authority,'') AS authority,
-          coalesce(a.authority='explicit',0) OR f.created_execution IN(SELECT execution FROM memory_command_events) AS explicit,
+          coalesce(a.authority='explicit',0) OR f.created_execution IN(SELECT execution FROM memory_command_events)
+           OR EXISTS(SELECT 1 FROM memory_versions h LEFT JOIN executions hx ON hx.id=h.execution LEFT JOIN events he ON he.id=hx.source
+            WHERE h.fact=f.id AND (h.execution IN(SELECT execution FROM memory_command_events) OR json_extract(he.envelope,'$.kind')='personal_action')) AS explicit,
           EXISTS(SELECT 1 FROM memory_resident_sets o JOIN json_each(o.fact_numbers) pin ON pin.value=f.number WHERE o.source='owner') AS pinned,
           f.visibility_entry AS place,
           (SELECT group_concat(id) FROM (SELECT id FROM memory_evidence WHERE fact=f.id AND quote IS NOT NULL ORDER BY id)) AS proofs,
@@ -83,10 +103,10 @@ async fn read(
          LEFT JOIN entries place ON place.id=f.visibility_entry LEFT JOIN assignments ps ON ps.id=place.actor_stage
          LEFT JOIN persons peer ON peer.id=ps.original_person LEFT JOIN persons host ON host.id=coalesce(peer.current_root,peer.id)
          WHERE f.status='active' AND v.body IS NOT NULL AND (?1 IS NULL OR f.number IN(SELECT value FROM json_each(?1)))
-          AND (NOT ?3 OR ((?2 OR f.kind<>'self') AND (f.person IS NULL OR (p.enabled AND r.enabled)) AND (peer.id IS NULL OR (peer.enabled AND host.enabled))
+          AND (NOT ?3 OR (NOT {GONE} AND (?2 OR f.kind<>'self') AND (f.person IS NULL OR (p.enabled AND r.enabled)) AND (peer.id IS NULL OR (peer.enabled AND host.enabled))
            AND (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now'))
            AND f.id NOT IN(SELECT fact FROM memory_distill_unread)))",
-    )
+    ))
     .bind(numbers.map(serde_json::to_string).transpose()?)
     .bind(mine)
     .bind(readable)
@@ -187,10 +207,7 @@ pub(super) fn fingerprint(facts: &[Fact]) -> String {
     ))
 }
 
-pub(super) async fn checkpoint(
-    db: &mut SqliteConnection,
-    facts: impl IntoIterator<Item = &Fact>,
-) -> Result<()> {
+pub(super) async fn checkpoint(db: &mut SqliteConnection, facts: &[&Fact]) -> Result<()> {
     for fact in facts {
         sqlx::query("INSERT INTO memory_upkeep_checkpoints(fact,signature) VALUES(?,?) ON CONFLICT(fact) DO UPDATE SET signature=excluded.signature")
             .bind(&fact.id).bind(&fact.signature).execute(&mut *db).await?;

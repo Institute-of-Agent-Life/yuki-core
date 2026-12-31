@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_SET: usize = 10;
 const MAX_EXPLICIT: usize = 30;
@@ -532,10 +532,15 @@ async fn audience(conn: &mut SqliteConnection, entry: &str) -> Result<Audience> 
     }
 }
 
+/// The version of a fact's text, of `f` at `v`: the first revision that said what it says now. What only changes around
+/// the text, or puts it back, leaves it as it was.
+pub(super) const WORDING: &str = "coalesce((SELECT min(w.revision) FROM memory_versions w WHERE w.fact=f.id AND w.body=v.body),f.revision)";
+
 /// One fact as the layers judge it; every condition comes back as a column.
 #[derive(Clone)]
 pub(super) struct Fact {
     number: i64,
+    pub(super) wording: i64,
     pub(super) scope: String,
     body: String,
     title: Option<String>,
@@ -563,6 +568,8 @@ pub(super) struct Fact {
     space: Option<String>,
     visibility: String,
     visible_root: Option<String>,
+    /// The person whose private chat a private memory of Yuki's belongs to, as written.
+    visible_person: Option<String>,
     visible_space: Option<String>,
 }
 impl Fact {
@@ -641,7 +648,7 @@ pub(super) async fn load(
         ),
     };
     let sql = format!(
-        "SELECT f.number,f.kind AS scope,f.status,f.title,coalesce(f.prompt_before_title,f.title) AS prompt_title,f.space,f.visibility,coalesce(v.body,'') AS body,coalesce(d.kind,'fact') AS mkind,
+        "SELECT f.number,{WORDING} AS wording,f.kind AS scope,f.status,f.title,coalesce(f.prompt_before_title,f.title) AS prompt_title,f.space,f.visibility,coalesce(v.body,'') AS body,coalesce(d.kind,'fact') AS mkind,
           strftime('%Y-%m-%dT%H:%M:%SZ',coalesce(d.valid_from,(SELECT created_at FROM memory_versions WHERE fact=f.id AND revision=1))) AS at,
           (SELECT max(published_state_event_id) FROM memory_dream_runs) IS NOT NULL AS dreamed,
           (SELECT e.was_active FROM memory_fact_state_events e WHERE e.fact=f.id
@@ -650,7 +657,7 @@ pub(super) async fn load(
           (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,{EXPLICIT} AS explicit,coalesce({EXPLICIT_THEN},{EXPLICIT}) AS explicit_then,
           NOT EXISTS(SELECT 1 FROM memory_conflict_flags c WHERE c.fact=f.id AND ((c.role='original' AND f.status='active') OR (c.role='alternative' AND f.status='retracted'))) AS clear,
           (f.person IS NULL OR (p.enabled AND r.enabled)) AS enabled,f.person AS subject,coalesce(p.current_root,p.id) AS subject_root,
-          vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root
+          vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root,vp.id AS visible_person
          FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
          LEFT JOIN extract_fact_details d ON d.fact=f.id LEFT JOIN memory_attributions a ON a.fact=f.id
          LEFT JOIN persons p ON p.id=f.person LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
@@ -664,6 +671,7 @@ pub(super) async fn load(
     let tz = zone
         .parse::<chrono_tz::Tz>()
         .map_err(|e| format!("time zone {zone}: {e}"))?;
+    let mine = crate::settings::get().reflection.self_memory;
     let mut facts = HashMap::new();
     for row in query.fetch_all(&mut *conn).await? {
         let at: Option<String> = row.try_get("at")?;
@@ -681,6 +689,8 @@ pub(super) async fn load(
         let not_third = authority.as_deref() != Some("third_party");
         let listable = active && mkind == "episode" && unexpired && not_third;
         let person = matches!(scope.as_str(), "person" | "person_group");
+        // With Yuki's own memory switched off none of it is shown anywhere; what holds it keeps it for later.
+        let on = mine || scope != "self";
         let lasting =
             matches!(mkind.as_str(), "fact" | "preference") && (!person || (not_third && enabled));
         let dreamed: bool = row.try_get("dreamed")?;
@@ -688,6 +698,7 @@ pub(super) async fn load(
         let changed: Option<bool> = row.try_get("changed")?;
         let fact = Fact {
             number: row.try_get("number")?,
+            wording: row.try_get("wording")?,
             body: row.try_get("body")?,
             title: row.try_get("title")?,
             prompt_title: row.try_get("prompt_title")?,
@@ -702,13 +713,14 @@ pub(super) async fn load(
             explicit: row.try_get("explicit")?,
             explicit_then: row.try_get("explicit_then")?,
             listable,
-            eligible: listable && clear && enabled,
-            resident: active && clear && unexpired && lasting,
+            eligible: listable && clear && enabled && on,
+            resident: active && clear && unexpired && lasting && on,
             subject: row.try_get("subject")?,
             subject_root: row.try_get("subject_root")?,
             space: row.try_get("space")?,
             visibility: row.try_get("visibility")?,
             visible_root: row.try_get("visible_root")?,
+            visible_person: row.try_get("visible_person")?,
             visible_space: row.try_get("visible_space")?,
             scope,
         };
@@ -772,6 +784,20 @@ fn evidence_fits(aud: &Audience, evidence: &[Origin]) -> bool {
                     .all(|o| o.direct && !o.private && o.space.as_deref() == Some(g))
         }
     }
+}
+
+/// What a directory may name: beside the evidence rule, nothing from a private chat of anybody but the person it belongs
+/// to, as written. A merge since makes no one's earlier private chat another's.
+fn nameable(f: &Fact, aud: &Audience, evidence: &[Origin]) -> bool {
+    let Audience::Private(own) = aud else {
+        return true;
+    };
+    evidence
+        .iter()
+        .all(|o| !o.private || o.person.as_deref() == Some(own))
+        && (f.scope != "self"
+            || f.visibility != "private"
+            || f.visible_person.as_deref() == Some(own))
 }
 
 /// A group's core-set rule, shared by the pending list, the writer and rendering: a resident fact of
@@ -1126,6 +1152,16 @@ struct Review {
     kept: Vec<i64>,
     unseen: Vec<i64>,
 }
+/// The facts an import brought that stand as they came: whoever kept them before has judged them.
+async fn brought(conn: &mut SqliteConnection) -> Result<HashSet<i64>> {
+    Ok(sqlx::query_scalar::<_, i64>(
+        "SELECT f.number FROM memory_upkeep_brought b JOIN memory_facts f ON f.id=b.fact AND f.revision=b.revision",
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect())
+}
 async fn review(conn: &mut SqliteConnection, space: &str, candidates: &[i64]) -> Result<Review> {
     let set = load_set(conn, &Some(space.into())).await?;
     let through = set["considered_through"].as_i64().unwrap_or(0);
@@ -1135,10 +1171,18 @@ async fn review(conn: &mut SqliteConnection, space: &str, candidates: &[i64]) ->
         .copied()
         .filter(|n| candidates.contains(n))
         .collect();
+    let judged: HashSet<i64> = sqlx::query_scalar::<_, i64>(
+        "SELECT f.number FROM memory_upkeep_brought b JOIN memory_facts f ON f.id=b.fact AND f.revision=b.revision WHERE f.space=?",
+    )
+    .bind(space)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
     let unseen = candidates
         .iter()
         .copied()
-        .filter(|n| *n > through && !kept.contains(n))
+        .filter(|n| *n > through && !kept.contains(n) && !judged.contains(n))
         .collect();
     Ok(Review {
         held: set["source"] == "owner",
@@ -1381,6 +1425,7 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
                 && f.eligible
                 && f.owners().contains(aud)
                 && evidence_fits(aud, evidence.get(n).map_or(&[][..], |e| e))
+                && nameable(f, aud, evidence.get(n).map_or(&[][..], |e| e))
         })
     };
     kept.retain(shown);
@@ -1403,6 +1448,7 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
             .as_deref()
             .map(super::metadata::normalize)
             .filter(|t| !t.is_empty())
+            .map(|title| title.chars().take(super::upkeep::NAME).collect::<String>())
             .unwrap_or_else(|| UNTITLED.into());
         let day = if year.is_none_or(|y| y == chrono::Datelike::year(&f.day)) {
             f.day.format("%m-%d").to_string()
@@ -1489,12 +1535,14 @@ pub(crate) async fn turn(
     Ok(tail.join("\n\n"))
 }
 
-/// Every active episode and, per audience, the ones it shows (sorted by date, then number) and the
-/// ones a row keeps through a reversible hiding.
+/// Every active episode and, per audience, the ones it shows (sorted by date, then number), the ones a row keeps
+/// through a reversible hiding, and those it only counts by month: a person's from the private chats of an account
+/// merged into theirs, which no directory names.
 struct Visible {
     facts: HashMap<i64, Fact>,
     by: BTreeMap<Audience, Vec<i64>>,
     kept: BTreeMap<Audience, Vec<i64>>,
+    counted: BTreeMap<Audience, Vec<i64>>,
 }
 async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
     let facts = load(conn, zone, Scope::Episodes).await?;
@@ -1503,9 +1551,15 @@ async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
     ordered.sort_by_key(|f| f.key());
     let (mut by, mut kept): (BTreeMap<Audience, Vec<i64>>, BTreeMap<Audience, Vec<i64>>) =
         (BTreeMap::new(), BTreeMap::new());
+    let mut counted: BTreeMap<Audience, Vec<i64>> = BTreeMap::new();
     for f in ordered {
         for owner in f.owners() {
-            if evidence_fits(&owner, evidence.get(&f.number).map_or(&[][..], |e| e)) {
+            let rests = evidence.get(&f.number).map_or(&[][..], |e| e);
+            if evidence_fits(&owner, rests) && !nameable(f, &owner, rests) {
+                if f.eligible {
+                    counted.entry(owner).or_default().push(f.number);
+                }
+            } else if evidence_fits(&owner, rests) {
                 kept.entry(owner.clone()).or_default().push(f.number);
                 if f.eligible {
                     by.entry(owner).or_default().push(f.number);
@@ -1513,7 +1567,12 @@ async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
             }
         }
     }
-    Ok(Visible { facts, by, kept })
+    Ok(Visible {
+        facts,
+        by,
+        kept,
+        counted,
+    })
 }
 impl Visible {
     fn months(&self, aud: &Audience, listed: &HashSet<i64>, upto: i64) -> BTreeMap<String, i64> {
@@ -1523,6 +1582,7 @@ impl Visible {
             .get(aud)
             .into_iter()
             .flatten()
+            .chain(self.counted.get(aud).into_iter().flatten())
             .filter(|n| !listed.contains(n) && **n <= upto)
         {
             *months.entry(self.facts[n].month()).or_default() += 1;
@@ -1684,7 +1744,9 @@ async fn prepare(
         })
         .collect();
     let current = current(conn, zone, &listed, &mut vis.facts).await?;
-    let is_new = |n: i64, through: i64| n <= snapshot && roots.of(n) > through;
+    let judged = brought(conn).await?;
+    let is_new =
+        |n: i64, through: i64| n <= snapshot && roots.of(n) > through && !judged.contains(&n);
     let mut owners: Vec<Audience> = rows.keys().cloned().collect();
     owners.extend(
         vis.kept
@@ -2039,6 +2101,9 @@ async fn dream_finish(
 ) -> Result<Value> {
     let r = running(conn, run).await?;
     let status = outcome.status.as_deref().unwrap_or_default();
+    if status == "failed" {
+        super::profiles::withdraw(conn, run).await?;
+    }
     let mut done = json!({"run":run,"status":status,"written":0,"unchanged":0,"deferred":[],"rejected":[],"conflicts":[],"locked":[],"resident":{"written":[],"rejected":[]}});
     if status != "failed" {
         let recorded = record(conn, run, outcome).await?;
@@ -2070,6 +2135,10 @@ async fn dream_finish(
         .await?;
     }
     sqlx::query("DELETE FROM memory_dream_sets WHERE run=?")
+        .bind(run)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM memory_dream_profiles WHERE run=?")
         .bind(run)
         .execute(&mut *conn)
         .await?;
@@ -2198,6 +2267,174 @@ async fn publish_rows(
     done["rejected"] = json!(rejected);
     done["conflicts"] = json!(conflicts);
     done["locked"] = json!(locked);
+    Ok(())
+}
+
+/// Where people have pinned or locked these facts: their own core sets, impressions and profiles.
+pub(super) async fn pins(conn: &mut SqliteConnection, facts: &[i64]) -> Result<BTreeSet<String>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "WITH wanted(n) AS MATERIALIZED(SELECT value FROM json_each(?1))
+         SELECT 'set:'||s.owner_kind||':'||coalesce(s.owner_space,'')||':'||s.revision FROM memory_resident_sets s,json_each(s.fact_numbers) j
+          WHERE s.source='owner' AND j.value IN(SELECT n FROM wanted)
+         UNION SELECT 'index:'||i.owner_kind||':'||i.owner_id FROM memory_episode_indexes i,json_each(i.memorable) m
+          WHERE (i.locked OR json_extract(m.value,'$.source')='owner') AND json_extract(m.value,'$.fact_id') IN(SELECT n FROM wanted)
+         UNION SELECT 'profile:'||p.audience||':'||p.person FROM memory_profiles p JOIN memory_profile_versions v
+          ON v.person=p.person AND v.audience=p.audience AND v.version=p.version,json_each(json_array(json(v.entries),json(v.topics))) part,
+          json_each(part.value) e,json_each(e.value,'$.fact_ids') f WHERE p.locked AND f.value IN(SELECT n FROM wanted)",
+    )
+    .bind(serde_json::to_string(facts)?)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+/// What Dream has chosen of these facts now, by number, and how far it has looked, wherever they may be listed. An owner
+/// that keeps a list by hand is left out.
+pub(super) async fn choices(
+    conn: &mut SqliteConnection,
+    zone: &str,
+    facts: &[i64],
+) -> Result<Value> {
+    let found = load(conn, zone, Scope::Numbers(facts.to_vec())).await?;
+    let (mut sets, mut rows) = (vec![], vec![]);
+    let spaces: BTreeSet<&String> = found
+        .values()
+        .filter(|f| f.scope == "group")
+        .filter_map(|f| f.space.as_ref())
+        .collect();
+    for space in spaces {
+        let set = load_set(conn, &Some(space.clone())).await?;
+        if set["source"] == "owner" {
+            continue;
+        }
+        let listed: Vec<i64> = serde_json::from_value(set["fact_ids"].clone()).unwrap_or_default();
+        let listed: Vec<i64> = listed.into_iter().filter(|n| facts.contains(n)).collect();
+        let through = set["considered_through"].as_i64().unwrap_or(0);
+        sets.push(json!({"space":space,"listed":listed,"through":through}));
+    }
+    let owners: BTreeSet<Audience> = found
+        .values()
+        .filter(|f| f.listable)
+        .flat_map(Fact::owners)
+        .collect();
+    for aud in owners {
+        let row = load_row(conn, &aud).await?;
+        if row.as_ref().is_some_and(|r| r.locked) {
+            continue;
+        }
+        let through = match &row {
+            Some(row) => row.through,
+            None => watermark(conn).await?,
+        };
+        let memorable: Vec<&Memorable> = row
+            .iter()
+            .flat_map(|r| &r.memorable)
+            .filter(|m| facts.contains(&m.fact_id))
+            .collect();
+        let recent: Vec<&i64> = row
+            .iter()
+            .flat_map(|r| &r.recent)
+            .filter(|n| facts.contains(n))
+            .collect();
+        rows.push(json!({"kind":aud.kind(),"id":aud.id(),"memorable":memorable,"recent":recent,"through":through}));
+    }
+    Ok(json!({"sets":sets,"rows":rows}))
+}
+/// Undo the part an operation had in Dream's choices: `created` leaves every list, and each of `restored` has the place it
+/// had by `choices` again. One nobody had looked at then is looked at again. A list kept by hand is left alone. Like
+/// every edit between two publications, prompts show it from the next one on.
+pub(super) async fn put_back(
+    conn: &mut SqliteConnection,
+    zone: &str,
+    choices: &Value,
+    restored: &[i64],
+    created: &[i64],
+) -> Result<()> {
+    let missed = |then: &Value, now: i64| -> Vec<i64> {
+        let then = then.as_i64().unwrap_or(0);
+        restored
+            .iter()
+            .copied()
+            .filter(|n| *n > then && *n <= now)
+            .collect()
+    };
+    let groups = candidates(conn).await?;
+    for old in choices["sets"].as_array().into_iter().flatten() {
+        let space = old["space"].as_str().ok_or("space required")?.to_owned();
+        let set = load_set(conn, &Some(space.clone())).await?;
+        if set["source"] != "dream" {
+            continue;
+        }
+        let mut list: Vec<i64> = serde_json::from_value(set["fact_ids"].clone())?;
+        let through = set["considered_through"].as_i64().unwrap_or(0);
+        let found = list.clone();
+        let mut at = list.iter().position(|n| created.contains(n));
+        list.retain(|n| !created.contains(n));
+        let able = groups.get(&space).map_or(&[][..], |l| l);
+        list.retain(|n| able.contains(n));
+        for n in serde_json::from_value::<Vec<i64>>(old["listed"].clone())? {
+            if list.len() < MAX_SET && able.contains(&n) && !list.contains(&n) {
+                let place = at.unwrap_or(list.len()).min(list.len());
+                list.insert(place, n);
+                at = at.map(|_| place + 1);
+            }
+        }
+        let again = missed(&old["through"], through)
+            .iter()
+            .any(|n| able.contains(n) && !list.contains(n));
+        let back = if again {
+            old["through"].as_i64().unwrap_or(0)
+        } else {
+            through
+        };
+        if list != found || back != through {
+            write_set(conn, &Some(space), &list, "dream", Some(back)).await?;
+        }
+    }
+    let rows = choices["rows"].as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let vis = visible(conn, zone).await?;
+    for old in rows {
+        let aud = Audience::parse(
+            old["kind"].as_str().unwrap_or_default(),
+            old["id"].as_str().unwrap_or_default(),
+        )?;
+        let Some(row) = load_row(conn, &aud).await?.filter(|r| !r.locked) else {
+            continue;
+        };
+        let able = vis.kept.get(&aud).map_or(&[][..], |l| l);
+        let (mut memorable, mut recent) = (row.memorable.clone(), row.recent.clone());
+        memorable.retain(|m| !created.contains(&m.fact_id));
+        recent.retain(|n| !created.contains(n));
+        let mut waiting: Vec<i64> = serde_json::from_value(old["recent"].clone())?;
+        for m in serde_json::from_value::<Vec<Memorable>>(old["memorable"].clone())? {
+            if memorable.iter().any(|x| x.fact_id == m.fact_id) || !able.contains(&m.fact_id) {
+                continue;
+            }
+            if memorable.len() < MEMORABLE {
+                recent.retain(|n| *n != m.fact_id);
+                memorable.push(m);
+            } else {
+                waiting.push(m.fact_id);
+            }
+        }
+        waiting.extend(missed(&old["through"], row.through));
+        for n in waiting {
+            if able.contains(&n)
+                && !recent.contains(&n)
+                && !memorable.iter().any(|m| m.fact_id == n)
+            {
+                recent.push(n);
+            }
+        }
+        vis.sort(&mut recent);
+        memorable.sort_by_key(|m| vis.facts.get(&m.fact_id).map(Fact::key));
+        if memorable != row.memorable || recent != row.recent {
+            let c = content(&vis, &aud, memorable, recent, row.through, false);
+            write_row(conn, &aud, &c).await?;
+        }
+    }
     Ok(())
 }
 

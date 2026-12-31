@@ -464,6 +464,32 @@ def start_script(ctx):
                    any("render-snowluma-config" in call or call.startswith("setpriv") for call in calls)),
                   (1, message, True, False))
 
+    upgraded = Container(ctx, "start-upgraded")
+    shared, elsewhere = upgraded.app / "webui-config", upgraded.app / "private/models"
+    for directory in (shared / "yuki-core", elsewhere):
+        directory.mkdir(parents=True)
+    (shared / "yuki-core/model_profiles.toml").write_text(INSTALLED)
+    hosts = ["platforms.toml", "platforms.secrets.json", "command.secrets.json", ".command.secrets.lock"]
+    for name in ("model_profiles.toml", "model_profiles.secrets.json", "notes.txt", *hosts):
+        (shared / name).write_text('{"version":1,"keys":{}}' if name.endswith(".json") else "schema_version = 3\n")
+        (shared / name).chmod(0o600)
+    operators = elsewhere / "operators.toml"
+    operators.write_text("")
+    operators.chmod(0o600)
+    shared.chmod(0o700)
+    elsewhere.parent.chmod(0o700)
+    # The uid is nobody's here, so the start finds what a Host of another account could not reach.
+    before, calls = upgraded.files(), upgraded.start(CONTROL_OPERATORS_FILE="private/models/operators.toml")[1]
+    ctx.equal("after an upgrade the Host gets the directory it writes in and its own files there, and no other's",
+              [call for call in calls if call.startswith("chown") and "webui-config" in call],
+              ["chown 10001:10001 ROOT/app/webui-config", *(f"chown 10001:10001 ROOT/app/webui-config/{name}" for name in hosts),
+               "chown -R 10001:10001 ROOT/app/webui-config/yuki-core"])
+    ctx.equal("it may pass through to a file it only reads, whose owner stays",
+              ([call for call in calls if "private" in call], stat.S_IMODE(elsewhere.parent.stat().st_mode),
+               stat.S_IMODE(operators.stat().st_mode)),
+              (["chown :10001 ROOT/app/private", "chown :10001 ROOT/app/private/models/operators.toml"], 0o710, 0o640))
+    ctx.equal("no file the start found is changed", {name: upgraded.files().get(name) for name in before}, before)
+
     python = Container(ctx, "start-python-deployment")
     (python.app / "data").mkdir()
     (python.app / "data/yuki.db").write_bytes(b"an upstream database")
@@ -471,7 +497,8 @@ def start_script(ctx):
     ctx.equal("a Python deployment's data is refused before anything is called or written",
               (code, calls, python.files(), "has not been taken over" in errors),
               (1, ["yuki-core --data ROOT/app/data upgrade --deployment-root ROOT/app"],
-               {"data/yuki.db": b"an upstream database"}, True))
+               # The lock a Python Bot would need, which it makes itself when it starts.
+               {"data/yuki.db": b"an upstream database", "data/yuki.db.application.lock": b""}, True))
 
 
 def outside(ctx):

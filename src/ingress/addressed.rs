@@ -1,12 +1,14 @@
 //! Whether a group message was said to the Bot: a mention, a command, AI_PREFIX, a reply to something
 //! the Bot said, or a call by its name.
-use super::admit::Segment;
+use super::{admit::Segment, group_recovery};
 use crate::Result;
 use sqlx::SqliteConnection;
 
+/// `place` is the group and the topic the message is in.
 pub(crate) async fn is(
     conn: &mut SqliteConnection,
     stage: &str,
+    place: (&str, Option<&str>),
     segments: &[Segment],
     text: &str,
 ) -> Result<bool> {
@@ -30,19 +32,7 @@ pub(crate) async fn is(
                 .fetch_one(&mut *conn)
                 .await?
             }
-            Segment::Reply { native_id, .. } => {
-                // What the Bot sent through this Host, or its account said elsewhere.
-                sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM social_outbound WHERE stage=?1 AND locator=?2)
-                     OR EXISTS(SELECT 1 FROM event_locators l JOIN events e ON e.id=l.event_id
-                      JOIN assignments s ON s.id=e.actor_stage AND s.kind='self'
-                      WHERE l.receiver=?1 AND l.native_id=?2)",
-                )
-                .bind(stage)
-                .bind(native_id)
-                .fetch_one(&mut *conn)
-                .await?
-            }
+            Segment::Reply { native_id, .. } => answers(conn, stage, place, native_id).await?,
             _ => false,
         };
         if said {
@@ -60,6 +50,37 @@ pub(crate) async fn is(
         spans,
         &crate::operator::domain::names(conn).await?,
     ))
+}
+
+/// Whether the message this reply names is the Bot's: one it sent through this Host, or its account said
+/// elsewhere. A platform's message ID is only looked for in the conversation the reply is in, and names nobody
+/// when another person's message there has it too.
+async fn answers(
+    conn: &mut SqliteConnection,
+    stage: &str,
+    (space, topic): (&str, Option<&str>),
+    native: &str,
+) -> Result<bool> {
+    let mut spaces = vec![space.to_owned()];
+    if let Some(group) = group_recovery::group(conn, space, stage).await? {
+        spaces.extend(group_recovery::spellings(conn, &group).await?);
+    }
+    Ok(sqlx::query_scalar(
+        "WITH here AS(SELECT id FROM entries WHERE scope='group' AND topic IS ?4
+           AND space IN(SELECT value FROM json_each(?3))),
+         named(own) AS(
+          SELECT 1 FROM social_outbound WHERE stage=?1 AND locator=?2 AND entry IN(SELECT id FROM here)
+          UNION ALL SELECT coalesce(s.kind='self',0) FROM event_locators l JOIN events e ON e.id=l.event_id
+           LEFT JOIN assignments s ON s.id=e.actor_stage WHERE l.receiver=?1 AND l.native_id=?2
+            AND e.entry_id IN(SELECT id FROM here) AND json_extract(e.envelope,'$.kind') IN('message','echo'))
+         SELECT coalesce(min(own),0)=1 FROM named",
+    )
+    .bind(stage)
+    .bind(native)
+    .bind(serde_json::to_string(&spaces)?)
+    .bind(topic)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Whether the text calls one of the names. A Latin edge of a name may not touch another ASCII

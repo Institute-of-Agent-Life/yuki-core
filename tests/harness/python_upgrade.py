@@ -13,6 +13,7 @@ import tomllib
 from tests.harness.install_image import Container, fetch
 from tests.harness.service import Service
 
+WORK = ".python-upgrade-"
 ACCEPT = {"YUKI_UPGRADE_HISTORY_ONLY": "yes"}
 # What upstream's setup writes with a background model: four routes. This Host needs six.
 MODELS = """schema_version = 3
@@ -91,11 +92,13 @@ class Deployment(Container):
         return done.returncode, done.stdout, done.stderr
 
     def interrupted(self):
-        """What a killed upgrade leaves: its note, and its copy in a directory that carries the note's id."""
-        (self.data / ".python-upgrade.begun").write_text('{"operation": "killed-run", "stage": "reading"}')
-        (self.data / ".python-upgrade").mkdir()
-        (self.data / ".python-upgrade/operation").write_text("killed-run")
-        (self.data / ".python-upgrade/source.sqlite").write_bytes(b"half a copy")
+        """What an upgrade that was killed while it read leaves: its copy, in a directory only its id names."""
+        directory = self.data / (WORK + "k" * 32)
+        directory.mkdir()
+        (directory / "source.sqlite").write_bytes(b"half a copy")
+
+    def unfinished(self):
+        return [path.name for path in self.data.glob(WORK + "*")]
 
     def history(self, key):
         with closing(sqlite3.connect((self.data / "handoff.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
@@ -176,10 +179,11 @@ def taken_over(ctx, database):
               ([name for name in python.given if name.startswith("yuki.db")],
                {"yuki.toml", "handoff.sqlite"} <= set(python.given),
                [line for line in calls if line.startswith("chown") and "webui-config" in line]),
-              ([], True, ["chown -R 10001:10001 ROOT/app/webui-config/yuki-core"]))
+              ([], True, ["chown 10001:10001 ROOT/app/webui-config",
+                          "chown -R 10001:10001 ROOT/app/webui-config/yuki-core"]))
     ctx.equal("the database, its WAL, the model file, its keys and the persona are byte for byte what they were",
               originals(), kept)
-    ctx.equal("no copy of the database stays behind", (python.data / ".python-upgrade").exists(), False)
+    ctx.equal("no copy of the database stays behind", python.unfinished(), [])
     ctx.equal("a message that was only in the WAL is in the history", python.history("4"), 1)
     routes = tomllib.loads(python.converted.read_text(encoding="utf-8"))["routes"]
     ctx.equal("the converted model file routes the two tasks 4.2.1 deleted", routes,
@@ -249,7 +253,7 @@ def guarded(ctx, database):
                   (0, "waiting_for_the_python_bot_to_stop"))
         python.database.write_bytes(whole)
 
-    foreign = python.data / ".python-upgrade"
+    foreign = python.data / (WORK + "f" * 32)
     foreign.mkdir()
     (foreign / "notes.txt").write_text("somebody else's")
     before = python.files()
@@ -263,8 +267,7 @@ def guarded(ctx, database):
     python.interrupted()
     code, output, _ = python.upgrade(**ACCEPT)
     ctx.equal("a run after a finished upgrade removes the copy a killed one left",
-              (code, json.loads(output)["replayed"], foreign.exists(), (python.data / ".python-upgrade.begun").exists()),
-              (0, True, False, False))
+              (code, json.loads(output)["replayed"], python.unfinished()), (0, True, []))
 
     older = python.database.read_bytes()
     append(python.database, 6)
@@ -299,6 +302,71 @@ def guarded(ctx, database):
     code, _, errors = python.upgrade(**ACCEPT)
     ctx.equal("an older database is refused and the newer history stays",
               (code, "has changed since it was taken over" in errors, python.history("6")), (1, True, 1))
+
+
+def compared(ctx, database):
+    """What is not proven to be whole, or the same, stops an upgrade and a start; what only looks odd does not."""
+    python = Deployment(ctx, "upgrade-compared", database)
+    append(python.database, 4)
+    shm, journal = (python.database.with_name("yuki.db" + suffix) for suffix in ("-shm", "-journal"))
+    index = shm.read_bytes()
+    torn = index[:48] + bytes([index[48] ^ 1]) + index[49:]
+    for name, content in (("cut short", index[:64]), ("half written", torn), ("not begun", bytes(len(index)))):
+        shm.write_bytes(content)
+        before = python.files()
+        code, _, errors = python.upgrade(**ACCEPT)
+        ctx.equal(f"shared memory that is {name} stops the upgrade, because it cannot say what is missing",
+                  (code, "yuki.db-shm" in errors, python.files() == before), (1, True, True))
+    shm.write_bytes(index)
+    journal.write_bytes(bytes.fromhex("d9d505f920a163d7"))
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("a transaction that was cut off stops the upgrade", (code, "yuki.db-journal" in errors), (1, True))
+    journal.write_bytes(b"")
+    python.database.chmod(0o400)
+    with (python.data / ".owner.lock").open("ab") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, calls, errors = python.start(**ACCEPT)
+        ctx.equal("a data directory another process uses is reported as busy, and no Host starts",
+                  (code, len(calls), "Another process uses the data directory" in errors), (1, 1, True))
+    ctx.equal("an empty journal and a read-only database are no obstacle", python.upgrade(**ACCEPT)[0], 0)
+    ctx.equal("the database keeps its own mode", stat.S_IMODE(python.database.stat().st_mode), 0o400)
+    python.database.chmod(0o600)
+
+    def migrate():
+        done = subprocess.run([python.binary, "--data", str(python.data), "migrate"], env=python.environment,
+                              capture_output=True, text=True, timeout=30)
+        return done.returncode, done.stderr
+
+    whole, times = python.database.read_bytes(), python.database.stat()
+    ctx.check("the fixture has the word that is changed", b"forgotten-account" in whole)
+    python.database.write_bytes(whole.replace(b"forgotten-account", b"forgotten-accounT"))
+    os.utime(python.database, ns=(times.st_atime_ns, times.st_mtime_ns))
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("a change of equal length under the old time is still a change",
+              (code, "has changed since it was taken over" in errors), (1, True))
+    python.database.write_bytes(whole)
+    ctx.equal("the same content in a newer file is the same database", python.upgrade(**ACCEPT)[0], 0)
+
+    # Nothing of the Python deployment is left here, so only the marks can say that something is missing.
+    aside = ctx.working / "compared-aside"
+    aside.mkdir()
+    for path in [*python.data.glob("yuki.db*"), python.models]:
+        path.rename(aside / path.name)
+    config = python.data / "yuki.toml"
+    if not config.exists():
+        config.write_text('format_version = 1\nlisten = "127.0.0.1:0"\n\n[memory]\nmode = "lexical-only"\n')
+    ctx.equal("a Host still opens its store when the Python database was moved away", migrate(), (0, ""))
+    ctx.check("it holds the lock a Python Bot would make there", python.lock.is_file())
+    for name in (".python-upgrade.json", "core.sqlite", "handoff.sqlite"):
+        (python.data / name).rename(aside / name)
+        code, errors = migrate()
+        ctx.equal(f"without {name} no Host makes a new store", (code, name in errors, (python.data / name).exists()),
+                  (1, True, False))
+        code, calls, errors = python.start(**ACCEPT)
+        ctx.equal(f"without {name} the start stops before the Host",
+                  (code, any(call.endswith(" run") for call in calls), name in errors), (1, False, True))
+        (aside / name).rename(python.data / name)
+    ctx.equal("with everything back the store opens again", migrate(), (0, ""))
 
 
 def never_started(ctx, database):
@@ -343,5 +411,6 @@ def scenes(ctx, database):
     refusals(ctx, database)
     taken_over(ctx, database)
     guarded(ctx, database)
+    compared(ctx, database)
     never_started(ctx, database)
     decided(ctx, database)

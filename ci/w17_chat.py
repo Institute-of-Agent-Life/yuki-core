@@ -871,7 +871,9 @@ def knowledge(trial, scene):
     canary, admin = "typed-canary-value", "/ai admin "
 
     def kept():
-        return json.loads(secrets.read_text()) if secrets.exists() else {}
+        """Each person's values by name. The id of a save is only for its delete."""
+        saved = json.loads(secrets.read_text()) if secrets.exists() else {}
+        return {person: {name: {"value": one["value"]} for name, one in names.items()} for person, names in saved.items()}
 
     def texts(name):
         return scene.rows("""SELECT v.version,v.purpose,v.body FROM skill_versions v JOIN skills s ON s.id=v.skill
@@ -924,7 +926,9 @@ token_env="CLI_CHAT_QQ"
                 check(chat.ask(admin + "secret delete DEPLOY_KEY", 201) == "没有这个名称的密钥。" and kept(),
                       "another person deleted a secret")
                 check(chat.ask(admin + "secret list") == "DEPLOY_KEY  最近使用 未使用", "wrong secret names")
-                check("密钥已删除" in chat.ask(admin + "secret delete DEPLOY_KEY") and not kept(), "secret not deleted")
+                check("密钥已删除" in chat.ask(admin + "secret delete DEPLOY_KEY"), "secret not deleted")
+                from backend_lifecycle import wait
+                wait(lambda: not kept(), "the file keeps a deleted secret")
                 chat.proved(admin + "secret delete")
 
             skill, title = admin + "skill ", "w17-note"

@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import queue
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -11,7 +12,7 @@ from contextlib import closing
 
 from tests.harness.adopted_bot import PATH, ack, expect, plain_text, prove
 from tests.harness.compact import call, reply
-from tests.harness.python_upgrade import Deployment
+from tests.harness.python_upgrade import WORK, Deployment
 from tests.harness.service import Service
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
@@ -117,7 +118,14 @@ def memory(number, event, text, scope, said=None, **columns):
                               "status": "active", "conflict_state": "clear", "created_at": moment(event),
                               "updated_at": moment(event), **columns}),
             ("memory_evidence", {"id": number, "fact_id": number, "event_id": event, "relation": "self_statement",
-                                 "excerpt": said or text, "authority": "self_report", "confidence": 0.9})]
+                                 "excerpt": text if said is None else said, "authority": "self_report", "confidence": 0.9})]
+
+
+def scene(who):
+    """What upstream writes down with a task: whose it is, and where and through which Bot it runs."""
+    return {"creator_user_id": NUMBER[who], "bot_user_id": "100", "current_group_id": None, "principal_kind": "person",
+            "canonical_creator_person_id": who, "canonical_conversation_id": DM[who], "conversation_generation": 1,
+            "canonical_presence_id": BOT, "canonical_space_id": None}
 
 
 def lived_in(ctx, path, revision="0187"):
@@ -183,7 +191,8 @@ def lived_in(ctx, path, revision="0187"):
                          "status": "active", "canonical_creator_person_id": ALICE, "canonical_presence_id": BOT,
                          "canonical_conversation_id": DM[ALICE], "source_event_id": 1, "run_count": 2,
                          "next_run_at": "2026-05-02 09:00:00.000000", "created_from_message_id": "9001"}),
-        ("automation_versions", {"id": 1, "automation_id": 1, "version": 1, "script_json": json.dumps(
+        ("automation_versions", {"id": 1, "automation_id": 1, "version": 1, "canonical_presence_id": BOT,
+                                 "authority_snapshot_json": json.dumps(scene(ALICE)), "script_json": json.dumps(
             {"version": 1, "goal": "water the plants", "name": "Plants", "timezone": "Asia/Shanghai",
              "trigger": {"type": "daily", "hour": 9, "minute": 0}})}),
     )
@@ -230,11 +239,12 @@ class Live(Deployment):
             packet["group_id"] = int(GROUP[group])
         return packet
 
-    def asks(self, peer, text, who, group=None):
-        """One turn that looks through every memory it may read: its first request, and what the search showed."""
+    def asks(self, peer, text, who, group=None, tool="search_memory", **arguments):
+        """One turn that looks through every memory it may read, or what another tool finds: its first request, and
+        what the tool showed."""
         peer.send(self.packet(text, who, group))
         raw, answer = self.model.receive(timeout=20)
-        reply(answer, calls=[call("look", "search_memory", {"limit": 100})])
+        reply(answer, calls=[call("look", tool, arguments or {"limit": 100})])
         shown, answer = self.model.receive(timeout=20)
         found = next(m["content"] for m in json.loads(shown)["messages"] if m.get("tool_call_id") == "look")
         reply(answer, calls=[call("say", "send", {"text": "understood"})])
@@ -332,7 +342,7 @@ def traces(live):
     return [line[:120] for line in dump(live) if "canary" in line and "dora" in line.lower()]
 
 
-RECEIPT, NOTE, WORK = ".python-upgrade.json", ".python-upgrade.begun", ".python-upgrade"
+RECEIPT = ".python-upgrade.json"
 STORES = ("core.sqlite", "handoff.sqlite")
 
 
@@ -352,18 +362,47 @@ def again(ctx, live):
     runs("an upgrade of the same database again changes nothing")
     ctx.equal("taking the same database over twice adds nothing",
               {name: live.rows(sql)[0][0] for name, sql in COUNTS.items()}, counted)
+    whole_receipt = json.loads(receipt)
+
+    def killed(operation, record, moved=()):
+        """A run that was killed after both stores were whole, with some of them moved and no receipt yet."""
+        work = live.data / f"{WORK}{operation}"
+        work.mkdir()
+        (work / "operation.json").write_text(json.dumps({
+            "operation": operation, "source_sha256": record["source_sha256"], "models": None, "receipt": record}))
+        for store in moved:
+            (live.data / store).rename(work / store)
+        return work
+
     for name, placed in (("both stores were", STORES), ("only the second store was", STORES[:1])):
-        (live.data / WORK).mkdir()
-        (live.data / WORK / "operation").write_text("killed-run")
         (live.data / RECEIPT).unlink()
-        for store in placed:
-            (live.data / store).rename(live.data / WORK / store)
-        (live.data / NOTE).write_text(json.dumps({"operation": "killed-run", "stage": "placing",
-                                                  "receipt": json.loads(receipt)}))
+        killed(whole_receipt["operation"], whole_receipt, placed)
         runs(f"an upgrade killed when {name} still to be moved is finished")
         ctx.equal(f"nothing of it stays behind when {name} moved",
-                  (json.loads((live.data / RECEIPT).read_bytes()), (live.data / WORK).exists(), (live.data / NOTE).exists()),
-                  (json.loads(receipt), False, False))
+                  (json.loads((live.data / RECEIPT).read_bytes()), live.unfinished()), (whole_receipt, []))
+    # Another run's record, beside stores and a receipt that are not its own.
+    other = {**whole_receipt, "operation": "o" * 32}
+    for name, beside in (("receipt", True), ("mark in the stores", False)):
+        if not beside:
+            (live.data / RECEIPT).unlink()
+        work = killed(other["operation"], other, STORES[:0 if beside else 1])
+        before = live.files()
+        refuses(f"an unfinished upgrade with another {name} is refused", "nothing was moved", work.name)
+        ctx.equal(f"no file moves when the {name} does not fit",
+                  (live.files() == before, (work / STORES[0]).exists()), (True, not beside))
+        if not beside:
+            (work / STORES[0]).rename(live.data / STORES[0])
+        shutil.rmtree(work)
+        (live.data / RECEIPT).write_bytes(receipt)
+    # The previous image wrote something after the run was killed.
+    (live.data / RECEIPT).unlink()
+    work = killed(whole_receipt["operation"], whole_receipt, STORES)
+    original = live.database.read_bytes()
+    live.source.write("UPDATE persons SET display_name='Renamed' WHERE display_name='Bob'")
+    refuses("a killed upgrade is not finished from a database that has changed since", "nothing was moved", "has changed")
+    ctx.equal("its stores stay where they were", [(work / store).exists() for store in STORES], [True, True])
+    live.database.write_bytes(original)
+    runs("with the database back it is finished")
     for store in STORES:
         kept = live.data / f"{store}.kept"
         (live.data / store).rename(kept)
@@ -388,8 +427,18 @@ def used(ctx, live):
     """The Host's first turns after the upgrade."""
     code, _, errors = live.start()
     ctx.equal("the container starts the upgraded Host", (code, errors), (0, ""))
+    # The Host opens this store only now: its task's time has come since, and Dora has left the group since.
+    with closing(sqlite3.connect(live.data / "core.sqlite")) as db, db:
+        db.execute("UPDATE schedules SET next_due=1777800000000")
+        db.execute("DELETE FROM upgrade_members WHERE person=?", (DORA,))
     with live.host() as host, closing(Peer(host.address, "100", KEY, path=PATH)) as peer:
         live.silent("nothing is asked of a model because of an upgrade")
+        ctx.equal("a time that came before the Host first opened the store is not caught up on", live.rows(
+            "SELECT status,next_due>?,(SELECT count(*) FROM schedule_occurrences) FROM schedules",
+            int(time.time() * 1000)), [("active", 1, 0)])
+        packet = live.packet("I live in Oslo", ALICE)
+        peer.send({**packet, "message_id": 9003, "time": 1777622400 + 180})
+        live.silent("a message the previous image had is not answered when it comes again")
         with live.lock.open("rb") as other:
             try:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -399,8 +448,8 @@ def used(ctx, live):
                 held = False
         ctx.check("the Host holds the lock a Python Bot would need", held)
         code, output, errors = live.upgrade()
-        ctx.equal("an upgrade beside the Host leaves it alone",
-                  (code, json.loads(output)["host_running"], errors), (0, True, ""))
+        ctx.equal("an upgrade beside the Host says that the directory is in use, not that it is done",
+                  (code, json.loads(output), errors), (0, {"status": "data_directory_busy"}, ""))
         prompt, found = live.asks(peer, "what do you know about me", ALICE)
         ctx.check("the first private turn has the earlier conversation in it",
                   "I collect tangerine stamps" in prompt and "Tangerine stamps, noted" in prompt)
@@ -415,6 +464,10 @@ def used(ctx, live):
         ctx.check("a group's turn sees no private memory and no other conversation",
                   not any(text in prompt + found for text in
                           ("bob-private-canary", "blue-canary", "Alice showed me her tangerine stamps")))
+        for who, reads in ((ALICE, True), (DORA, False)):
+            shown = live.asks(peer, "look it up", who, tool="query_chat_history", view="search", keyword="picnic")[1]
+            ctx.equal(f"the history of a group is {'open' if reads else 'closed'} to somebody who "
+                      f"{'is in it' if reads else 'once wrote there and has left'}", "red-canary is our" in shown, reads)
         live.svc.command("operator", "privacy", "forget", "forget-dora", DORA, name="somebody taken over is forgotten")
         until = time.monotonic() + 12
         while traces(live) and time.monotonic() < until:
@@ -468,6 +521,7 @@ def changed(ctx, live, original):
 
 
 SHARED = uid(27), uid(28)
+GONE = "[已删除用户]"  # what upstream leaves of somebody who was forgotten
 
 
 def recall(event, where, target, **columns):
@@ -481,12 +535,14 @@ def recall(event, where, target, **columns):
         "target_id": target, "presence_id": BOT, "status": "succeeded", "created_at": moment(event + 1), **columns})
 
 
-def task(number, trigger, due, **columns):
+def task(number, trigger, due, authority=True, **columns):
+    allowed = {"authority_snapshot_json": json.dumps(scene(ALICE)), "canonical_presence_id": BOT} if authority else {}
     return [("automations", {"id": number, "creator_kind": "person", "creator_user_id": "200", "bot_user_id": "100",
                              "status": "active", "canonical_creator_person_id": ALICE, "canonical_presence_id": BOT,
                              "canonical_conversation_id": DM[ALICE], "source_event_id": 1, "run_count": 0,
                              "next_run_at": due, "created_from_message_id": "9001", **columns}),
-            ("automation_versions", {"id": number, "automation_id": number, "version": 1, "script_json": json.dumps(
+            ("automation_versions", {"id": number, "automation_id": number, "version": 1, **allowed,
+                                     "script_json": json.dumps(
                 {"version": 1, "goal": f"task {number}", "timezone": "Asia/Shanghai", "trigger": trigger})})]
 
 
@@ -505,6 +561,10 @@ def left_behind(ctx):
     def told(text, *numbers):
         return json.dumps([{"text": text, "fact_ids": numbers, "section": "facts"}])
 
+    label = [{"type": "mention", "data": {"kind": "person", "display_name": "Label-canary", "person_id": GONE,
+                                          "text_start": 0, "text_end": 13, "source": {"type": "at", "data": {"qq": GONE}}}},
+             {"type": "text", "data": {"text": " moved out"}}]
+    reply_only = [{"type": "reply", "data": {"id": "9022"}}, {"type": "text", "data": {"text": "To whatever that was"}}]
     source.write(
         # Taken back, and what was made from it.
         message(19, DM[ALICE], ALICE, "The first with this number", native_message_id="9020"),
@@ -512,6 +572,20 @@ def left_behind(ctx):
         recall(20, DM[ALICE], ALICE),
         message(21, DM[ALICE], ALICE, "What did you just say", reply_to_event_id=20, reply_to_message_id="9020"),
         *memory(20, 20, "recalled-memory-canary", "person", **rests),
+        # Yuki's answers to it that name no other cause, by its id and by nothing but its number.
+        message(31, DM[ALICE], None, "answer-canary", reply_to_event_id=20),
+        message(32, DM[ALICE], None, "numbered-canary", reply_to_message_id="9020"),
+        # A forget took the number of the message this one answers, and left it in a segment.
+        message(33, ROOM[RED], ALICE, "To whatever that was", segments_json=json.dumps(reply_only)),
+        # A forget took who was mentioned, and left the name.
+        message(34, ROOM[RED], ALICE, "@Label-canary moved out", segments_json=json.dumps(label)),
+        *memory(25, 34, "label-canary has moved", "person", said="@Label-canary moved out", **rests),
+        # Nothing proves that its words are not about whoever was taken out.
+        *memory(28, 34, "loose-canary", "person", said="", **rests),
+        # Expired, though nobody has marked it, and one that quotes what the message does not say.
+        *memory(26, 1, "expired-canary", "person", said="I collect tangerine stamps",
+                valid_until="2026-05-01 09:00:00.000000", **rests),
+        *memory(27, 1, "I collect a lot", "person", said="quote-canary", **rests),
         # Withdrawn, and under review.
         *memory(21, 11, "withdrawn-canary", "person", title="withdrawn-title-canary", category="withdrawn-category-canary",
                 status="invalidated", invalidated_reason="retracted", **rests),
@@ -549,15 +623,20 @@ def left_behind(ctx):
         ("accounts", {"id": uid(77), "platform": "qq", "external_account_id": "101"}),
         ("account_assignments", {"id": uid(29), "account_id": uid(77), "kind": "yuki", "status": "active"}),
         message(30, DM[ALICE], ALICE, "other-bot-canary", ingress_presence_id=uid(29)),
+        # The same message, as another Bot heard it.
+        message(35, ROOM[RED], BOB, "red-canary is our picnic place", native_message_id="7777", canonical_event_id=uid(1006),
+                ingress_presence_id=uid(29), bot_user_id="101", suppression_status="duplicate",
+                utterance_fingerprint="same"),
         *task(2, {"type": "once", "local_datetime": "2026-05-02T09:00:00+08:00"}, "2026-05-02 01:00:00.000000"),
         *task(3, {"type": "once", "local_datetime": "2099-05-02T09:00:00+08:00"}, due),
         ("automation_runs", {"id": 3, "automation_id": 3, "scheduled_for": due, "status": "running", "idempotency_key": "3"}),
         *task(4, daily, due, run_count=1, max_runs=2),
+        *task(5, daily, due, authority=False),
         ("automation_runs", {"id": 4, "automation_id": 4, "scheduled_for": due, "status": "running", "idempotency_key": "4"}),
-        ("skills", {"id": 1, "name": "weekly-report", "status": "active", "version": 2, "teacher_person_id": ALICE}),
-        ("skill_versions", {"id": 1, "skill_id": 1, "version": 1, "purpose": "Report", "body": "skill-version-canary",
+        ("skills", {"id": 5, "name": "weekly-report", "status": "active", "version": 2, "teacher_person_id": ALICE}),
+        ("skill_versions", {"id": 1, "skill_id": 5, "version": 1, "purpose": "Report", "body": "skill-version-canary",
                             "author_person_id": ALICE, "source_event_id": 20}),
-        ("skill_versions", {"id": 2, "skill_id": 1, "version": 2, "purpose": "Report", "body": "List what was done",
+        ("skill_versions", {"id": 2, "skill_id": 5, "version": 2, "purpose": "Report", "body": "List what was done",
                             "author_person_id": ALICE, "source_event_id": 1}),
         ("skills", {"id": 2, "name": "gone", "status": "active", "version": 1, "teacher_person_id": ALICE}),
         ("skill_versions", {"id": 3, "skill_id": 2, "version": 1, "purpose": "Gone", "body": "skill-canary",
@@ -569,6 +648,7 @@ def left_behind(ctx):
     source.write("DELETE FROM memory_facts WHERE id=40", "DELETE FROM automation_versions WHERE automation_id=40",
                  "DELETE FROM automations WHERE id=40", "DELETE FROM chat_events WHERE id=40",
                  "INSERT INTO memory_dream_runs(%s) SELECT %s FROM memory_dream_runs WHERE id=1" % dream_copy(source))
+    arguments = as_history(ctx, source)
     live = Live(ctx, "upgrade-left-behind", source)
     live.interrupted()
     code, output, errors = live.upgrade()
@@ -577,10 +657,16 @@ def left_behind(ctx):
 
     gone = ("recalled-canary", "recalled-memory-canary", "withdrawn-canary", "withdrawn-title-canary",
             "withdrawn-category-canary", "review-canary", "tool-canary", "reason-canary", "line-canary",
-            "stray-voice-canary", "skill-version-canary", "skill-canary", "other-bot-canary")
+            "stray-voice-canary", "skill-version-canary", "skill-canary", "other-bot-canary", "answer-canary",
+            "numbered-canary", "Label-canary", "label-canary", "expired-canary", "loose-canary", "quote-canary")
     stores = [line for name in STORES for line in dump(live, name)]
     ctx.equal("nothing that stays behind is in a stored row or the output",
               [word for word in gone if any(word in text for text in (*stores, output, receipt))], [])
+    before = live.files()
+    done = subprocess.run([live.binary, "--data", str(live.data), *arguments], env=live.environment, capture_output=True,
+                          text=True, timeout=30)
+    ctx.equal("no older history is imported beside people and chats that were taken over",
+              (done.returncode, "taken over from a Python Yuki" in done.stderr, live.files() == before), (1, True, True))
     ctx.equal("a message Yuki took back stays behind and is listed",
               (live.rows("SELECT count(*) FROM events WHERE id=20"), report["chat_events"]["first"]["left_out_taken_back"]),
               ([(0,)], ["20"]))
@@ -613,7 +699,33 @@ def left_behind(ctx):
               live.rows("SELECT space FROM memory_group_relations WHERE person=?", ERIN), [])
     ctx.equal("single tasks that are past or began are over, and a run that began counts",
               live.rows("SELECT id,status,next_due,run_count FROM schedules WHERE id>1 ORDER BY id"),
-              [(2, "failed", None, 0), (3, "failed", None, 1), (4, "completed", None, 2)])
+              [(2, "failed", None, 0), (3, "failed", None, 1), (4, "completed", None, 2), (5, "blocked", None, 0)])
+    ctx.equal("a task whose authority nobody wrote down is stopped and named",
+              report["automations"]["first"]["also_stopped_nothing_proves_its_authority"], ["5"])
+    ctx.equal("Yuki's answers to a message that stays behind stay behind, however they name it",
+              report["chat_events"]["first"]["left_out_answers_one_that_stays_behind"], ["31", "32"])
+    ctx.equal("a number left in a segment links nothing",
+              live.rows("SELECT target,state FROM event_reply_links WHERE event=33"), [(None, "external")])
+    ctx.equal("somebody who was forgotten is out of the message they were mentioned in", live.rows(
+        "SELECT json_extract(envelope,'$.text'),json_extract(mentions,'$[0].original') FROM events WHERE id=34"),
+        [(f"@{GONE} moved out", None)])
+    ctx.equal("a memory that expired, or may have words of somebody who was forgotten, keeps its number and no word", live.rows(
+        "SELECT f.number,f.status,max(v.body),(SELECT count(*) FROM memory_evidence e WHERE e.fact=f.id) FROM memory_facts f "
+        "JOIN memory_versions v ON v.fact=f.id WHERE f.number IN(25,26,28) GROUP BY f.number ORDER BY f.number"),
+        [(number, "retracted", None, 0) for number in (25, 26, 28)])
+    ctx.equal("a quotation that is not in the message costs the quotation and not the memory", live.rows(
+        "SELECT f.status,v.body,e.event,e.quote FROM memory_facts f JOIN memory_versions v ON v.fact=f.id "
+        "JOIN memory_evidence e ON e.fact=f.id WHERE f.number=27"), [("active", "I collect a lot", 1, None)])
+    ctx.equal("the report tells lost quotations from words that were kept back", (
+        report["memory_facts"]["first"]["also_lost_a_quotation_no_message_has"],
+        report["memory_facts"]["taken_over"]["also_kept_no_word_its_quotation_left_with_somebody_forgotten"]), (["27"], 2))
+    ctx.equal("what a tool told was learnt where it was asked, not where it read", live.rows(
+        "SELECT e.entry,e.author FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE f.number=23"),
+        [(DM[ALICE], ALICE)])
+    ctx.equal("every number a Bot had for a message is known, whether the message came or not", live.rows(
+        "SELECT receiver,native,event FROM upgrade_keys WHERE native IN('9020','7777') ORDER BY native,event"),
+        [(uid(29), "7777", 6), (BOT, "9020", 19), (BOT, "9020", 20)])
+    ctx.equal("a skill keeps its number", live.rows("SELECT id FROM skills"), [(5,)])
     ctx.equal("every version of a memory waits for an operator before a vector is bought", live.rows(
         "SELECT count(*) FROM memory_versions v WHERE NOT EXISTS(SELECT 1 FROM upgrade_vector_holds h "
         "WHERE h.fact=v.fact AND h.revision=v.revision)"), [(0,)])
@@ -628,12 +740,78 @@ def left_behind(ctx):
         ([BLUE_ADDRESS], []))
 
 
+def as_history(ctx, source):
+    """The same database, imported as history only by a Host of its own."""
+    host = Service(ctx, ctx.working / "history-of-python")
+    host.command("init", "--memory-mode", "lexical-only")
+    snapshot = ctx.working / "history-source.db"
+    snapshot.write_bytes(source.path.read_bytes())
+    arguments = ("import-history", "--snapshot", str(snapshot), "--sha256",
+                 hashlib.sha256(snapshot.read_bytes()).hexdigest(), "--watermark", "40")
+    host.command(*arguments, name="a database is imported as history")
+    with closing(sqlite3.connect((host.data / "handoff.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        lines = list(db.iterdump())
+    ctx.check("the history has what may be kept", any("I collect tangerine stamps" in line for line in lines))
+    ctx.equal("history leaves out what was taken back, withdrawn, under review, expired or forgotten",
+              [word for word in ("recalled-canary", "recalled-memory-canary", "withdrawn-canary", "review-canary",
+                                 "answer-canary", "Label-canary", "label-canary", "expired-canary")
+               if any(word in line for line in lines)], [])
+    return arguments
+
+
 def dream_copy(source):
     """The columns of a second Dream that had seen memory 40, and their values."""
     with closing(source.open()) as db:
         names = [row[0] for row in db.execute("SELECT name FROM pragma_table_info('memory_dream_runs')")]
     values = {"id": "2", "public_id": "'second'", "snapshot_max_fact_id": "40", "scheduled_slot": "NULL"}
     return ",".join(names), ",".join(values.get(name, name) for name in names)
+
+
+def quoted(ctx):
+    """Quotations as upstream took them: by the character's name, from a transcript, and none at all."""
+    source = lived_in(ctx, ctx.working / "quoted.db")
+    rests = {"canonical_subject_person_id": ALICE}
+    mention = [{"type": "mention", "data": {"kind": "yuki", "display_name": "Yuki", "presence_id": BOT, "account_id": uid(70),
+                                            "assignment_id": BOT, "text_start": 0, "text_end": 9,
+                                            "source": {"type": "at", "data": {"qq": "100"}}}},
+               {"type": "text", "data": {"text": " 记住我\n喜欢橘子"}}]
+    source.write(
+        message(12, DM[ALICE], ALICE, "[提及Agent] 记住我\n喜欢橘子", segments_json=json.dumps(mention)),
+        message(13, DM[ALICE], ALICE, "[语音]", segments_json=json.dumps([{"type": "record", "data": {"file": "voice"}}]),
+                audio_transcript=json.dumps([{"source": "current", "segment_index": 0, "text": "我也喜欢柚子"}])),
+        *memory(10, 12, "Alice likes tangerines", "person", said="@Mio 记住我 喜欢橘子", **rests),
+        *memory(11, 1, "Alice has many stamps", "person", said="", **rests),
+        *memory(12, 13, "Alice likes pomelos", "person",
+                said="[语音] [当前消息的语音转写（自动识别，可能有误）] 我也喜欢柚子", **rests))
+    with Recorder() as model:
+        live = Live(ctx, "upgrade-quoted", source, model)
+        report = live.report("memories are taken over however upstream quoted them")
+        ctx.equal("a quotation is kept as the message has it here, and one that is not there is none", live.rows(
+            "SELECT f.number,e.event,e.quote FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact "
+            "WHERE f.number IN(10,11,12) ORDER BY f.number"),
+            [(10, 12, "[提及Agent] 记住我\n喜欢橘子"), (11, 1, None), (12, 13, "[语音]\n我也喜欢柚子")])
+        ctx.equal("only the memory without a quotation is reported", (
+            report["memory_facts"]["first"]["also_lost_a_quotation_no_message_has"]), ["11"])
+        code, _, errors = live.start()
+        ctx.equal("the container starts the Host over them", (code, errors), (0, ""))
+        with live.host() as host, closing(Peer(host.address, "100", KEY, path=PATH)) as peer:
+            found = live.asks(peer, "what do I like", ALICE)[1]
+            ctx.equal("a search finds a memory with any of these quotations", [text for text in (
+                "Alice likes tangerines", "Alice has many stamps", "Alice likes pomelos") if text not in found], [])
+            for number, excerpts in ((10, ["[提及Agent] 记住我\n喜欢橘子"]), (11, []), (12, ["[语音]\n我也喜欢柚子"])):
+                shown = json.loads(live.asks(peer, f"why do you know {number}", ALICE, fact_id=number)[1])
+                text = json.dumps(shown, ensure_ascii=False)
+                ctx.equal(f"memory {number} is read with the quotation it has and hides none",
+                          ([row["excerpt"] for row in proofs(shown)], "evidence_hidden" in text), (excerpts, False))
+
+
+def proofs(value):
+    """The evidence of a memory, wherever in a tool's answer the memory is."""
+    if isinstance(value, dict):
+        if isinstance(value.get("evidence"), list):
+            return value["evidence"]
+        value = list(value.values())
+    return next((found for item in value if (found := proofs(item)) is not None), None) if isinstance(value, list) else None
 
 
 def broken_sources(ctx):
@@ -692,6 +870,7 @@ def scenes(ctx):
         used(ctx, live)
         changed(ctx, live, original)
     left_behind(ctx)
+    quoted(ctx)
     broken_sources(ctx)
     unproven(ctx)
     oldest(ctx)

@@ -49,6 +49,7 @@ impl Import {
                 });
             }
             let whole = skills::Import {
+                id,
                 name: row.string("name"),
                 retired: row.string("status") == "retired",
                 common: row.is("common"),
