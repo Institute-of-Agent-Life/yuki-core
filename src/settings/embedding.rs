@@ -23,6 +23,9 @@ const CONNECTION: [Unsupported; 5] = [
     ),
 ];
 
+/// Texts the worker claims at once.
+const CLAIM: usize = 100;
+
 pub(crate) struct Settings {
     enabled: Option<bool>,
     connection: Option<Connection>,
@@ -189,12 +192,16 @@ impl Family for Settings {
         }
         if let Some(connection) = &self.connection {
             config.memory.mode = Mode::Hybrid;
-            connection.apply(
-                config
-                    .memory
-                    .embedding
-                    .get_or_insert_with(Profile::upstream),
-            );
+            let fresh = config.memory.embedding.is_none();
+            let profile = config
+                .memory
+                .embedding
+                .get_or_insert_with(Profile::upstream);
+            connection.apply(profile);
+            if fresh {
+                // Upstream's claim, of which one request carries what its provider takes.
+                profile.batch_size = CLAIM.min(profile.provider.batch_limit());
+            }
         }
         if let Some(profile) = &mut config.memory.embedding {
             if let Some(characters) = self.max_characters {

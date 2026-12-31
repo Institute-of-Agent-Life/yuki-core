@@ -6,7 +6,7 @@ use super::{
     streamed::{Arrived, Arriving},
 };
 use crate::{Result, refused};
-use reqwest::{Client, StatusCode, Url, redirect};
+use reqwest::{StatusCode, Url, redirect};
 use std::{
     future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -99,7 +99,7 @@ impl Guard {
 }
 
 /// Whether a reference is an address to download from.
-pub(super) fn is_address(value: &str) -> bool {
+pub(crate) fn is_address(value: &str) -> bool {
     let value = value.trim_start();
     ["http://", "https://"].iter().any(|scheme| {
         value
@@ -142,7 +142,7 @@ async fn follow(
             && url.password().is_none()
             && origins.iter().any(|origin| origin.origin() == url.origin());
         // Nothing of the process goes along: no proxy, no cookie, no credentials, and no connection is used twice.
-        let mut client = Client::builder()
+        let mut client = crate::https::client()?
             .no_proxy()
             .redirect(redirect::Policy::none());
         if !own {

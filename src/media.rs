@@ -3,6 +3,7 @@ pub(crate) mod drawings;
 pub(crate) mod handles;
 pub(crate) mod previews;
 mod public;
+pub(crate) use public::is_address;
 pub(crate) mod stickers;
 pub(crate) mod streamed;
 pub(crate) mod tools;
@@ -24,8 +25,8 @@ use std::{
 };
 use streamed::Arrived;
 pub(crate) use tools::{
-    UNSEEN, View, append_image, changed_files, native_image as append_native_image, perform,
-    recheck, withhold,
+    UNSEEN, View, append_image, changed_files, image_block, native_image as append_native_image,
+    perform, push_image, recheck, withhold,
 };
 
 #[derive(Default, Deserialize, Serialize, Clone)]

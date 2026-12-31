@@ -444,7 +444,7 @@ def scenes(Bench, results, texts, armed):
         event = t.o.op("ingress", "record", json.dumps({
             "source": "voice-1", "account": t.o.user["account"], "bot_stage": t.o.bot["assignment"], "reply_bot": "100",
             "occurred": 100 * t.o.seq, "observed": 100 * t.o.seq, "kind": "message",
-            "segments": [{"type": "media", "kind": "record", "reference": "r0"}]}), "--accept")["event"]
+            "segments": [{"type": "media", "kind": "record", "reference": "r0"}, {"type": "text", "text": "听一下"}]}), "--accept")["event"]
         _, q = t.wire(tag, "the model is asked for the recording")
         execution, = t.o.rows("SELECT execution FROM main_inputs WHERE event=?", event)[0]
         t.o.op("history", "transcribe", execution, t.o.actor, event,

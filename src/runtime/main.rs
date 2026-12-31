@@ -373,6 +373,8 @@ pub enum Change {
         std::collections::HashMap<String, String>,
     ),
     Hold(String, String),
+    /// The process stops by itself with requests of turns still out: nobody will read their answers.
+    Cut,
     /// A paid send waits for its receiver: the turn sleeps until then, never held.
     Reconnect(String, i64),
 }
@@ -415,6 +417,10 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
         Change::Prepare(exec, soul, audio, changed) => {
             step::prepare(conn, cfg, exec, soul, audio.as_ref(), changed).await
         }
+        Change::Cut => {
+            crate::model::retry::cut(conn).await?;
+            Ok(Value::Null)
+        }
         Change::Hold(exec, reason) => step::stop(conn, exec, reason).await,
         Change::Reconnect(exec, until) => {
             sqlx::query("UPDATE main_turns SET ready_after=max(ready_after,?) WHERE execution=?")
@@ -446,6 +452,14 @@ fn now() -> Result<i64> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
     )?)
 }
+/// Records, once the runner has stopped, which requests that stop cut: their Works ask again at the next start.
+pub(crate) async fn cut(store: &Store) {
+    if let Some(cfg) = store.main.clone()
+        && write(store, &cfg, Change::Cut).await.is_err()
+    {
+        eprintln!("The requests this stop cut could not be recorded");
+    }
+}
 pub fn start(
     store: Store,
     data: PathBuf,
@@ -455,7 +469,7 @@ pub fn start(
         return Ok(None);
     };
     cfg.validate()?;
-    let client = reqwest::Client::builder()
+    let client = crate::https::client()?
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
@@ -729,6 +743,8 @@ impl Runner {
                         "tool_contract_retired"
                     } else if error.is::<crate::social::model_receipt::SourceChanged>() {
                         crate::social::model_receipt::CHANGED
+                    } else if crate::model::retry::busy(error.as_ref()) {
+                        crate::work::failed::BUSY
                     } else {
                         "runner_failed"
                     };

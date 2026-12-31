@@ -3,7 +3,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 
-from tests.harness import capacity_nodes, continuity_nodes
+from tests.harness import capacity_nodes, continuity_nodes, wake_rebase
 
 from tests.harness.compact_rounds import (EXECUTION_CHECKPOINT, FAR, GOAL, KINDS, PUBLIC_CHECKPOINT, Rounds, calls_of,
                                           followed_below, kinds, recorded, times)
@@ -414,6 +414,7 @@ def protocol(ctx, kind):
 def scenes(ctx):
     """Each job has an owner, a store and a model of its own, so four of them run side by side, the longest first."""
     jobs = [(kind, protocol, kind) for kind in KINDS] + [
+        *(("rebase-" + kind, wake_rebase.scene, kind) for kind in KINDS),
         ("calibration-chinese", calibrated, "chinese", 120, 300, (72000, 90000), "chinese-120-300-expected0"),
         ("calibration-mixed", calibrated, "mixed", 500, 250, (85000, 100000), "mixed-500-250-expected1"),
         ("continuity", continuity_nodes.scenes), ("settings", configured),

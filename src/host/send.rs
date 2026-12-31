@@ -233,22 +233,16 @@ impl Hub {
         {
             address["topic_root"] = root;
         }
-        let (rendered, mentions) =
-            if matches!(row.try_get::<&str, _>("platform")?, "feishu" | "lark") {
-                crate::social::native_content::prepare(
-                    &mut tx,
-                    &plugin,
-                    row.get("entry_id"),
-                    exec,
-                    message["text"].as_str().unwrap_or_default(),
-                )
-                .await?
-            } else {
-                (
-                    message["text"].as_str().unwrap_or_default().to_owned(),
-                    Vec::new(),
-                )
-            };
+        // These two bind a mention to its place in the text; another gateway may send the names as they are written.
+        let binds = matches!(row.try_get::<&str, _>("platform")?, "feishu" | "lark");
+        let (rendered, mut mentions) = crate::social::native_content::prepare(
+            &mut tx,
+            &plugin,
+            row.get("entry_id"),
+            exec,
+            message["text"].as_str().unwrap_or_default(),
+        )
+        .await?;
         if message.get("text").is_some() {
             message["text"] = json!(rendered);
         }
@@ -295,11 +289,18 @@ impl Hub {
         .bind(format!("{operation}:gateway:0"))
         .fetch_optional(store.readers())
         .await?;
-        let merged = frozen
+        let frozen = frozen
             .as_deref()
             .map(serde_json::from_str::<Value>)
-            .transpose()?
-            .is_some_and(|plan| plan.get("media").is_some());
+            .transpose()?;
+        // Whom it names was settled then too, whatever they are called now.
+        if let Some(plan) = &frozen
+            && let Some(text) = plan["message"].get("text")
+        {
+            message["text"] = text.clone();
+            mentions = crate::social::native_content::decode(plan)?;
+        }
+        let merged = frozen.is_some_and(|plan| plan.get("media").is_some());
         // An image is its own effect on every platform, as on QQ: text with its quote and mentions
         // is planned and sent first, then the image alone. A file, or an image sent as a file,
         // keeps its caption.
@@ -394,7 +395,8 @@ impl Hub {
                 && message["text"].as_str().is_none_or(str::is_empty);
             let text_matches = super::gateway_text::validate(parts, message["text"].as_str())
                 .is_ok()
-                && super::gateway_mentions::validate(parts, mentions).is_ok()
+                && (!binds && super::gateway_mentions::written(parts)
+                    || super::gateway_mentions::validate(parts, mentions).is_ok())
                 && !(alone
                     && parts.iter().any(|p| {
                         p.get("text_range").is_some()

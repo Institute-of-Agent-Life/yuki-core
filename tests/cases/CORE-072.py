@@ -19,10 +19,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from itertools import count
 
-from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
+from tests.harness import (CaseFailure, adopted_bot, closed_group, conversation_settings, drawing, group_names, group_recovery,
                            media_rounds, message_views, outcome, plugin_vision, reconnection, route_takeover,
                            separate_pictures, social_delivery, sticker_descriptions, sticker_platforms, sticker_recovery,
-                           tool_settings)
+                           tool_settings, without_participation)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -185,7 +185,7 @@ class Scene:
         main = "" if model is None else (
             f"\n[main]\nendpoint={json.dumps(model.url)}\nmodel=\"fixture\"\nname=\"Yuki\"\nmax_output=256\n"
             "root_slots=8\nmax_input_units=4000000\nmerge_ms=1\n")
-        groups = "".join(f'"{group}"="open"\n' for group in range(700, 713))
+        groups = "".join(f'"{group}"="open"\n' for group in range(700, 715))
         (self.data / "yuki.toml").write_text(
             self.base + main + f'\n[qq]\nnamespace="{NAMESPACE}"\ndesignated_ingress="{BOT}"\n'
             f'[qq.groups]\n{groups}'
@@ -1790,6 +1790,7 @@ def run(ctx):
               ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
               ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
               ("B7", two_bots, "two-bot-group-switch.json"), ("B8", notices, "closed-group-notifications.json"),
+              ("closed", lambda s: closed_group.scenes(s, space, NAMESPACE, expect, ack, quiet), "closed-group-calls.json"),
               ("B9", control_replay, "group-control-replays.json"),
               ("r2-B3", restarted_notice, "restarted-group-notification.json"),
               ("r3-B2-B4", spellings, "group-spellings.json"), ("r3-rows", older_rows, "older-group-rows.json"),
@@ -1805,6 +1806,7 @@ def run(ctx):
              ("boundaries", reconnection.boundaries, "history-boundaries.json"),
              ("adoption", adopted_bot.scenes, "adopted-bot.json"),
              ("called", adopted_bot.called, "called-by-name.json"),
+             ("alone", without_participation.scenes, "without-participation.json"),
              ("limits", adopted_bot.limits, "deployment-limits.json"),
              ("conversation", conversation_settings.scenes, "conversation-settings.json"),
              ("tools", tool_settings.scenes, "tool-settings.json"),

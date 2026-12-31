@@ -13,10 +13,12 @@ import threading
 import time
 import tomllib
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests.harness.certificates import trusted
 from tests.harness.compact import call
 from tests.harness.drawing import base
 from tests.harness.model_fallback import (CUT, E2E, HOLD, KEYLESS, NATIVE, Vendor, chat, hop, refused_url, responses, spare,
@@ -590,7 +592,7 @@ def paid(ctx, live, seen):
     """T1970 to T1977: what a provider may have taken or was paid for is not bought again, not after a restart either;
     what it certainly refused waits out the outage."""
     witnessed, left, cut = [], [], []
-    with Vendor(500) as vendor, Vendor(500) as other:
+    with Vendor(500) as vendor, Vendor(500) as other, Vendor(500) as gone:
         with live.o.svc.running(environment=live.environment()):
             for case, step, fields, reason in (
                     ("cut_reply", CUT, {}, "LLMUnavailableError"),
@@ -698,14 +700,26 @@ def paid(ctx, live, seen):
                 begun = plain(vendor.bodies[2]["messages"])
                 ctx.equal(goes_on, (vendor.requests, plain(vendor.bodies[4]["messages"][:len(begun)]) == begun), (5, True))
                 ctx.witness(f"{PAID}bad_request_without_usage_keeps_its_paired_path[{case}]", once, goes_on)
-            counted = live.o.rows("SELECT count(*) FROM model_attempts")
+            counted = [live.attempts(execution) for execution in left]
+            live.serve((gone, {}))
+            gone.play(BEGIN["chat_completions"], HOLD, DONE["chat_completions"])
+            event = live.o.human("核对资料")
+            unread = gone.held.get(timeout=12)
+            stopped_at, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+        unread.put(None)
         vendor.play(DONE["chat_completions"])
         other.play(DONE["chat_completions"])
         with live.o.svc.running(environment=live.environment()):
             time.sleep(1)
             still = "after a restart none of those Works is asked again, and each is failed as it was"
-            ctx.equal(still, (vendor.requests, other.requests, live.o.rows("SELECT count(*) FROM model_attempts"),
+            ctx.equal(still, (vendor.requests, other.requests, [live.attempts(execution) for execution in left],
                               {live.work(execution)[0] for execution in left}), (0, 0, counted, {"failed"}))
+            live.o.until(lambda: live.o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", stopped_at))
+            ctx.equal("a request that a stop of this process cut is asked again after the restart, as it was, and its Work ends",
+                      (gone.requests, gone.bodies[2] == gone.bodies[1], live.o.rows(
+                          "SELECT t.state,t.diagnostic FROM model_attempts t JOIN model_requests q ON q.id=t.logical JOIN "
+                          "activations a ON a.id=q.activation WHERE a.execution=? ORDER BY q.ordinal", stopped_at)[1]),
+                      (3, True, ("unknown", "cut")))
     for node, name in witnessed:
         ctx.witness(PAID + node, name, still)
     for case, name in cut:
@@ -716,11 +730,11 @@ def paid(ctx, live, seen):
 
 class Silent:
     """A place that takes every connection and then says nothing; as a proxy it opens each tunnel first, and refuses
-    those it has a status in `refusing` for."""
+    those it has a status in `refusing` for. With a port in `onward` a tunnel leads there."""
 
     def __init__(self, proxy=False):
         self.proxy, self.count, self.open = proxy, 0, []
-        self.refusing, self.connects = [], []
+        self.refusing, self.connects, self.onward = [], [], None
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self.accept, daemon=True).start()
@@ -746,10 +760,26 @@ class Silent:
                     elif head.startswith(b"CONNECT model.test:443 "):
                         peer.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                         self.count += 1
+                        if self.onward:
+                            self.connects.append("tunnel")
+                            far = socket.create_connection(("127.0.0.1", self.onward))
+                            self.open.append(far)
+                            peer.settimeout(None)
+                            for ends in ((peer, far), (far, peer)):
+                                threading.Thread(target=self.carry, args=ends, daemon=True).start()
                 except OSError:
                     pass
             else:
                 self.count += 1
+
+    @staticmethod
+    def carry(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+            target.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
 
     def close(self):
         self.listener.close()
@@ -757,11 +787,42 @@ class Silent:
             peer.close()
 
 
+@contextmanager
+def behind_tls(context, answer):
+    """A provider that is reached over TLS alone: its port, and the requests it got."""
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            asked.append(self.path)
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server.server_port, asked
+        finally:
+            server.shutdown()
+
+
 def transport(ctx, live, seen):
-    """T1220 to T1223, T1225 and T1226: connecting has a time of its own, and what follows it has not."""
+    """T1220 to T1223, T1225, T1226 and T1228: connecting has a time of its own, and what follows it has not."""
     file = "tests/integration/test_model_transport_failure_e2e.py::test_"
-    with closing(Silent()) as silent, closing(Silent(proxy=True)) as proxy:
-        environment = {**live.environment(), "HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}", "NO_PROXY": "127.0.0.1"}
+    authority, tls = trusted(live.studio.data.parent, "model.test")
+    with closing(Silent()) as silent, closing(Silent(proxy=True)) as proxy, \
+            behind_tls(tls, DONE["responses"]) as (port, reached):
+        environment = {**live.environment(), "HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}", "NO_PROXY": "127.0.0.1",
+                       "SSL_CERT_FILE": str(authority)}
         with live.o.svc.running(environment=environment):
             def hung(place, url, sends, **fields):
                 live.point(url, timeout_seconds=fields.pop("timeout_seconds", 30.0), **fields)
@@ -794,6 +855,14 @@ def transport(ctx, live, seen):
                 "JOIN activations a ON a.id=q.activation WHERE a.execution=?", execution)),
                 ("held", None, [502, 403, 502], 0, [("rejected", "connect_failed", None)] * 3))
             ctx.witness(file + "responses_retries_a_refused_proxy_connect[exhausted]", name)
+            proxy.refusing, proxy.connects, proxy.onward = [502, 403], [], port
+            live.point("https://model.test/v1", max_retries=2, **spoken("responses"))
+            execution, state, _ = live.lasted()
+            name = "a tunnel that opens at the third try leads to a model whose authority the environment names"
+            ctx.equal(name, (state, live.result(execution)["text"], proxy.connects, reached),
+                      ("completed", "done", [502, 403, "tunnel"], ["/v1/responses"]))
+            ctx.witness(file + "responses_retries_a_refused_proxy_connect[recovers]", name)
+            proxy.onward = None
             got, expected, took = hung(silent, address, 1, max_retries=0, timeout_seconds=600.0, **spoken("responses"))
             name = "without a connect timeout of its own a profile of 600 seconds connects within the 10 of the default"
             ctx.equal(name, (got, 9.5 < took < 15), (expected, True))
@@ -875,8 +944,10 @@ def renewed(ctx, live, seen):
         below = "a child whose profile refuses what it holds has failed, and no other profile is asked for it"
         ctx.equal(below, (live.work(run), asked.count("child"), fallback.requests, live.o.rows(
             "SELECT count(*) FROM work_runs WHERE work=?", child)), (("failed", "LLMAuthenticationError"), 2, 0, [(1,)]))
+        live.o.human(ADDED)
+        live.o.until(lambda: live.o.rows("SELECT count(*) FROM main_inputs WHERE execution=?", execution)[0][0] == 2)
         over.append(True)
-        answer.put(({"error": {"message": "synthetic unauthorized"}}, 0, 401))
+        answer.put((signed("yuki", {"command": "help"}), 0, 200))
         again, reason = live.o.until(lambda: live.o.rows(
             "SELECT r.execution,t.diagnostic FROM work_runs r JOIN main_turns t ON t.execution=r.execution "
             "JOIN work_nodes n ON n.id=r.work WHERE r.work=? AND r.execution<>? AND n.status='queued'", root, execution))[0]
@@ -886,6 +957,9 @@ def renewed(ctx, live, seen):
         hops = [[(row["profile_id"], row["outcome"]) for row in one["route_hops"]] for one in live.inspected(again)]
         ctx.equal("that run asks the refusing profile first and then its fallback, which answers",
                   hops[0], [("head", "failed_not_accepted"), ("fallback", "success")])
+        ctx.equal("what its sender added, which only the refused request had carried, is in what the fallback answers",
+                  [ADDED in json.dumps(body, ensure_ascii=False) for body in (refusing.bodies[-2], fallback.bodies[0])],
+                  [True, True])
         ctx.check("what the refusing profile made itself is not sent to the other",
                   "head-owned" not in json.dumps(fallback.bodies))
     ctx.witness("tests/integration/test_chatgpt_plan_e2e.py::test_child_work_is_not_requeued_by_the_same_refusal",
@@ -917,6 +991,28 @@ def stopped(ctx, live, seen):
             soul.write_bytes(kept)
         ctx.equal("a Work whose run an error of the program stopped has failed, and asks nothing more",
                   (ended, vendor.requests), (("failed", "runner_failed"), 2))
+        vendor.play(BEGIN[protocol], HOLD, HOLD, DONE[protocol])
+        event = live.o.human("核对资料")
+        answer = vendor.held.get(timeout=12)
+        execution, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+        added = live.o.human(ADDED)
+        live.o.until(lambda: live.o.rows("SELECT count(*) FROM main_inputs WHERE execution=?", execution)[0][0] == 2)
+        answer.put((chat(calls=[call("help-1", "yuki", {"command": "help"})]), 0, 200))
+        answer = vendor.held.get(timeout=12)
+        live.o.op("privacy", "erase", "forget-an-added-word", live.o.actor, json.dumps([added]),
+                  name="command operator privacy erase succeeds")
+        answer.put((chat(calls=[call("help-2", "yuki", {"command": "help"})]), 0, 200))
+        work, = live.o.rows("SELECT work FROM work_runs WHERE execution=?", execution)[0]
+        queued = live.o.until(lambda: live.o.rows(
+            "SELECT t.diagnostic FROM work_runs r JOIN main_turns t ON t.execution=r.execution JOIN work_nodes n ON n.id=r.work "
+            "WHERE r.work=? AND r.execution<>? AND n.status='queued'", work, execution))
+        ctx.equal("a Work that had read a message erased since is queued, as with any changed source",
+                  (queued, vendor.requests), ([("work_journal_source_changed",)], 3))
+        live.o.until(lambda: live.o.rows("SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", work))
+        said = [json.dumps(body, ensure_ascii=False) for body in vendor.bodies[2:]]
+        ctx.equal("it goes on in a new run without the erased words, with the request it began with",
+                  ([ADDED in body for body in said], "核对资料" in said[1], live.o.rows(
+                      "SELECT goal FROM work_nodes WHERE id=?", work)), ([True, False], True, [("核对资料",)]))
         vendor.play(BEGIN[protocol], 503, DONE[protocol])
         event = live.o.human("核对资料")
         execution, = live.o.until(lambda: live.o.rows(

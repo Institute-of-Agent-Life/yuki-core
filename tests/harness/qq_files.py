@@ -6,9 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 from tests.harness.message_views import asked_for
 from tests.harness.skills import Site
-from tests.harness.social_delivery import GROUPS, text
+from tests.harness.social_delivery import GROUPS, at, text
 
 FILES = "tests/unit/test_onebot_file_download.py::"
+QUOTED_FILE = "tests/integration/test_event_render_purity_e2e.py::test_quoted_file_links_to_yukis_outbound_event"
 GATEWAY = "tests/unit/test_platform_media_gateway.py::"
 PDF = "%PDF-1.7\nfixture"
 FILE = {"name": "example.pdf", "file": "example.pdf", "file_id": "native-file-id", "url": ""}
@@ -107,6 +108,12 @@ def scenes(ctx, talk, site):
         ctx.equal(name, ([action for action, _ in asked], paths, code in why), (["get_private_file_url"], [], True))
         ctx.witness(FILES + "test_onebot_file_lookup_reports_failure_before_downloading[%s]" % failure, name)
 
+    name = "a picture that came with its address is downloaded from it, and its file is not asked for"
+    ctx.equal(name, shelf.read("image", {"file": "original-file", "url": url}), ([], ["/native/fixture"], digest(PDF)))
+    name = "a picture whose address is none is asked for by its file"
+    ctx.equal(name, shelf.read("image", {"file": "original-file", "url": "original-url"},
+                               {"data": {"base64": base64.b64encode(PDF.encode()).decode()}}),
+              ([("get_image", {"file": "original-file"})], [], digest(PDF)))
     encoded = {"data": {"base64": base64.b64encode(b"original bytes").decode()}}
     for kind, segment, action, params in (("image", "image", "get_image", {}),
                                           ("audio", "record", "get_record", {"out_format": "mp3"})):
@@ -137,6 +144,7 @@ def scenes(ctx, talk, site):
         ctx.equal(name, ([action for action, _ in asked], inside.asked, "private_url" in why),
                   (["get_private_file_url"], [], True))
     quoted(ctx, shelf, given)
+    uploads(ctx, shelf)
 
 
 def quoted(ctx, shelf, given):
@@ -181,3 +189,60 @@ def quoted(ctx, shelf, given):
     ctx.equal(name, (read(asking), talk.peers["101"].idle(0.1)), (found, True))
     ctx.witness(FILES + "test_reply_uses_quoted_file_and_original_connection[resolved]", name)
     talk.leave("101")
+
+
+def uploads(ctx, shelf):
+    """Somebody quotes a file Yuki sent: in private by its message number, in a group, where QQ gives an upload none, by
+    the file ID the quote carries and never by its name."""
+    talk = shelf.talk
+    peer = talk.peers["100"]
+    link = "SELECT state,target FROM event_reply_links WHERE event=?"
+
+    def gives(event, key, *answers):
+        """The turn of this message sends report.txt: the actions, and the event of what was sent."""
+        execution = talk.o.op("ingress", "claim", event, name="claim the message")["execution"]
+        talk.o.op("social", "bind-media", execution, talk.o.actor, key, "file", "report.txt", "fixtures/report.txt",
+                  name="bind the file " + key)
+        frames, _ = talk.send(execution, "send-" + key, {"file": {"artifact_id": key}}, *answers)
+        return [action for action, _ in frames if action.startswith(("send_", "upload_"))], talk.o.rows(
+            "SELECT d.event,s.locator,s.file_id FROM social_outbound s JOIN personal_deliveries d ON d.outbound=s.id"
+            " WHERE s.namespace=?", execution)[0]
+
+    sent = [gives(shelf.message(text("要文件")), "own-private-%d" % n) for n in range(2)]
+    event, number, _ = sent[1][1]
+    quoting = shelf.message({"type": "reply", "data": {"id": number}}, text("这个"))
+    private = "a file sent in private is a message with a number, and a quote of the second names the second"
+    ctx.equal(private, ([actions for actions, _ in sent], all(row[1] for _, row in sent), talk.o.rows(link, quoting)),
+              ([["send_private_msg"]] * 2, True, [("linked", event)]))
+    ctx.witness(QUOTED_FILE + "[private]", private)
+
+    def quote(number, data):
+        """A quote, in a group she only hears when spoken to, of a message of hers whose number nothing here knows."""
+        peer.quotes = True
+        talk.mid += 1
+        native = talk.mid
+        peer.send({"post_type": "message", "message_type": "group", "sub_type": "normal", "group_id": int(GROUPS["calm"]),
+                   "self_id": 100, "user_id": 200, "message_id": native, "time": talk.epoch, "sender": {"nickname": "Owner"},
+                   "message": [{"type": "reply", "data": {"id": str(number)}}, text("这个")]})
+        frame = asked_for(peer)
+        peer.send({"echo": frame["echo"], "status": "ok", "retcode": 0, "data": {
+            "message_id": number, "sender": {"user_id": 100, "nickname": "Yuki"}, "message": [{"type": "file", "data": data}]}})
+        event = talk.o.until(lambda: talk.event(native))[0][0]
+        peer.quotes = False
+        return talk.o.rows(link, event)[0], bool(talk.o.rows("SELECT 1 FROM accepted_sources WHERE event_id=?", event))
+
+    sent = [gives(talk.say("calm", "200", "Owner", at("100"), text(" 要文件")), "own-group-%d" % n,
+                  {"data": {"file_id": "/upload-%d" % n}}) for n in range(2)]
+    (first, *_), (second, *_) = (row for _, row in sent)
+    ids = "each upload to a group keeps the file ID it was answered with, and has no number"
+    ctx.equal(ids, [(actions, row[1:]) for actions, row in sent],
+              [(["upload_group_file"], (None, "/upload-%d" % n)) for n in range(2)])
+    file = {"file": "report.txt", "name": "report.txt", "file_id": "/upload-1"}
+    linked = quote(999999921, file)
+    named = quote(999999922, {"file": "report.txt", "name": "report.txt"})
+    talk.edit(("UPDATE social_outbound SET file_id='/upload-1' WHERE id=(SELECT outbound FROM personal_deliveries WHERE event=?)",
+               (first,)))
+    twice = quote(999999923, file)
+    group = "a quote of an upload names it by its file ID and is said to her; a name names nothing, and one ID of two files neither"
+    ctx.equal(group, (linked, named[0], twice[0]), ((("linked", second), True), ("external", None), ("ambiguous", None)))
+    ctx.witness(QUOTED_FILE + "[group]", ids, group)

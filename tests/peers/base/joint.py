@@ -416,6 +416,7 @@ def run(assets, host, pin, out, case, work):
         # A scene asks more in a minute than upstream lets a person.
         "PER_USER_REQUESTS_PER_MINUTE": "1000000",
         "PER_GROUP_REQUESTS_PER_MINUTE": "1000000",
+        "PLUGIN_SYSTEM_ENABLED": "true",
         **tg,
         **web,
         "NO_PROXY": "127.0.0.1,localhost",

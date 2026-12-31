@@ -74,10 +74,11 @@ async fn line_with_audio(
         }
     }) {
         let target = sqlx::query(
-            "SELECT l.state,t.id,t.envelope FROM event_reply_links l
-            JOIN events source ON source.id=l.event
+            "SELECT l.state,t.id,t.envelope,(SELECT o.body FROM personal_live_deliveries o WHERE o.event=t.id) AS sent
+            FROM event_reply_links l JOIN events source ON source.id=l.event
             LEFT JOIN events t ON t.id=l.target AND t.entry_id=source.entry_id
              AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=t.id)
+             AND (json_extract(t.envelope,'$.kind')!='delivery' OR EXISTS(SELECT 1 FROM personal_live_deliveries o WHERE o.event=t.id))
             WHERE l.event=?",
         )
         .bind(id)
@@ -101,7 +102,11 @@ async fn line_with_audio(
                 let segments:Vec<_>=raw["segments"].as_array().into_iter().flatten().map(|part|{
                     serde_json::json!({"type":part["type"],"text":part["text"],"label":part["label"],"kind":part["kind"]})
                 }).collect();
-                let text = shown_text(conn, target_id, envelope).await?;
+                // What Yuki sent and no platform echoed has its words with the send.
+                let text = match row.try_get::<Option<&str>, _>("sent")? {
+                    Some(body) if raw["kind"] == "delivery" => crate::history::outbound_text(body)?,
+                    _ => shown_text(conn, target_id, envelope).await?,
+                };
                 quote =
                     Some(serde_json::json!({"event":target_id,"text":text,"segments":segments}));
             }

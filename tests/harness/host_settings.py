@@ -44,6 +44,17 @@ REFUSED = {"APP_HOST": CANARY + ".example", "APP_PORT": "65536", "DATABASE_URL":
            "MAX_OUTPUT_CHARACTERS": "0"}
 
 
+def kept(ctx, owner, doctor):
+    """A Host that ran an added plugin before the switch was off by default, as its store says once it is migrated."""
+    with closing(sqlite3.connect(owner.data / "core.sqlite")) as db, db:
+        db.execute("INSERT INTO core_meta(key,value) VALUES('setting-kept:PLUGIN_SYSTEM_ENABLED','true')")
+    ctx.equal("a deployment that had plugins on goes on with them, until it turns them off",
+              ("notices" in doctor()[1], doctor(PLUGIN_SYSTEM_ENABLED="false")[1]["notices"]),
+              (False, ["PLUGIN_SYSTEM_ENABLED turns plugin added off"]))
+    with closing(sqlite3.connect(owner.data / "core.sqlite")) as db, db:
+        db.execute("DELETE FROM core_meta WHERE key LIKE 'setting-kept:%'")
+
+
 def decided_plugins(ctx, owner, clean):
     """apply-plugins (upstream service.py:797-880): a stopped Host takes the decision, a running one keeps its lock."""
     file = owner.data / "yuki.toml"
@@ -71,6 +82,21 @@ def decided_plugins(ctx, owner, clean):
         with closing(sqlite3.connect(f"file:{owner.data / 'core.sqlite'}?mode=ro", uri=True)) as db:
             kept = db.execute("SELECT enabled FROM host_installations WHERE plugin='added'").fetchall()
         ctx.equal("the start keeps the decision", kept, [(0,)])
+        ctx.equal("a Host that runs added plugins says so",
+                  fetch(owner.address, "/healthz")[1]["plugin_system_enabled"], True)
+
+    def enabled(switch):
+        """Whether the next start with this switch has the plugin on, and what the Host says of the switch."""
+        with owner.running(environment={**clean, **switch}):
+            with closing(sqlite3.connect(f"file:{owner.data / 'core.sqlite'}?mode=ro", uri=True)) as db:
+                row, = db.execute("SELECT enabled FROM host_installations WHERE plugin='added'").fetchone()
+            return row, fetch(owner.address, "/healthz")[1]["plugin_system_enabled"]
+
+    clean = {name: value for name, value in clean.items() if name != "PLUGIN_SYSTEM_ENABLED"}
+    code, done = decide(enabled=True)
+    ctx.equal("a plugin is found and approved while the switch is off", (code, done.get("changed")), (0, 1))
+    ctx.equal("it does not run while nothing switches added plugins on", enabled({}), (0, False))
+    ctx.equal("the start with the switch on runs it", enabled({"PLUGIN_SYSTEM_ENABLED": "true"}), (1, True))
     file.write_text(original, encoding="utf-8")
 
 
@@ -120,8 +146,11 @@ def scenes(ctx):
         "grants=[]\n" for name, namespace in (("added", "someone.added"), ("env", "official.env"))), encoding="utf-8")
     ctx.equal("PLUGIN_SYSTEM_ENABLED turns off what a person added and nothing official",
               doctor(PLUGIN_SYSTEM_ENABLED="false")[1]["notices"], ["PLUGIN_SYSTEM_ENABLED turns plugin added off"])
+    off = "and one it says nothing of keeps them off too, and says how they run"
+    ctx.equal(off, doctor()[1]["notices"], ["PLUGIN_SYSTEM_ENABLED is not set, so plugin added is off"])
+    kept(ctx, owner, doctor)
     file.write_text(original, encoding="utf-8")
-    decided_plugins(ctx, owner, clean)
+    decided_plugins(ctx, owner, {**clean, "PLUGIN_SYSTEM_ENABLED": "true"})
 
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))

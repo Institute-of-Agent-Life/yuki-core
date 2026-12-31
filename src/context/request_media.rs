@@ -22,6 +22,21 @@ fn parts(p: Protocol) -> &'static str {
 pub(crate) fn identity(call: &str, operation: &str) -> String {
     format!("{PREFIX}{call}；operation={operation}；")
 }
+/// Whether the pictures of a Chat turn were made by a tool: they carry a hint of their profile, or are read again as
+/// a tool's result.
+pub(crate) fn made(turn: &Value) -> bool {
+    turn["content"].as_array().is_some_and(|parts| {
+        parts.first().is_some_and(|title| {
+            title["text"].as_str().is_some_and(|title| {
+                title.starts_with(PREFIX)
+                    && (title.contains("；media_artifact_handle=")
+                        || parts
+                            .iter()
+                            .any(|part| part["image_url"]["detail"].is_string()))
+            })
+        })
+    })
+}
 /// The title of an observation. `references` are what its pictures are read again by.
 pub(crate) fn header(call: &str, operation: &str, references: &[String]) -> String {
     let mut title = identity(call, operation);
