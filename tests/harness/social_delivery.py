@@ -337,6 +337,32 @@ def files(ctx, talk):
                   (["upload_group_file", "send_group_msg"], ["confirmed", state], True, True))
         ctx.witness(NATIVE + "test_qq_confirmed_file_is_not_reuploaded_when_caption_fails[%s]" % outcome, name)
 
+    transfer = talk.o.svc.data / "media-transfer"
+    for number, (data, locator) in enumerate((({}, None), ({"file_id": "a-file"}, None), ({"message_id": 12}, "12"))):
+        execution, _, file = turn("doc-receipt-%d" % number)
+        lying = []
+        frames, receipt = talk.send(execution, "receipt-%d" % number, file, {"data": data}, between=lambda: lying.extend(
+            path.read_bytes() for path in transfer.iterdir()))
+        name = "a file's receipt names only the message number it was answered with, and its copy is gone then: %d" % number
+        ctx.equal(name, (sent(frames), [part["locator"] for part in receipt["parts"]], states(receipt), lying,
+                         [path.name for path in transfer.iterdir()]),
+                  (["upload_group_file"], [locator], ["confirmed"], [b"original"], []))
+        ctx.witness(IDENTITY + "test_qq_file_ack_never_fabricates_a_message_reference[ack%d-%s]" % (number, locator), name)
+
+    execution, _, file = turn("doc-preflight")
+    group = GROUPS["files"]
+    # The group is switched off while the file is on its way, and on again before the same call is repeated.
+    frames, receipt = talk.send(execution, "caption-preflight", {**file, "text": "附言"}, uploaded, between=lambda: talk.edit(
+        ("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('compact',?,?,0,1)",
+         (group, talk.stages["100"]))))
+    talk.edit(("DELETE FROM recovered_groups WHERE native_group=?", (group,)))
+    again = talk.deliver(execution, "caption-preflight")
+    name = "a send that may not go on after its file ends there, and the same call sends neither the caption nor the file"
+    ctx.equal(name, (sent(frames), states(receipt), receipt["state"], talk.result(execution, "caption-preflight")["error"],
+                     again == receipt, talk.peers["100"].idle(0.3)),
+              (["upload_group_file"], ["confirmed", "prepared"], "unknown", "delivery_uncertain", True, True))
+    ctx.witness(NATIVE + "test_qq_confirmed_file_is_not_reuploaded_when_caption_fails[preflight]", name)
+
     for caption, param in (("", ""), ("文件附言", "\\u6587\\u4ef6\\u9644\\u8a00")):
         execution, event, file = turn("doc-quote-%d" % len(caption))
         operation = "file-quote-%d" % len(caption)

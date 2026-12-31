@@ -536,22 +536,30 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     }
 }
 
-type Turns = std::collections::HashMap<(i64, i64), std::sync::Weak<tokio::sync::Mutex<()>>>;
-static TURNS: std::sync::LazyLock<std::sync::Mutex<Turns>> =
-    std::sync::LazyLock::new(std::sync::Mutex::default);
+type Turns<K> = std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<K, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+>;
+static FETCHES: Turns<(i64, i64)> = std::sync::LazyLock::new(std::sync::Mutex::default);
+static UPLOADS: Turns<String> = std::sync::LazyLock::new(std::sync::Mutex::default);
 /// The turn to fetch one original. Who waited for it finds what the one before has fetched, so that several who want
 /// the same original at once cost one download.
 pub(crate) async fn fetching(source: i64, slot: i64) -> tokio::sync::OwnedMutexGuard<()> {
+    turn(&FETCHES, (source, slot)).await
+}
+async fn turn<K: Eq + std::hash::Hash>(
+    turns: &Turns<K>,
+    key: K,
+) -> tokio::sync::OwnedMutexGuard<()> {
     let turn = {
-        let mut turns = TURNS
+        let mut turns = turns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         turns.retain(|_, turn| turn.strong_count() > 0);
         let turn = turns
-            .get(&(source, slot))
+            .get(&key)
             .and_then(std::sync::Weak::upgrade)
             .unwrap_or_default();
-        turns.insert((source, slot), Arc::downgrade(&turn));
+        turns.insert(key, Arc::downgrade(&turn));
         turn
     };
     turn.lock_owned().await
@@ -831,6 +839,61 @@ async fn bind(store: &Store, exec: &str, actor: &str, v: &Value) -> Result<()> {
         write(store, Change::Abandon(rel)).await?;
     }
     bound.map(|_| ())
+}
+/// A file that lies in the transfer directory while its receiver is asked to take it.
+pub(crate) struct Handed {
+    root: Arc<Root>,
+    name: String,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+/// Lays out the file that a QQ action names, if it names one of ours. It has one name for all its sends, which take
+/// their turns.
+pub(crate) async fn hand_out(store: &Store, params: &Value) -> Result<Option<Handed>> {
+    let named = params["file"].as_str().or_else(|| {
+        params["message"]
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "file")?["data"]["file"]
+            .as_str()
+    });
+    let Some(reference) = named else {
+        return Ok(None);
+    };
+    let found: Option<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT f.relative,b.bytes FROM social_media_bindings m
+         JOIN media_transfer_files f ON f.version=m.id AND f.state='ready'
+         JOIN media_versions v ON v.id=m.id JOIN media_objects b ON b.digest=v.digest WHERE m.peer_reference=?",
+    )
+    .bind(reference)
+    .fetch_optional(store.readers())
+    .await?;
+    let Some((name, bytes)) = found else {
+        return Ok(None);
+    };
+    let rt = runtime(store)?;
+    let turn = turn(&UPLOADS, name.clone()).await;
+    let (root, shared) = (rt.transfer.clone(), rt.shared);
+    let handed = Handed {
+        root: rt.transfer.clone(),
+        name: name.clone(),
+        _turn: turn,
+    };
+    tokio::task::spawn_blocking(move || {
+        root.unlink(&name)?;
+        root.stage(&name, &bytes)?;
+        if shared { root.share(&name) } else { Ok(()) }
+    })
+    .await??;
+    Ok(Some(handed))
+}
+impl Drop for Handed {
+    /// Whatever became of the upload, its file goes with it (upstream `adapters/onebot/social.py` `_file`).
+    fn drop(&mut self) {
+        if let Err(error) = self.root.unlink(&self.name) {
+            let error = crate::said(error.as_ref());
+            eprintln!("Uploaded file still in the transfer directory: {error}");
+        }
+    }
 }
 pub struct FileInput<'a> {
     pub exec: &'a str,

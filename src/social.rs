@@ -64,6 +64,8 @@ pub enum Change {
     Reply(String, String, i64, Option<Value>),
     /// A part whose frame was never queued for its socket: execution, send, ordinal, child, session.
     Unsent(String, String, i64, String, u64),
+    /// A send that has to end between two of its parts: execution, send, actor.
+    Stop(String, String, String),
     Recall(String, String, String, i64, u64),
     GatewayRecall(String, u64, String, Value),
     RecallReply(String, String, String),
@@ -95,6 +97,7 @@ pub async fn apply(conn: &mut SqliteConnection, c: &Change) -> Result<Value> {
             }
             Ok(json!({"prepared":reverted}))
         }
+        Change::Stop(exec, id, actor) => send::stop(conn, exec, id, actor).await,
         Change::Recall(exec, id, actor, n, session) => {
             let route = destination::select(conn, exec, actor, id).await?.0;
             let part=sqlx::query("SELECT d.locator,d.child,p.stage,p.entry,p.window,p.actor FROM social_parts d JOIN social_plans p USING(namespace,operation_id)
@@ -198,10 +201,17 @@ impl std::fmt::Display for Offline {
     }
 }
 impl std::error::Error for Offline {}
+/// Whether a send may not go on, rather than could not for now.
+fn refused(error: &crate::Error) -> bool {
+    error
+        .downcast_ref::<sqlx::Error>()
+        .is_none_or(|error| matches!(error, sqlx::Error::RowNotFound))
+}
+
 pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str) -> Result<Value> {
     let mut paused = true;
     loop {
-        let session = {
+        let route = {
             let mut tx = store.readers().begin().await?;
             let existing: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM social_plans WHERE namespace=? AND operation_id=?)",
@@ -229,35 +239,59 @@ pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str
                     }
                 }
             }
-            let route = destination::select(&mut tx, exec, actor, id).await?.0;
-            hub.session(&route.stage).ok_or(Offline)?
+            destination::select(&mut tx, exec, actor, id).await
         };
-        let next = write(
-            store,
-            Change::Next(
-                exec.into(),
-                id.into(),
-                actor.into(),
-                Some(session),
-                hub.reply_limits(),
-            ),
-        )
-        .await?;
+        let claimed = match route {
+            Ok((route, _)) => {
+                let session = hub.session(&route.stage).ok_or(Offline)?;
+                let next = Change::Next(
+                    exec.into(),
+                    id.into(),
+                    actor.into(),
+                    Some(session),
+                    hub.reply_limits(),
+                );
+                write(store, next).await.map(|next| (session, next))
+            }
+            Err(error) => Err(error),
+        };
+        let (session, next) = match claimed {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                // One that has arrived in part ends here, and its receipt says so.
+                let stop = Change::Stop(exec.into(), id.into(), actor.into());
+                if refused(&error) && matches!(write(store, stop).await, Ok(Value::Bool(true))) {
+                    continue;
+                }
+                return Err(error);
+            }
+        };
         if let Some(receipt) = next.get("receipt") {
             return Ok(receipt.clone());
         }
         let child = next["child"].as_str().ok_or("missing child key")?;
         let ordinal = next["ordinal"].as_i64().ok_or("missing ordinal")?;
         let echo = format!("social:{child}");
-        let result = match hub
+        let stage = next["stage"].as_str().ok_or("missing stage")?;
+        let action = next["action"].as_str().ok_or("missing action")?;
+        let handed = match crate::media::hand_out(store, &next["params"]).await {
+            Ok(handed) => handed,
+            Err(error) => {
+                let unsent = Change::Unsent(exec.into(), id.into(), ordinal, child.into(), session);
+                write(store, unsent).await?;
+                return Err(error);
+            }
+        };
+        let asked = hub
             .request_bound(
-                next["stage"].as_str().ok_or("missing stage")?,
-                next["action"].as_str().ok_or("missing action")?,
+                stage,
+                action,
                 next["params"].clone(),
                 Some((session, &echo)),
             )
-            .await
-        {
+            .await;
+        drop(handed);
+        let result = match asked {
             Ok(reply) => Some(reply),
             Err(error) if error.is::<crate::gateway::qq::NotEnqueued>() => {
                 write(
