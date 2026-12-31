@@ -105,9 +105,13 @@ def provenance(ctx):
     with Recorder() as model:
         o.config(model, binding=False)
 
-        def turn(text, *calls):
+        def turn(text, *calls, read=None):
+            """One turn that makes these calls at once; an edit follows a read of its fact in the same turn."""
             event = w.say("me", text, accept=True)
             _, q = o.wire(model)
+            if read is not None:
+                reply(q, calls=[call("read-%d" % event, "search_memory", {"fact_id": read})])
+                _, q = o.wire(model)
             reply(q, calls=[call("%d-%d" % (event, i), name, args) for i, (name, args) in enumerate(calls)])
             wire, q = o.wire(model)
             results = {m["tool_call_id"]: json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id")}
@@ -138,11 +142,11 @@ def provenance(ctx):
                 (created,) = turn(original, ("save_memory", {**me, "content": "住杭州", "user_requested": not asked}))
                 number = created["fact_id"]
                 edit = {"action": "correct", "fact_id": number, "content": "住上海", **({"user_requested": True} if asked else {})}
-                turn(update, ("edit_memory", edit))
+                turn(update, ("edit_memory", edit), read=number)
                 kept[update] = basis(number)
-                ctx.equal("a correction needs no read first, and keeps the old evidence beside its own message: " + update,
+                ctx.equal("a correction keeps the old evidence and adds its own message: " + update,
                           kept[update], (("住上海", last), [(original, first), (update, last)]))
-                turn("请忘了我的住址。", ("edit_memory", {"fact_id": number, "action": "invalidate"}))
-                ctx.equal("a withdrawal needs no read first: " + update,
+                turn("请忘了我的住址。", ("edit_memory", {"fact_id": number, "action": "invalidate"}), read=number)
+                ctx.equal("a withdrawal follows the correction: " + update,
                           o.rows("SELECT status FROM memory_facts WHERE number=?", number), [("retracted",)])
     return kept
