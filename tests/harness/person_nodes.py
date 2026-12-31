@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from tests.harness import app_entries, person_claims, person_ingress, person_material
+from tests.harness import app_entries, person_claims, person_forget, person_ingress, person_material
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -617,4 +617,5 @@ def run(ctx):
             works(ctx, app)
     app_entries.run(ctx, App)
     person_material.run(ctx, App)
+    person_forget.run(ctx, App)
     person_ingress.run(ctx)

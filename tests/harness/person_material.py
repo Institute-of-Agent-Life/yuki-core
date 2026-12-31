@@ -162,6 +162,18 @@ def settings(ctx, app):
     ctx.equal(kept, [item["discarded_configurations"] for item in archived(o, one)], [[dict(key=limit, value="3")]])
     ctx.witness(IDENTITY + "test_configuration_target_wins_unique_moves_and_unset_never_falls_back", wins, unset, kept)
 
+    former, now = (app.person(name, admin=True) for name in ("Former administrator", "Present administrator"))
+    accounts = app.account("73101", former), app.account("73102", now)
+    done = typed(o, accounts[0], "/ai admin config set %s 6 user %s" % (limit, former))
+    number = done.split("config rollback ")[1].split()[0]
+    app.merge(former, now)
+    merged = "a setting changed by a person who was merged is the current person's"
+    ctx.equal(merged, value(limit, now), limit + " = 6")
+    typed(o, accounts[1], "/ai admin config rollback " + number)
+    back = "the current person takes back what they changed under their former name"
+    ctx.equal(back, value(limit, now), default)
+    ctx.witness(IDENTITY + "test_rollback_human_follows_merge_but_independent_operator_does_not[False]", merged, back)
+
 
 def updates(ctx, app):
     """Who may choose an update for whose computer, and what is left when the offer or the right is gone."""
