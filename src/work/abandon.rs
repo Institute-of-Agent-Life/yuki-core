@@ -4,7 +4,7 @@ use super::{
     Call, Request, control,
     tree::{self, Scope},
 };
-use crate::Result;
+use crate::{Result, tools::contract::Refusal};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
@@ -24,82 +24,155 @@ pub(super) async fn run(
             else {
                 return Err(error);
             };
-            if scope.work.is_some() || scope.child {
-                return Err(error);
-            }
-            transition(db, &call.exec, &call.actor, target).await
+            let attached = scope.work.is_some() || scope.child;
+            transition(db, &call.exec, &call.op, target, attached).await
         }
         other => other,
     }
 }
 
 const DENIED: &str = "Work not accessible from this original source";
-async fn transition(
+fn refused(code: &str) -> crate::Error {
+    let words = match code {
+        "superuser_abandon_private_only" => {
+            "替别人或 SELF 放弃已失败的任务，只能在你本人的私聊（含 Desktop、ACP）里由你直接要求；也可以用 /ai admin work cancel <id>。"
+        }
+        "superuser_abandon_direct_only" => {
+            "任务执行中不能替别人或 SELF 放弃已失败的任务；请另起一句直接说（在本人私聊、Desktop 或 ACP 里），也可以用 /ai admin work cancel <id>。"
+        }
+        "superuser_abandon_failed_only" => {
+            "只能放弃已失败的任务；它现在不是 failed，先用 get_tasks 查看。"
+        }
+        _ => "该任务在你查看后状态已变化，操作未执行；先用 get_tasks 重新查看再决定。",
+    };
+    Refusal::new(code, words).into()
+}
+/// The status and revision this activation last read of a Work. Only its own receipts say it: a model argument
+/// must not assert what the person saw.
+async fn seen(
     db: &mut SqliteConnection,
     exec: &str,
-    actor: &str,
     target: &str,
-) -> Result<Value> {
-    // The outer owner transaction has already run effects::authorize with
-    // dispatch=true. Resolve the original person, private peer, generation
-    // and current superuser again here, immediately before the mutation.
-    let allowed:bool=sqlx::query_scalar(r#"SELECT EXISTS(
-       SELECT 1 FROM executions x JOIN main_turns t ON t.execution=x.id
-       JOIN main_windows w ON w.conversation=t.conversation AND w.generation=t.window
-       JOIN events e ON e.id=x.source AND e.entry_id=t.conversation AND e.raw_actor=x.original_actor
-       JOIN persons p ON p.id=x.original_actor AND p.enabled
-       JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled AND root.admin
-       JOIN entries c ON c.id=e.entry_id AND c.scope='private' AND c.closed_at IS NULL
-       JOIN assignments a ON a.id=c.actor_stage AND a.id=e.actor_stage AND a.kind='person' AND a.status='active'
-       JOIN persons peer ON peer.id=a.original_person AND coalesce(peer.current_root,peer.id)=root.id
-       WHERE x.id=?1 AND x.original_actor=?2 AND x.origin IS NULL AND x.work_id IS NULL
-         AND x.state IN ('running','pending') AND NOT x.cancelled
-         AND NOT EXISTS (SELECT 1 FROM work_runs r WHERE r.execution=x.id)
-         AND json_extract(e.envelope,'$.kind')='message'
-         AND NOT EXISTS (SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
-    )"#).bind(exec).bind(actor).fetch_one(&mut *db).await?;
-    if !allowed {
-        return Err(DENIED.into());
-    }
-    let row=sqlx::query("SELECT w.status,r.revision FROM work_nodes w JOIN personal_work_revisions r ON r.work=w.id WHERE w.id=? AND w.goal IS NOT NULL")
-        .bind(target).fetch_optional(&mut *db).await?.ok_or(DENIED)?;
-    let revision: i64 = row.try_get("revision")?;
-    // Only the actual read receipts in this activation can supply a revision.
-    // A model argument must not assert what the user saw.
-    let seen:Option<i64>=sqlx::query_scalar(r#"SELECT json_extract(item.value,'$.revision')
+) -> Result<Option<(Option<String>, i64)>> {
+    Ok(sqlx::query_as(r#"SELECT json_extract(item.value,'$.status'),json_extract(item.value,'$.revision')
         FROM operations o JOIN json_each(CASE WHEN json_type(o.result,'$.items')='array'
           THEN json_extract(o.result,'$.items') ELSE json_array(json(o.result)) END) item
         WHERE o.namespace=?1 AND o.target='get_tasks' AND o.action='external' AND o.state='confirmed'
         AND json_extract(item.value,'$.work_id')=?2 AND json_type(item.value,'$.revision')='integer'
         ORDER BY o.rowid DESC LIMIT 1"#)
-        .bind(exec).bind(target).fetch_optional(&mut *db).await?;
-    if seen.is_some_and(|v| v != revision) {
-        return Err("version_conflict".into());
-    }
-    if row.try_get::<&str, _>("status")? != "failed" {
-        return Err("superuser_abandon_failed_only".into());
-    }
-    let result = sqlx::query(
-        "UPDATE work_nodes SET status='cancelled',updated=? WHERE id=? AND status='failed'
-        AND EXISTS(SELECT 1 FROM personal_work_revisions WHERE work=work_nodes.id AND revision=?)",
+        .bind(exec).bind(target).fetch_optional(db).await?)
+}
+/// A Work read as failed is given up, or resumed, only as it was read.
+pub(super) async fn unchanged(db: &mut SqliteConnection, exec: &str, target: &str) -> Result<()> {
+    let Some((Some(status), read)) = seen(db, exec, target).await? else {
+        return Ok(());
+    };
+    let moved: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM work_nodes w JOIN personal_work_revisions r ON r.work=w.id
+          WHERE w.id=? AND w.status NOT IN('completed','cancelled') AND r.revision!=?)",
     )
-    .bind(tree::tick()?)
     .bind(target)
-    .bind(revision)
-    .execute(&mut *db)
+    .bind(read)
+    .fetch_one(db)
     .await?;
-    if result.rows_affected() != 1 {
-        return Err("version_conflict".into());
+    if status == "failed" && moved {
+        return Err(refused("version_conflict"));
+    }
+    Ok(())
+}
+
+async fn transition(
+    db: &mut SqliteConnection,
+    exec: &str,
+    op: &str,
+    target: &str,
+    attached: bool,
+) -> Result<Value> {
+    // A schedule speaks for its owner here, only to be told where it may be asked.
+    let superuser: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM executions x JOIN persons p ON p.id=coalesce(x.original_actor,
+           (SELECT s.owner FROM schedule_occurrences o JOIN schedules s ON s.id=o.schedule WHERE o.execution=x.id)) AND p.enabled
+          JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled AND root.admin WHERE x.id=?)",
+    )
+    .bind(exec)
+    .fetch_one(&mut *db)
+    .await?;
+    if !superuser {
+        return Err(DENIED.into());
+    }
+    // Inside a Work the source is no longer this person's message.
+    if attached
+        || sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM executions x WHERE x.id=?1 AND (x.work_id IS NOT NULL
+              OR EXISTS(SELECT 1 FROM work_runs r WHERE r.execution=x.id)))",
+        )
+        .bind(exec)
+        .fetch_one(&mut *db)
+        .await?
+    {
+        return Err(refused("superuser_abandon_direct_only"));
+    }
+    // The outer owner transaction has already run effects::authorize with
+    // dispatch=true. Resolve the original person, private peer and generation
+    // again here, immediately before the mutation.
+    let direct: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+       SELECT 1 FROM executions x JOIN main_turns t ON t.execution=x.id
+       JOIN main_windows w ON w.conversation=t.conversation AND w.generation=t.window
+       JOIN events e ON e.id=x.source AND e.entry_id=t.conversation AND e.raw_actor=x.original_actor
+       JOIN persons p ON p.id=x.original_actor
+       JOIN entries c ON c.id=e.entry_id AND c.scope='private' AND c.closed_at IS NULL
+       JOIN assignments a ON a.id=c.actor_stage AND a.id=e.actor_stage AND a.kind='person' AND a.status='active'
+       JOIN persons peer ON peer.id=a.original_person AND coalesce(peer.current_root,peer.id)=coalesce(p.current_root,p.id)
+       WHERE x.id=? AND x.origin IS NULL
+         AND x.state IN ('running','pending') AND NOT x.cancelled
+         AND json_extract(e.envelope,'$.kind')='message'
+         AND NOT EXISTS (SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
+    )"#,
+    )
+    .bind(exec)
+    .fetch_one(&mut *db)
+    .await?;
+    if !direct {
+        return Err(refused("superuser_abandon_private_only"));
+    }
+    let row=sqlx::query("SELECT w.status,w.parent,r.revision FROM work_nodes w JOIN personal_work_revisions r ON r.work=w.id WHERE w.id=? AND w.goal IS NOT NULL")
+        .bind(target).fetch_optional(&mut *db).await?.ok_or(DENIED)?;
+    let revision: i64 = row.try_get("revision")?;
+    if seen(db, exec, target)
+        .await?
+        .is_some_and(|(_, read)| read != revision)
+    {
+        return Err(refused("version_conflict"));
+    }
+    let status: &str = row.try_get("status")?;
+    // A Work an error stopped is held with its run and stays open; it has failed all the same.
+    if status == "active" && crate::runtime::main::watchdog::stopped(db, target).await? {
+        control::halt(db, None, exec, op, target, "cancelled", REASON, false).await?;
+    } else if status == "failed" {
+        sqlx::query("UPDATE work_nodes SET status='cancelled',updated=? WHERE id=?")
+            .bind(tree::tick()?)
+            .bind(target)
+            .execute(&mut *db)
+            .await?;
+        if let Some(parent) = row.try_get::<Option<&str>, _>("parent")? {
+            // The parent learns that it stopped; nothing wakes for it.
+            super::mailbox::put(db, parent, exec, op, "child_terminal", REASON, None).await?;
+        }
+    } else {
+        return Err(refused("superuser_abandon_failed_only"));
     }
     sqlx::query(
-        "INSERT INTO work_admin_metadata(work,reason) VALUES(?,'superuser_abandoned')
+        "INSERT INTO work_admin_metadata(work,reason) VALUES(?,?)
         ON CONFLICT(work) DO UPDATE SET reason=excluded.reason",
     )
     .bind(target)
+    .bind(REASON)
     .execute(db)
     .await?;
     Ok(json!({"work_id":target,"id":target,"status":"cancelled"}))
 }
+const REASON: &str = "superuser_abandoned";
 
 #[cfg(test)]
 mod tests {
@@ -119,7 +192,9 @@ mod tests {
           CREATE TABLE assignments(id,kind,status,original_person);
           CREATE TABLE work_runs(execution);
           CREATE TABLE invalidated_sources(source);
-          CREATE TABLE work_nodes(id,status,goal,updated,principal);
+          CREATE TABLE work_nodes(id,status,goal,updated,principal,parent);
+          CREATE TABLE schedules(id,owner);
+          CREATE TABLE schedule_occurrences(schedule,execution);
           CREATE TABLE personal_work_revisions(work,revision);
           CREATE TABLE operations(namespace,target,action,state,result);
           CREATE TABLE work_admin_metadata(work PRIMARY KEY,reason);
@@ -130,7 +205,7 @@ mod tests {
           INSERT INTO events VALUES(1,'p','actor','peer','{"kind":"message"}');
           INSERT INTO entries VALUES('p','private',NULL,'peer');
           INSERT INTO assignments VALUES('peer','person','active','actor');
-          INSERT INTO work_nodes VALUES('target','failed','original',0,'elsewhere');
+          INSERT INTO work_nodes VALUES('target','failed','original',0,'elsewhere',NULL);
           INSERT INTO personal_work_revisions VALUES('target',5);
         "#,
         )
@@ -153,7 +228,9 @@ mod tests {
             let mut tx = db.begin().await?;
             sqlx::query(change).execute(&mut *tx).await?;
             assert!(
-                transition(&mut tx, "e", "actor", "target").await.is_err(),
+                transition(&mut tx, "e", "op", "target", false)
+                    .await
+                    .is_err(),
                 "{change}"
             );
             tx.rollback().await?;
@@ -162,7 +239,7 @@ mod tests {
         sqlx::raw_sql(r#"INSERT INTO operations VALUES('e','get_tasks','external','confirmed','{"items":[{"work_id":"target","revision":4}]}');
           UPDATE work_nodes SET status='active';"#).execute(&mut *tx).await?;
         assert_eq!(
-            transition(&mut tx, "e", "actor", "target")
+            transition(&mut tx, "e", "op", "target", false)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -170,7 +247,7 @@ mod tests {
         );
         tx.rollback().await?;
         assert_eq!(
-            transition(&mut db, "e", "actor", "target").await?["status"],
+            transition(&mut db, "e", "op", "target", false).await?["status"],
             "cancelled"
         );
         let row: (String, String, String) = sqlx::query_as(
@@ -186,7 +263,11 @@ mod tests {
                 "superuser_abandoned".into()
             )
         );
-        assert!(transition(&mut db, "e", "actor", "target").await.is_err());
+        assert!(
+            transition(&mut db, "e", "op", "target", false)
+                .await
+                .is_err()
+        );
         Ok(())
     }
 }

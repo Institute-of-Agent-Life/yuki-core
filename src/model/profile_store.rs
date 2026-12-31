@@ -894,9 +894,8 @@ pub(crate) async fn operator(store: &Store, action: Action) -> Result<Value> {
     }
 }
 
-/// The per-task fallback fact (oracle #713: `model_fallback:{task}`). Rust has no watchdog,
-/// so this read is where the fact leaves the process. An answer counts for the task its
-/// request served and for the frozen binding it was sent on, so a task whose chain changed
+/// The per-task fallback fact (oracle #713: `model_fallback:{task}`), as the watchdog and
+/// health read it. An answer counts for the task its request served and for the frozen binding it was sent on, so a task whose chain changed
 /// reports only answers sent on its current chain, and two tasks sharing a chain stay apart.
 pub(crate) async fn fallbacks(store: &Store) -> Result<Value> {
     let routes: Option<String> =

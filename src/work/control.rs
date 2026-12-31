@@ -71,10 +71,15 @@ pub(super) async fn halt(
     reason: &str,
     every_run: bool,
 ) -> Result<Value> {
-    let nodes:Vec<String>=sqlx::query_scalar("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT id FROM branch ORDER BY depth DESC,id").bind(id).fetch_all(&mut *conn).await?;
+    let branch:Vec<(String,bool)>=sqlx::query_as("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT b.id,w.status='failed' FROM branch b JOIN work_nodes w ON w.id=b.id ORDER BY b.depth DESC,b.id").bind(id).fetch_all(&mut *conn).await?;
     let mut out = json!({"work_id":id,"status":status});
-    for node in &nodes {
-        let closing = if node == id { status } else { "cancelled" };
+    for (node, failed) in &branch {
+        // A failed Work is given up only by name; under another one it stays failed.
+        let closing = match (node == id, *failed) {
+            (true, _) => status,
+            (false, true) => "failed",
+            (false, false) => "cancelled",
+        };
         if super::delegation::is_record(conn, node).await? {
             let key = if node == id {
                 format!("{exec}:{op}")
@@ -98,6 +103,7 @@ pub(super) async fn halt(
         .await?;
         tree::terminal(conn, node, exec, &format!("{op}:{node}"), closing, reason).await?;
     }
+    let nodes: Vec<&String> = branch.iter().map(|(node, _)| node).collect();
     out["affected"] = json!(nodes);
     Ok(out)
 }
@@ -496,6 +502,7 @@ pub async fn run(
             super::delegation::stop(conn, s, exec, op, id, "released", "released").await
         }
         Request::Resume { id: Some(id), text } if record => {
+            super::abandon::unchanged(conn, exec, id).await?;
             super::delegation::resume(conn, s, exec, op, id, text.as_deref()).await
         }
         Request::Agents { device } => {
@@ -522,10 +529,16 @@ pub async fn run(
         Request::Finish { result } => propose(conn, s, exec, op, "completed", result).await,
         Request::Stop { id, reason, cancel } => {
             let id = id.as_deref().or(current).ok_or("original Work required")?;
+            if *cancel {
+                super::abandon::unchanged(conn, exec, id).await?;
+            }
             let status = if *cancel { "cancelled" } else { "failed" };
             stop(conn, s, id, exec, op, status, reason).await
         }
         Request::Resume { id, text } => {
+            if let Some(id) = id {
+                super::abandon::unchanged(conn, exec, id).await?;
+            }
             resume(conn, s, exec, op, id.as_deref(), text.as_deref()).await
         }
         Request::Wait(proposal) => {

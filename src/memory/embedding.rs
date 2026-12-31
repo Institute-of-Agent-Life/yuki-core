@@ -119,6 +119,20 @@ pub async fn status(store: &Store) -> Result<Value> {
         json!({"mode":"hybrid","profile":profile,"dimension":engine.profile.dimensions,"total":total,"covered":covered,"missing":total-covered,"degraded":degraded,"usage":usage}),
     )
 }
+/// Whether facts still miss a vector because the service refused them. None without an embedding service.
+pub(crate) async fn failed(store: &Store) -> Result<Option<bool>> {
+    let Some(engine) = &store.vectors else {
+        return Ok(None);
+    };
+    let failed = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM embedding_items i JOIN embedding_requests j ON j.logical=i.logical
+          WHERE j.profile=? AND j.state='failed' AND i.state='missing')",
+    )
+    .bind(engine.profile.identity())
+    .fetch_one(store.readers())
+    .await?;
+    Ok(Some(failed))
+}
 pub async fn retry_missing(store: &Store) -> Result<Value> {
     write(store, Change::Retry(engine(store)?.profile.identity())).await
 }

@@ -207,6 +207,10 @@ impl Hub {
     fn inner(&self) -> Option<&Arc<Inner>> {
         self.0.inner.get()
     }
+    /// Whether a Bot of QQ is connected. None where QQ is not started.
+    pub(crate) fn healthy(&self) -> Option<bool> {
+        self.inner().map(|_| self.connected())
+    }
     pub(crate) fn connected(&self) -> bool {
         self.inner().is_some_and(|inner| {
             inner

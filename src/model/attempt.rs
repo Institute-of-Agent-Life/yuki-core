@@ -538,18 +538,22 @@ pub(crate) fn refusal(status: i64, raw: &str) -> (&'static str, bool) {
     let quota = ["type", "code"]
         .iter()
         .any(|key| error[*key] == "insufficient_quota");
+    // OpenAI-compatible services and Zhipu name the missing model by code; no message is read for it.
+    let missing =
+        error["code"] == "model_not_found" || error["code"] == "1211" || error["code"] == 1211;
     let class = match status {
         504 => "gateway_timeout",
         500..=599 => "unavailable",
         401 | 403 => "authentication",
         429 if quota => "quota_exhausted",
         429 => "rate_limited",
+        400 | 404 if missing => "model_unavailable",
         400 => "invalid_request",
         _ => "rejected",
     };
     let refused = matches!(
         class,
-        "unavailable" | "authentication" | "quota_exhausted" | "rate_limited"
+        "unavailable" | "authentication" | "quota_exhausted" | "rate_limited" | "model_unavailable"
     );
     (class, refused && !accepted(raw, "null"))
 }
@@ -1274,6 +1278,24 @@ mod tests {
             (400, "{}", "invalid_request", false),
             (402, "{}", "rejected", false),
             (404, "{}", "rejected", false),
+            (
+                404,
+                r#"{"error":{"message":"model_not_found"}}"#,
+                "rejected",
+                false,
+            ),
+            (
+                404,
+                r#"{"error":{"code":"model_not_found"}}"#,
+                "model_unavailable",
+                true,
+            ),
+            (
+                400,
+                r#"{"error":{"code":"1211"}}"#,
+                "model_unavailable",
+                true,
+            ),
         ] {
             assert_eq!(refusal(status, body), (class, refused), "{status} {body}");
         }

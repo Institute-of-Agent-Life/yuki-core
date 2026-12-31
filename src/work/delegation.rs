@@ -916,7 +916,7 @@ pub(crate) async fn close(
             .await?,
         )
     };
-    if CLOSED.contains(&current.as_str()) {
+    if CLOSED.contains(&current.as_str()) && (current != "failed" || closing != "cancelled") {
         return Ok(json!({"work_id":id,"status":current,"delegation":state,"control":control}));
     }
     tree::terminal(conn, id, exec, key, closing, reason).await?;

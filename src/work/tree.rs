@@ -200,11 +200,11 @@ pub async fn terminal(
         .bind(id)
         .fetch_one(&mut *conn)
         .await?;
-    if matches!(
-        row.try_get::<String, _>("status")?.as_str(),
-        "completed" | "failed" | "cancelled"
-    ) {
-        return Ok(());
+    // A failed Work may still be given up; nothing else moves an ended one.
+    match row.try_get::<&str, _>("status")? {
+        "completed" | "cancelled" => return Ok(()),
+        "failed" if status != "cancelled" => return Ok(()),
+        _ => {}
     }
     sqlx::query(
         "UPDATE work_nodes SET status=?,summary=?,updated=?,terminal_operation=? WHERE id=?",

@@ -54,6 +54,9 @@ pub async fn apply(db: &mut SqliteConnection, key: &str, person: &str) -> Result
         "UPDATE assignments SET display_name='' WHERE original_person IN(SELECT value FROM json_each(?1))",
         "DELETE FROM person_names WHERE person IN(SELECT value FROM json_each(?1))",
         "UPDATE assignments SET status='ended',ended_at=max(unixepoch('subsec')*1000,first_observed,coalesce(started_at,first_observed)) WHERE original_person IN(SELECT value FROM json_each(?1)) AND status!='ended'",
+        "DELETE FROM watchdog_issues WHERE person IN(SELECT value FROM json_each(?1))",
+        "UPDATE executions SET cancelled=1,state='held' WHERE state IN('pending','running') AND origin IN(SELECT origin FROM proactive_turns WHERE person IN(SELECT value FROM json_each(?1)))",
+        "DELETE FROM proactive_turns WHERE person IN(SELECT value FROM json_each(?1))",
         "UPDATE persons SET name='',admin=0,enabled=0,revision=revision+1 WHERE id IN(SELECT value FROM json_each(?1))",
     ] {
         sqlx::query(statement)
