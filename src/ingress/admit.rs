@@ -626,7 +626,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         }
     }
     if created && let Some(typed) = &request.typed {
-        crate::commands::secrets::hold(&f.bot_stage, &f.source, typed);
+        crate::commands::secrets::hold(id, typed);
     }
     if request.accept && eligible && verified.current && f.ordinary() {
         accept_source(conn, id, f).await?;

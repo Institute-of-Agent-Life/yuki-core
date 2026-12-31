@@ -319,7 +319,8 @@ pub(crate) async fn execute(
     admit(&who, &found)?;
     let Family { name: family, .. } = found.family;
     if family == "secret" && found.command.name == "delete" {
-        let saves: Vec<String> = serde_json::from_value(prepared["saves"].clone())?;
+        let saves: crate::privacy::secrets::Saves =
+            serde_json::from_value(prepared["saves"].clone())?;
         return Ok(json!({"output":secrets::delete(conn, &saves).await?}));
     }
     if family == "secret" {
