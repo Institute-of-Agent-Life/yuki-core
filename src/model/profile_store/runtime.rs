@@ -316,11 +316,7 @@ fn fits(task: &str, head: &Config, fallback: &Config) -> Result<()> {
         .as_str()
         .unwrap_or("function_tool")
         .to_owned();
-    let needed = match mode.as_str() {
-        "function_tool" => Some("tools"),
-        "json_schema" => Some("structured_output"),
-        _ => None,
-    };
+    let needed = super::catalog::needed(&profile(head)?);
     let offered = profile(fallback)?["capabilities"].clone();
     if needed.is_some_and(|needed| {
         !offered
@@ -548,6 +544,15 @@ pub(crate) async fn select(
     let routes: BTreeMap<String, Config> = serde_json::from_str(&value)?;
     let selected = routes.get(task).ok_or("model_profile_route_unavailable")?;
     project(baseline, selected)
+}
+
+/// A memory task is not asked of a profile that cannot give its structured answer: an older model file may
+/// still route it there.
+pub(crate) fn answers(cfg: &Config, task: &str) -> bool {
+    !super::catalog::MEMORY.contains(&task)
+        || cfg.profile_binding.as_ref().is_none_or(|binding| {
+            super::catalog::needed(&binding.profile).is_none_or(|needed| binding.declares(needed))
+        })
 }
 
 pub(crate) fn project(baseline: &Config, selected: &Config) -> Result<Config> {

@@ -335,6 +335,8 @@ pub(super) async fn inventory(call: &Call<'_>, file: &File) -> Result<Answer> {
     let main = &raw["profiles"][file.main()];
     Answer::shown(
         &json!({"revision":file.view["revision"],"saved":saved,"routes":raw["routes"],
+        "running":{"routes":crate::model::profile_store::running(call.store).await?},
+        "missing_capabilities":crate::model::profile_store::lacking(raw),
         "fallbacks":raw["fallbacks"],"shared_keys":shared,"matches_loaded":file.view["matches_loaded"],
         "main_image_input":super::declares(main, "image_input"),
         "pending_restart":file.view["apply_mode"] == "restart","trigger":call.who.event,"inputs":inputs}),

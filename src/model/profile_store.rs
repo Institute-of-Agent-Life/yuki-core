@@ -26,6 +26,11 @@ use std::{
     sync::Arc,
 };
 
+/// The memory routes whose profile cannot answer them, and what it lacks.
+pub(crate) fn lacking(public: &Value) -> Value {
+    json!(catalog::lacking(public))
+}
+
 pub(crate) fn task_supported(task: &str) -> bool {
     catalog::TASKS.contains(&task)
 }
@@ -298,6 +303,14 @@ async fn prepare(
         bundle.prepare(&canonical)?
     };
     let catalog = catalog::Catalog::parse(std::str::from_utf8(&plan.configuration)?)?;
+    let before = bundle
+        .configuration
+        .as_ref()
+        .and_then(|snapshot| std::str::from_utf8(&snapshot.data).ok())
+        .and_then(|text| catalog::Catalog::parse(text).ok());
+    if catalog::newly_lacking(before.as_ref().map(|old| &old.public), &catalog.public) {
+        return Err("validation_error".into());
+    }
     let keys = files::keys(plan.secrets.as_deref())?;
     let configurations = runtime::compile(service, &catalog, &keys)?;
     images::compile(service, &catalog, &keys, &configurations)?;
@@ -893,6 +906,39 @@ pub(crate) async fn operator(store: &Store, action: Action) -> Result<Value> {
         }
         Action::Fallbacks => fallbacks(store).await,
     }
+}
+
+/// Which profiles each purpose is served by as they are loaded, the first asked first.
+pub(crate) async fn running(store: &Store) -> Result<Value> {
+    let routes: Option<String> =
+        sqlx::query_scalar("SELECT value FROM core_meta WHERE key='model-profile-routes'")
+            .fetch_optional(store.readers())
+            .await?;
+    let routes: std::collections::BTreeMap<String, crate::runtime::main::Config> = routes
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    let mut shown = serde_json::Map::new();
+    for (task, route) in routes {
+        let Some(binding) = route
+            .profile_binding
+            .as_ref()
+            .filter(|_| task_supported(&task))
+        else {
+            continue;
+        };
+        let mut chain = vec![binding.id.as_str()];
+        chain.extend(
+            binding
+                .fallbacks
+                .iter()
+                .filter_map(|spare| spare.profile_binding.as_ref().map(|b| b.id.as_str())),
+        );
+        let chain = json!(chain);
+        shown.insert(task, chain);
+    }
+    Ok(shown.into())
 }
 
 /// The per-task fallback fact (oracle #713: `model_fallback:{task}`), as the

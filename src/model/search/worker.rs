@@ -184,7 +184,8 @@ async fn finish(
                 },
             )
             .await?;
-            json!({"status":"rejected","sources":[]})
+            // Without its key nothing was asked: a search that cannot be made, not one that was refused.
+            json!({"status":if *refusal == "credential_missing" {"search_unavailable"} else {"rejected"},"sources":[]})
         }
         Reply::Response(code, bytes, complete) => {
             let raw = String::from_utf8_lossy(bytes);
