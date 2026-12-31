@@ -56,6 +56,7 @@ pub async fn manual(
         .execute(&mut *conn)
         .await?;
     if !permitted {
+        answer(conn, exec, crate::commands::GROUP_SESSION).await?;
         sqlx::query("UPDATE executions SET state='held' WHERE id=?")
             .bind(exec)
             .execute(conn)
@@ -63,7 +64,32 @@ pub async fn manual(
     }
     Ok(())
 }
+async fn answer(conn: &mut SqliteConnection, exec: &str, text: &str) -> Result<()> {
+    let (event, actor): (i64, String) =
+        sqlx::query_as("SELECT source,original_actor FROM executions WHERE id=?")
+            .bind(exec)
+            .fetch_one(&mut *conn)
+            .await?;
+    // The result stands whether or not its sender may still be answered.
+    if crate::runtime::effects::authorize(conn, exec, &actor, true)
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
+    crate::commands::reply(conn, event, exec, &actor, text).await
+}
 async fn finish_manual(conn: &mut SqliteConnection, exec: &str, diagnostic: &str) -> Result<()> {
+    answer(
+        conn,
+        exec,
+        match diagnostic {
+            "published" => "已压缩当前会话的公共上下文。",
+            "no_legal_public_prefix" => "当前会话没有可压缩的公共历史。",
+            _ => "本次压缩没有产生有效检查点。",
+        },
+    )
+    .await?;
     sqlx::query("UPDATE main_turns SET diagnostic=?,result=? WHERE execution=?")
         .bind(diagnostic)
         .bind(json!({"kind":"public_compact","diagnostic":diagnostic}).to_string())

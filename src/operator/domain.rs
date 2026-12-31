@@ -235,6 +235,75 @@ pub(crate) async fn model_settled(
     put(db, &key, &saved).await
 }
 
+/// A chat sender without administration reads what everyone may, and otherwise reaches only what
+/// belongs to their own merged person.
+async fn own(db: &mut SqliteConnection, root: &str, request: &Request) -> Result<()> {
+    let (method, args) = match request {
+        Request::Read(_, method, args) | Request::Write(_, method, args) => (method.as_str(), args),
+        Request::PublishWork(_, ids) => {
+            let foreign: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w JOIN persons p ON p.id=w.principal WHERE w.id IN(SELECT value FROM json_each(?)) AND coalesce(p.current_root,p.id)!=?)")
+                .bind(serde_json::to_string(ids)?).bind(root).fetch_one(db).await?;
+            return if foreign {
+                Err("forbidden".into())
+            } else {
+                Ok(())
+            };
+        }
+        _ => return Err("forbidden".into()),
+    };
+    let person = match method {
+        "character.get" | "plugin.list" | "plugin.get" | "platform.list" | "model.stats"
+        | "health.read" => return Ok(()),
+        "person.get" => args["id"].as_str().map(str::to_owned),
+        "binding.list" | "work.list" => args["person_id"].as_str().map(str::to_owned),
+        "binding.get" => sqlx::query_scalar::<_, Option<String>>(
+            "SELECT original_person FROM assignments WHERE id=?",
+        )
+        .bind(args["id"].as_str())
+        .fetch_optional(&mut *db)
+        .await?
+        .flatten(),
+        "work.get" | "work.cancel" | "work.resume" => {
+            sqlx::query_scalar("SELECT principal FROM work_nodes WHERE id=?")
+                .bind(args["id"].as_str())
+                .fetch_optional(&mut *db)
+                .await?
+        }
+        method if method.starts_with("memory.profile.") => {
+            args["person_id"].as_str().map(str::to_owned)
+        }
+        _ => None,
+    };
+    let owns: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM persons WHERE id=? AND coalesce(current_root,id)=?)",
+    )
+    .bind(person)
+    .bind(root)
+    .fetch_one(db)
+    .await?;
+    if owns {
+        Ok(())
+    } else {
+        Err("forbidden".into())
+    }
+}
+
+/// The result a chat sender's request already has, for a command run again after a restart.
+pub(crate) async fn settled(
+    db: &mut SqliteConnection,
+    person: &str,
+    id: &str,
+) -> Result<Option<Value>> {
+    let actor = Actor {
+        namespace: format!("person:{person}"),
+        source_person: Some(person.into()),
+    };
+    Ok(get(db, &receipt_key(&actor, id))
+        .await?
+        .filter(|record| record["status"] == "succeeded")
+        .map(|record| record["result"].clone()))
+}
+
 pub(crate) async fn apply(
     db: &mut SqliteConnection,
     service: &Service,
@@ -288,6 +357,9 @@ pub(crate) async fn apply(
             .ok_or("unsupported_control_method")?,
     };
     let actor = config::authorize(db, service.operators.as_deref(), authority, capability).await?;
+    if let Some(root) = config::member(db, authority).await? {
+        own(db, &root, request).await?;
+    }
     if let Request::Read(_, method, args) = request
         && method == "binding.list"
         && (args["platform"].is_string() || args["external_account_id"].is_string())

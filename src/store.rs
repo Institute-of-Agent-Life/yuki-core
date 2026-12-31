@@ -99,6 +99,7 @@ pub enum Mutation {
     Media(Box<crate::media::Change>),
     Extraction(Box<crate::memory::extract::Change>),
     Memory(Box<crate::memory::Change>),
+    Command(Box<crate::commands::Change>),
     History(Box<crate::history::Change>),
     Social(Box<crate::social::Change>),
     Main(
@@ -262,6 +263,9 @@ impl Driver for SqliteDriver {
             }
             Mutation::Memory(change) => {
                 return crate::memory::apply(self.connection(), change).await;
+            }
+            Mutation::Command(change) => {
+                return crate::commands::apply(self.connection(), change).await;
             }
             Mutation::Media(change) => return crate::media::apply(self.connection(), change).await,
             Mutation::WorkSignal(action) => {

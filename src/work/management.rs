@@ -160,8 +160,8 @@ pub(crate) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) 
     }
     let filter = args["state"].as_str();
     let mut items = Vec::new();
-    let rows=sqlx::query(&format!("{SELECT} AND w.id>?1 AND (?2 IS NULL OR (CASE WHEN w.status IN('completed','cancelled','failed') THEN w.status WHEN s.reason IS NOT NULL OR run_state='held' THEN 'suspended' WHEN w.status='need_input' THEN 'waiting_user' WHEN w.status='active' AND EXISTS(SELECT 1 FROM work_waits wait WHERE wait.work=w.id AND wait.state IN('armed','proposed')) THEN 'waiting_external' WHEN w.status='active' AND run_state='pending' THEN 'queued' WHEN w.status='active' THEN 'running' ELSE w.status END)=?2) ORDER BY w.id LIMIT ?3"))
-        .bind(args["after"].as_str().unwrap_or("")).bind(filter).bind(limit+1).fetch_all(&mut *db).await?;
+    let rows=sqlx::query(&format!("{SELECT} AND w.id>?1 AND (?2 IS NULL OR (CASE WHEN w.status IN('completed','cancelled','failed') THEN w.status WHEN s.reason IS NOT NULL OR run_state='held' THEN 'suspended' WHEN w.status='need_input' THEN 'waiting_user' WHEN w.status='active' AND EXISTS(SELECT 1 FROM work_waits wait WHERE wait.work=w.id AND wait.state IN('armed','proposed')) THEN 'waiting_external' WHEN w.status='active' AND run_state='pending' THEN 'queued' WHEN w.status='active' THEN 'running' ELSE w.status END)=?2) AND (?4 IS NULL OR w.principal IN(SELECT id FROM persons WHERE coalesce(current_root,id)=?4)) ORDER BY w.id LIMIT ?3"))
+        .bind(args["after"].as_str().unwrap_or("")).bind(filter).bind(limit+1).bind(args["person_id"].as_str()).fetch_all(&mut *db).await?;
     for row in &rows {
         if filter.is_none_or(|s| state(row).is_ok_and(|v| v == s)) {
             items.push(view(db, row, false).await?);

@@ -640,8 +640,10 @@ async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -
         == 1;
     if let Some(work) = &frame.answer_work_id {
         crate::work::questions::explicit(conn, event, work).await?;
-    } else if !crate::privacy::confirmation::route(conn, event, frame).await?
+    } else if !crate::commands::confirm(conn, event, frame).await?
+        && !crate::privacy::confirmation::route(conn, event, frame).await?
         && !crate::memory::route(conn, event, frame).await?
+        && !crate::commands::route(conn, event, frame).await?
     {
         crate::host::domain::route_command(conn, event, frame).await?;
     }

@@ -137,6 +137,44 @@ pub(crate) enum Authority {
         generation: String,
         handle: String,
     },
+    /// The person whose chat command this execution is.
+    Chat(String),
+}
+
+/// What Yuki 4.2.1 gives an administrator besides the v4 list (admin/control_resolution.py).
+const CHAT_ADMIN: [&str; 4] = [
+    "identity.binding.unbind",
+    "identity.presence.register",
+    "identity.presence.unregister",
+    "identity.presence.transfer",
+];
+/// What anyone may ask for in chat. The domain then admits only what everyone may read and the
+/// person's own things.
+const CHAT_MEMBER: [&str; 11] = [
+    "control.character.read",
+    READ_MODELS,
+    "control.health.read",
+    "control.memory.content.read",
+    "control.memory.metadata.read",
+    "control.memory.mutate",
+    "control.plugin.read",
+    "control.work.mutate",
+    "control.work.read",
+    "identity.binding.read",
+    "identity.person.read",
+];
+
+/// The current root of a chat sender who is no administrator.
+pub(crate) async fn member(
+    db: &mut SqliteConnection,
+    authority: &Authority,
+) -> Result<Option<String>> {
+    let Authority::Chat(execution) = authority else {
+        return Ok(None);
+    };
+    let (root, admin): (String, bool) = sqlx::query_as("SELECT r.id,r.admin FROM executions x JOIN persons p ON p.id=x.original_actor AND p.enabled JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled WHERE x.id=?")
+        .bind(execution).fetch_optional(db).await?.ok_or("unauthenticated")?;
+    Ok((!admin).then_some(root))
 }
 
 /// OS authority is constructed by the protected local socket handler.
@@ -158,6 +196,20 @@ pub(crate) async fn authorize(
                 .bind(handle).bind(plugin).bind(generation).fetch_optional(&mut *db).await?.ok_or("unauthenticated")?;
             crate::runtime::effects::authorize(db, &execution, &owner, true).await?;
             return person_access(owner, admin, capability);
+        }
+        Authority::Chat(execution) => {
+            let owner: String = sqlx::query_scalar("SELECT x.original_actor FROM chat_commands c JOIN executions x ON x.id=c.execution WHERE c.execution=? AND c.state='pending'")
+                .bind(execution).fetch_optional(&mut *db).await?.ok_or("unauthenticated")?;
+            crate::runtime::effects::authorize(db, execution, &owner, true).await?;
+            let own = member(db, authority).await?.is_some();
+            if own && CHAT_MEMBER.contains(&capability) || !own && CHAT_ADMIN.contains(&capability)
+            {
+                return Ok(Actor {
+                    namespace: format!("person:{owner}"),
+                    source_person: Some(owner),
+                });
+            }
+            return person_access(owner, !own, capability);
         }
         Authority::Os => {
             return Ok(Actor {

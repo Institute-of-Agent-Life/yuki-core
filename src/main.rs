@@ -1,3 +1,4 @@
+mod commands;
 mod config;
 mod context;
 mod cutover;
@@ -444,6 +445,7 @@ async fn execute(args: Args) -> Result<()> {
             let router = router.merge(operator::domain::http::router(store.clone()));
             let media = media::start(store.clone());
             let memory = memory::start(store.clone(), qq.clone());
+            let commands = commands::start(store.clone());
             let runner = runtime::main::start(store.clone(), owner.data.clone(), qq.clone())?;
             let history = history::start(store.clone());
             let secrets = privacy::secrets::start(store.clone());
@@ -455,6 +457,7 @@ async fn execute(args: Args) -> Result<()> {
                 domain.worker("history", true, Some(&history));
                 domain.worker("media", true, Some(&media));
                 domain.worker("memory_delivery", true, Some(&memory));
+                domain.worker("chat_commands", true, Some(&commands));
                 domain.worker(
                     "memory_extraction",
                     extraction.is_some(),
@@ -485,6 +488,8 @@ async fn execute(args: Args) -> Result<()> {
                 worker.abort();
                 let _ = worker.await;
             }
+            commands.abort();
+            let _ = commands.await;
             memory.abort();
             let _ = memory.await;
             history.abort();

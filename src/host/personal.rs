@@ -1,4 +1,5 @@
 mod artifacts;
+pub(crate) mod chat;
 mod client21;
 pub(crate) mod connector;
 pub(crate) mod credentials;

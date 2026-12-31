@@ -1,0 +1,452 @@
+//! Commands whose whole effect is in this store, run in the transaction that stores their reply.
+use super::{Caller, Found, catalog::word, others, said, unavailable};
+use crate::{
+    Result,
+    host::personal::{chat, credentials},
+    work::{delegation, schedule},
+};
+use serde_json::{Value, json};
+use sqlx::{Row, SqliteConnection};
+
+const PAGE: i64 = 20;
+
+pub(super) fn holds(found: &Found) -> bool {
+    match found.family.name.as_str() {
+        "automation" | "share" | "computer" | "device" | "route" | "agent" | "delegation"
+        | "trace" | "changes" => true,
+        "update" => !found.command.name.is_empty(),
+        "memory" => crate::memory::commands::MORE.contains(&found.command.name.as_str()),
+        _ => false,
+    }
+}
+
+fn pretty(value: &Value) -> Result<String> {
+    Ok(serde_json::to_string_pretty(value)?)
+}
+
+fn number(text: &str, what: &str) -> Result<i64> {
+    text.trim_start_matches('#')
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| said(format!("{what}必须是正整数。")))
+}
+
+/// The page a listing asked for, from 1.
+fn offset(text: &str) -> Result<i64> {
+    if text.is_empty() {
+        return Ok(0);
+    }
+    let page = number(text, "页码")?;
+    page.checked_sub(1)
+        .and_then(|n| n.checked_mul(PAGE))
+        .ok_or_else(|| said("页码太大。"))
+}
+
+fn time(ms: Option<i64>) -> Result<String> {
+    ms.map_or(Ok("无".into()), |ms| credentials::stamp(ms / 1000))
+}
+
+fn sender<'a>(who: &'a Caller, request: &'a str) -> chat::Sender<'a> {
+    chat::Sender {
+        actor: &who.actor,
+        root: &who.root,
+        admin: who.admin,
+        entry: &who.entry,
+        request,
+    }
+}
+
+pub(super) async fn apply(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    found: &Found,
+) -> Result<String> {
+    let (name, rest) = (found.command.name.as_str(), found.rest.as_str());
+    match found.family.name.as_str() {
+        "automation" => automation(conn, who, name, rest).await,
+        "delegation" => delegations(conn, who, name, rest).await,
+        "trace" => trace(conn, who, name, rest).await,
+        "changes" => changes(conn, who, rest).await,
+        "memory" => {
+            let value = crate::memory::commands::more(
+                conn,
+                &who.execution,
+                &who.actor,
+                &who.root,
+                who.admin,
+                name,
+                rest,
+            )
+            .await?;
+            pretty(&value)
+        }
+        _ => {
+            let request = who.request();
+            let title = found.title();
+            pretty(&chat::run(conn, &sender(who, &request), &title, rest).await?)
+        }
+    }
+}
+
+async fn automation(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    name: &str,
+    rest: &str,
+) -> Result<String> {
+    let (first, after) = word(rest);
+    if matches!(name, "list" | "completed") {
+        let all = first == "all";
+        if all && !who.admin {
+            return Err(others());
+        }
+        let skip = offset(if all { after } else { first })?;
+        let rows = sqlx::query(
+            "SELECT s.id,s.status,s.next_due,coalesce(v.name,v.goal) AS name FROM schedules s
+             JOIN schedule_versions v ON v.schedule=s.id AND v.version=s.version
+             LEFT JOIN persons p ON p.id=s.owner
+             WHERE v.goal IS NOT NULL AND (?1 OR coalesce(p.current_root,p.id)=?2)
+              AND (s.status IN('active','paused'))=?3 ORDER BY s.id DESC LIMIT ?4 OFFSET ?5",
+        )
+        .bind(all)
+        .bind(&who.root)
+        .bind(name == "list")
+        .bind(PAGE)
+        .bind(skip)
+        .fetch_all(conn)
+        .await?;
+        if rows.is_empty() {
+            return Ok(if name == "list" {
+                "当前没有运行中或已暂停的自动化任务。\n已结束任务：/ai automation completed"
+            } else {
+                "已结束历史为空。"
+            }
+            .into());
+        }
+        let mut lines = vec![
+            if name == "list" {
+                "最近当前任务："
+            } else {
+                "已结束任务："
+            }
+            .to_owned(),
+        ];
+        for row in rows {
+            lines.push(format!(
+                "[ID {}] [{}] {}；下次：{}",
+                row.try_get::<i64, _>("id")?,
+                row.try_get::<&str, _>("status")?,
+                row.try_get::<&str, _>("name")?,
+                time(row.try_get("next_due")?)?
+            ));
+        }
+        return Ok(lines.join("\n"));
+    }
+    let id = number(first, "任务编号")?;
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM schedules s LEFT JOIN persons p ON p.id=s.owner
+         WHERE s.id=? AND (? OR coalesce(p.current_root,p.id)=?))",
+    )
+    .bind(id)
+    .bind(who.admin)
+    .bind(&who.root)
+    .fetch_one(&mut *conn)
+    .await?;
+    // Another person's task is not told apart from one that does not exist.
+    if !owned {
+        return Err("not_found".into());
+    }
+    let action = match name {
+        "show" => return pretty(&schedule::definition(conn, id).await?),
+        "history" => {
+            let cursor = offset(after)?.to_string();
+            let found = schedule::history(conn, id, Some(PAGE), Some(&cursor)).await?;
+            let runs = found["runs"].as_array().ok_or("state_mismatch")?;
+            if runs.is_empty() {
+                return Ok("该任务暂无执行记录。".into());
+            }
+            return pretty(&found);
+        }
+        "pause" => schedule::Action::Pause,
+        "resume" => schedule::Action::Resume,
+        "cancel" => schedule::Action::Cancel,
+        "run" => schedule::Action::RunNow,
+        _ => return Err(unavailable()),
+    };
+    let now = credentials::now()? * 1000;
+    let changed = schedule::state_change(conn, id, action, now).await?;
+    Ok(match (name, changed) {
+        ("pause", true) => "任务已暂停。",
+        ("resume", true) => "任务已恢复。",
+        ("resume", false) => "该任务不能恢复。",
+        ("cancel", true) => "任务已取消。",
+        ("run", true) => "任务已进入待执行队列。",
+        ("run", false) => "该任务不能立即执行。",
+        _ => "任务状态没有改变。",
+    }
+    .into())
+}
+
+async fn delegations(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    name: &str,
+    rest: &str,
+) -> Result<String> {
+    let first = word(rest).0;
+    if name == "list" {
+        let rows = sqlx::query(
+            "SELECT d.work,d.agent,d.relationship,d.state,w.goal,w.status FROM work_delegations d
+             JOIN work_nodes w ON w.id=d.work JOIN persons p ON p.id=w.principal
+             WHERE w.goal IS NOT NULL AND coalesce(p.current_root,p.id)=?
+              AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id)
+             ORDER BY d.created DESC,d.work LIMIT ? OFFSET ?",
+        )
+        .bind(&who.root)
+        .bind(PAGE)
+        .bind(offset(first)?)
+        .fetch_all(conn)
+        .await?;
+        let items = rows
+            .iter()
+            .map(|r| {
+                Ok(json!({"id":r.try_get::<String,_>("work")?,"agent":r.try_get::<String,_>("agent")?,
+                    "relationship":r.try_get::<String,_>("relationship")?,"state":r.try_get::<String,_>("state")?,
+                    "goal":r.try_get::<String,_>("goal")?,"status":r.try_get::<String,_>("status")?}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return pretty(&json!({"items":items}));
+    }
+    let manager: String = sqlx::query_scalar(
+        "SELECT w.owner_execution FROM work_delegations d JOIN work_nodes w ON w.id=d.work
+         JOIN persons p ON p.id=w.principal WHERE d.work=? AND (? OR coalesce(p.current_root,p.id)=?)",
+    )
+    .bind(first)
+    .bind(who.admin)
+    .bind(&who.root)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or("not_found")?;
+    let stopped = delegation::close(
+        conn,
+        None,
+        &manager,
+        &format!("chat-command:{}", who.event),
+        first,
+        "cancelled",
+        "stopped by a chat command",
+    )
+    .await?;
+    pretty(&stopped)
+}
+
+/// A turn's recorded steps: their kinds, targets and states, never what they carried.
+async fn trace(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    name: &str,
+    rest: &str,
+) -> Result<String> {
+    let (first, _) = word(rest);
+    if name == "list" {
+        let rows = sqlx::query(
+            "SELECT e.id,e.observed_at,x.state FROM executions x JOIN events e ON e.id=x.source
+             JOIN persons p ON p.id=x.original_actor WHERE coalesce(p.current_root,p.id)=? AND e.entry_id=? AND e.id<?
+              AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
+             ORDER BY e.id DESC LIMIT ? OFFSET ?",
+        )
+        .bind(&who.root)
+        .bind(&who.entry)
+        .bind(who.event)
+        .bind(PAGE)
+        .bind(offset(first)?)
+        .fetch_all(conn)
+        .await?;
+        if rows.is_empty() {
+            return Ok("这里没有你的运行记录。".into());
+        }
+        let mut lines = Vec::new();
+        for row in rows {
+            lines.push(format!(
+                "{} · {} · {}",
+                row.try_get::<i64, _>("id")?,
+                time(row.try_get("observed_at")?)?,
+                row.try_get::<&str, _>("state")?
+            ));
+        }
+        return Ok(lines.join("\n"));
+    }
+    let asked = if first.is_empty() {
+        None
+    } else {
+        Some(number(first, "编号")?)
+    };
+    let row = sqlx::query(
+        "SELECT e.id,x.id AS execution,x.state,x.cancelled FROM executions x JOIN events e ON e.id=x.source
+         JOIN persons p ON p.id=x.original_actor WHERE e.id<?1 AND (?2 IS NULL OR e.id=?2)
+          AND ((?3 AND ?2 IS NOT NULL) OR (coalesce(p.current_root,p.id)=?4 AND e.entry_id=?5))
+          AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
+         ORDER BY e.id DESC LIMIT 1",
+    )
+    .bind(who.event)
+    .bind(asked)
+    .bind(who.admin)
+    .bind(&who.root)
+    .bind(&who.entry)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or("not_found")?;
+    let execution: String = row.try_get("execution")?;
+    let requests: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM model_requests m JOIN activations a ON a.id=m.activation WHERE a.execution=?",
+    )
+    .bind(&execution)
+    .fetch_one(&mut *conn)
+    .await?;
+    let steps: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT action,target,state FROM operations WHERE namespace=? ORDER BY rowid LIMIT 40",
+    )
+    .bind(&execution)
+    .fetch_all(conn)
+    .await?;
+    let mut lines = vec![format!(
+        "编号 {} · {}{} · 模型请求 {requests} 次",
+        row.try_get::<i64, _>("id")?,
+        row.try_get::<&str, _>("state")?,
+        if row.try_get("cancelled")? {
+            "（已取消）"
+        } else {
+            ""
+        }
+    )];
+    for (n, (action, target, state)) in steps.iter().enumerate() {
+        lines.push(format!("{}. {action} {target} · {state}", n + 1));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// The sender's own management receipts, newest first. Their results are read by `operation show`.
+async fn changes(conn: &mut SqliteConnection, who: &Caller, rest: &str) -> Result<String> {
+    let (first, after) = word(rest);
+    let (family, page) = if first.is_empty() || first.parse::<i64>().is_ok() {
+        ("", first)
+    } else {
+        (first, after)
+    };
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT json_extract(m.value,'$.request_id'),json_extract(m.value,'$.method'),
+          json_extract(m.value,'$.status'),json_extract(m.value,'$.created_at')
+         FROM core_meta m JOIN persons p ON 'person:'||p.id=json_extract(m.value,'$.principal')
+         WHERE m.key LIKE 'control-receipt:%' AND coalesce(p.current_root,p.id)=?1
+          AND (?2='' OR json_extract(m.value,'$.method') LIKE ?2||'.%')
+         ORDER BY 4 DESC,1 LIMIT ?3 OFFSET ?4",
+    )
+    .bind(&who.root)
+    .bind(family)
+    .bind(PAGE)
+    .bind(offset(page)?)
+    .fetch_all(conn)
+    .await?;
+    if rows.is_empty() {
+        return Ok("没有改动记录。".into());
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(id, method, status, at)| format!("{id} · {method} · {status} · {at}"))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+pub(super) async fn own(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    name: &str,
+    rest: &str,
+) -> Result<String> {
+    match name {
+        "ping" => {
+            let started = std::time::Instant::now();
+            sqlx::query("SELECT 1").execute(conn).await?;
+            Ok(format!("pong ({} ms)", started.elapsed().as_millis()))
+        }
+        "link" => {
+            if !who.private {
+                return Err(said("请在私聊中使用 /ai link。"));
+            }
+            if !rest.is_empty() {
+                return Err(unavailable());
+            }
+            let request = who.request();
+            let code = chat::link(conn, &sender(who, &request)).await?;
+            Ok(format!("绑定码：{code}（10 分钟内有效，使用一次后失效）。"))
+        }
+        "stop" => {
+            // The sender's own turn in this conversation; a Work keeps its own command.
+            let stopped = sqlx::query(
+                "UPDATE executions SET cancelled=1,state='held' WHERE NOT cancelled AND work_id IS NULL
+                 AND state IN('pending','running') AND id IN(SELECT t.execution FROM main_turns t
+                  JOIN executions x ON x.id=t.execution JOIN persons p ON p.id=x.original_actor
+                  WHERE t.conversation=? AND coalesce(p.current_root,p.id)=?)",
+            )
+            .bind(&who.entry)
+            .bind(&who.root)
+            .execute(conn)
+            .await?
+            .rows_affected();
+            Ok(if stopped > 0 {
+                "已取消当前 AI 请求。"
+            } else {
+                "当前没有正在处理的 AI 请求。"
+            }
+            .into())
+        }
+        "whoami" => {
+            if !rest.is_empty() {
+                return Err(said("该命令不接受参数，只能查看发送者本人。"));
+            }
+            whoami(conn, who).await
+        }
+        _ => Err(unavailable()),
+    }
+}
+
+async fn whoami(conn: &mut SqliteConnection, who: &Caller) -> Result<String> {
+    let row = sqlx::query(
+        "SELECT r.name,c.platform,c.native,json_extract(e.envelope,'$.sender.nickname') AS nickname,
+          (SELECT count(*) FROM memory_facts f JOIN persons q ON q.id=f.person WHERE f.kind='person' AND f.status='active' AND coalesce(q.current_root,q.id)=r.id) AS facts,
+          (SELECT count(*) FROM memory_group_relations g WHERE g.person=r.id) AS spaces
+         FROM events e JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id)
+         JOIN accounts c ON c.id=e.account_id WHERE e.id=?",
+    )
+    .bind(who.event)
+    .fetch_one(conn)
+    .await?;
+    let mut lines = vec![
+        format!("Person：{}", who.root),
+        format!(
+            "当前平台：{}；账号：{}",
+            row.try_get::<&str, _>("platform")?,
+            row.try_get::<&str, _>("native")?
+        ),
+        format!(
+            "当前昵称：{}",
+            row.try_get::<Option<&str>, _>("nickname")?.unwrap_or("无")
+        ),
+        format!("当前场景：{}", if who.private { "私聊" } else { "群聊" }),
+    ];
+    // A group sees who is speaking, not what is remembered of them.
+    if who.private {
+        let name: &str = row.try_get("name")?;
+        lines.push(format!(
+            "已知别名：{}",
+            if name.is_empty() { "无" } else { name }
+        ));
+        lines.push(format!("个人记忆数：{}", row.try_get::<i64, _>("facts")?));
+        lines.push(format!(
+            "群成员关系数：{}",
+            row.try_get::<i64, _>("spaces")?
+        ));
+    }
+    Ok(lines.join("\n"))
+}
