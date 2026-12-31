@@ -42,10 +42,28 @@ for item in \
 done
 if [ -n "$asked" ]; then
     taken=$(yuki-core --data "$data" upgrade --deployment-root "$app")
-    printf '%s\n' "$taken"
     # Going on would give this directory a new, empty Host that every later upgrade leaves alone.
-    # The answer also holds names and settings of the deployment. Only its status says how it went.
-    state=$(printf '%s' "$taken" | python -P -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')
+    # The answer also holds names and settings of the deployment, so the log gets its status and how much there
+    # was. The whole of it is in data/.python-upgrade.json, which only the Host's account reads.
+    state=$(printf '%s' "$taken" | python -P -c '
+import json, re, sys
+answer = json.load(sys.stdin)
+status = str(answer.get("status", ""))
+shown = {"status": status if re.fullmatch("[a-z_]+", status) else "", "left_out": len(answer.get("left_out") or [])}
+if answer.get("replayed") is True:
+    shown["replayed"] = True
+live = answer.get("live")
+tables = list(((live if isinstance(live, dict) else {}).get("tables") or {}).values())
+if tables:
+    shown["tables"], shown["rows"] = len(tables), sum(table["rows"] for table in tables)
+    shown["taken_over"] = {}
+    for table in tables:
+        for what, count in (table.get("taken_over") or {}).items():
+            shown["taken_over"][what] = shown["taken_over"].get(what, 0) + count
+print(shown["status"], json.dumps(shown))
+')
+    printf '%s\n' "${state#* }"
+    state=${state%% *}
     case "$state" in
         waiting_for_the_python_bot_to_stop)
             printf '%s\n' "The Python Bot of this deployment still runs. Stop it, then start this one." >&2

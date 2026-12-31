@@ -400,6 +400,7 @@ class Container:
         self.inherited.write_text("")
         done = subprocess.run(["sh", str(self.script)], env={**self.environment, **settings}, capture_output=True,
                               text=True, timeout=60)
+        self.output = done.stdout
         calls = self.trace.read_text(encoding="utf-8").replace(str(self.root), "ROOT").splitlines()
         self.given, inside = [], re.compile(r"(chown -R \S+)((?: ROOT/app/data/\S+)+)")
         for index, line in enumerate(calls):
@@ -631,7 +632,10 @@ def reaches(ctx):
     for status, stops in (("complete", False), ("data_directory_busy", True), ("waiting_for_the_python_bot_to_stop", True)):
         asked = deployment(f"start-{status}", {"webui-config/model_profiles.toml": 0o644})
         answer = {"character_name": "data_directory_busy", "left_out": ["waiting_for_the_python_bot_to_stop"],
-                  "nested": {"status": "data_directory_busy"}, "status": status}
+                  "nested": {"status": "data_directory_busy"}, "status": status,
+                  "live": {"tables": {"persons": {"rows": 3, "taken_over": {"kept": 2, "left": 1}, "first": {"left": ["id-7"]}},
+                                      "chat_events": {"rows": 5, "taken_over": {"kept": 5}},
+                                      "alarms": {"rows": 1, "disposition": "history", "reason": "none"}}}}
         core = asked.root / "answering-core"
         core.write_text(f"""#!/bin/sh\ncase " $* " in *" upgrade "*) echo '{json.dumps(answer)}'; exit 0 ;; esac\n"""
                         f"""exec "{asked.binary}" "$@"\n""")
@@ -640,6 +644,9 @@ def reaches(ctx):
         ctx.equal(f"only the status of the upgrade's own answer decides: {status}",
                   (code, calls[-1] == "yuki-core --data ROOT/app/data run", "then start this one" in errors),
                   (int(stops), not stops, stops))
+        ctx.equal(f"the log has the status and the counts of the answer, and none of its names: {status}",
+                  json.loads(asked.output.splitlines()[0]),
+                  {"status": status, "left_out": 1, "tables": 3, "rows": 9, "taken_over": {"kept": 7, "left": 1}})
 
     kept = deployment("start-read-only-persona", {"character/SOUL.md": 0o600}, {"character": 0o755})
     code, calls, errors = kept.start(SOUL_FILE="character/SOUL.md", READONLY=str(kept.app / "character"))
