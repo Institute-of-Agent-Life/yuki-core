@@ -240,10 +240,12 @@ impl Config {
             || url.password().is_some()
             || url.fragment().is_some()
             || url.query().is_some()
-            || !(local && url.scheme() == "http" || self.allow_remote && url.scheme() == "https")
+            // The operator chose this address: a model on the local network answers plain http.
+            || !matches!(url.scheme(), "http" | "https")
+            || !(self.allow_remote || local && url.scheme() == "http")
         {
             return Err(
-                "Main requires a loopback recorder or an explicitly enabled HTTPS endpoint".into(),
+                "Main requires an HTTP(S) endpoint without credentials, query or fragment, and allow_remote unless it is http on loopback".into(),
             );
         }
         if self.model.trim().is_empty()

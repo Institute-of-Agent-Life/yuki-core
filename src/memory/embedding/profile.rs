@@ -82,11 +82,7 @@ pub fn digest(bytes: &[u8]) -> String {
 impl Profile {
     fn validate(&self) -> Result<()> {
         let url = reqwest::Url::parse(&self.base_url)?;
-        let loopback = url
-            .host_str()
-            .and_then(|s| s.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        if !matches!(url.scheme(), "http" | "https")
             || url.query().is_some()
             || url.fragment().is_some()
             || !url.username().is_empty()
