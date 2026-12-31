@@ -3,9 +3,6 @@ use crate::{Result, store::Store, tools::contract::Refusal};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
-/// How many memories one call returns when it names no limit (upstream context_limit_per_entity).
-const DEFAULT_LIMIT: usize = 4;
-
 /// Whose memories a search reads: SELF, one person, or one group.
 #[derive(Default)]
 pub(crate) struct Target {
@@ -140,7 +137,9 @@ pub(crate) struct Request {
 }
 impl Request {
     fn query(&self, exec: &str, actor: &str, op: &str) -> Result<retrieve::Query> {
-        let limit = self.limit.unwrap_or(DEFAULT_LIMIT);
+        let limit = self
+            .limit
+            .unwrap_or(crate::settings::get().retrieval.context_limit);
         if !(1..=100).contains(&limit)
             || !matches!(
                 self.purpose.as_deref(),
@@ -161,7 +160,7 @@ impl Request {
             start: self.start_at.clone(),
             end: self.end_at.clone(),
             limit,
-            candidates: 50.max(limit),
+            candidates: None,
             backend: retrieve::Backend::Exact,
             explain: false,
         })

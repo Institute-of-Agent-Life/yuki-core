@@ -30,12 +30,18 @@ pub struct Query {
     pub end: Option<String>,
     #[arg(long, default_value_t = 10)]
     pub limit: usize,
-    #[arg(long, default_value_t = 50)]
-    pub candidates: usize,
+    /// How many facts each path keeps. Unset, what the settings say and never fewer than the limit.
+    #[arg(long)]
+    pub candidates: Option<usize>,
     #[arg(long, value_enum, default_value = "exact")]
     pub backend: Backend,
     #[arg(long)]
     pub explain: bool,
+}
+impl Query {
+    fn candidates(&self, setting: usize) -> usize {
+        self.candidates.unwrap_or(setting.max(self.limit))
+    }
 }
 fn date(raw: &Option<String>) -> Result<Option<i64>> {
     raw.as_deref()
@@ -122,9 +128,9 @@ pub(super) async fn scoped(
     let text = rank::normalize(&q.text);
     if text.is_empty()
         || q.operation.trim().is_empty()
-        || !(1..=200).contains(&q.candidates)
         || q.limit == 0
-        || q.limit > q.candidates
+        || q.candidates
+            .is_some_and(|candidates| !(q.limit..=200).contains(&candidates))
     {
         return Err("invalid retrieval bounds".into());
     }
@@ -132,6 +138,8 @@ pub(super) async fn scoped(
     if matches!((start,end),(Some(a),Some(b)) if a>=b) {
         return Err("invalid half-open dates".into());
     }
+    let settings = &crate::settings::get().retrieval;
+    let candidates = q.candidates(settings.lexical_candidates);
     let index = store.vectors.as_ref().map(|e| Index {
         profile: e.profile.identity(),
         dimension: e.profile.dimensions,
@@ -197,17 +205,7 @@ pub(super) async fn scoped(
     // all terms: the batch size is not a limit on the query.
     let mut indexed = std::collections::BTreeSet::new();
     if !terms.index.is_empty() {
-        let expressions: Vec<_> = terms
-            .index
-            .chunks(12)
-            .map(|words| {
-                words
-                    .iter()
-                    .map(|v| format!("\"{v}\""))
-                    .collect::<Vec<_>>()
-                    .join(" OR ")
-            })
-            .collect();
+        let expressions = expressions(&terms.index, settings.query_terms);
         let sql = format!(
             "{eligible} SELECT d.number FROM json_each(?4) words CROSS JOIN memory_retrieval_fts ON memory_retrieval_fts MATCH words.value JOIN eligible d ON d.number=memory_retrieval_fts.rowid WHERE memory_retrieval_fts.rank MATCH 'bm25(1.0,4.0,2.0)' GROUP BY d.number ORDER BY sum(memory_retrieval_fts.rank),d.number LIMIT ?5"
         );
@@ -216,11 +214,11 @@ pub(super) async fn scoped(
             .bind(start)
             .bind(end)
             .bind(serde_json::to_string(&expressions)?)
-            .bind(i64::try_from(q.candidates + 1)?)
+            .bind(i64::try_from(candidates + 1)?)
             .fetch_all(&mut *tx)
             .await?;
-        flags.truncated |= ids_in_order.len() > q.candidates;
-        indexed.extend(ids_in_order.into_iter().take(q.candidates));
+        flags.truncated |= ids_in_order.len() > candidates;
+        indexed.extend(ids_in_order.into_iter().take(candidates));
     }
     {
         let mut scanned = BTreeMap::new();
@@ -250,7 +248,7 @@ pub(super) async fn scoped(
             let score = terms.scan_score(&doc);
             if score != 0 {
                 scanned.insert((score, h.importance, h.number), (h, doc));
-                if scanned.len() > q.candidates {
+                if scanned.len() > candidates {
                     flags.truncated = true;
                     let (_, (removed, doc)) = scanned.pop_first().unwrap();
                     if indexed.contains(&removed.number) {
@@ -274,7 +272,7 @@ pub(super) async fn scoped(
         let route = Semantic {
             index,
             query: vector.as_deref(),
-            limit: q.candidates,
+            limit: q.candidates(settings.semantic_candidates),
         };
         if q.backend == Backend::Vec1 {
             native(&mut tx, &b, &route, &mut hits, &mut flags).await?;
@@ -284,7 +282,7 @@ pub(super) async fn scoped(
                 &b,
                 index,
                 vector.as_deref(),
-                q.candidates,
+                route.limit,
                 &mut hits,
                 &mut flags,
             )
@@ -309,7 +307,7 @@ pub(super) async fn scoped(
     });
     let candidate_truncated = flags.truncated;
     flags.truncated |= hits.len() > q.limit;
-    let items = rank::global(hits, &text, q.limit);
+    let items = rank::global(hits, &text, q.limit, &settings.fusion);
     let mut result = json!({"items":items,"mode":if index.is_some(){"hybrid"}else{"lexical-only"},"authorized":flags.eligible,"covered":if index.is_some(){Some(flags.covered)}else{None},"stale":flags.stale>0,"stale_count":flags.stale,"lexical_missing":flags.lexical_missing,"backend":if index.is_none(){"lexical"}else if q.backend==Backend::Vec1{"vec1"}else{"exact"},"approximate":flags.approximate,"candidate_truncated":candidate_truncated,"truncated":flags.truncated,"partial_failure":flags.lexical_missing>0||index.is_some()&&(flags.provider_failed||flags.covered<flags.eligible),"provider_failure":flags.provider_failed});
     if q.explain
         && count > 0
@@ -342,6 +340,18 @@ pub(super) async fn scoped(
         result["semantic_eqp"] = json!(plans);
     }
     Ok(result)
+}
+fn expressions(words: &[String], size: usize) -> Vec<String> {
+    words
+        .chunks(size)
+        .map(|words| {
+            words
+                .iter()
+                .map(|v| format!("\"{v}\""))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        })
+        .collect()
 }
 fn hit(r: &sqlx::sqlite::SqliteRow) -> Result<Hit> {
     Ok(Hit {
@@ -582,4 +592,16 @@ pub(super) async fn text_groups(store: &Store, execution: &str, actor: &str) -> 
         result.extend(rank::lexical::neighbors(group));
     }
     Ok(json!({"mode":"lexical-only","neighbors":result}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expressions;
+
+    #[test]
+    fn every_word_is_searched_whatever_one_expression_carries() {
+        let words = ["a", "b", "c"].map(String::from);
+        assert_eq!(expressions(&words, 2), ["\"a\" OR \"b\"", "\"c\""]);
+        assert_eq!(expressions(&words, 64), ["\"a\" OR \"b\" OR \"c\""]);
+    }
 }

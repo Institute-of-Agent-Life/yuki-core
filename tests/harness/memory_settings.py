@@ -25,6 +25,8 @@ def scenes(ctx):
                "MEMORY_EMBEDDING_MODEL": "from-env", "MEMORY_EMBEDDING_DIMENSIONS": "2",
                "MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS": "60"}
         embedding(ctx, w, execution, peer, env)
+        ranking(ctx, w, execution, peer, env)
+    search(ctx, w, {**env, "MEMORY_SEMANTIC_ENABLED": "false"})
 
 
 def embedding(ctx, w, execution, peer, env):
@@ -91,3 +93,33 @@ def embedding(ctx, w, execution, peer, env):
                       result["provider_failure"] and peer.wires.empty())
     stored = (o.svc.data / "core.sqlite").read_bytes() + (o.svc.data / "yuki.toml").read_bytes()
     ctx.check("the environment's key is stored nowhere", CANARY.encode() not in stored)
+
+
+def ranking(ctx, w, execution, peer, env):
+    """tea alone has the word and is the farthest vector: with equal weights and k = 60 it leads."""
+    with ThreadPoolExecutor(max_workers=1) as pool, w.o.svc.running(environment={
+            **env, "MEMORY_HYBRID_LEXICAL_WEIGHT": "0", "MEMORY_HYBRID_SEMANTIC_WEIGHT": "2",
+            "MEMORY_HYBRID_RRF_K": "1", "MEMORY_SEMANTIC_CANDIDATE_LIMIT": "1"}):
+        pending = pool.submit(w.retrieve, execution, "me", "甲")
+        _, q = peer.receive()
+        q.put(vectors([[1, 0]]))
+        full = pending.result()
+        ctx.equal("the weights and k of the two lists decide the order and the scores",
+                  [(row["key"], round(row["fusion_score"], 6)) for row in full["items"]],
+                  [("book", 1.0), ("walk", 0.666667), ("tea", 0.5)])
+        one = w.retrieve(execution, "me", "甲", "--limit", 1)
+        ctx.equal("the vector search keeps no more than its candidate limit",
+                  (full["candidate_truncated"], one["candidate_truncated"], len(one["items"])), (False, True, 1))
+
+
+def search(ctx, w, env):
+    """Main's own search_memory, over words alone."""
+    o = w.o
+    with Recorder() as model:
+        o.config(model)
+        with o.svc.running(environment={**env, "MEMORY_CONTEXT_LIMIT_PER_ENTITY": "1",
+                                        "MEMORY_LEXICAL_CANDIDATE_LIMIT": "1"}):
+            event = w.say("me", "找找茶和書", accept=True)
+            found = w.searches(model, event, {"words": {"query": "茶 書"}})["words"]
+            ctx.equal("a search that names no limit returns the setting's, from as many candidates",
+                      (len(found["memories"]), found["partial_failure"]), (1, "global_candidate_budget"))

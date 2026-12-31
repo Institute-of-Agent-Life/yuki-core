@@ -42,7 +42,13 @@ pub struct Hit {
     pub lexical: Option<f64>,
     pub semantic: Option<f64>,
 }
-pub fn global(hits: BTreeMap<i64, Hit>, query: &str, limit: usize) -> Vec<Value> {
+/// How a fact's places in the two lists make one score: each adds its weight over (k + place).
+pub struct Fusion {
+    pub lexical: f64,
+    pub semantic: f64,
+    pub k: f64,
+}
+pub fn global(hits: BTreeMap<i64, Hit>, query: &str, limit: usize, weights: &Fusion) -> Vec<Value> {
     let exact = |h: &Hit| normalize(&h.key) == query || normalize(&h.text) == query;
     let mut lexical: Vec<_> = hits.values().filter(|h| h.lexical.is_some()).collect();
     lexical.sort_by(|a, b| {
@@ -86,11 +92,13 @@ pub fn global(hits: BTreeMap<i64, Hit>, query: &str, limit: usize) -> Vec<Value>
             "lexical_match"
         };
         let first = matches!(reason, "memory_key_exact" | "content_exact");
-        let fusion = [lex.get(&id), sem.get(&id)]
-            .into_iter()
-            .flatten()
-            .map(|rank| 1. / (60 + rank) as f64)
-            .sum::<f64>();
+        let fusion = [
+            (lex.get(&id), weights.lexical),
+            (sem.get(&id), weights.semantic),
+        ]
+        .into_iter()
+        .filter_map(|(rank, weight)| Some(weight / (weights.k + *rank? as f64)))
+        .sum::<f64>();
         rows.push((first,fusion,h.importance,id,json!({"fact_id":id,"revision":h.revision,"fact":h.id,"text":h.text,"conflict_state":h.conflict,"key":h.key,"lexical_score":h.lexical,"semantic_score":h.semantic,"lexical_rank":lex.get(&id),"semantic_rank":sem.get(&id),"fusion_score":fusion,"selection_reason":reason})));
     }
     rows.sort_by(|a, b| {
