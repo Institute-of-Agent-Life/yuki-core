@@ -677,7 +677,14 @@ pub(crate) async fn current(store: &Store) -> Result<Option<Arc<Config>>> {
 
 pub(crate) async fn pin(db: &mut SqliteConnection, execution: &str, cfg: &Config) -> Result<()> {
     let key = format!("model-profile-contract:{}", cfg.contract());
-    sqlx::query("INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING")
+    // The same contract may come with another connect timeout, and the one used last is kept. A profile read under
+    // an older contract is not written again: its bytes are what that contract hashes.
+    let keep = if cfg.pinned_contract.is_some() {
+        "INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING"
+    } else {
+        "INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value"
+    };
+    sqlx::query(keep)
         .bind(key)
         .bind(serde_json::to_string(cfg)?)
         .execute(&mut *db)
@@ -817,5 +824,25 @@ mod tests {
             cfg.contract(),
             "chat-v1:e6886aec2046cfe490ed4106c3c05b15c78f653cc9d974c211ac45c22c3f4a29"
         );
+    }
+
+    #[test]
+    fn a_connect_timeout_is_kept_with_a_contract_and_is_no_part_of_it() {
+        let plain = profile("head", "head-model", 1, 0.4);
+        let timed = |seconds: f64| {
+            let mut cfg = plain.clone();
+            cfg.profile_binding.as_mut().unwrap().profile["connect_timeout_seconds"] =
+                json!(seconds);
+            cfg
+        };
+        assert_eq!(timed(3.0).contract(), plain.contract());
+        let raw = serde_json::to_string(&timed(3.0)).unwrap();
+        let read = Config::stored(&raw, &plain.contract()).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), raw);
+        // One pinned while it was a part goes on under the contract it has.
+        let whole = format!("chat-v1:{:x}", Sha256::digest(raw.as_bytes()));
+        assert_eq!(Config::stored(&raw, &whole).unwrap().contract(), whole);
+        let other = raw.replace("head-model", "other-model");
+        assert!(Config::stored(&other, &plain.contract()).is_err());
     }
 }

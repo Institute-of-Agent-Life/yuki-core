@@ -41,7 +41,7 @@ pub async fn prepare(
         }
     }
     if crate::social::model_receipt::stale(conn, exec, &actor).await? {
-        return hold(conn, exec, crate::social::model_receipt::CHANGED).await;
+        return stop(conn, exec, crate::social::model_receipt::CHANGED).await;
     }
     // A Work an earlier segment limit queued continues under the same Work, root and occurrence.
     sqlx::query("UPDATE work_nodes SET status='active' WHERE status='queued' AND id IN(SELECT work FROM work_runs WHERE execution=?)")
@@ -63,7 +63,7 @@ pub async fn prepare(
         return Ok(next);
     }
     if crate::context::compact_public::history::stale(conn, exec).await? {
-        return hold(conn, exec, "public_source_changed").await;
+        return stop(conn, exec, PUBLIC_CHANGED).await;
     }
     let activation = format!("main:{exec}");
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
@@ -148,13 +148,16 @@ pub async fn prepare(
                 && let Some(due) = crate::model::retry::renewal(conn, &logical).await?
             {
                 hold(conn, exec, state).await?;
-                crate::work::failed::renew(conn, exec, &work, &logical, &due).await?;
+                crate::work::failed::renew(conn, exec, &work, &format!("chain:{logical}"), &due)
+                    .await?;
                 return Ok(Value::Null);
             }
             // With something new to say the request is made again with it, whatever became of this one.
             if fresh.is_empty() && !crate::work::has_mail(conn, exec).await? {
-                if due.is_some() {
+                let unread = due.is_none() && crate::model::retry::unread(conn, &logical).await?;
+                if due.is_some() || unread {
                     // A Work waits out an outage; nothing was bought, so it asks again (oracle work_supervisor).
+                    // Words that came with a refused request are not read yet, and are said once more.
                     let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
                     if crate::model::retry::reserve(conn, &logical, &again).await? {
                         sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
@@ -165,7 +168,10 @@ pub async fn prepare(
                             json!({"logical":again,"actor":actor,"task":material.structured}),
                         );
                     }
-                } else if let Some(reason) = crate::model::ended::reason(conn, &logical).await? {
+                }
+                if due.is_none()
+                    && let Some(reason) = crate::model::ended::reason(conn, &logical).await?
+                {
                     return fail(conn, exec, state, reason).await;
                 }
                 return hold(conn, exec, state).await;
@@ -579,7 +585,8 @@ pub async fn prepare(
         crate::work::private_sent(conn, exec, last).await?;
     }
     super::observed::sent(conn, exec, &observed).await?;
-    sqlx::query("UPDATE main_inputs SET consumed=1 WHERE execution=?")
+    sqlx::query("UPDATE main_inputs SET asked=?,consumed=1 WHERE execution=? AND NOT consumed")
+        .bind(&logical)
         .bind(exec)
         .execute(&mut *conn)
         .await?;
@@ -715,6 +722,35 @@ async fn fail(
 ) -> Result<Value> {
     hold(conn, exec, diagnostic).await?;
     crate::work::failed::fail(conn, exec, reason).await?;
+    Ok(Value::Null)
+}
+
+const PUBLIC_CHANGED: &str = "public_source_changed";
+
+/// Holds a turn that something other than its model request stopped. Its Work, if it has one, then ends as the
+/// oracle ends it (`activation_outcome`): with a changed source it goes on by itself in a new run, and an error of
+/// the program or a profile that cannot be used fails it. A turn without a Work stays held.
+pub(super) async fn stop(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    diagnostic: &str,
+) -> Result<Value> {
+    let stands = crate::work::failed::stands(conn, exec).await?;
+    hold(conn, exec, diagnostic).await?;
+    if stands {
+        match diagnostic {
+            PUBLIC_CHANGED | crate::social::model_receipt::CHANGED => {
+                crate::work::failed::changed(conn, exec).await?;
+            }
+            "runner_failed" | "runner_interrupted" => {
+                crate::work::failed::fail(conn, exec, diagnostic).await?;
+            }
+            "original_profile_unavailable" => {
+                crate::work::failed::fail(conn, exec, crate::model::ended::UNCONFIGURED).await?;
+            }
+            _ => {}
+        }
+    }
     Ok(Value::Null)
 }
 

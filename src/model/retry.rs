@@ -9,6 +9,11 @@ use sqlx::{Row, SqliteConnection};
 /// Seconds before the first, the second and every later time in a row.
 const WAITS: [f64; 3] = [2.0, 10.0, 30.0];
 
+/// The same for a Work that goes on for another reason, `before` times in a row already.
+pub(crate) fn wait_ms(before: usize) -> i64 {
+    (WAITS[before.min(WAITS.len() - 1)] * 1000.0) as i64
+}
+
 /// How a request nobody accepted ended.
 struct Refused {
     class: &'static str,
@@ -126,6 +131,29 @@ pub(crate) async fn renewal(conn: &mut SqliteConnection, logical: &str) -> Resul
         at: since + (wait * 1000.0).ceil() as i64,
         reason,
     }))
+}
+
+/// Whether words that first rode on `logical` are still to be read: its provider refused it for good, and did no
+/// work for it (oracle: they stay `staged`, and open the failed Work again). The request made for them is
+/// another, so this happens once.
+pub(crate) async fn unread(conn: &mut SqliteConnection, logical: &str) -> Result<bool> {
+    let attempts = sqlx::query(
+        "SELECT coalesce(state='rejected' AND NOT ever_unknown AND refusal NOT IN('gateway_timeout','not_sent','credential_missing'),0) AS refused,
+          coalesce(response,'') AS response,coalesce(usage_json,'null') AS usage FROM model_attempts
+         WHERE logical=?1 AND EXISTS(SELECT 1 FROM main_inputs i JOIN executions x ON x.id=i.execution
+          WHERE i.asked=?1 AND i.event IS NOT x.source)",
+    )
+    .bind(logical)
+    .fetch_all(conn)
+    .await?;
+    for row in &attempts {
+        if !row.try_get::<bool, _>("refused")?
+            || super::attempt::accepted(row.try_get("response")?, row.try_get("usage")?)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(!attempts.is_empty())
 }
 
 /// Reserves the request `logical` once more as `again`. False when its root cannot pay for it.
