@@ -246,7 +246,8 @@ async fn kept(conn: &mut SqliteConnection, event: i64) -> Result<Option<(String,
     })
 }
 
-async fn words(conn: &mut SqliteConnection, frame: &Frame) -> Result<String> {
+/// The words of a message that has no reading, or whose reading does not matter.
+pub(crate) async fn words(conn: &mut SqliteConnection, frame: &Frame) -> Result<String> {
     let shown = Shown::of(frame, true);
     let start = after_own_mentions(conn, frame, &shown).await?;
     Ok(shown.from(start))
