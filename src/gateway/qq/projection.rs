@@ -66,7 +66,10 @@ pub(super) fn render(parts: &mut [Segment], bots: &HashSet<&str>) -> String {
                 }
                 attachments += 1;
             }
-            Segment::Opaque { kind } => {
+            Segment::Opaque { kind, card } => {
+                if let Some(card) = card {
+                    raw.extend(card.text.chars());
+                }
                 if !matches!(kind.as_str(), "yuki_context" | "agent_target") {
                     attachments += 1;
                 }

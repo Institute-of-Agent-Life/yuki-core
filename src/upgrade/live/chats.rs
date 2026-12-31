@@ -1182,14 +1182,20 @@ impl Import {
                             native_id,
                             snapshot: None,
                         },
-                        None => Segment::Opaque { kind: kind.into() },
+                        None => Segment::Opaque {
+                            kind: kind.into(),
+                            card: None,
+                        },
                     },
                     "face" => match any(&["id"]) {
                         Some(id) => Segment::Face {
                             id,
                             label: any(&["name", "label"]),
                         },
-                        None => Segment::Opaque { kind: kind.into() },
+                        None => Segment::Opaque {
+                            kind: kind.into(),
+                            card: None,
+                        },
                     },
                     _ if MEDIA.contains(&kind) || kind == "forward" => Segment::Media {
                         kind: kind.into(),
@@ -1197,7 +1203,10 @@ impl Import {
                         onebot: None,
                         sticker: None,
                     },
-                    _ => Segment::Opaque { kind: kind.into() },
+                    _ => Segment::Opaque {
+                        kind: kind.into(),
+                        card: None,
+                    },
                 }
             })
             .collect()

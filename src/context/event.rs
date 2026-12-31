@@ -99,9 +99,9 @@ async fn line_with_audio(
                 let segments:Vec<_>=raw["segments"].as_array().into_iter().flatten().map(|part|{
                     serde_json::json!({"type":part["type"],"text":part["text"],"label":part["label"],"kind":part["kind"]})
                 }).collect();
-                quote = Some(
-                    serde_json::json!({"event":target_id,"text":crate::runtime::main::event_text(envelope)?,"segments":segments}),
-                );
+                let text = shown_text(conn, target_id, envelope).await?;
+                quote =
+                    Some(serde_json::json!({"event":target_id,"text":text,"segments":segments}));
             }
         } else if target
             .as_ref()
@@ -116,48 +116,47 @@ async fn line_with_audio(
             fields.push("回复:引用不可用".into());
         }
     }
-    let mut text = crate::runtime::main::event_text(row.try_get("envelope")?)?;
+    let envelope: String = row.try_get("envelope")?;
+    let mut text = crate::runtime::main::event_text(&envelope)?;
     let mut mentions = Vec::new();
     if frame
         .segments
         .iter()
         .any(|s| matches!(s, Segment::Mention { .. }))
     {
+        let character = current_name(conn).await?;
         let owned = own_mentions(conn, id).await?;
-        let mut replacements = Vec::new();
         for (position, part) in frame.segments.iter().enumerate() {
             let Segment::Mention {
                 account,
                 native,
                 label,
-                span,
+                ..
             } = part
             else {
                 continue;
             };
-            let agent = account
+            let own = account
                 .as_ref()
                 .is_some_and(|a| owned.contains(&(position as i64, a.clone())));
-            let label = if agent {
-                "Agent".to_owned()
-            } else if !label.is_empty() {
-                name(label)
-            } else if native.as_deref() == Some("all") {
-                "全体成员".into()
-            } else {
-                "未识别成员".into()
+            let shown = name(label);
+            let label = match (own, shown.is_empty()) {
+                (true, false) if shown != character => format!("{character}(显示为{shown})"),
+                (true, _) => character.clone(),
+                (false, false) => shown,
+                (false, true) if native.as_deref() == Some("all") => "全体成员".into(),
+                (false, true) => "未识别成员".into(),
             };
             mentions.push(match account {
                 Some(a) => format!("{label}/@{{account:{a}}}"),
-                None => label.clone(),
+                None => label,
             });
-            if let Some(r) = span
-                && r.segment == position
-            {
-                replacements.push((r.start, r.end, agent));
-            }
         }
-        text = render_agent_spans(&text, &replacements);
+        text = render(
+            &text,
+            &mention_places(conn, id, &envelope).await?,
+            &character,
+        );
     }
     if !mentions.is_empty() {
         fields.push(format!("提及:{}", mentions.join(",")));
@@ -237,8 +236,6 @@ async fn own_mentions(conn: &mut SqliteConnection, id: i64) -> Result<HashSet<(i
     .into_iter()
     .collect())
 }
-/// A message's text as the model reads it, with the mentions of Yuki herself renamed. A quote may
-/// be taken from here as well as from the stored text.
 /// SQL: whether the event this expression names was a command, a confirmation, an answer to a question or refused by a limit, and so no
 /// part of a conversation. What a person types there may be a key or a code.
 pub(crate) fn command(event: &str) -> String {
@@ -255,16 +252,43 @@ pub(crate) fn command(event: &str) -> String {
     format!("({})", tables.map(one).join(" OR "))
 }
 
+/// What Yuki is called now, which is how she reads every mention of herself.
+async fn current_name(conn: &mut SqliteConnection) -> Result<String> {
+    Ok(crate::operator::domain::character_name(conn)
+        .await?
+        .map(|character| name(&character))
+        .filter(|character| !character.is_empty())
+        .unwrap_or_else(|| "Agent".into()))
+}
+/// A message's text as the model reads it: each mention under the name of who it names. A quote may be
+/// taken from here as well as from the stored text.
 pub(crate) async fn shown_text(
     conn: &mut SqliteConnection,
     id: i64,
     envelope: &str,
 ) -> Result<String> {
-    let spans = mention_spans(conn, id, envelope).await?;
-    Ok(render_agent_spans(
-        &crate::runtime::main::event_text(envelope)?,
-        &spans,
-    ))
+    let text = crate::runtime::main::event_text(envelope)?;
+    let places = mention_places(conn, id, envelope).await?;
+    if places.is_empty() {
+        return Ok(text);
+    }
+    Ok(render(&text, &places, &current_name(conn).await?))
+}
+/// Whether a quote is of the message as the model reads it, or as it read it before Yuki's own mention had
+/// her name: "@Agent", with everybody else's as the gateway wrote it.
+pub(crate) async fn reads(
+    conn: &mut SqliteConnection,
+    id: i64,
+    envelope: &str,
+    quote: &str,
+) -> Result<bool> {
+    if shown_text(conn, id, envelope).await?.contains(quote) {
+        return Ok(true);
+    }
+    let mut places = mention_places(conn, id, envelope).await?;
+    places.retain(|place| place.own);
+    let text = crate::runtime::main::event_text(envelope)?;
+    Ok(render(&text, &places, "Agent").contains(quote))
 }
 /// Where a message's text names Yuki herself, in Unicode scalars.
 pub(crate) async fn own_spans(
@@ -272,18 +296,26 @@ pub(crate) async fn own_spans(
     id: i64,
     envelope: &str,
 ) -> Result<Vec<(usize, usize)>> {
-    Ok(mention_spans(conn, id, envelope)
+    Ok(mention_places(conn, id, envelope)
         .await?
         .into_iter()
-        .filter_map(|(start, end, own)| own.then_some((start, end)))
+        .filter_map(|place| place.own.then_some((place.start, place.end)))
         .collect())
 }
-/// Where a message's text has a mention, and whether that is of Yuki herself.
-async fn mention_spans(
+/// Where a message's text has a mention, in Unicode scalars.
+struct Place {
+    start: usize,
+    end: usize,
+    /// It names Yuki herself.
+    own: bool,
+    /// What the message called its target, if anything.
+    label: String,
+}
+async fn mention_places(
     conn: &mut SqliteConnection,
     id: i64,
     envelope: &str,
-) -> Result<Vec<(usize, usize, bool)>> {
+) -> Result<Vec<Place>> {
     let frame: Frame = serde_json::from_str(envelope)?;
     let owned = own_mentions(conn, id).await?;
     Ok(frame
@@ -293,22 +325,24 @@ async fn mention_spans(
         .filter_map(|(position, part)| match part {
             Segment::Mention {
                 account,
+                label,
                 span: Some(span),
                 ..
-            } if span.segment == position => Some((
-                span.start,
-                span.end,
-                account
+            } if span.segment == position => Some(Place {
+                start: span.start,
+                end: span.end,
+                own: account
                     .as_ref()
                     .is_some_and(|a| owned.contains(&(position as i64, a.clone()))),
-            )),
+                label: name(label),
+            }),
             _ => None,
         })
         .collect())
 }
 // Span offsets refer to the sanitized source in Unicode scalars, never to labels
 // or to a textual search for a marker (which may also occur in literal user text).
-fn render_agent_spans(text: &str, spans: &[(usize, usize, bool)]) -> String {
+fn render(text: &str, places: &[Place], character: &str) -> String {
     let offsets: Vec<_> = text
         .char_indices()
         .map(|(i, _)| i)
@@ -316,15 +350,27 @@ fn render_agent_spans(text: &str, spans: &[(usize, usize, bool)]) -> String {
         .collect();
     let mut output = String::with_capacity(text.len());
     let mut last = 0;
-    for &(start, end, agent) in spans {
-        let (Some(&lo), Some(&hi)) = (offsets.get(start), offsets.get(end)) else {
+    for place in places {
+        let (Some(&lo), Some(&hi)) = (offsets.get(place.start), offsets.get(place.end)) else {
             continue;
         };
-        if lo < last || lo >= hi || &text[lo..hi] != "[提及Agent]" {
+        if lo < last || lo >= hi {
             continue;
         }
+        let marker = &text[lo..hi];
+        if !(marker.starts_with("[提及") && marker.ends_with(']')) {
+            continue;
+        }
+        let shown = match (place.own, place.label.as_str()) {
+            (true, _) => character,
+            (false, "") if marker == "[提及Agent]" => "未识别成员",
+            // Nobody's name is known here: the number the gateway wrote stays.
+            (false, "") => continue,
+            (false, label) => label,
+        };
         output.push_str(&text[last..lo]);
-        output.push_str(if agent { "@Agent" } else { "@未识别成员" });
+        output.push('@');
+        output.push_str(shown);
         last = hi;
     }
     output.push_str(&text[last..]);
@@ -364,32 +410,56 @@ pub async fn trigger(
 
 #[cfg(test)]
 mod mention_render_tests {
-    use super::render_agent_spans;
+    use super::{Place, render};
 
-    #[test]
-    fn only_proved_native_ranges_can_change_literal_agent_markers() {
-        let text = "猫[提及Agent] / [提及Agent] 😸[提及Agent]";
-        let marker = "[提及Agent]";
-        let ranges: Vec<_> = text
-            .match_indices(marker)
+    fn place(start: usize, end: usize, own: bool, label: &str) -> Place {
+        Place {
+            start,
+            end,
+            own,
+            label: label.into(),
+        }
+    }
+
+    fn marked(text: &str, marker: &str) -> Vec<(usize, usize)> {
+        text.match_indices(marker)
             .map(|(byte, _)| {
                 (
                     text[..byte].chars().count(),
                     text[..byte + marker.len()].chars().count(),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn only_proved_native_ranges_can_change_literal_agent_markers() {
+        let text = "猫[提及Agent] / [提及Agent] 😸[提及Agent]";
+        let ranges = marked(text, "[提及Agent]");
         assert_eq!(
-            render_agent_spans(
+            render(
                 text,
                 &[
-                    (ranges[1].0, ranges[1].1, true),
-                    (ranges[2].0, ranges[2].1, false),
-                    (0, usize::MAX, true)
-                ]
+                    place(ranges[1].0, ranges[1].1, true, ""),
+                    place(ranges[2].0, ranges[2].1, false, ""),
+                    place(0, usize::MAX, true, "")
+                ],
+                "Agent"
             ),
             "猫[提及Agent] / @Agent 😸@未识别成员"
         );
-        assert_eq!(render_agent_spans(text, &[(0, 3, true)]), text);
+        assert_eq!(render(text, &[place(0, 3, true, "")], "Agent"), text);
+    }
+
+    #[test]
+    fn a_member_is_read_by_the_name_the_message_gave() {
+        let text = "[提及7] 和 [提及7]，[提及Agent]";
+        let (members, own) = (marked(text, "[提及7]"), marked(text, "[提及Agent]"));
+        let places = [
+            place(members[0].0, members[0].1, false, "Agent"),
+            place(members[1].0, members[1].1, false, ""),
+            place(own[0].0, own[0].1, true, "Agent"),
+        ];
+        assert_eq!(render(text, &places, "Yuki"), "@Agent 和 [提及7]，@Yuki");
     }
 }
