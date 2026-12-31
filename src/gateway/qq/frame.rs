@@ -284,19 +284,19 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
             _ => None,
         })
         .collect();
-    // Ambiguous multi-target input has no implicit send route.
-    let chat = &crate::settings::get().conversation;
-    let called = !targets.is_empty() || (group && chat.calls(&text));
+    // Outside an open group only what is said to the Bot is answered, as upstream decides it.
     let accept = match group_id.as_ref().and_then(|id| inner.groups.get(id)) {
-        None if group => called,
-        Some(GroupPolicy::Open) if !chat.auto_reply => {
-            let mut reader = inner.store.readers().acquire().await?;
-            called || addressed::is(&mut reader, &inner.bots[bot].stage, &parts, &text).await?
-        }
-        None | Some(GroupPolicy::Open) => true,
+        _ if packet["sender"]["is_bot"] == true => false,
+        None if !group => true,
         Some(GroupPolicy::Observe) => false,
-        Some(GroupPolicy::Paused | GroupPolicy::Mention) => called,
+        Some(GroupPolicy::Open) if crate::settings::get().conversation.auto_reply => true,
+        _ if !targets.is_empty() => true,
+        _ => {
+            let mut reader = inner.store.readers().acquire().await?;
+            addressed::is(&mut reader, &inner.bots[bot].stage, &parts, &text).await?
+        }
     };
+    // Ambiguous multi-target input has no implicit send route.
     let route = if !group || targets.is_empty() {
         Some(bot.into())
     } else if targets.len() == 1 {
