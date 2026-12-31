@@ -71,8 +71,8 @@ pub enum Change {
     Reported(i64, String),
     /// The sender of a message the deployment's limits refused was told, with this outcome.
     LimitReported(i64, String),
-    /// A run ended, by its Manager's own report.
-    CommandEnded(terminal_work::Exit),
+    /// What the place a command was sent to says of it.
+    CommandFound(terminal_work::Found),
 }
 pub(crate) async fn write(store: &Store, change: Change) -> Result<Value> {
     store.write(Mutation::Host(Box::new(change))).await
