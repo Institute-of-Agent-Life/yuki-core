@@ -118,7 +118,8 @@ impl Mentions {
         let hits = self.hits(people, &theirs);
         // Upstream `_forget_quote_snapshot`: the words of a quoted message that is not stored go with who wrote it.
         let quoted = unquote(frame, |author| theirs.iter().any(|h| h.native == author));
-        if hits.is_empty() && !quoted {
+        let id = serde_json::to_value(&frame.segments).is_ok_and(|parts| typed(&parts, people));
+        if hits.is_empty() && !quoted && !id {
             return None;
         }
         // A mention resolved to the person by itself says which of their accounts it named.
@@ -331,13 +332,22 @@ type Sent = (
     String,
 );
 
+type Planned = (i64, String, String, Option<i64>, String, String);
+
+/// Whether a person's ID stands in the message as text. Upstream's `_privacy_json_match` looks for it anywhere in the
+/// segments; a message found by it loses the numbers they held then as well, one that only has a number does not.
+fn typed(message: &Value, people: &[String]) -> bool {
+    let message = message.to_string();
+    people.iter().any(|person| message.contains(person))
+}
+
 /// Yuki's own messages that mention the person: the retained delivery and its planned part. A number in one is
 /// whoever held it when the message was composed; an older part does not say when, so its receipt stands in. One
 /// whose event was just cleaned is cleaned by the same names. Returns the deliveries, and apart from them the
 /// executions whose message has no receipt.
 async fn rewrite_sent(
     db: &mut SqliteConnection,
-    held: &[Held],
+    (people, held): (&[String], &[Held]),
     watermark: i64,
     due: &Due,
     events: &BTreeMap<i64, Names>,
@@ -363,8 +373,9 @@ async fn rewrite_sent(
         let theirs = theirs(&platform, &namespace, at);
         let mut names = natives(&theirs);
         let echoed = echo.and_then(|event| events.get(&event));
-        names.extend(echoed.into_iter().flatten().cloned());
-        if !redact_sent(&mut body, &names, echoed.is_some()) {
+        names.extend(echoed.into_iter().flatten().chain(people).cloned());
+        let known = echoed.is_some() || typed(&body, people);
+        if !redact_sent(&mut body, &names, known) {
             continue;
         }
         let body = body.to_string();
@@ -402,8 +413,8 @@ async fn rewrite_sent(
         .await?;
         changed.insert(id);
     }
-    let rows: Vec<(String, String, Option<i64>, String, String)> = sqlx::query_as(
-        "SELECT p.namespace,p.params,p.planned_at,a.platform,a.namespace FROM social_parts p
+    let rows: Vec<Planned> = sqlx::query_as(
+        "SELECT p.rowid,p.namespace,p.params,p.planned_at,a.platform,a.namespace FROM social_parts p
          JOIN social_plans l ON l.namespace=p.namespace AND l.operation_id=p.operation_id
          JOIN assignments b ON b.id=l.stage JOIN accounts a ON a.id=b.account_id
          WHERE NOT EXISTS(SELECT 1 FROM social_outbound o WHERE o.namespace=p.namespace AND o.child=p.child)
@@ -413,9 +424,21 @@ async fn rewrite_sent(
     .fetch_all(&mut *db)
     .await?;
     let mut unconfirmed = BTreeSet::new();
-    for (execution, params, at, platform, namespace) in rows {
-        let names = natives(&theirs(&platform, &namespace, at));
-        if redact_sent(&mut serde_json::from_str(&params)?, &names, false) {
+    for (part, execution, params, at, platform, namespace) in rows {
+        let mut params: Value = serde_json::from_str(&params)?;
+        let mut names = natives(&theirs(&platform, &namespace, at));
+        names.extend(people.iter().cloned());
+        let typed = typed(&params, people);
+        if redact_sent(&mut params, &names, typed) {
+            // One on its way is kept once it is confirmed, without the person.
+            sqlx::query(
+                "UPDATE social_parts SET params=? WHERE rowid=? AND EXISTS(SELECT 1 FROM kept_in_flight k
+                  WHERE k.namespace=social_parts.namespace AND k.child=social_parts.child)",
+            )
+            .bind(params.to_string())
+            .bind(part)
+            .execute(&mut *db)
+            .await?;
             unconfirmed.insert(execution);
         }
     }
@@ -532,7 +555,7 @@ pub(super) async fn scrub(
             events.insert(event, taken);
         }
     }
-    let (sent, unconfirmed) = rewrite_sent(db, &held, watermark, due, &events).await?;
+    let (sent, unconfirmed) = rewrite_sent(db, (&people, &held), watermark, due, &events).await?;
     let others = holders::others(db, &held).await?;
     holders::scrub_receipts(db, &held, &others).await?;
     rebind_extractions(db, &people).await?;

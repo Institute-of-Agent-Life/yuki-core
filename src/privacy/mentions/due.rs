@@ -22,7 +22,7 @@ const PEOPLE: &str = "WITH person(watermark,id) AS MATERIALIZED (
    JOIN accounts a ON a.id=s.account_id
  )";
 /// A mention that names one of them, or one nobody could attribute that stands on an account they held; and a quote of
-/// words they wrote in a message that is not stored.
+/// words they wrote in a message that is not stored; and their ID, wherever it stands.
 const EVENTS: &str = ", mention(event,original,account,native) AS MATERIALIZED (
    SELECT e.id,json_extract(m.value,'$.original'),json_extract(m.value,'$.account'),json_extract(m.value,'$.native')
    FROM events e JOIN json_each(e.mentions) m WHERE e.mentions<>'[]'
@@ -35,6 +35,8 @@ const EVENTS: &str = ", mention(event,original,account,native) AS MATERIALIZED (
    UNION SELECT h.watermark,n.event FROM mention n JOIN held h ON h.account=n.account WHERE n.original IS NULL
    UNION SELECT h.watermark,n.event FROM mention n JOIN held h ON h.native=n.native WHERE n.original IS NULL
    UNION SELECT h.watermark,q.event FROM quote q JOIN held h ON h.native=q.native
+   UNION SELECT p.watermark,e.id FROM person p JOIN events e ON instr(e.envelope,p.id)>0
+    AND json_extract(e.envelope,'$.kind') IN('message','edit','echo')
  )";
 
 /// The numbers an OneBot message mentions, as text.
@@ -60,12 +62,14 @@ pub(in crate::privacy) async fn due(
     let sent = format!(
         "{PEOPLE}{EVENTS}, said AS MATERIALIZED ({})
          SELECT h.watermark,s.id FROM said s JOIN held h ON h.native=s.native
-         UNION SELECT n.watermark,o.id FROM social_outbound o JOIN named n ON n.event=o.echo_event ORDER BY 1,2",
+         UNION SELECT n.watermark,o.id FROM social_outbound o JOIN named n ON n.event=o.echo_event
+         UNION SELECT p.watermark,o.id FROM person p JOIN social_outbound o ON instr(o.body,p.id)>0 ORDER BY 1,2",
         at("body", "social_outbound")
     );
     let parts = format!(
         "{PEOPLE}, said AS MATERIALIZED ({})
-         SELECT DISTINCT h.watermark,s.id FROM said s JOIN held h ON h.native=s.native ORDER BY 1,2",
+         SELECT h.watermark,s.id FROM said s JOIN held h ON h.native=s.native
+         UNION SELECT p.watermark,t.rowid FROM person p JOIN social_parts t ON instr(t.params,p.id)>0 ORDER BY 1,2",
         at("params", "social_parts")
     );
     for (watermark, event) in rows(db, &events, &list).await? {
