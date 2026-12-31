@@ -1,33 +1,33 @@
--- What an upgrade of a Python Yuki deployment put into this store, so that another one adds only what is new.
--- `given` is what the source held for a row when it was last taken over, and `held` is what this store held
--- right after it. Neither is a copy: both are SHA-256 values, and both leave with the row they describe.
+-- The one upgrade of a Python Yuki deployment that filled this store. The receipt beside the store counts only
+-- together with this row: `source_sha256` is the settled database it was read from.
 CREATE TABLE upgrade_imports(
- id INTEGER PRIMARY KEY AUTOINCREMENT,
+ operation TEXT PRIMARY KEY,
+ source_sha256 TEXT NOT NULL,
  revision TEXT NOT NULL,
  last_event INTEGER NOT NULL,
  at INTEGER NOT NULL);
-CREATE TABLE upgrade_rows(
- domain TEXT NOT NULL,
- source TEXT NOT NULL,
- target TEXT NOT NULL,
- given TEXT,
- held TEXT,
- PRIMARY KEY(domain,source));
-CREATE INDEX upgrade_rows_target ON upgrade_rows(domain,target);
--- A memory taken over without its vector. The embedding worker leaves it alone until an operator asks for the
--- missing vectors, because an import must not start a paid request.
-CREATE TABLE upgrade_vector_holds(
- fact TEXT PRIMARY KEY REFERENCES memory_facts(id),
- revision INTEGER NOT NULL);
--- A digest of an erased text is still derived from it.
-CREATE TRIGGER forget_upgrade_fact AFTER UPDATE OF status ON memory_facts WHEN NEW.status='erased' BEGIN
- UPDATE upgrade_rows SET given=NULL,held=NULL WHERE domain='memory_facts' AND target=NEW.id;
- DELETE FROM upgrade_vector_holds WHERE fact=NEW.id;
+-- Who shared which group when it was taken over. A message somebody once wrote there does not say so.
+CREATE TABLE upgrade_members(
+ person TEXT NOT NULL,
+ space TEXT NOT NULL,
+ PRIMARY KEY(person,space)) WITHOUT ROWID;
+CREATE TRIGGER forget_upgrade_member AFTER INSERT ON forgotten_people BEGIN
+ DELETE FROM upgrade_members WHERE person=NEW.person;
 END;
-CREATE TRIGGER forget_upgrade_person AFTER INSERT ON forgotten_people BEGIN
- UPDATE upgrade_rows SET given=NULL,held=NULL WHERE domain='persons' AND target=NEW.person;
- UPDATE upgrade_rows SET given=NULL,held=NULL WHERE domain='account_assignments'
-  AND target IN(SELECT id FROM assignments WHERE original_person=NEW.person);
- UPDATE upgrade_rows SET given=NULL,held=NULL WHERE domain='memory_profiles' AND target GLOB NEW.person||':*';
- UPDATE upgrade_rows SET given=NULL,held=NULL WHERE domain='memory_episode_indexes' AND target='private:'||NEW.person;
+-- A member of a group is somebody who was one in the previous image, or who has written in it since.
+DROP VIEW memory_group_relations;
+CREATE VIEW memory_group_relations AS SELECT coalesce(p.current_root,p.id) AS person,m.space FROM upgrade_members m
+ JOIN persons p ON p.id=m.person AND p.enabled JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
+ UNION SELECT coalesce(p.current_root,p.id),d.space FROM events e JOIN entries d ON d.id=e.entry_id AND d.scope='group'
+ JOIN persons p ON p.id=e.raw_actor AND p.enabled JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
+ WHERE e.id>(SELECT coalesce(max(last_event),0) FROM upgrade_imports)
+ AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id);
+-- A version of a memory taken over without its vector. The embedding worker leaves it alone until an operator
+-- asks for the missing vectors, because an import must not start a paid request.
+CREATE TABLE upgrade_vector_holds(
+ fact TEXT NOT NULL REFERENCES memory_facts(id),
+ revision INTEGER NOT NULL,
+ PRIMARY KEY(fact,revision)) WITHOUT ROWID;
+CREATE TRIGGER forget_upgrade_hold AFTER UPDATE OF status ON memory_facts WHEN NEW.status='erased' BEGIN
+ DELETE FROM upgrade_vector_holds WHERE fact=NEW.id;
 END;

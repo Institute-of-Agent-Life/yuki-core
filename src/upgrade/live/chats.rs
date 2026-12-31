@@ -1,17 +1,28 @@
 //! Groups, conversations and every message in them, as the Host's own history.
-use super::{Import, Place, Row, Said, Step, people::namespace};
+use super::{Import, Place, Row, Said, Stage, people::namespace};
 use crate::{
     Result,
     ingress::admit::{Frame, Kind, Segment, Sender, Span},
-    memory::scope::hash,
 };
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 /// How many messages are read at a time.
 const PAGE: i64 = 500;
 const MEDIA: [&str; 5] = ["image", "video", "file", "record", "audio"];
+
+static NOTHING: Value = Value::Null;
+
+/// A message that may come: who heard or said it, who wrote it, and when.
+struct Admitted {
+    place: u32,
+    yuki: bool,
+    bot: Stage,
+    author: Stage,
+    occurred: Option<i64>,
+    observed: i64,
+}
 
 impl Import {
     pub(super) async fn groups(&mut self, db: &mut SqliteConnection) -> Result<()> {
@@ -78,118 +89,143 @@ impl Import {
             let enabled = space.is("enabled")
                 && row.string("status") == "active"
                 && !route.is_some_and(|route| route.is("paused"));
-            let given = json!([enabled, stage]);
-            let step = self
-                .step(db, "space_bindings", &id, &given, || {
-                    format!("the switch of the {platform} group {native}")
-                })
-                .await?;
-            let write = match step {
-                Step::Insert => {
-                    let name = row
-                        .text("display_name")
-                        .or(space.text("name"))
-                        .filter(|name| *name != native)
-                        .unwrap_or_default();
-                    // The first address keeps the group's own id.
-                    sqlx::query(
-                        "INSERT OR IGNORE INTO contact_spaces(id,space_key,name)
-                         SELECT CASE WHEN EXISTS(SELECT 1 FROM contact_spaces WHERE id=?1) THEN ?2 ELSE ?1 END,?3,?4",
-                    )
-                    .bind(space.string("id"))
-                    .bind(&id)
-                    .bind(&key)
-                    .bind(name)
-                    .execute(&mut *db)
-                    .await?;
-                    sqlx::query(
-                        "INSERT OR IGNORE INTO contact_space_bindings(subject,platform,namespace,native)
-                         SELECT id,?2,?3,?4 FROM contact_spaces WHERE space_key=?1",
-                    )
-                    .bind(&key)
-                    .bind(&platform)
-                    .bind(namespace(&platform))
-                    .bind(&native)
-                    .execute(&mut *db)
-                    .await?;
-                    self.count("space_bindings", "added");
-                    true
-                }
-                Step::Follow(_) => {
-                    self.count("space_bindings", "updated");
-                    true
-                }
-                Step::Keep(_) => {
-                    self.count("space_bindings", "unchanged");
-                    false
-                }
-                Step::Gone => {
-                    self.count("space_bindings", "erased_here");
-                    false
-                }
-            };
-            if !write {
-                continue;
-            }
+            let name = row
+                .text("display_name")
+                .or(space.text("name"))
+                .filter(|name| *name != native)
+                .unwrap_or_default();
+            // The first address keeps the group's own id.
+            sqlx::query(
+                "INSERT INTO contact_spaces(id,space_key,name)
+                 SELECT CASE WHEN EXISTS(SELECT 1 FROM contact_spaces WHERE id=?1) THEN ?2 ELSE ?1 END,?3,?4",
+            )
+            .bind(space.string("id"))
+            .bind(&id)
+            .bind(&key)
+            .bind(name)
+            .execute(&mut *db)
+            .await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO contact_space_bindings(subject,platform,namespace,native)
+                 SELECT id,?2,?3,?4 FROM contact_spaces WHERE space_key=?1",
+            )
+            .bind(&key)
+            .bind(&platform)
+            .bind(namespace(&platform))
+            .bind(&native)
+            .execute(&mut *db)
+            .await?;
+            self.count("space_bindings", "added");
             if platform == "qq" {
-                // Without a row here a Bot that has no `[qq]` answers no group. An upgrade adds one; it
-                // replaces a switch only where nobody changed it here.
-                sqlx::query(if self.known.contains_key(&("space_bindings", id.clone())) {
-                    "INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('qq',?,?,?,1)
-                     ON CONFLICT(namespace,native_group) DO UPDATE SET stage=excluded.stage,enabled=excluded.enabled,revision=revision+1"
-                } else {
-                    "INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('qq',?,?,?,1)
-                     ON CONFLICT(namespace,native_group) DO NOTHING"
-                })
-                .bind(&native)
-                .bind(&stage)
-                .bind(enabled && stage.is_some())
-                .execute(&mut *db)
-                .await?;
+                // Without a row here a Bot that has no `[qq]` answers no group.
+                sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('qq',?,?,?,1)")
+                    .bind(&native)
+                    .bind(&stage)
+                    .bind(enabled && stage.is_some())
+                    .execute(&mut *db)
+                    .await?;
                 if enabled && stage.is_none() {
-                    self.leave("space_bindings", "switched_off_its_bot_is_unknown", &native);
+                    self.leave("space_bindings", "switched_off_its_bot_is_unknown", &id);
                 }
             } else if !enabled {
                 self.leave(
                     "space_bindings",
                     "switch_it_off_again_after_installing_its_platform",
-                    &native,
+                    &id,
                 );
             }
-            self.remember("space_bindings", &id, &key, &given);
         }
         Ok(())
     }
 
-    /// The Bot of a conversation. Two candidates are never chosen between.
-    async fn bot(&mut self, row: &Row, platform: &str) -> Result<Option<String>> {
-        if let Some(stage) = row.text("entry_presence_id")
-            && let Some(stage) = self.stages.get(stage)
-        {
-            return Ok(Some(stage.id.clone()));
+    /// Who may read what a group knows: its members as the previous image had them.
+    pub(super) async fn members_of_groups(&mut self, db: &mut SqliteConnection) -> Result<()> {
+        for row in self.rows("memberships", "").await? {
+            let person = row.string("canonical_person_id");
+            let Some(groups) = self
+                .spaces
+                .get(&row.string("canonical_space_id"))
+                .filter(|_| self.roots.contains_key(&person))
+                .cloned()
+            else {
+                self.count("memberships", "left_out_group_unknown");
+                continue;
+            };
+            for group in groups {
+                sqlx::query("INSERT OR IGNORE INTO upgrade_members(person,space) VALUES(?,?)")
+                    .bind(&person)
+                    .bind(group)
+                    .execute(&mut *db)
+                    .await?;
+            }
+            self.count("memberships", "taken_over");
         }
-        let heard: Vec<String> = sqlx::query_scalar(
+        Ok(())
+    }
+
+    /// The Bot of a private conversation. Two candidates are never chosen between: when the conversation
+    /// names none, all of its messages must name the same one.
+    async fn bot(&mut self, row: &Row, platform: &str) -> Result<Option<String>> {
+        let is_bot = |stage: &&Stage| stage.person.is_none() && stage.platform == platform;
+        if let Some(stage) = row.text("entry_presence_id") {
+            return Ok(self
+                .stages
+                .get(stage)
+                .filter(is_bot)
+                .map(|stage| stage.id.clone()));
+        }
+        let id = row.string("id");
+        let mut heard: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT p FROM(SELECT ingress_presence_id AS p FROM chat_events WHERE canonical_conversation_id=?1
               UNION SELECT author_presence_id FROM chat_events WHERE canonical_conversation_id=?1) WHERE p IS NOT NULL",
         )
-        .bind(row.string("id"))
+        .bind(&id)
         .fetch_all(&mut self.source)
         .await?;
-        if let [only] = heard.as_slice() {
-            return Ok(self.stages.get(only).map(|stage| stage.id.clone()));
+        let numbers: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT bot_user_id FROM chat_events WHERE canonical_conversation_id=? AND bot_user_id<>''",
+        )
+        .bind(&id)
+        .fetch_all(&mut self.source)
+        .await?;
+        for number in numbers {
+            let bots: Vec<_> = self
+                .numbered(platform, &number)
+                .iter()
+                .filter(|id| self.stages.get(*id).as_ref().is_some_and(is_bot))
+                .cloned()
+                .collect();
+            // Which period of one number is said by its other messages, or by there being one.
+            if !bots.iter().any(|bot| heard.contains(bot)) {
+                heard.extend(bots);
+            }
         }
-        let mut bots = self
-            .stages
-            .values()
-            .filter(|stage| stage.person.is_none() && stage.platform == platform)
-            .map(|stage| stage.id.clone());
-        Ok(match (heard.is_empty(), bots.next(), bots.next()) {
-            (true, Some(only), None) => Some(only),
+        if heard.is_empty() {
+            heard = self
+                .stages
+                .values()
+                .filter(is_bot)
+                .map(|stage| stage.id.clone())
+                .collect();
+        }
+        Ok(match heard.as_slice() {
+            [only] => self
+                .stages
+                .get(only)
+                .filter(is_bot)
+                .map(|stage| stage.id.clone()),
             _ => None,
         })
     }
+    fn numbered(&self, platform: &str, number: &str) -> &[String] {
+        let number = crate::identity::native(platform, number);
+        self.numbers
+            .get(&(platform.to_owned(), number.to_owned()))
+            .map_or(&[], Vec::as_slice)
+    }
 
     pub(super) async fn places(&mut self, db: &mut SqliteConnection) -> Result<()> {
+        let mut open = HashSet::new();
         // The newest conversation of a kind is the one that goes on.
         for row in self
             .rows(
@@ -199,26 +235,31 @@ impl Import {
             .await?
         {
             let id = row.string("id");
-            let topic = row
-                .text("thread_id")
-                .map(|topic| topic.trim().to_owned())
-                .filter(|t| !t.is_empty());
-            let (mut generation, mut floor) = (
-                row.number("generation").unwrap_or(1).max(1),
-                row.number("starts_after_event_id").unwrap_or(0),
-            );
-            let place = if row.string("kind") == "private" {
-                if row
-                    .text("person_id")
-                    .is_some_and(|person| self.withheld.contains(person))
-                {
-                    self.closed.insert(id);
-                    self.count("canonical_conversations", "withheld_forgotten_here");
-                    continue;
-                }
+            let mut place = Place {
+                entry: id.clone(),
+                group: None,
+                topic: row
+                    .text("thread_id")
+                    .map(|topic| topic.trim().to_owned())
+                    .filter(|topic| !topic.is_empty()),
+                actor: None,
+                bot: None,
+                person: None,
+                generation: row.number("generation").unwrap_or(1).max(1),
+                floor: row.number("starts_after_event_id").unwrap_or(0),
+                before: None,
+                heard: None,
+            };
+            if row.string("kind") == "private" {
                 let Some(actor) = row
                     .text("identity_binding_id")
                     .and_then(|stage| self.stages.get(stage))
+                    .filter(|stage| {
+                        stage.person.as_deref().is_some_and(|person| {
+                            row.text("person_id")
+                                .is_none_or(|owner| self.same(owner, person))
+                        })
+                    })
                     .cloned()
                 else {
                     self.leave("canonical_conversations", "left_out_account_unknown", &id);
@@ -228,137 +269,55 @@ impl Import {
                     self.unproven(&id, &actor.platform);
                     continue;
                 };
-                Place {
-                    entry: id.clone(),
-                    group: None,
-                    topic,
-                    actor: Some(actor.id),
-                    bot: Some(bot),
-                    person: actor.person,
-                    generation,
-                    floor,
-                }
+                place.actor = Some(actor.id);
+                place.bot = Some(bot);
+                place.person = actor.person;
             } else {
-                let group = match row.text("space_binding_id") {
+                place.group = match row.text("space_binding_id") {
                     Some(binding) => self.groups.get(binding).cloned(),
-                    None => match self.spaces.get(&row.string("space_id")).map(Vec::as_slice) {
-                        Some([only]) => Some(only.clone()),
-                        _ => None,
-                    },
+                    None => self.only_group(&row, "space_id"),
                 };
-                let Some(group) = group else {
+                if place.group.is_none() {
                     self.leave("canonical_conversations", "left_out_group_unknown", &id);
                     continue;
-                };
-                Place {
-                    entry: id.clone(),
-                    group: Some(group),
-                    topic,
-                    actor: None,
-                    bot: None,
-                    person: None,
-                    generation,
-                    floor,
                 }
+            }
+            let ended = [&place.actor, &place.bot]
+                .into_iter()
+                .flatten()
+                .filter_map(|stage| self.stages.get(stage)?.ended)
+                .max();
+            let newest = ended.is_some()
+                || open.insert((
+                    place.group.clone(),
+                    place.actor.clone(),
+                    place.bot.clone(),
+                    place.topic.clone(),
+                ));
+            let closed = if newest {
+                ended
+            } else {
+                Some(row.time("updated_at").unwrap_or_else(super::now))
             };
-            let given = json!([generation, floor]);
-            let known = self
-                .known
-                .get(&("canonical_conversations", id.clone()))
-                .map(|known| (known.target.clone(), known.given.clone()));
-            let mut entry = known.as_ref().map(|known| known.0.clone());
-            if entry.is_none() {
-                entry = sqlx::query_scalar(
-                    "SELECT id FROM entries WHERE closed_at IS NULL AND space IS ?1 AND actor_stage IS ?2 AND bot_stage IS ?3 AND topic IS ?4",
-                )
-                .bind(&place.group)
-                .bind(&place.actor)
-                .bind(&place.bot)
-                .bind(&place.topic)
-                .fetch_optional(&mut *db)
-                .await?;
-                // One the Host opened itself goes on; one of this import's own is the newer of two.
-                if entry.is_some()
-                    && self
-                        .places
-                        .values()
-                        .any(|taken| Some(&taken.entry) == entry.as_ref())
-                {
-                    entry = None;
-                    self.insert_place(
-                        db,
-                        &place,
-                        Some(row.time("updated_at").unwrap_or_else(super::now)),
-                    )
-                    .await?;
-                    self.count(
-                        "canonical_conversations",
-                        "added_closed_a_newer_one_goes_on",
-                    );
-                } else if entry.is_some() {
-                    self.count("canonical_conversations", "already_here");
+            self.count(
+                "canonical_conversations",
+                if newest {
+                    "added"
                 } else {
-                    let ended: Option<i64> = sqlx::query_scalar(
-                        "SELECT max(ended_at) FROM assignments WHERE id IN(?,?) AND status='ended'",
-                    )
-                    .bind(&place.actor)
-                    .bind(&place.bot)
-                    .fetch_one(&mut *db)
-                    .await?;
-                    self.insert_place(db, &place, ended).await?;
-                    self.count("canonical_conversations", "added");
-                }
-            } else {
-                self.count("canonical_conversations", "unchanged");
-            }
-            let created = entry.is_none();
-            let entry = entry.unwrap_or_else(|| id.clone());
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT generation FROM main_windows WHERE conversation=?")
-                    .bind(&entry)
-                    .fetch_optional(&mut *db)
-                    .await?;
-            if created {
-                sqlx::query("INSERT INTO main_windows(conversation,generation) VALUES(?,?)")
-                    .bind(&entry)
-                    .bind(generation)
-                    .execute(&mut *db)
-                    .await?;
-            } else {
-                let here = current.unwrap_or(1);
-                let reset = known
-                    .as_ref()
-                    .is_some_and(|(_, before)| before.as_deref() != Some(hash(&given).as_str()));
-                if reset {
-                    // `/ai new` in the previous image: what came before it stays out of the prompt here too.
-                    sqlx::query("INSERT INTO main_windows(conversation,generation) VALUES(?1,?2) ON CONFLICT(conversation) DO UPDATE SET generation=?2")
-                        .bind(&entry)
-                        .bind(here + 1)
-                        .execute(&mut *db)
-                        .await?;
-                    generation = here + 1;
-                } else {
-                    generation = here;
-                    floor = 0;
-                }
-            }
-            self.remember("canonical_conversations", &id, &entry, &given);
-            self.places.insert(
-                id,
-                Place {
-                    entry,
-                    generation,
-                    floor,
-                    ..place
+                    "added_closed_a_newer_one_goes_on"
                 },
             );
+            self.insert_place(db, &place, closed).await?;
+            self.conversations
+                .insert(id, u32::try_from(self.places.len())?);
+            self.places.push(place);
         }
         Ok(())
     }
 
     fn unproven(&mut self, id: &str, platform: &str) {
         if platform == "qq" && !self.accepted {
-            self.conflicts.push(format!(
+            self.refused.push(format!(
                 "nothing says which QQ Bot conversation {id} was held with"
             ));
         }
@@ -385,14 +344,17 @@ impl Import {
             .bind(closed)
             .execute(&mut *db)
             .await?;
+        sqlx::query("INSERT INTO main_windows(conversation,generation) VALUES(?,?)")
+            .bind(&place.entry)
+            .bind(place.generation)
+            .execute(&mut *db)
+            .await?;
         Ok(())
     }
 
-    pub(super) async fn messages(&mut self, db: &mut SqliteConnection) -> Result<()> {
+    pub(super) async fn messages(&mut self, db: &mut SqliteConnection, last: i64) -> Result<()> {
+        self.barred = self.recalled(last).await?;
         let mut after = 0;
-        // Message keys and Yuki's locators this run used, so that a number a platform gave twice is told
-        // from a message the Host already received itself.
-        let mut used = HashSet::new();
         loop {
             let page = self
                 .rows(
@@ -405,34 +367,29 @@ impl Import {
             };
             after = last;
             for row in page {
-                self.message(db, &row, &mut used).await?;
+                let id = row
+                    .number("id")
+                    .ok_or_else(|| crate::refused("chat_events.id cannot be read"))?;
+                if let Some(message) = self.admit(&row, id)? {
+                    self.message(db, &row, id, message).await?;
+                }
             }
         }
         // Where each conversation's current window began: its last message of an earlier one. The Host
         // keeps that place with a control, and a control's own message is not part of the history.
-        let floors: HashMap<&str, (i64, i64)> = self
+        let starts: Vec<_> = self
             .places
-            .values()
-            .filter(|place| place.floor > 0)
-            .map(|place| (place.entry.as_str(), (place.floor, place.generation)))
+            .iter()
+            .filter_map(|place| Some((place.entry.clone(), place.generation, place.before?)))
             .collect();
-        let mut starts = BTreeMap::<String, (i64, i64)>::new();
-        for (id, said) in &self.said {
-            if let Some((floor, generation)) = floors.get(said.entry.as_str())
-                && id <= floor
-            {
-                let start = starts
-                    .entry(said.entry.clone())
-                    .or_insert((said.id, *generation));
-                start.0 = start.0.max(said.id);
-            }
-        }
-        for (entry, (event, generation)) in starts {
-            sqlx::query("INSERT INTO main_controls(event,command,generation) VALUES(?1,'/ai new',?2) ON CONFLICT(event) DO UPDATE SET generation=?2")
-                .bind(event)
-                .bind(generation)
-                .execute(&mut *db)
-                .await?;
+        for (entry, generation, event) in starts {
+            sqlx::query(
+                "INSERT INTO main_controls(event,command,generation) VALUES(?,'/ai new',?)",
+            )
+            .bind(event)
+            .bind(generation)
+            .execute(&mut *db)
+            .await?;
             let hides: bool = sqlx::query_scalar(
                 "SELECT coalesce(json_extract(envelope,'$.kind')='message' AND ltrim(json_extract(envelope,'$.text')) NOT LIKE '/%',0) FROM events WHERE id=?",
             )
@@ -450,104 +407,95 @@ impl Import {
         Ok(())
     }
 
+    /// Whether a message may come at all. Nothing is guessed: what was taken back, what somebody else may
+    /// have said or heard, and Yuki's answers to either stay in the Python database.
+    fn admit(&mut self, row: &Row, id: i64) -> Result<Option<Admitted>> {
+        if self.barred.contains(&id) {
+            self.leave("chat_events", "left_out_taken_back", id);
+            return Ok(None);
+        }
+        let conversation = row.string("canonical_conversation_id");
+        let Some(place) = self.conversations.get(&conversation).copied() else {
+            self.barred.insert(id);
+            self.leave("chat_events", "left_out_no_conversation", id);
+            return Ok(None);
+        };
+        if row.string("event_kind") != "message" {
+            self.leave("chat_events", "left_out_a_notice_from_outside", id);
+            return Ok(None);
+        }
+        if row.string("suppression_status") == "duplicate" {
+            self.count("chat_events", "left_out_heard_twice");
+            return Ok(None);
+        }
+        let yuki = row.string("author_kind") == "yuki";
+        let person = row.text("author_person_id").map(str::to_owned);
+        if !yuki && person.is_none() {
+            self.leave("chat_events", "left_out_author_is_not_a_person", id);
+            return Ok(None);
+        }
+        if yuki
+            && row
+                .number("caused_by_event_id")
+                .is_some_and(|cause| self.barred.contains(&cause))
+        {
+            self.barred.insert(id);
+            self.leave("chat_events", "left_out_answers_one_that_stays_behind", id);
+            return Ok(None);
+        }
+        let occurred = row.time("occurred_at");
+        let observed = row
+            .time("observed_at")
+            .or(occurred)
+            .ok_or_else(|| crate::refused("chat_events.observed_at cannot be read"))?;
+        let Some(bot) = self.receiver(row, place, yuki, observed) else {
+            self.barred.insert(id);
+            self.leave("chat_events", "left_out_its_bot_is_not_proven", id);
+            return Ok(None);
+        };
+        let author = match &person {
+            None => Some(bot.clone()),
+            Some(person) => self.author(row, person, place, &bot.platform, observed),
+        };
+        let Some(author) = author else {
+            self.barred.insert(id);
+            self.leave("chat_events", "left_out_account_unknown", id);
+            return Ok(None);
+        };
+        Ok(Some(Admitted {
+            place,
+            yuki,
+            bot,
+            author,
+            occurred,
+            observed,
+        }))
+    }
+
     async fn message(
         &mut self,
         db: &mut SqliteConnection,
         row: &Row,
-        used: &mut HashSet<i64>,
+        id: i64,
+        message: Admitted,
     ) -> Result<()> {
-        let id = row
-            .number("id")
-            .ok_or_else(|| crate::refused("chat_events.id cannot be read"))?;
-        let conversation = row.string("canonical_conversation_id");
-        let yuki = row.string("author_kind") == "yuki";
-        let caused = row.number("caused_by_event_id");
-        if row
-            .text("author_person_id")
-            .is_some_and(|person| self.withheld.contains(person))
-            || self.closed.contains(&conversation)
-            || (yuki && caused.is_some_and(|event| self.erased.contains(&event)))
-        {
-            self.erased.insert(id);
-            self.count("chat_events", "withheld_forgotten_here");
-            return Ok(());
-        }
-        let Some(place) = self.places.get(&conversation).cloned() else {
-            self.leave("chat_events", "left_out_no_conversation", id);
-            return Ok(());
-        };
-        let given = json!(row.string("canonical_event_id"));
-        if let Some(known) = self.known.get(&("chat_events", id.to_string())) {
-            let target: i64 = known.target.parse()?;
-            if known.given.as_deref() != Some(hash(&given).as_str()) {
-                self.conflicts.push(format!(
-                    "message {id} of data/yuki.db is not the one taken over earlier"
-                ));
-                return Ok(());
-            }
-            let here: Option<(Option<String>, bool, bool)> = sqlx::query_as(
-                "SELECT raw_actor,coalesce(json_extract(envelope,'$.kind')='message',0),EXISTS(SELECT 1 FROM invalidated_sources WHERE source=events.id) FROM events WHERE id=?",
-            )
-            .bind(target)
-            .fetch_optional(&mut *db)
-            .await?;
-            match here {
-                Some((person, message, false)) => {
-                    let entry = place.entry.clone();
-                    self.said.insert(
-                        id,
-                        Said {
-                            id: target,
-                            entry,
-                            person,
-                            message,
-                        },
-                    );
-                    self.count("chat_events", "unchanged");
-                }
-                _ => {
-                    self.erased.insert(id);
-                    self.count("chat_events", "erased_here");
-                }
-            }
-            return Ok(());
-        }
-        if row.string("event_kind") != "message" {
-            self.leave("chat_events", "left_out_a_notice_from_outside", id);
-            return Ok(());
-        }
-        if row.string("suppression_status") == "duplicate" {
-            self.count("chat_events", "left_out_heard_twice");
-            return Ok(());
-        }
-        let person = row.text("author_person_id").map(str::to_owned);
-        if !yuki && person.is_none() {
-            self.leave("chat_events", "left_out_author_is_not_a_person", id);
-            return Ok(());
-        }
-        let Some(bot) = self.receiver(row, &place, yuki) else {
-            if !self.accepted
-                && place
-                    .group
-                    .as_deref()
-                    .is_some_and(|g| g.starts_with("[\"qq\""))
-            {
-                self.conflicts
-                    .push(format!("nothing says which QQ Bot received message {id}"));
-            }
-            self.leave("chat_events", "left_out_its_bot_is_not_proven", id);
-            return Ok(());
-        };
-        let author = match &person {
-            None => Some(bot.clone()),
-            Some(person) => self.author(row, person, &place, &bot.platform),
-        };
-        let Some(author) = author else {
-            self.leave("chat_events", "left_out_account_unknown", id);
-            return Ok(());
-        };
+        let Admitted {
+            place: index,
+            yuki,
+            bot,
+            author,
+            occurred,
+            observed,
+        } = message;
         let native = row.text("native_message_id").map(str::to_owned);
-        let mut segments = self.segments(row);
+        let parts = row.json("segments_json");
+        let parts = parts.as_ref().and_then(Value::as_array);
+        let mut segments = match parts {
+            Some(parts) => self.segments(parts),
+            None => vec![Segment::Text {
+                text: row.string("content"),
+            }],
+        };
         if let Some(reply) = row.text("reply_to_message_id")
             && !segments
                 .iter()
@@ -558,11 +506,8 @@ impl Import {
                 snapshot: None,
             });
         }
-        let occurred = row.time("occurred_at");
-        let observed = row
-            .time("observed_at")
-            .or(occurred)
-            .ok_or_else(|| crate::refused("chat_events.observed_at cannot be read"))?;
+        let place = &self.places[index as usize];
+        let entry = place.entry.clone();
         let source = match (&native, yuki) {
             (Some(native), false) => native.clone(),
             (Some(native), true) => format!("echo:{native}"),
@@ -574,6 +519,11 @@ impl Import {
             None => ("private", if yuki { &bot.id } else { &author.id }),
         };
         let scope = serde_json::to_string(&(kind, scope, &place.topic, &bot.id))?;
+        let generation = if id > place.floor {
+            place.generation
+        } else {
+            (place.generation - 1).max(1)
+        };
         let mut frame = Frame {
             source,
             native_id: native.clone(),
@@ -594,46 +544,27 @@ impl Import {
             text: Some(row.string("content")),
             group_name: None,
         };
-        let same: Option<i64> =
-            sqlx::query_scalar("SELECT id FROM events WHERE source_scope=? AND source_key=?")
-                .bind(&scope)
-                .bind(&frame.source)
-                .fetch_optional(&mut *db)
-                .await?;
-        match same {
-            Some(here) if used.contains(&here) => frame.source = format!("python:{id}"),
-            Some(here) => {
-                // The Host received this message itself.
-                self.said.insert(
-                    id,
-                    Said {
-                        id: here,
-                        entry: place.entry.clone(),
-                        person: author.person.clone().filter(|_| !yuki),
-                        message: !yuki,
-                    },
-                );
-                self.count("chat_events", "already_here");
-                self.remember("chat_events", &id.to_string(), &here.to_string(), &given);
-                return Ok(());
-            }
-            None => {}
-        }
-        let mentions = self.mentions(&frame);
-        let current = id > place.floor;
-        let generation = if current {
-            place.generation
-        } else {
-            (place.generation - 1).max(1)
-        };
-        let event: i64 = sqlx::query_scalar(
-            "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions,observed_generation)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+        // A platform can use one number twice. These are two messages, and the first has the key.
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE source_scope=? AND source_key=?)",
         )
-        .bind(self.fresh.then_some(id))
         .bind(&scope)
         .bind(&frame.source)
-        .bind(&place.entry)
+        .fetch_one(&mut *db)
+        .await?;
+        if taken {
+            frame.source = format!("python:{id}");
+            self.count("chat_events", "also_shares_its_number_with_an_earlier_one");
+        }
+        let mentions = self.mentions(&frame, parts, &bot.platform, observed);
+        sqlx::query(
+            "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions,observed_generation)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        )
+        .bind(id)
+        .bind(&scope)
+        .bind(&frame.source)
+        .bind(&entry)
         .bind(&author.account)
         .bind(author.person.as_ref().filter(|_| !yuki))
         .bind(&author.id)
@@ -643,138 +574,157 @@ impl Import {
         .bind(serde_json::to_string(&frame)?)
         .bind(mentions.to_string())
         .bind(generation)
-        .fetch_one(&mut *db)
+        .execute(&mut *db)
         .await?;
-        used.insert(event);
         if let Some(native) = &native {
             sqlx::query("INSERT INTO event_locators(event_id,receiver,native_id) VALUES(?,?,?)")
-                .bind(event)
+                .bind(id)
                 .bind(&bot.id)
                 .bind(native)
                 .execute(&mut *db)
                 .await?;
         }
-        self.reply(db, row, event, &place.entry).await?;
+        let answered = row
+            .number("reply_to_event_id")
+            .filter(|target| *target < id)
+            .filter(|target| {
+                self.said
+                    .get(target)
+                    .is_some_and(|said| said.place == index)
+            });
+        self.reply(db, row, id, answered).await?;
         // A platform's link has expired by now, and nothing may be fetched because of an upgrade.
         sqlx::query(
             "UPDATE media_sources SET state='expired' WHERE event=? AND state='unprepared'",
         )
-        .bind(event)
+        .bind(id)
         .execute(&mut *db)
         .await?;
-        if let Some(text) = row.text("audio_transcript") {
-            let segment = frame
-                .segments
-                .iter()
-                .position(|s| matches!(s, Segment::Media { kind, .. } if kind == "record" || kind == "audio"))
-                .unwrap_or(0);
-            sqlx::query(
-                "INSERT OR IGNORE INTO history_transcripts(source,segment,text) VALUES(?,?,?)",
-            )
-            .bind(event)
-            .bind(i64::try_from(segment)?)
-            .bind(text)
-            .execute(&mut *db)
-            .await?;
-        }
+        self.transcripts(db, row, id, answered).await?;
         if row.text("visual_summary").is_some() {
             self.count("chat_events", "also_had_an_image_description_left_out");
         }
+        let cause = row
+            .number("caused_by_event_id")
+            .filter(|cause| self.said.contains_key(cause));
+        let person = if yuki {
+            None
+        } else {
+            author.person.as_deref().map(|person| self.intern(person))
+        };
         if yuki {
-            self.sent(db, row, (id, event), &place, &bot.id, native, generation)
+            self.sent(db, row, id, index, &bot.id, (native, generation, cause))
                 .await?;
         } else {
-            self.heard(db, event, &place).await?;
+            self.heard(db, id, index).await?;
         }
         self.said.insert(
             id,
             Said {
-                id: event,
-                entry: place.entry.clone(),
-                person: author.person.filter(|_| !yuki),
-                message: !yuki,
+                place: index,
+                person,
+                cause,
             },
         );
+        let place = &mut self.places[index as usize];
+        if id <= place.floor {
+            place.before = Some(id);
+        }
         self.count("chat_events", "added");
-        self.remember("chat_events", &id.to_string(), &event.to_string(), &given);
         Ok(())
     }
 
-    /// The Bot that received a message, or that said it.
-    fn receiver(&self, row: &Row, place: &Place, yuki: bool) -> Option<super::Stage> {
-        let named = if yuki {
-            ["author_presence_id", "ingress_presence_id"]
-        } else {
-            ["ingress_presence_id", "ingress_presence_id"]
+    /// The Bot that received a message, or that said it: the one the message names, else the one with its
+    /// number at that time. A message that names two different ones proves neither.
+    fn receiver(&self, row: &Row, place: u32, yuki: bool, at: i64) -> Option<Stage> {
+        let place = &self.places[place as usize];
+        let home = place.bot.as_ref().and_then(|bot| self.stages.get(bot));
+        let platform = match (&place.group, home) {
+            (Some(group), _) => {
+                let key: Value = serde_json::from_str(group).ok()?;
+                key[0].as_str()?.to_owned()
+            }
+            (None, home) => home?.platform.clone(),
         };
-        if let Some(stage) = named
-            .iter()
-            .find_map(|name| self.stages.get(row.text(name)?))
-        {
-            return Some(stage.clone());
-        }
-        if let Some(bot) = &place.bot {
-            return self.stages.values().find(|stage| stage.id == *bot).cloned();
-        }
-        let platform = serde_json::from_str::<Value>(place.group.as_deref()?).ok()?;
-        let number = crate::identity::native(platform[0].as_str()?, row.text("bot_user_id")?);
-        let mut bots = self.stages.values().filter(|stage| {
-            stage.person.is_none()
-                && platform[0] == stage.platform.as_str()
-                && stage.native == number
-        });
-        // The number names the Bot; two periods of one number leave it open which one this was.
-        match (bots.next(), bots.next()) {
-            (Some(only), None) => Some(only.clone()),
-            _ => None,
-        }
+        let is_bot = |stage: &Stage| stage.person.is_none() && stage.platform == platform;
+        let number = row.text("bot_user_id");
+        let same_number: &[String] = number.map_or(&[], |n| self.numbered(&platform, n));
+        let named = if yuki {
+            row.text("author_presence_id")
+                .or(row.text("ingress_presence_id"))
+        } else {
+            row.text("ingress_presence_id")
+        };
+        let stage = match (named, home) {
+            (Some(id), _) => {
+                let stage = self.stages.get(id).filter(|stage| is_bot(stage))?;
+                // Another Bot's number. One nobody has here says nothing.
+                let mut bots = same_number.iter().filter_map(|id| self.stages.get(id));
+                if bots.any(|bot| is_bot(bot) && bot.account != stage.account) {
+                    return None;
+                }
+                stage
+            }
+            // Another platform's Bot can be written down under a number that is not its account's.
+            (None, Some(home))
+                if number.is_none() || (platform != "qq" && same_number.is_empty()) =>
+            {
+                home
+            }
+            (None, _) => self.period(same_number, at, is_bot)?,
+        };
+        home.is_none_or(|home| home.account == stage.account)
+            .then(|| stage.clone())
     }
 
-    /// The account a person wrote with.
+    /// The account a person wrote with, as it was theirs then.
     fn author(
         &self,
         row: &Row,
         person: &str,
-        place: &Place,
+        place: u32,
         platform: &str,
-    ) -> Option<super::Stage> {
-        if let Some(actor) = &place.actor
-            && let Some(stage) = self.stages.values().find(|stage| stage.id == *actor)
-        {
-            return Some(stage.clone());
+        at: i64,
+    ) -> Option<Stage> {
+        if let Some(actor) = &self.places[place as usize].actor {
+            return self
+                .stages
+                .get(actor)
+                .filter(|stage| {
+                    stage
+                        .person
+                        .as_deref()
+                        .is_some_and(|owner| self.same(owner, person))
+                })
+                .cloned();
         }
-        let person = self.persons.get(person)?;
-        let number = crate::identity::native(platform, row.text("sender_user_id")?);
-        let mut same: Vec<_> = self
-            .stages
-            .values()
-            .filter(|stage| {
-                stage.platform == platform
-                    && stage.native == number
-                    && stage.person.as_ref() == Some(person)
+        let number = self.numbered(platform, row.text("sender_user_id")?);
+        self.period(number, at, |stage| stage.person.as_deref() == Some(person))
+            .or_else(|| {
+                self.period(number, at, |stage| {
+                    stage
+                        .person
+                        .as_deref()
+                        .is_some_and(|owner| self.same(owner, person))
+                })
             })
-            .collect();
-        same.sort_by(|a, b| a.id.cmp(&b.id));
-        same.first().map(|stage| (*stage).clone())
+            .cloned()
     }
 
     /// A message by a person: read, answered long ago, and never to be answered again.
-    async fn heard(&mut self, db: &mut SqliteConnection, event: i64, place: &Place) -> Result<()> {
-        let execution = self
-            .execution(
-                db,
-                &format!("python-upgrade:entry:{}", place.entry),
-                &place.entry,
-            )
-            .await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO main_turns(execution,conversation,window,origin,ready_after) SELECT id,?2,?3,origin,0 FROM executions WHERE id=?1",
-        )
-        .bind(&execution)
-        .bind(&place.entry)
-        .bind(place.generation)
-        .execute(&mut *db)
-        .await?;
+    async fn heard(&mut self, db: &mut SqliteConnection, event: i64, index: u32) -> Result<()> {
+        let place = &self.places[index as usize];
+        let execution = match &place.heard {
+            Some(execution) => execution.clone(),
+            None => {
+                let (entry, window) = (place.entry.clone(), place.generation);
+                let origin = format!("python-upgrade:entry:{entry}");
+                let execution = self.execution(db, &origin, &entry, &[]).await?;
+                turn(db, &execution, &entry, window, &origin).await?;
+                self.places[index as usize].heard = Some(execution.clone());
+                execution
+            }
+        };
         sqlx::query("INSERT INTO accepted_sources(event_id) VALUES(?)")
             .bind(event)
             .execute(&mut *db)
@@ -788,38 +738,28 @@ impl Import {
     }
 
     /// A message by Yuki, as sent and confirmed.
-    #[allow(clippy::too_many_arguments)]
     async fn sent(
         &mut self,
         db: &mut SqliteConnection,
         row: &Row,
-        (id, event): (i64, i64),
-        place: &Place,
+        event: i64,
+        index: u32,
         bot: &str,
-        native: Option<String>,
-        generation: i64,
+        (native, window, cause): (Option<String>, i64, Option<i64>),
     ) -> Result<()> {
-        let caused = row
-            .number("caused_by_event_id")
-            .and_then(|id| self.said.get(&id))
-            .cloned();
-        let origin = format!("python-upgrade:sent:{id}");
-        let execution = self.execution(db, &origin, &place.entry).await?;
-        sqlx::query("INSERT INTO main_turns(execution,conversation,window,origin,ready_after) VALUES(?,?,?,?,0)")
-            .bind(&execution)
-            .bind(&place.entry)
-            .bind(generation)
-            .bind(&origin)
-            .execute(&mut *db)
+        let place = &self.places[index as usize];
+        let entry = place.entry.clone();
+        let actor = cause
+            .and_then(|cause| self.speaker(self.said[&cause]))
+            .or(place.person.as_deref())
+            .unwrap_or(bot)
+            .to_owned();
+        let origin = format!("python-upgrade:sent:{event}");
+        // Forgetting who asked also erases what they were answered.
+        let execution = self
+            .execution(db, &origin, &entry, cause.as_slice())
             .await?;
-        if let Some(caused) = &caused {
-            // Forgetting who asked also erases what they were answered.
-            sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
-                .bind(&execution)
-                .bind(caused.id)
-                .execute(&mut *db)
-                .await?;
-        }
+        turn(db, &execution, &entry, window, &origin).await?;
         let text = row.string("content");
         let body = json!({"message":[{"type":"text","data":{"text":text}}]}).to_string();
         sqlx::query(
@@ -828,20 +768,13 @@ impl Import {
         .bind(&execution)
         .execute(&mut *db)
         .await?;
-        sqlx::query("DELETE FROM control_trace_entries WHERE execution=?")
-            .bind(&execution)
-            .execute(&mut *db)
-            .await?;
-        let actor = caused
-            .and_then(|caused| caused.person)
-            .or(place.person.clone())
-            .unwrap_or_else(|| bot.to_owned());
+        super::untraced(db, &execution).await?;
         sqlx::query(
             "INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at)
              SELECT ?1,?2,CASE WHEN EXISTS(SELECT 1 FROM social_outbound WHERE stage=?1 AND entry=?2 AND locator=?3) THEN NULL ELSE ?3 END,?4,'python',?5,?6,?7,?8",
         )
         .bind(bot)
-        .bind(&place.entry)
+        .bind(&entry)
         .bind(native)
         .bind(&execution)
         .bind(actor)
@@ -853,56 +786,94 @@ impl Import {
         Ok(())
     }
 
-    /// The previous image proved which message was answered. Without that message the reference stays,
-    /// marked as pointing outside.
+    /// The previous image proved which message was answered. Only that proof counts: the platform may have
+    /// given the same number to another message, which the store would link by itself. Without it the
+    /// reference stays, marked as pointing outside, and shows no picture of anybody.
     async fn reply(
         &mut self,
         db: &mut SqliteConnection,
         row: &Row,
         event: i64,
-        entry: &str,
+        answered: Option<i64>,
     ) -> Result<()> {
-        let proven = row.number("reply_to_event_id");
-        if proven.is_none() && row.text("reply_to_message_id").is_none() {
+        if row.number("reply_to_event_id").is_none() && row.text("reply_to_message_id").is_none() {
             return Ok(());
         }
-        let target = proven
-            .and_then(|id| self.said.get(&id))
-            .filter(|said| said.entry == entry && said.id < event)
-            .map(|said| said.id);
-        if let Some(target) = target {
-            sqlx::query("INSERT INTO event_reply_links(event,target,state) VALUES(?1,?2,'linked') ON CONFLICT(event) DO UPDATE SET target=?2,state='linked'")
-                .bind(event)
-                .bind(target)
-                .execute(&mut *db)
-                .await?;
-            self.count("chat_events", "also_linked_to_what_it_answers");
-            return Ok(());
-        }
-        let linked: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM event_reply_links WHERE event=? AND state='linked')",
+        sqlx::query("DELETE FROM media_handles WHERE event=?1 AND source<>?1")
+            .bind(event)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query(
+            "INSERT INTO event_reply_links(event,target,state) VALUES(?1,?2,?3) ON CONFLICT(event) DO UPDATE SET target=?2,state=?3",
         )
         .bind(event)
-        .fetch_one(&mut *db)
+        .bind(answered)
+        .bind(if answered.is_some() { "linked" } else { "external" })
+        .execute(&mut *db)
         .await?;
-        if linked {
+        if answered.is_some() {
+            sqlx::query(
+                "INSERT OR IGNORE INTO media_handles SELECT * FROM media_reply_slots WHERE event=?",
+            )
+            .bind(event)
+            .execute(&mut *db)
+            .await?;
             self.count("chat_events", "also_linked_to_what_it_answers");
         } else {
             self.leave(
                 "chat_events",
                 "also_answers_a_message_that_is_not_there",
-                row.key("id"),
+                event,
             );
         }
         Ok(())
     }
 
-    fn segments(&self, row: &Row) -> Vec<Segment> {
-        let Some(Value::Array(parts)) = row.json("segments_json") else {
-            return vec![Segment::Text {
-                text: row.string("content"),
-            }];
+    /// What was heard in a recording belongs to the message with the recording. Upstream wrote what the
+    /// answered message had said into the answer too.
+    async fn transcripts(
+        &mut self,
+        db: &mut SqliteConnection,
+        row: &Row,
+        event: i64,
+        answered: Option<i64>,
+    ) -> Result<()> {
+        if row.text("audio_transcript").is_none() {
+            return Ok(());
+        }
+        let parts = row.json("audio_transcript");
+        let Some(parts) = parts.as_ref().and_then(Value::as_array) else {
+            self.leave("chat_events", "also_had_a_transcript_of_nobody", event);
+            return Ok(());
         };
+        for part in parts {
+            let source = match part["source"].as_str() {
+                Some("current") => Some(event),
+                Some("reply") => answered,
+                _ => None,
+            };
+            let added = match (source, part["segment_index"].as_i64(), part["text"].as_str()) {
+                (Some(source), Some(segment), Some(text)) if !text.is_empty() => sqlx::query(
+                    "INSERT OR IGNORE INTO history_transcripts(source,segment,text) SELECT ?1,?2,?3 FROM events e
+                     JOIN json_each(e.envelope,'$.segments') s ON s.key=?2 WHERE e.id=?1 AND json_extract(s.value,'$.kind') IN('record','audio')",
+                )
+                .bind(source)
+                .bind(segment)
+                .bind(text)
+                .execute(&mut *db)
+                .await?
+                .rows_affected()
+                    > 0,
+                _ => false,
+            };
+            if !added && (source.is_none() || source == Some(event)) {
+                self.leave("chat_events", "also_had_a_transcript_of_nobody", event);
+            }
+        }
+        Ok(())
+    }
+
+    fn segments(&self, parts: &[Value]) -> Vec<Segment> {
         let text = |value: &Value| match value {
             Value::String(text) if !text.is_empty() => Some(text.clone()),
             Value::Number(number) => Some(number.to_string()),
@@ -928,8 +899,8 @@ impl Import {
                         Segment::Mention {
                             account: data["account_id"]
                                 .as_str()
-                                .and_then(|id| self.accounts.get(id))
-                                .cloned(),
+                                .filter(|id| self.periods.contains_key(*id))
+                                .map(str::to_owned),
                             label: any(&["display_name", "name"])
                                 .or(number.clone())
                                 .unwrap_or_default(),
@@ -968,8 +939,15 @@ impl Import {
             .collect()
     }
 
-    /// Who each mention named when it was read, as admission records it.
-    fn mentions(&self, frame: &Frame) -> Value {
+    /// Who each mention named when it was read, as admission records it. What was written down then comes
+    /// first; the number alone names whoever had it at that time, and nobody when that is not sure.
+    fn mentions(
+        &self,
+        frame: &Frame,
+        parts: Option<&Vec<Value>>,
+        platform: &str,
+        at: i64,
+    ) -> Value {
         let mut found = Vec::new();
         for (index, segment) in frame.segments.iter().enumerate() {
             let Segment::Mention {
@@ -981,19 +959,60 @@ impl Import {
             else {
                 continue;
             };
-            let mut stages = self
-                .stages
-                .values()
-                .filter(|stage| account.as_ref() == Some(&stage.account));
-            let stage = match (stages.next(), stages.next()) {
-                (Some(only), None) => Some(only),
-                _ => None,
+            let saved = parts
+                .and_then(|parts| parts.get(index))
+                .map_or(&NOTHING, |part| &part["data"]);
+            let person = saved["person_id"].as_str();
+            let stage = if let Some(id) = saved["assignment_id"]
+                .as_str()
+                .or(saved["presence_id"].as_str())
+            {
+                self.stages.get(id).filter(|stage| {
+                    account.as_ref().is_none_or(|id| *id == stage.account)
+                        && person.is_none_or(|person| {
+                            stage
+                                .person
+                                .as_deref()
+                                .is_some_and(|owner| self.same(owner, person))
+                        })
+                })
+            } else {
+                let candidates: &[String] = match (saved["account_id"].as_str(), native) {
+                    (Some(id), _) => self.periods.get(id).map_or(&[], Vec::as_slice),
+                    (None, Some(number)) => self.numbered(platform, number),
+                    (None, None) => &[],
+                };
+                self.period(candidates, at, |stage| {
+                    person.is_none_or(|person| {
+                        stage
+                            .person
+                            .as_deref()
+                            .is_some_and(|owner| self.same(owner, person))
+                    })
+                })
             };
             found.push(json!({"position":span.as_ref().map_or(index,|s|s.segment),
                 "text_start":span.as_ref().map(|s|s.start),"text_end":span.as_ref().map(|s|s.end),
-                "native":native,"label":label,"account":account,
+                "native":native,"label":label,"account":stage.map(|s|&s.account).or(account.as_ref()),
                 "assignment":stage.map(|s|&s.id),"original":stage.and_then(|s|s.person.as_ref())}));
         }
         json!(found)
     }
+}
+
+async fn turn(
+    db: &mut SqliteConnection,
+    execution: &str,
+    entry: &str,
+    window: i64,
+    origin: &str,
+) -> Result<()> {
+    sqlx::query("INSERT INTO main_turns(execution,conversation,window,origin,ready_after) VALUES(?,?,?,?,0)")
+        .bind(execution)
+        .bind(entry)
+        .bind(window)
+        .bind(origin)
+        .execute(db)
+        .await?;
+    Ok(())
 }

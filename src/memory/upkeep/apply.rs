@@ -4,11 +4,13 @@ use super::{
     facts::Fact,
     material,
     output::{self, Action, Invalid, Operation},
+    publish,
 };
 use crate::{
     Result,
     identity::new_id,
-    memory::{evidence, layers, metadata::normalize, scope},
+    memory::{evidence, metadata::normalize, scope},
+    refused,
 };
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -121,6 +123,47 @@ async fn receipt(
     Ok(())
 }
 
+/// An execution of its own for one written version. It rests on what the version says, the words behind these facts and
+/// these messages, and on nothing else the call read: forgetting a message takes what was made of it and no more.
+async fn basis(
+    db: &mut SqliteConnection,
+    item: &str,
+    facts: &[&str],
+    events: &[i64],
+) -> Result<String> {
+    let id = new_id(db).await?;
+    sqlx::query("INSERT INTO main_origins(ref,kind,conversation) SELECT 'upkeep-write:'||?1,'plugin',o.conversation FROM memory_upkeep_items i
+        JOIN executions x ON x.id=i.execution JOIN main_origins o ON o.ref=x.origin WHERE i.id=?2")
+        .bind(&id).bind(item).execute(&mut *db).await?;
+    sqlx::query(
+        "INSERT INTO executions(id,origin,state) VALUES(?1,'upkeep-write:'||?1,'completed')",
+    )
+    .bind(&id)
+    .execute(&mut *db)
+    .await?;
+    for fact in facts {
+        depend(db, &id, fact).await?;
+    }
+    for event in events {
+        sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
+            .bind(&id)
+            .bind(event)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(id)
+}
+
+/// Rest an execution on every message a fact, as it stands and as it was, rests on.
+async fn depend(db: &mut SqliteConnection, execution: &str, fact: &str) -> Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT event FROM memory_evidence WHERE fact=?2
+          UNION SELECT x.source FROM executions x WHERE x.id IN(SELECT origin_execution FROM memory_evidence WHERE fact=?2 UNION SELECT execution FROM memory_versions WHERE fact=?2)
+          UNION SELECT d.event FROM main_dependencies d WHERE d.execution IN(SELECT origin_execution FROM memory_evidence WHERE fact=?2 UNION SELECT execution FROM memory_versions WHERE fact=?2))
+          AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)")
+        .bind(execution).bind(fact).execute(db).await?;
+    Ok(())
+}
+
 /// Move a fact to its next revision. No body is a retraction; the earlier revisions keep their text.
 async fn revise(
     db: &mut SqliteConnection,
@@ -138,7 +181,7 @@ async fn revise(
     let done = sqlx::query("UPDATE memory_facts SET revision=revision+1,status=? WHERE id=? AND revision=? AND status<>'erased'")
         .bind(status).bind(fact).bind(revision).execute(&mut *db).await?;
     if done.rows_affected() != 1 {
-        return Err("facts_changed".into());
+        return Err(refused("facts_changed"));
     }
     sqlx::query(
         "INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES(?,?,?,?,?)",
@@ -159,6 +202,13 @@ async fn clear(db: &mut SqliteConnection, fact: &str) -> Result<()> {
         .await?;
     Ok(())
 }
+/// Take a fact out of memory; its text stays in its history.
+async fn retract(db: &mut SqliteConnection, item: &Item, fact: &Fact) -> Result<()> {
+    let execution = basis(db, &item.id, &[&fact.id], &[]).await?;
+    let confidence = fact.confidence;
+    revise(db, &execution, &fact.id, fact.revision, None, confidence).await?;
+    clear(db, &fact.id).await
+}
 async fn supersede(
     db: &mut SqliteConnection,
     item: &Item,
@@ -166,16 +216,7 @@ async fn supersede(
     source: &Fact,
     target: &str,
 ) -> Result<()> {
-    revise(
-        db,
-        &item.execution,
-        &source.id,
-        source.revision,
-        None,
-        source.confidence,
-    )
-    .await?;
-    clear(db, &source.id).await?;
+    retract(db, item, source).await?;
     sqlx::query("INSERT INTO memory_equivalences(source,target,source_revision,target_revision,execution,operation)
         SELECT ?1,id,?2,revision,?3,?4||':'||?5 FROM memory_facts WHERE id=?6")
         .bind(&source.id).bind(source.revision + 1).bind(&item.execution).bind(key).bind(source.number).bind(target).execute(db).await?;
@@ -202,19 +243,21 @@ async fn replace(
 ) -> Result<(String, i64)> {
     let body = normalize(text.body);
     if body.is_empty() {
-        return Err("empty_content".into());
+        return Err(refused("empty_content"));
     }
+    let from: Vec<&str> = sources.iter().map(|f| f.id.as_str()).collect();
+    let execution = basis(db, &item.id, &from, &[]).await?;
     let id = new_id(db).await?;
     sqlx::query("INSERT INTO memory_facts(id,kind,person,space,visibility,visibility_entry,fact_key,created_execution,status,title)
         SELECT ?1,kind,person,space,visibility,visibility_entry,fact_key,?2,'active',?3 FROM memory_facts WHERE id=?4")
-        .bind(&id).bind(&item.execution).bind(text.title.or(anchor.title.as_deref())).bind(&anchor.id).execute(&mut *db).await?;
+        .bind(&id).bind(&execution).bind(text.title.or(anchor.title.as_deref())).bind(&anchor.id).execute(&mut *db).await?;
     sqlx::query(
         "INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES(?,1,?,?,?)",
     )
     .bind(&id)
     .bind(body)
     .bind(anchor.confidence)
-    .bind(&item.execution)
+    .bind(&execution)
     .execute(&mut *db)
     .await?;
     let from = sources
@@ -271,7 +314,7 @@ async fn details(
 
 // ------------------------------------------------------------------ consolidation
 
-/// The fact that keeps its place: an explicit one, else the one the action names, else the oldest.
+/// The fact that keeps its place: one a person settled, else the one the action names, else the oldest.
 fn anchor<'a>(action: &Action, sources: &[&'a Fact], all: &BTreeMap<String, Fact>) -> &'a Fact {
     let named = action
         .anchor_ref
@@ -282,7 +325,7 @@ fn anchor<'a>(action: &Action, sources: &[&'a Fact], all: &BTreeMap<String, Fact
     let first = oldest(sources);
     sources
         .iter()
-        .find(|f| f.explicit)
+        .find(|f| f.held())
         .or_else(|| sources.iter().find(|f| Some(f.number) == named))
         .copied()
         .unwrap_or(first)
@@ -303,10 +346,10 @@ async fn consolidate(db: &mut SqliteConnection, item: &Item, reply: &Value) -> R
     let mut numbers: Vec<i64> = names.values().copied().collect();
     numbers.sort_unstable();
     let Some(found) = facts::exactly(db, &numbers).await? else {
-        return Err("facts_changed".into());
+        return Err(refused("facts_changed"));
     };
     if item.aliases["fingerprint"] != facts::fingerprint(&found) {
-        return Err("facts_changed".into());
+        return Err(refused("facts_changed"));
     }
     let all: BTreeMap<String, Fact> = names
         .iter()
@@ -345,14 +388,18 @@ async fn act(
     sources: &[&Fact],
     all: &BTreeMap<String, Fact>,
 ) -> Result<bool> {
-    let explicit = sources.iter().filter(|f| f.explicit).count();
-    let refused = match action.operation {
+    // As they stand now: a pin or a request made while the call was out counts.
+    let explicit = sources.iter().filter(|f| f.held()).count();
+    let barred = match action.operation {
         Operation::Contest | Operation::Synthesize | Operation::Recompose => explicit > 0,
         Operation::Merge | Operation::Resolve => explicit > 1,
         Operation::Keep => false,
     };
-    if refused {
-        return Err("explicit_memory".into());
+    if barred {
+        return Err(refused("explicit_memory"));
+    }
+    if action.operation == Operation::Resolve && !sources.iter().all(|f| f.contested) {
+        return Err(refused("not_contested"));
     }
     let kept = anchor(action, sources, all);
     let mut touched: BTreeSet<i64> = sources.iter().map(|f| f.number).collect();
@@ -424,16 +471,7 @@ async fn act(
         }
         Operation::Resolve => {
             for source in sources.iter().filter(|f| f.number != kept.number) {
-                revise(
-                    db,
-                    &item.execution,
-                    &source.id,
-                    source.revision,
-                    None,
-                    source.confidence,
-                )
-                .await?;
-                clear(db, &source.id).await?;
+                retract(db, item, source).await?;
             }
             if !kept.explicit {
                 clear(db, &kept.id).await?;
@@ -459,17 +497,24 @@ struct New<'a> {
     title: Option<String>,
     body: &'a str,
 }
-async fn create(db: &mut SqliteConnection, item: &Item, new: New<'_>) -> Result<(String, i64)> {
+async fn create(
+    db: &mut SqliteConnection,
+    item: &Item,
+    new: New<'_>,
+    proofs: &[evidence::Proof],
+) -> Result<(String, i64)> {
+    let said: Vec<i64> = proofs.iter().filter_map(|proof| proof.event).collect();
+    let execution = basis(db, &item.id, &[], &said).await?;
     let id = new_id(db).await?;
     sqlx::query("INSERT INTO memory_facts(id,kind,person,space,visibility,visibility_entry,fact_key,created_execution,status,title) VALUES(?,?,?,?,?,?,?,?,'active',?)")
         .bind(&id).bind(new.kind).bind(new.person).bind(new.space).bind(new.visibility).bind(new.entry).bind(new.key)
-        .bind(&item.execution).bind(new.title).execute(&mut *db).await?;
+        .bind(&execution).bind(new.title).execute(&mut *db).await?;
     sqlx::query(
         "INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES(?,1,?,0.9,?)",
     )
     .bind(&id)
     .bind(new.body)
-    .bind(&item.execution)
+    .bind(&execution)
     .execute(&mut *db)
     .await?;
     let number = sqlx::query_scalar("SELECT number FROM memory_facts WHERE id=?")
@@ -513,9 +558,12 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
             .iter()
             .all(|(number, _, revision)| episodes.contains(&json!([number, revision])));
     if !same {
-        return Err("episodes_changed".into());
+        return Err(refused("episodes_changed"));
     }
-    let (_, episode, revision) = live.last().ok_or("episodes_changed")?.clone();
+    let (_, episode, revision) = live
+        .last()
+        .ok_or_else(|| refused("episodes_changed"))?
+        .clone();
     let space = item.aliases["space"].as_str();
     let mut updated = BTreeSet::new();
     let mut dropped = 0usize;
@@ -527,13 +575,14 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
             dropped += 1;
             continue;
         }
+        // Every message it names has to be one that was shown, and said by the person it is about.
         let mut cited = vec![];
         let mut known = !result.evidence.is_empty();
         for name in &result.evidence {
             let source = &item.aliases["events"][name];
-            if source.is_null() {
+            if source.is_null() || !(group || source["person"].as_str() == person) {
                 known = false;
-            } else if (group || source["person"].as_str() == person) && !cited.contains(&source) {
+            } else if !cited.contains(&source) {
                 cited.push(source);
             }
         }
@@ -547,6 +596,15 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
             continue;
         };
         let body = normalize(&result.content);
+        let here = group || result.this_group_only && space.is_some();
+        let kind = if group {
+            "group"
+        } else if here {
+            "person_group"
+        } else {
+            "person"
+        };
+        let place = space.filter(|_| here);
         let target = match &result.updates {
             None => None,
             Some(name) => {
@@ -556,9 +614,12 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
                     None => None,
                 };
                 let fact = fact.filter(|f| {
+                    // A correction stays where the memory was: the same kind, person and group.
                     shown["signature"] == f.signature.as_str()
-                        && shown["locked"] != true
-                        && shown["subject"] == result.subject.as_str()
+                        && !f.fixed()
+                        && f.kind == kind
+                        && f.person.as_deref() == person
+                        && f.space.as_deref() == place
                 });
                 match fact {
                     Some(fact) if updated.insert(fact.number) => Some(fact),
@@ -571,15 +632,10 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
         };
         let (fact, number, next) = if let Some(old) = target {
             let journal = Journal::open(db, item, ordinal, "correct", [old.number]).await?;
-            revise(
-                db,
-                &item.execution,
-                &old.id,
-                old.revision,
-                Some(&body),
-                Some(0.9),
-            )
-            .await?;
+            let said: Vec<i64> = proofs.iter().filter_map(|proof| proof.event).collect();
+            let execution = basis(db, &item.id, &[&old.id], &said).await?;
+            let text = Some(body.as_str());
+            revise(db, &execution, &old.id, old.revision, text, Some(0.9)).await?;
             sqlx::query("INSERT INTO extract_fact_details(fact,kind,importance) VALUES(?,?,?) ON CONFLICT(fact) DO UPDATE SET importance=excluded.importance")
                 .bind(&old.id).bind(&old.sort).bind(result.importance).execute(&mut *db).await?;
             for proof in proofs {
@@ -588,18 +644,9 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
             journal.close(db, item, &[]).await?;
             (old.id, old.number, old.revision + 1)
         } else {
-            let here = group || result.this_group_only && space.is_some();
-            let kind = if group {
-                "group"
-            } else if here {
-                "person_group"
-            } else {
-                "person"
-            };
-            let place = space.filter(|_| here);
             let repeated: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision LEFT JOIN persons p ON p.id=f.person
-                 WHERE f.status='active' AND f.kind=? AND f.space IS ? AND coalesce(p.current_root,p.id) IS ? AND trim(v.body)=?)",
+                "SELECT EXISTS(SELECT 1 FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision 
+                 WHERE f.status='active' AND f.kind=? AND f.space IS ? AND f.person IS ? AND trim(v.body)=?)",
             )
             .bind(kind)
             .bind(place)
@@ -622,7 +669,7 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
                 title: None,
                 body: &body,
             };
-            let (id, number) = create(db, item, new).await?;
+            let (id, number) = create(db, item, new, &proofs).await?;
             details(
                 db,
                 &id,
@@ -677,7 +724,7 @@ async fn reflect(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
         }
         cited.sort_by_key(|source| source["event"].as_i64());
         let Some(proofs) = proofs(db, &cited).await? else {
-            return Err("messages_changed".into());
+            return Err(refused("messages_changed"));
         };
         let ends = (&cited[0]["event"], &cited[cited.len() - 1]["event"]);
         let key = format!(
@@ -687,7 +734,7 @@ async fn reflect(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
         let content = episode
             .passages
             .iter()
-            .map(|p| p.content.trim())
+            .map(|p| normalize(&p.content))
             .collect::<Vec<_>>()
             .join("\n");
         let at: Option<String> = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00',coalesce(occurred_at,observed_at)/1000,'unixepoch') FROM events WHERE id=?")
@@ -707,7 +754,7 @@ async fn reflect(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
                 .filter(|title| !title.is_empty()),
             body: &content,
         };
-        let (id, number) = create(db, item, new).await?;
+        let (id, number) = create(db, item, new, &proofs).await?;
         details(
             db,
             &id,
@@ -734,8 +781,12 @@ async fn reflect(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
 
 // ------------------------------------------------------------------ selections
 
+/// A paid choice waits, apart from everybody's memory, until its run publishes. A run that fails publishes none.
 async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result<Done> {
-    let run = item.dream.clone().ok_or("no Dream run")?;
+    let used = &item.aliases["used"];
+    if material::state(db, used).await? != fingerprint(db, &item.id).await? {
+        return Err(refused("facts_changed"));
+    }
     let outcome = if item.kind == "profile" {
         let mut responses = vec![];
         if !item.aliases["first"].is_null() {
@@ -748,13 +799,13 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
         let names = output::selected(reply)?;
         let distinct: BTreeSet<&String> = names.iter().collect();
         if distinct.len() != names.len() || names.len() > 10 {
-            return Err("duplicate_or_too_many".into());
+            return Err(refused("duplicate_or_too_many"));
         }
         let chosen: Vec<i64> = names
             .iter()
             .map(|name| item.aliases["facts"][name].as_i64())
             .collect::<Option<_>>()
-            .ok_or("unknown_alias")?;
+            .ok_or_else(|| refused("unknown_alias"))?;
         if item.kind == "resident" {
             let space = item.aliases["space"].as_str().ok_or("group")?;
             json!({"resident":{space:{"offered":item.aliases["offered"],"selected":chosen}}})
@@ -763,33 +814,42 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
             json!({"episodes":{owner:{"offered":item.aliases["offered"],"selected":chosen,"reason":"dream"}}})
         }
     };
-    let done = stage(db, &run, outcome).await?;
-    let Some(code) = done["profiles"][0]["code"].as_str() else {
-        return Ok(APPLIED);
-    };
-    if code == "schema_validation" && item.attempt == 1 {
-        return Err(Invalid("schema_validation").into());
+    if item.kind == "profile"
+        && let Some(code) = publish::rehearse(db, &item.zone, &outcome).await?
+    {
+        if code == "schema_validation" && item.attempt == 1 {
+            return Err(Invalid("schema_validation").into());
+        }
+        return Ok(("failed", Some(code)));
     }
-    Ok(("failed", Some(code.to_owned())))
+    sqlx::query("UPDATE memory_upkeep_items SET held=? WHERE id=?")
+        .bind(json!({"used":used,"outcome":outcome}).to_string())
+        .bind(&item.id)
+        .execute(db)
+        .await?;
+    Ok(APPLIED)
 }
-pub(super) async fn stage(db: &mut SqliteConnection, run: &str, outcome: Value) -> Result<Value> {
-    layers::apply(
-        db,
-        &layers::Change::DreamStage {
-            run: run.into(),
-            outcome: Box::new(serde_json::from_value(outcome)?),
-        },
+async fn fingerprint(db: &mut SqliteConnection, item: &str) -> Result<String> {
+    Ok(
+        sqlx::query_scalar("SELECT fingerprint FROM memory_upkeep_items WHERE id=?")
+            .bind(item)
+            .fetch_one(db)
+            .await?,
     )
-    .await
 }
 
 // ------------------------------------------------------------------ rollback
 
 /// Undo one applied operation, unless a fact it touched has changed since. The facts it created are retracted, the ones
-/// it replaced come back with the text they had. An episode that was read stays read.
-pub(super) async fn rollback(db: &mut SqliteConnection, operation: i64) -> Result<Value> {
+/// it replaced come back with the text and the sources they had. An episode that was read stays read. `moved` holds, for
+/// each fact this rollback itself has put back, the revision it had then and the one it has now.
+pub(super) async fn rollback(
+    db: &mut SqliteConnection,
+    operation: i64,
+    moved: &mut BTreeMap<i64, (i64, i64)>,
+) -> Result<Value> {
     let row = sqlx::query(
-        "SELECT o.item,o.ordinal,o.before,o.after,o.evidence,o.rolled_back_at,i.execution FROM memory_upkeep_operations o
+        "SELECT o.item,o.ordinal,o.kind,o.before,o.after,o.evidence,o.rolled_back_at,i.execution FROM memory_upkeep_operations o
          JOIN memory_upkeep_items i ON i.id=o.item WHERE o.id=?",
     )
     .bind(operation)
@@ -800,15 +860,25 @@ pub(super) async fn rollback(db: &mut SqliteConnection, operation: i64) -> Resul
         return Ok(answer(false, Some("already_rolled_back")));
     }
     let execution: String = row.try_get("execution")?;
-    let key = format!(
-        "{}:{}",
-        row.try_get::<&str, _>("item")?,
-        row.try_get::<i64, _>("ordinal")?
-    );
+    let item: String = row.try_get("item")?;
+    let key = format!("{item}:{}", row.try_get::<i64, _>("ordinal")?);
+    let rewrote = row.try_get::<&str, _>("kind")? == "correct";
     let before: Vec<Value> = serde_json::from_str(row.try_get("before")?)?;
     let after: Vec<Value> = serde_json::from_str(row.try_get("after")?)?;
     let touched: BTreeSet<i64> = after.iter().filter_map(|s| s["fact"].as_i64()).collect();
-    if snapshot(db, &touched).await? != json!(after) {
+    let mut standing = snapshot(db, &touched).await?;
+    let mut revisions = BTreeMap::new();
+    for state in standing.as_array_mut().into_iter().flatten() {
+        let number = state["fact"].as_i64().ok_or("recorded fact")?;
+        let revision = state["revision"].as_i64().ok_or("recorded revision")?;
+        revisions.insert(number, revision);
+        if let Some((then, now)) = moved.get(&number)
+            && *now == revision
+        {
+            state["revision"] = json!(then);
+        }
+    }
+    if standing != json!(after) {
         return Ok(answer(false, Some("changed_since")));
     }
     sqlx::query("DELETE FROM memory_equivalences WHERE execution=? AND operation LIKE ?||':%'")
@@ -822,27 +892,37 @@ pub(super) async fn rollback(db: &mut SqliteConnection, operation: i64) -> Resul
         .execute(&mut *db).await?;
     for now in &after {
         let number = now["fact"].as_i64().ok_or("recorded fact")?;
-        let revision = now["revision"].as_i64().ok_or("recorded revision")?;
+        let revision = revisions[&number];
         let id: String = sqlx::query_scalar("SELECT id FROM memory_facts WHERE number=?")
             .bind(number)
             .fetch_one(&mut *db)
             .await?;
         let Some(old) = before.iter().find(|s| s["fact"] == number) else {
-            revise(db, &execution, &id, revision, None, None).await?;
+            let rests = basis(db, &item, &[&id], &[]).await?;
+            revise(db, &rests, &id, revision, None, None).await?;
             clear(db, &id).await?;
             receipt(db, &execution, &format!("{key}:undo"), number, "rollback").await?;
             continue;
         };
         if old["revision"] != now["revision"] {
+            let then = old["revision"].as_i64().ok_or("recorded revision")?;
             let (body, confidence): (Option<String>, Option<f64>) = sqlx::query_as(
                 "SELECT body,confidence FROM memory_versions WHERE fact=? AND revision=?",
             )
             .bind(&id)
-            .bind(old["revision"].as_i64())
+            .bind(then)
             .fetch_one(&mut *db)
             .await?;
-            let body = body.ok_or("earlier_text_unavailable")?;
-            revise(db, &execution, &id, revision, Some(&body), confidence).await?;
+            let body = body.ok_or_else(|| refused("earlier_text_unavailable"))?;
+            let rests = basis(db, &item, &[], &[]).await?;
+            if rewrote {
+                // The text taken back goes with the messages it was made from, so that it rests on nothing here.
+                sqlx::query("UPDATE memory_versions SET body=NULL,execution=? WHERE fact=? AND revision IN(?,?)")
+                    .bind(&rests).bind(&id).bind(now["revision"].as_i64()).bind(revision).execute(&mut *db).await?;
+            }
+            depend(db, &rests, &id).await?;
+            revise(db, &rests, &id, revision, Some(&body), confidence).await?;
+            moved.insert(number, (then, revision + 1));
             sqlx::query("UPDATE extract_fact_details SET importance=? WHERE fact=?")
                 .bind(old["importance"].as_i64())
                 .bind(&id)

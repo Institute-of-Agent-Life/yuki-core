@@ -1417,6 +1417,67 @@ async fn a_command_open_before_a_disable_stays_refused_after_a_quick_enable() {
     );
 }
 
+const HERE: crate::memory::upkeep::Place<'static> = crate::memory::upkeep::Place {
+    name: "Yuki",
+    zone: "Asia/Shanghai",
+    vectors: None,
+};
+
+/// What an import brought is neither reflected on nor organised again, and what was said here before it still is.
+#[tokio::test]
+async fn an_import_is_taken_over_without_touching_what_was_here() {
+    use crate::memory::upkeep::{self, Claim};
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql(
+        "UPDATE events SET envelope='{\"source\":\"new\",\"account\":\"a\",\"bot_stage\":\"self\",\"observed\":1,\"kind\":\"message\",\"segments\":[{\"type\":\"text\",\"text\":\"canary\"}]}';
+         INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+          SELECT 2,source_scope,'old',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,replace(envelope,'canary','brought'),mentions FROM events WHERE id=1;
+         INSERT INTO executions(id,source,original_actor,state) VALUES('run',2,'00000000-0000-4000-8000-000000000088','running');
+         INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status) VALUES
+          ('one','person','00000000-0000-4000-8000-000000000088','subject','drink','run','active'),
+          ('two','person','00000000-0000-4000-8000-000000000088','subject','drink','run','active');
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'likes green tea',0.9,'run' FROM memory_facts;
+         INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+          SELECT id,'event','2','v'||id,'private','00000000-0000-4000-8000-000000000088','run',2,'brought' FROM memory_facts;
+         INSERT INTO upgrade_vector_holds SELECT id,revision FROM memory_facts;",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let slots = ["2026-01-01:04".to_owned()];
+    upkeep::taken_over(conn, 1, &slots, &slots).await.unwrap();
+    let used: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind,state FROM memory_upkeep_runs WHERE slot='2026-01-01:04' ORDER BY kind",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let ended = |kind: &str| (kind.to_owned(), "completed".to_owned());
+    assert_eq!(used, [ended("dream"), ended("reflection")]);
+    let open = async |conn: &mut sqlx::SqliteConnection, kind: &str| {
+        let opened = upkeep::open(conn, "memory", kind, HERE.zone, true)
+            .await
+            .unwrap();
+        opened["run"].as_str().unwrap().to_owned()
+    };
+    let run = open(&mut *conn, "reflection").await;
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    let Claim::New(_, prepared) = claim else {
+        panic!("the message from before the import is still due")
+    };
+    let read = prepared.input.to_string();
+    assert!(read.contains("canary") && !read.contains("brought"));
+    let run = open(&mut *conn, "dream").await;
+    upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    let due = upkeep::partitions(conn, "memory", &run, "", None)
+        .await
+        .unwrap();
+    assert!(due.is_empty());
+    readers.close().await;
+}
+
 /// A night's consolidation on the real schema: planned inside one partition, applied once, and taken back.
 #[tokio::test]
 async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
@@ -1438,11 +1499,11 @@ async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
     .execute(&mut *conn)
     .await
     .unwrap();
-    let opened = upkeep::open(conn, "memory", "dream").await.unwrap();
-    let run = opened["run"].as_str().unwrap().to_owned();
-    let claim = upkeep::claim(conn, "memory", &run, "Yuki", "Asia/Shanghai", None)
+    let opened = upkeep::open(conn, "memory", "dream", HERE.zone, true)
         .await
         .unwrap();
+    let run = opened["run"].as_str().unwrap().to_owned();
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
     assert!(matches!(claim, Claim::Idle(phase) if phase == "organize"));
     let numbers: Vec<i64> = sqlx::query_scalar("SELECT number FROM memory_facts ORDER BY number")
         .fetch_all(&mut *conn)
@@ -1464,9 +1525,7 @@ async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
     upkeep::queue(conn, "memory", &run, &pair, &[numbers[2]])
         .await
         .unwrap();
-    let claim = upkeep::claim(conn, "memory", &run, "Yuki", "Asia/Shanghai", None)
-        .await
-        .unwrap();
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
     let Claim::New(id, prepared) = claim else {
         panic!("a cluster is due")
     };
@@ -1482,6 +1541,22 @@ async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
         .await
         .unwrap();
     upkeep::current(conn, "call").await.unwrap();
+    // The Host names the one request an item may make, and counts it when it leaves.
+    let call = format!("{id}:1");
+    let admits = async |conn: &mut sqlx::SqliteConnection, call: &str, purpose: &str| {
+        upkeep::admits(conn, "call", call, purpose).await.unwrap()
+    };
+    assert!(admits(&mut *conn, &call, "dream").await);
+    assert!(!admits(&mut *conn, "another", "dream").await);
+    assert!(!admits(&mut *conn, &call, "select").await);
+    upkeep::leaving(conn, "call").await.unwrap();
+    let sent: (i64, i64) = sqlx::query_as(
+        "SELECT r.calls,i.sent FROM memory_upkeep_runs r JOIN memory_upkeep_items i ON i.run=r.id WHERE i.execution='call'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(sent, (1, 1));
     // An unusable reply gets one repair and changes nothing.
     let (item, repair) = upkeep::settle(conn, "memory", &id, Reply::Value(json!([])))
         .await
@@ -1509,7 +1584,20 @@ async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
         .unwrap();
     assert_eq!(count, 2);
     assert!(upkeep::current(conn, "call").await.is_err());
-    let undone = upkeep::rollback(conn, Some(&run), None).await.unwrap();
+    // Nothing is taken back while the run is still at work.
+    assert!(
+        upkeep::rollback(conn, Some("memory"), Some(&run), None)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE memory_upkeep_runs SET state='completed',completed_at='now' WHERE id=?")
+        .bind(&run)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let undone = upkeep::rollback(conn, Some("memory"), Some(&run), None)
+        .await
+        .unwrap();
     assert_eq!(undone["operations"][0]["rolled_back"], true);
     let facts: Vec<(String, i64, String)> =
         sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();

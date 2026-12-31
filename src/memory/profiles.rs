@@ -775,6 +775,10 @@ async fn commit(
         .execute(&mut *conn).await?;
     Ok((version, written))
 }
+/// Record a call whose reply wrote nothing: the next run asks about others first.
+pub(super) async fn tried(conn: &mut SqliteConnection, person: &str, audience: &str) -> Result<()> {
+    attempted(conn, person, Audience::parse(audience)?).await
+}
 async fn attempted(conn: &mut SqliteConnection, person: &str, aud: Audience) -> Result<()> {
     ensure(conn, person, aud).await?;
     let at = layers::now();

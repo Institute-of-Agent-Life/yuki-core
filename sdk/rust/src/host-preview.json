@@ -5057,6 +5057,9 @@
               "dream",
               "reflection"
             ]
+          },
+          "asked": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -5088,6 +5091,7 @@
               null,
               "disabled",
               "no_model",
+              "busy",
               "done"
             ]
           }
