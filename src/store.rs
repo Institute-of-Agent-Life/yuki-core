@@ -1,3 +1,5 @@
+mod schema;
+
 use crate::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -429,6 +431,7 @@ impl Store {
         bootstrap(data).await?;
         let mut driver = SqliteDriver::open(data).await?;
         let ready = async {
+            schema::verify(driver.connection()).await?;
             crate::model::attempt::recover_unanswered(driver.connection()).await?;
             crate::social::send::recover(driver.connection()).await?;
             crate::work::management::recover(driver.connection()).await?;
@@ -483,20 +486,30 @@ impl Store {
                             continue;
                         }
                         state.active.store(true, Ordering::SeqCst);
-                        let result = async {
+                        let mut committing = false;
+                        let mut result: Result<Value> = async {
                             driver.begin().await?;
                             let value = driver.apply(&action).await?;
                             if reply.is_closed() {
                                 return Err("caller canceled before commit".into());
                             }
+                            committing = true;
                             driver.commit().await?;
                             Ok(value)
                         }
                         .await;
                         if result.is_err() && driver.rollback().await.is_err() {
                             state.accepting.store(false, Ordering::SeqCst);
-                            if driver.close().await.is_ok() && driver.reopen().await.is_ok() {
+                            let closed = driver.close().await.is_ok();
+                            if closed && driver.reopen().await.is_ok() {
                                 state.accepting.store(true, Ordering::SeqCst);
+                            }
+                            // Closing ends an unfinished transaction. It does not answer for a
+                            // COMMIT whose reply was lost, and an unknown close answers nothing.
+                            if committing || !closed {
+                                result = result.map_err(|error| {
+                                    format!("{error}; database outcome unknown").into()
+                                });
                             }
                         }
                         state.active.store(false, Ordering::SeqCst);

@@ -1,4 +1,5 @@
 mod upstream;
+mod writer;
 
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
