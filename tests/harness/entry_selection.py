@@ -76,13 +76,13 @@ def run(ctx,wire,sdk,Plugin):
         ctx.equal('legacy default receipt isolation matches original NULL fallback',recovered,json.loads(fixture.read_bytes())['legacy_null_receipt'])
         legacy=http('/client/v1/link-codes',da,{'request_id':old_op,'purpose':'chat'});ctx.check('raw-UUID old code replays without returning a secret',legacy['replay'] and legacy['code_id']==old['code_id'] and legacy['code'] is None)
         o.op('account','enabled',acp,'false',2);before=counts()
-        ctx.equal('original paused ACP session remains readable',http('/client/v1/me',da,headers=ch)['conversation_id'],sessions[0]);http('/client/v1/messages',da,{'request_id':key(),'text':'paused'},ch,409)
+        ctx.equal('original paused ACP session remains readable',http('/client/v1/me',da,headers=ch)['conversation_id'],sessions[0]);http('/client/v1/messages',da,{'request_id':key(),'text':'paused'},ch,401)
         ctx.equal('paused original ACP write leaves no receipt',counts(),before)
         o.op('person','set-enabled',o.actor,'false');http('/client/v1/me',da,headers=bh,expected=401);o.op('person','set-enabled',o.actor,'true')
         o.op('person','set-enabled',b,'false');http('/client/v1/me',da,headers=bh,expected=401);o.op('person','set-enabled',b,'true')
         stage=ma['binding_id'];at=o.rows('SELECT max(at)+1 FROM assignment_states WHERE stage=?',stage)[0][0]
         o.op('account','enabled',stage,'false',at);original('paused-default-app');original('paused-source-selected-app',bh)
-        before=counts();http('/client/v1/messages',da,{'request_id':key(),'text':'paused default'},expected=409);ctx.equal('paused default does not create new effect',counts(),before)
+        before=counts();http('/client/v1/messages',da,{'request_id':key(),'text':'paused default'},expected=401);ctx.equal('paused default does not create new effect',counts(),before)
         o.op('account','enabled',stage,'true',at+1)
         o.op('personal','revoke',da['device_id']);original('revoked',bh)
     with o.svc.running():

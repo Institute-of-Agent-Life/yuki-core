@@ -116,6 +116,36 @@ fn key(plugin: &str, kind: &str, owner: &Option<String>) -> String {
         crate::memory::scope::hash(&json!([plugin, kind, owner]))
     )
 }
+/// A merged person's values for a plugin go, whole and as they are, to the person they became, unless
+/// that person has values of their own for it.
+pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str) -> Result<()> {
+    let plugins: Vec<String> = sqlx::query_scalar(
+        "SELECT plugin FROM host_installations
+         UNION SELECT substr(key,length('plugin-config-definition:')+1) FROM core_meta WHERE key LIKE 'plugin-config-definition:%'",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for plugin in plugins {
+        let from = key(&plugin, "user", &Some(source.into()));
+        let into = key(&plugin, "user", &Some(target.into()));
+        let Some(values) = get(db, &from).await? else {
+            continue;
+        };
+        let own = get(db, &into).await?.is_some_and(|state| {
+            state["values"]
+                .as_object()
+                .is_some_and(|values| !values.is_empty())
+        });
+        if !own {
+            put(db, &into, &values).await?;
+        }
+        sqlx::query("DELETE FROM core_meta WHERE key=?")
+            .bind(&from)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
 pub(super) fn revision(manifest: &str, state: &Value) -> Result<u64> {
     Ok(u64::from_str_radix(
         &crate::memory::scope::hash(&json!([manifest, state]))[..13],

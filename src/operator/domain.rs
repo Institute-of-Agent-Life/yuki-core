@@ -750,6 +750,9 @@ pub(crate) fn save_held(
         if method == "person.forget" && crate::privacy::secrets::clear(store).await.is_err() {
             return Err(crate::privacy::secrets::UNAVAILABLE.into());
         }
+        if method == "person.merge" {
+            crate::settings::stored::reread(store).await?;
+        }
         if matches!(
             method.as_str(),
             "plugin.enable" | "plugin.disable" | "plugin.approve" | "plugin.doctor"

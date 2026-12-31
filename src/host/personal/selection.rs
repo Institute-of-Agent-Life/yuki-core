@@ -88,11 +88,10 @@ pub(super) async fn resolve(
     let [row] = rows.as_slice() else {
         return Err(if acp { "not_found" } else { "unauthenticated" }.into());
     };
-    if write
-        && (row.get::<&str, _>("actor_status") != "active"
-            || row.get::<&str, _>("bot_status") != "active"
-            || row.get::<Option<i64>, _>("closed_at").is_some())
-    {
+    who.live = row.get::<&str, _>("actor_status") == "active"
+        && row.get::<&str, _>("bot_status") == "active"
+        && row.get::<Option<i64>, _>("closed_at").is_none();
+    if write && !who.live {
         return Err("precondition_failed".into());
     }
     who.request_person = row.get("original_person");
