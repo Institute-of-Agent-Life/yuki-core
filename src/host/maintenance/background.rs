@@ -163,8 +163,7 @@ pub(super) async fn open(db: &mut SqliteConnection, c: &Change, g: &Granted) -> 
             json!({"origin":{"maintenance":root},"route":route_name,"purpose":c.params["purpose"]}),
         );
     }
-    let contract: Value =
-        serde_json::from_str(include_str!("../../../fixtures/extract/v4-batch.json"))?;
+    let contract: Value = serde_json::from_str(include_str!("../../memory/extract/contract.json"))?;
     Ok(
         json!({"model_params":{"origin":{"maintenance":root},"call_id":"original-extraction","route":route_name,"purpose":c.params["purpose"],"text":json!({"events":primary,"conversation_context":context}).to_string(),"context":[contract["instruction"]],"task":{"mode":c.params["mode"],"schema":contract["schema"],"validation_retries":0}}}),
     )

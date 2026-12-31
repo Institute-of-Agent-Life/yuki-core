@@ -21,8 +21,11 @@
 **/__pycache__
 !protocol/
 !protocol/plugin/
-!protocol/plugin/gateway/
-!protocol/plugin/gateway/**
+!protocol/plugin/**
+!protocol/admin/
+!protocol/admin/**
+!protocol/baseline-v4/
+!protocol/baseline-v4/**
 !src/
 !src/**
 !migrations/

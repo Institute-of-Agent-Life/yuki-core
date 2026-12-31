@@ -3,7 +3,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends g++ && rm -rf /
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml build.rs ./
 COPY sdk/rust/ sdk/rust/
-COPY protocol/plugin/gateway/ protocol/plugin/gateway/
+COPY protocol/plugin/ protocol/plugin/
+COPY protocol/admin/ protocol/admin/
+COPY protocol/baseline-v4/ protocol/baseline-v4/
 COPY src/ src/
 COPY build/ build/
 COPY native/opencc/ native/opencc/

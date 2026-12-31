@@ -15,7 +15,7 @@ use sqlx::SqliteConnection;
 use std::sync::{Arc, LazyLock};
 
 static GOLD: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../fixtures/extract/v4-batch.json"))
+    serde_json::from_str(include_str!("extract/contract.json"))
         .expect("fixed v4 extraction contract")
 });
 #[derive(Clone, Serialize, Deserialize)]

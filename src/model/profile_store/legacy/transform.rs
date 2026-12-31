@@ -215,9 +215,8 @@ pub(super) fn convert(
     environment: &[u8],
     dotenv_bytes: Option<&[u8]>,
 ) -> Result<Converted> {
-    let mut env: BTreeMap<String, Value> = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/import/model-v4/settings-defaults.json"
-    ))?;
+    let mut env: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("settings-defaults.json"))?;
     let defaults = env.clone();
     let mut explicit = dotenv(dotenv_bytes)?;
     let mut environment_sources: BTreeMap<String, String> = explicit
