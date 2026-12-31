@@ -431,6 +431,10 @@ impl Hub {
                 ));
             }
             planned_parts += parts.len();
+            let places = super::gateway_mentions::places(
+                parts,
+                message["text"].as_str().unwrap_or_default(),
+            );
             for (i, part) in parts.iter().enumerate() {
                 let method = if part["preparation"] == true {
                     "gateway.prepare_part"
@@ -444,7 +448,7 @@ impl Hub {
                     json!({"route":address,"part":part,"part_ordinal":i}),
                 );
                 ordinal += 1;
-                super::gateway_mentions::attach(&mut child.args, mentions)?;
+                super::gateway_mentions::attach(&mut child.args, mentions, places[i])?;
                 if let Some(media) = part.get("media") {
                     child.args["media"] = media.clone();
                     child.args["purpose"] = json!("deliver");

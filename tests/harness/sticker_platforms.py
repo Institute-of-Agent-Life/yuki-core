@@ -194,6 +194,10 @@ def named(ctx, stage, telegram):
     ctx.equal("the gateway is told whose each name is and where it stands",
               [(m["account"], m["native"], text.encode()[m["start"]:m["end"]].decode())
                for m in json.loads(plan[0])["mentions"]], [(account, PERSON, "@Ice")] * 2)
+    part, = o.rows("SELECT payload FROM operations WHERE namespace=? AND operation_id LIKE '%:gateway:1'", execution)
+    ctx.equal("a part sent as it is written is told whose each name in it is",
+              [(m["native"], text.encode()[m["start"]:m["end"]].decode())
+               for m in json.loads(part[0]).get("mentions", [])], [(PERSON, "@Ice")] * 2)
 
 
 def telling(ctx, stage, telegram):
