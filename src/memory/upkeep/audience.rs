@@ -50,6 +50,7 @@ mod tests {
         Origin {
             direct: true,
             private,
+            joined: false,
             root: Some("root".into()),
             person: private.then(|| place.to_owned()),
             author: Some(author.into()),

@@ -317,14 +317,15 @@ fn numbers(facts: &[(i64, i64)]) -> Vec<i64> {
 
 /// Whether `root`'s profile for `aud` may cite this fact now (upstream §6): a person fact of that root under the
 /// resident conditions; public, with a direct event of some group and no row from another person's private
-/// chat; private, not explicit (those show on their own) and every row from the person's own private chat.
+/// chat, where a group's row that only came with a memory joined to this one does not count: these words were never said
+/// there; private, not explicit (those show on their own) and every row from the person's own private chat.
 /// A row is judged by whom it belonged to when written: its chat's counterpart and its author, as recorded,
-/// are the fact's subject as written, and that is the root itself: a merge makes no one's private chat, earlier or later,
-/// part of another's profile.
+/// are the fact's subject as written. A merge brings the facts of the person merged along, each still judged by that
+/// person's own chat, and makes no one's earlier private chat the root's own.
 fn usable(f: &Fact, root: &str, aud: Audience, evidence: &[Origin]) -> bool {
     let own = |o: &Origin| {
         o.private
-            && f.subject.as_deref() == Some(root)
+            && f.subject.is_some()
             && o.person == f.subject
             && o.author
                 .as_ref()
@@ -336,11 +337,10 @@ fn usable(f: &Fact, root: &str, aud: Audience, evidence: &[Origin]) -> bool {
         && f.subject_root.as_deref() == Some(root)
         && match aud {
             Audience::Public => {
-                evidence.iter().any(|o| o.direct && !o.private) && !evidence.iter().any(foreign)
+                evidence.iter().any(|o| o.direct && !o.private && !o.joined)
+                    && !evidence.iter().any(foreign)
             }
-            Audience::Private => {
-                !f.explicit && f.subject.as_deref() == Some(root) && evidence.iter().all(own)
-            }
+            Audience::Private => !f.explicit && evidence.iter().all(own),
         }
 }
 
@@ -591,6 +591,59 @@ async fn stale(
     .fetch_all(conn)
     .await?;
     Ok(found.into_iter().collect())
+}
+/// A correction of `fact` was taken back: what was written from its text, the first revision that said it later than
+/// `after` and up to `through`, leaves every version that rests on it, with the reasons that may quote it. Nothing that
+/// is forgotten later would find it there any more.
+pub(super) async fn uncorrected(
+    conn: &mut SqliteConnection,
+    fact: i64,
+    after: i64,
+    through: i64,
+) -> Result<()> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT person,audience,version FROM memory_profile_cites WHERE fact=? AND wording>? AND wording<=? ORDER BY person,audience,version",
+    )
+    .bind(fact)
+    .bind(after)
+    .bind(through)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (person, audience, version) in rows {
+        let aud = Audience::parse(&audience)?;
+        let Some(mut content) = content_at(conn, &person, aud, version).await? else {
+            continue;
+        };
+        content
+            .entries
+            .retain(|e| !e.fact_ids.contains(&fact) && !e.predecessors.contains(&fact));
+        content
+            .topics
+            .retain(|t| !t.fact_ids.contains(&fact) && !t.predecessors.contains(&fact));
+        sqlx::query("UPDATE memory_profile_versions SET entries=?,topics=? WHERE person=? AND audience=? AND version=?")
+            .bind(serde_json::to_string(&content.entries)?)
+            .bind(serde_json::to_string(&content.topics)?)
+            .bind(&person)
+            .bind(&audience)
+            .bind(version)
+            .execute(&mut *conn)
+            .await?;
+        // The next edit may quote the line it removed.
+        sqlx::query("UPDATE memory_profile_versions SET reason='（回滚已清除）' WHERE person=? AND audience=? AND version IN(?3,?3+1)")
+            .bind(&person)
+            .bind(&audience)
+            .bind(version)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM memory_profile_cites WHERE person=? AND audience=? AND version=? AND fact=?")
+            .bind(&person)
+            .bind(&audience)
+            .bind(version)
+            .bind(fact)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
 }
 /// Record which text of each fact a version rests on. The program's own version keeps, for the facts the one before it
 /// cited, what was recorded then: it has written nothing new about them.
@@ -1059,9 +1112,27 @@ pub(super) async fn begin(conn: &mut SqliteConnection, run: &str) -> Result<Valu
     )
 }
 
+/// Record what the profiles an import brought were written from: the text each fact had then, as far as its versions show
+/// it. Without that it counts as today's, so that the line is shown until its fact changes.
+async fn proven(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(&format!(
+        "INSERT OR IGNORE INTO memory_profile_cites(person,audience,version,fact,wording)
+         SELECT p.person,p.audience,p.version,f.number,coalesce((SELECT min(w.revision) FROM memory_versions w WHERE w.fact=f.id AND w.body=(
+            SELECT o.body FROM memory_versions o WHERE o.fact=f.id AND o.body IS NOT NULL AND julianday(o.created_at)<=julianday(p.created_at) ORDER BY o.revision DESC LIMIT 1)),{})
+         FROM memory_profile_versions p,json_each(json_array(json(p.entries),json(p.topics))) part,json_each(part.value) e,
+          json_each(CASE WHEN e.type='object' THEN e.value END,'$.fact_ids') n JOIN memory_facts f ON f.number=n.value
+          JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
+         WHERE NOT EXISTS(SELECT 1 FROM memory_profile_cites c WHERE c.person=p.person AND c.audience=p.audience AND c.version=p.version)",
+        layers::WORDING
+    ))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
 /// Count the profiles as made from the facts an import `brought`, for everybody who has no others the profile was not
 /// made from: only something new is a reason to ask.
 pub(super) async fn settled(conn: &mut SqliteConnection, brought: &HashSet<i64>) -> Result<()> {
+    proven(conn).await?;
     let roots: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT coalesce(p.current_root,p.id) FROM memory_upkeep_brought b JOIN memory_facts f ON f.id=b.fact JOIN persons p ON p.id=f.person ORDER BY 1",
     )
@@ -1265,14 +1336,13 @@ async fn dream_write(conn: &mut SqliteConnection, run: &str, p: &Proposal) -> Re
     .await
 }
 /// Take back what a run that failed had written, so that the next one publishes nothing of it. A profile somebody wrote
-/// to since is theirs and stays. The attempt stays recorded: the next run asks about others first.
+/// to since is theirs and stays; one they only locked since stays locked, with the text it had. The attempt stays recorded: the next run asks about others first.
 pub(super) async fn withdraw(conn: &mut SqliteConnection, run: &str) -> Result<()> {
     /// Person, audience, version, signature, the version prompts showed, and what the version cited.
     type Found = (String, String, i64, Option<String>, Option<i64>, String);
     let rows: Vec<Found> = sqlx::query_as(
         "SELECT person,audience,version,signature,prompt_before_version,cites FROM memory_dream_profiles d WHERE run=?1
          AND NOT EXISTS(SELECT 1 FROM memory_profile_versions v WHERE v.person=d.person AND v.audience=d.audience AND v.version>d.version AND v.run IS NOT ?1)
-         AND NOT EXISTS(SELECT 1 FROM memory_profiles p WHERE p.person=d.person AND p.audience=d.audience AND p.locked)
          ORDER BY person,audience",
     )
     .bind(run)
@@ -1740,9 +1810,13 @@ pub(crate) async fn write(
             let target = content_at(conn, &a.person_id, a.audience, a.version)
                 .await?
                 .ok_or_else(|| refused("unknown_version", a.version))?;
-            // A version written before a fact failed comes back without it: the check runs again.
+            // A version written before a fact failed, or before its text was corrected, comes back without it: the check
+            // runs again.
+            let old = stale(conn, &a.person_id, a.audience, a.version).await?;
+            let (target, lost) = target.split(|n| !old.contains(&n));
             let cited = Cited::load(conn, target.chain_ids()).await?;
-            let (checked, failed, _) = cited.content(&target, &a.person_id, a.audience);
+            let (checked, mut failed, _) = cited.content(&target, &a.person_id, a.audience);
+            failed.extend(lost.ids().filter(|n| old.contains(n)));
             let reason = format!("owner rollback to v{}", a.version);
             let (version, written) = commit(
                 conn,

@@ -77,6 +77,8 @@ INSERT INTO memory_upkeep_taken SELECT 0,coalesce(max(id),0) FROM events;
 -- them as new.
 CREATE TABLE memory_upkeep_brought(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id), revision INTEGER NOT NULL);
 
+-- Whose evidence a fact took over is asked for every profile.
+CREATE INDEX memory_equivalences_target ON memory_equivalences(target);
 -- Which text of each fact a profile version was written from: the first revision that said it. A line whose fact says
 -- something else since is not shown. An older version has none and is judged as before.
 CREATE TABLE memory_profile_cites(person TEXT NOT NULL, audience TEXT NOT NULL, version INTEGER NOT NULL, fact INTEGER NOT NULL,

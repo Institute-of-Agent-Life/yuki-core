@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Result,
     identity::new_id,
-    memory::{evidence, layers, metadata::normalize, scope},
+    memory::{evidence, layers, metadata::normalize, profiles, scope},
     refused,
 };
 use serde_json::{Value, json};
@@ -380,6 +380,9 @@ async fn consolidate(db: &mut SqliteConnection, item: &Item, reply: &Value) -> R
         }
         changed |= act(db, item, ordinal, action, &sources, &all).await?;
     }
+    // Everything it was shown has been looked at, what it says nothing of included: an accepted answer is not bought twice.
+    let left = facts::load(db, Some(&numbers)).await?;
+    facts::checkpoint(db, &left.values().collect::<Vec<_>>()).await?;
     Ok(if changed {
         APPLIED
     } else {
@@ -829,7 +832,7 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
         return Ok(("failed", Some(code)));
     }
     sqlx::query("UPDATE memory_upkeep_items SET held=? WHERE id=?")
-        .bind(json!({"used":item.aliases["used"],"said":item.aliases["said"],"replies":item.aliases["replies"],"outcome":outcome}).to_string())
+        .bind(json!({"used":item.aliases["used"],"said":item.aliases["said"],"replies":item.aliases["replies"],"reference":item.aliases["reference"],"outcome":outcome}).to_string())
         .bind(&item.id)
         .execute(db)
         .await?;
@@ -840,9 +843,29 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
 
 /// Undo one applied operation, unless a fact it touched has changed since or somebody has pinned one since. The facts it
 /// created are retracted; the ones it replaced come back with the text and the sources they had, and to the place a Dream
-/// had given them. An episode that was read stays read. `moved` holds, for
+/// had given them, all of them or none. An episode that was read stays read. `moved` holds, for
 /// each fact this rollback itself has put back, the revision it had then and the one it has now.
 pub(super) async fn rollback(
+    db: &mut SqliteConnection,
+    operation: i64,
+    moved: &mut BTreeMap<i64, (i64, i64)>,
+) -> Result<Value> {
+    let before = moved.clone();
+    sqlx::query("SAVEPOINT upkeep_undo")
+        .execute(&mut *db)
+        .await?;
+    let done = take_back(db, operation, moved).await;
+    let whole = done.as_ref().is_ok_and(|done| done["rolled_back"] == true);
+    if !whole {
+        *moved = before;
+        sqlx::query("ROLLBACK TO upkeep_undo")
+            .execute(&mut *db)
+            .await?;
+    }
+    sqlx::query("RELEASE upkeep_undo").execute(&mut *db).await?;
+    done
+}
+async fn take_back(
     db: &mut SqliteConnection,
     operation: i64,
     moved: &mut BTreeMap<i64, (i64, i64)>,
@@ -943,6 +966,9 @@ pub(super) async fn rollback(
             depend(db, &rests, &id).await?;
             revise(db, &rests, &id, revision, Some(&body), confidence).await?;
             moved.insert(number, (then, revision + 1));
+            if rewrote {
+                profiles::uncorrected(db, number, then, revision).await?;
+            }
             sqlx::query("UPDATE extract_fact_details SET importance=? WHERE fact=?")
                 .bind(old["importance"].as_i64())
                 .bind(&id)
@@ -960,7 +986,7 @@ pub(super) async fn rollback(
     let restored: BTreeSet<i64> = before.iter().filter_map(|s| s["fact"].as_i64()).collect();
     let created: Vec<i64> = touched.difference(&restored).copied().collect();
     let choices: Value = serde_json::from_str(row.try_get("choices")?)?;
-    layers::put_back(
+    let hindered = layers::put_back(
         db,
         row.try_get("zone")?,
         &choices,
@@ -968,6 +994,9 @@ pub(super) async fn rollback(
         &created,
     )
     .await?;
+    if hindered.is_some() {
+        return Ok(answer(false, hindered));
+    }
     sqlx::query("UPDATE memory_upkeep_operations SET rolled_back_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(operation)
         .execute(&mut *db)

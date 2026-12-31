@@ -125,7 +125,7 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value
     let params = &c.params;
     let result = match c.method.as_str() {
         "maintenance.upkeep.open" => {
-            // An answer that came after its run was cancelled is taken note of here: no run asks for it any more.
+            // An answer that came after its run was over is taken note of here: no run asks for it any more.
             for item in upkeep::late(db, &c.plugin).await? {
                 settle(db, c, &revision, here, &item).await?;
             }
@@ -189,6 +189,22 @@ async fn route(db: &mut SqliteConnection, plugin: &str, name: &str) -> Result<Op
 pub(crate) async fn ready(db: &mut SqliteConnection, plugin: &str, kind: &str) -> Result<bool> {
     Ok(route(db, plugin, name(kind)).await?.is_some())
 }
+/// How many requests one question of this kind may come to: the first and its one repair, each tried on every model of the
+/// route in turn while an execution has places for it.
+pub(crate) async fn most(db: &mut SqliteConnection, plugin: &str, kind: &str) -> Result<i64> {
+    let Some(route) = route(db, plugin, name(kind)).await? else {
+        return Ok(0);
+    };
+    let models = 1 + route
+        .profile
+        .profile_binding
+        .as_ref()
+        .map_or(0, |binding| binding.fallbacks.len());
+    Ok(2 * i64::try_from(models)?.min(slots(&route)))
+}
+fn slots(route: &Route) -> i64 {
+    route.profile.root_slots.max(SLOTS)
+}
 async fn open(db: &mut SqliteConnection, c: &Change, kind: &str, zone: &str) -> Result<Value> {
     let ready = ready(db, &c.plugin, kind).await?;
     if c.params["asked"] == true {
@@ -208,7 +224,7 @@ async fn next(db: &mut SqliteConnection, c: &Change, revision: &str, here: &Here
         let claim = upkeep::claim(db, &c.plugin, run, &place).await?;
         let item = match claim {
             Claim::Idle(phase) => return Ok(json!({"item":null,"phase":phase})),
-            Claim::Open(item) => item,
+            Claim::Open(item) => *item,
             Claim::New(id, prepared) => {
                 sqlx::query("SAVEPOINT upkeep_open")
                     .execute(&mut *db)
@@ -289,7 +305,7 @@ async fn run(
     execution::root(
         db,
         &execution,
-        route.profile.root_slots.max(SLOTS),
+        slots(&route),
         route.profile.max_input_units,
         Some(0),
     )
@@ -361,7 +377,20 @@ async fn settle(
         upkeep::refused(db, id).await?;
     }
     if item.state != "open" {
-        return Ok(settled(&item, false));
+        // Its request is settled all the same: the item changes nothing any more, and what it held is freed or barred.
+        match &row {
+            // The record of the call went with its sources.
+            None => upkeep::heard(db, id, "unknown").await?,
+            Some((_, _, _, Some(state), _)) if matches!(state.as_str(), "response" | "paired") => {
+                upkeep::heard(db, id, "answered").await?;
+            }
+            Some((_, false, true, state, _)) => {
+                let held = state.as_deref() == Some("response_held");
+                upkeep::heard(db, id, if held { "answered" } else { "unknown" }).await?;
+            }
+            Some(_) => {}
+        }
+        return Ok(settled(&upkeep::item(db, &c.plugin, id).await?, false));
     }
     let sent = row
         .as_ref()
