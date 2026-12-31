@@ -51,7 +51,7 @@ def run(ctx):
                     # The model is told only ok:false; the store keeps that nothing ran.
                     stored=json.loads(o.rows("SELECT o.result FROM model_tool_intents t JOIN operations o ON o.namespace=t.execution AND o.operation_id=t.operation_id WHERE t.call_id=?",i)[0][0])
                     ctx.equal(protocol+' rejected call has no dispatch '+i,(stored.get('executed'),stored.get('dispatched')),(False,False))
-                    ctx.equal(protocol+' contract 41 rejection code '+i,result[i]['error'],'undeclared_tool' if i=='absent' else 'tool_input_validation_failed')
+                    ctx.equal(protocol+' contract 41 rejection code '+i,result[i]['error'],'tool_not_declared' if i=='absent' else 'tool_input_validation_failed')
                 ctx.equal(protocol+' write barrier precedes later read',[x['id'] for x in result['after'].get('schedules',[])],[result['before'].get('id')])
                 ctx.equal(protocol+' invalid mutation writes no short state',o.rows('SELECT count(*) FROM short_state'),[(0,)])
                 ctx.equal(protocol+' only four valid calls consume the business budget',o.rows('SELECT used_calls FROM root_tool_budgets'),[(4,)])

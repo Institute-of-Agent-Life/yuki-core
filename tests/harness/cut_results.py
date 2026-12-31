@@ -284,6 +284,69 @@ def configured(ctx, c):
         ctx.witness(DELIVERY + "budget_configuration_owner_keeps_valid_overrides", name)
 
 
+def refused(ctx, c):
+    """Calls that never run: names of an earlier tool table, and arguments a declared tool does not take."""
+    def receipts(event):
+        return {call_id: (json.loads(paired) if paired else None, state, target) for call_id, paired, state, target in c.o.rows(
+            "SELECT i.call_id,i.paired_receipt,o.state,o.target FROM model_tool_intents i JOIN executions x ON x.id=i.execution"
+            " JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE x.source=? ORDER BY i.rowid", event)}
+    old = {"old-task": ("task_control", {"action": "accept", "goal": "旧名接纳"}), "old-terminal": ("terminal_exec", {"command": "true"}),
+           "old-history": ("query_chat_history", {"view": "recent"}),
+           "old-memory": ("memory_change", {"operation": "create", "new_content": "x"}), "old-clock": ("time_get_current", {})}
+    event = c.o.human("用旧名字试一下")
+    _, q = c.o.wire(c.model)
+    facts_before = c.o.rows("SELECT count(*) FROM memory_facts")
+    reply(q, calls=[call(key, *made) for key, made in old.items()])
+    _, q = c.o.wire(c.model)
+    reply(q, calls=[call("new-note", "set_short_note", {"slot": 1, "text": "新名"})])
+    _, q = c.o.wire(c.model)
+    reply(q, "done")
+    c.o.finished(event)
+    seen = receipts(event)
+    unknown = "a call by an old name is told there is no tool of that name"
+    ctx.equal(unknown, {key: (seen[key][0]["ok"], seen[key][0]["error"], name in seen[key][0]["message"], seen[key][1])
+                        for key, (name, _) in old.items()}, dict.fromkeys(old, (False, "tool_not_declared", True, "failed")))
+    nothing = "nothing ran for one under a newer name, and the note by its present name is the plain data"
+    ctx.equal(nothing, ({target for _, _, target in seen.values()} & {"manage_task", "run_command", "read_chat", "save_memory"},
+                        c.o.rows("SELECT count(*) FROM memory_facts"), seen["new-note"][0]),
+              (set(), facts_before, {"slot": 1, "text": "新名"}))
+    ctx.witness("tests/integration/test_tool_surface_cutover_e2e.py::test_old_name_calls_are_refused_and_never_dispatched",
+                unknown, nothing)
+
+    bad = {"bad-get": ("get_tasks", {"limit": 0}, "参数 limit：不能小于 1"),
+           "bad-manage": ("manage_task", {"action": "complete"}, "参数 action：只能取 "),
+           "bad-wait": ("wait", {"for": [{"message": False}]}, "参数 for[0]："),
+           "bad-plugin": ("wait", {"for": [{"plugin_event": {"plugin_id": "p", "event_type": "e" * 129}}]}, "参数 for[0]："),
+           "bad-start": ("start_subtask", {"context": "no goal"}, "缺少必填参数 goal"),
+           "bad-message": ("message_task", {"text": "hi", "ask": "yes"}, "参数 ask：类型应为 boolean"),
+           "bad-json": ("manage_task", None, "参数必须是 JSON 对象。")}
+    event = c.o.human("先立个任务")
+    _, q = c.o.wire(c.model)
+    reply(q, calls=[call("start", "manage_task", {"action": "start", "goal": "原来的目标"})])
+    _, q = c.o.wire(c.model)
+    work, = c.o.rows("SELECT id FROM work_nodes WHERE goal='原来的目标'")[0]
+    spent = "SELECT b.used_calls FROM root_tool_budgets b JOIN work_nodes w ON w.budget=b.root WHERE w.id=?"
+    before = c.o.rows(spent, work)
+    calls = [call(key, name, args) for key, (name, args, _) in bad.items()]
+    calls[-1]["function"]["arguments"] = "not json"
+    reply(q, calls=[*calls, call("update", "manage_task", {"action": "update", "goal": "新的目标"}),
+                    call("finish", "manage_task", {"action": "finish", "result": "完成"})])
+    c.o.until(lambda: c.o.rows("SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", work))
+    c.o.until(lambda: all(paired for paired, _, _ in receipts(event).values()))
+    seen = receipts(event)
+    told = "arguments a control does not take are refused by its schema, with one sentence that names the parameter"
+    ctx.equal(told, {key: (sorted(seen[key][0]), seen[key][0]["executed"], seen[key][0]["error"], seen[key][0]["message"].startswith(says))
+                     for key, (_, _, says) in bad.items()},
+              dict.fromkeys(bad, (["error", "executed", "message", "ok"], False, "tool_input_validation_failed", True)))
+    ran = "the good calls of the same answer ran in their order, and the refused ones changed and cost nothing"
+    ctx.equal(ran, (list(seen)[1:], seen["update"][0]["status"], seen["finish"][1],
+                    c.o.rows("SELECT goal FROM work_nodes WHERE id=?", work), c.o.rows(spent, work),
+                    c.o.rows("SELECT count(*) FROM work_nodes WHERE parent=?", work), c.o.rows("SELECT count(*) FROM work_waits WHERE work=?", work)),
+              ([*bad, "update", "finish"], "running", "confirmed", [("新的目标",)], before, [(0,)], [(0,)]))
+    ctx.witness("tests/integration/test_control_call_schema_e2e.py::"
+                "test_invalid_arguments_for_each_control_are_refused_by_the_frozen_schema", told, ran)
+
+
 def exercise(ctx, Manager):
     c = Cut(ctx, Manager)
     with Recorder() as c.model:
@@ -291,6 +354,7 @@ def exercise(ctx, Manager):
         with c.limits():
             seeded = seed(c)
             texts = facts_seed(c)
+            refused(ctx, c)
         listed(ctx, c, seeded)
         web(ctx, c)
         facts(ctx, c, *texts)

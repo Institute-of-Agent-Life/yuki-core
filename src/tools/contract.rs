@@ -514,12 +514,15 @@ fn failure(result: &Value, unknown: bool) -> Value {
     if unknown {
         out["status"] = json!("unknown");
     }
+    if result["invalid_call"] == true {
+        out["executed"] = json!(false);
+    }
     if let Some(map) = result.as_object() {
         for (key, value) in map {
             if !value.is_null()
                 && !matches!(
                     key.as_str(),
-                    "error" | "message" | "executed" | "dispatched"
+                    "error" | "message" | "executed" | "dispatched" | "invalid_call"
                 )
                 && out.get(key).is_none()
             {

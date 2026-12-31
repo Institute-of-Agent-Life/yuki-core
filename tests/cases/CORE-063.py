@@ -28,7 +28,13 @@ from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 GROUP = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
-UNDECLARED = {"ok": False, "error": "undeclared_tool", "message": "本轮没有声明这个工具，未执行。"}
+
+
+def undeclared(name):
+    """Upstream's services/agent_runner.py `_undeclared`: the name, and nothing more."""
+    return {"ok": False, "error": "tool_not_declared", "message": f"没有名为 {name} 的工具；只调用当前声明的工具。"}
+
+
 # Names an earlier surface declared, each with arguments its own schema accepted. Upstream keeps the
 # first 23 in the read-only RECORDED_TOOL_NAMES map; the rest left without a successor.
 OLD_CALLS = [
@@ -268,7 +274,7 @@ def live(ctx, pinned):
             ctx.equal("every refused call is paired in call order", order, ids)
             retired = []
             for name, args in OLD_CALLS:
-                ctx.equal("old name " + name + " is an undeclared tool", seen["old-" + name], UNDECLARED)
+                ctx.equal("old name " + name + " is an undeclared tool", seen["old-" + name], undeclared(name))
                 retired.append({"name": name, "arguments": args, "result": seen["old-" + name]})
             for key, name, args, field in shapes:
                 result = seen[key]

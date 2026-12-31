@@ -1051,9 +1051,9 @@ async fn response(
             .await?;
             if let Some(error) = tool.rejected {
                 let refusal =
-                    crate::tools::contract::Refusal::new(&error, tool.message.unwrap_or_default());
+                    super::tool_rejection::stored(&error, tool.message.unwrap_or_default());
                 sqlx::query("UPDATE operations SET state='failed',result=? WHERE namespace=? AND operation_id=? AND state='intent'")
-                    .bind(refusal.result().to_string())
+                    .bind(refusal.to_string())
                     .bind(&exec).bind(&id).execute(&mut *conn).await?;
             }
             sqlx::query("INSERT INTO model_tool_intents(logical,ordinal,call_id,execution,operation_id) VALUES(?,?,?,?,?)")
