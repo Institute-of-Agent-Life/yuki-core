@@ -364,6 +364,13 @@ async fn start(
         .into());
     }
     let queued = s.work.is_some();
+    if event.is_none()
+        && let Some(id) = &s.work
+        && unnamed(conn, id, requested).await?
+    {
+        update(conn, s, exec, None, Some(nonblank(goal, "goal")?), None).await?;
+        return Ok(json!({"work_id":id,"attached":true,"queued":false,"status":"running"}));
+    }
     if event.is_none() && (queued || requested.is_some() || !inputs.is_empty()) {
         return Err(super::delegation::Refused::new(
             "work_already_active_use_update",
@@ -387,6 +394,25 @@ async fn start(
     }
     Ok(json!({"work_id":id,"attached":!queued,"queued":queued}))
 }
+/// The goal of a Work the Host admitted, until the model names one.
+fn admitted_goal(event: i64) -> String {
+    format!("完成本人私聊请求 event:{event}")
+}
+/// Whether the Host admitted this Work for the request and nobody has named its goal. Upstream lets
+/// the model's own start name it then, instead of refusing or accepting a second Work.
+async fn unnamed(conn: &mut SqliteConnection, id: &str, requested: Option<i64>) -> Result<bool> {
+    let found: Option<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT a.event,w.goal FROM work_accept_sources a JOIN work_nodes w ON w.id=a.work
+         WHERE a.work=? AND a.admission='host'",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.is_some_and(|(event, goal)| {
+        requested.is_none_or(|want| want == event)
+            && goal.as_deref() == Some(admitted_goal(event).as_str())
+    }))
+}
 /// #577: the Host admits a private request into a Work before its first batch that does more than
 /// send, in the writer that pairs the batch. The Work, its root and its occurrence stay the
 /// original input's through any crash and redelivery.
@@ -398,7 +424,7 @@ pub(crate) async fn admit(
     event: i64,
 ) -> Result<String> {
     let s = tree::scope(conn, exec, actor, true).await?;
-    let goal = format!("完成本人私聊请求 event:{event}");
+    let goal = admitted_goal(event);
     let id = tree::create(conn, cfg, exec, &s, &goal, None, false).await?;
     sqlx::query("INSERT INTO work_accept_sources(event,work,admission) VALUES(?,?,'host')")
         .bind(event)
