@@ -556,7 +556,7 @@ pub(super) async fn own(
             .rows_affected();
             let key = format!("chat-stop:{}", who.source());
             let works =
-                crate::work::management::stop_open(conn, &who.entry, who.event, &key).await?;
+                crate::work::management::stop_open(conn, &who.entry, Some(who.event), &key).await?;
             // A message from before that has no turn yet is ended where Main would admit it.
             let unheard: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM accepted_sources s JOIN events e ON e.id=s.event_id
@@ -572,6 +572,11 @@ pub(super) async fn own(
             .bind(who.event)
             .fetch_one(&mut *conn)
             .await?;
+            // The boundary holds with what it cancelled, and not without.
+            sqlx::query("UPDATE chat_commands SET stop='done' WHERE event=?")
+                .bind(who.event)
+                .execute(&mut *conn)
+                .await?;
             Ok(if stopped > 0 || works > 0 || unheard {
                 "已取消当前 AI 请求。"
             } else {

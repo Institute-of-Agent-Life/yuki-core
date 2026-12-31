@@ -1632,10 +1632,21 @@ merge_ms=2
                 json.loads(ask(f"rollback {added}"))
                 check("spare" not in saved()["profiles"], "the profile as it was added was not deleted")
                 change("add last head last-model", lambda d: d["profiles"]["last"]["model"], "last-model")
+                last, = scene.rows("SELECT max(id) FROM chat_changes")[0]
                 source = key()
                 for _ in range(2):
                     json.loads(scene.answer(scene.send("/ai admin undo", source=source)["event"]))
                 check("last" not in saved()["profiles"], "an undo did not delete the added profile")
+                kept = saved()["profiles"]
+                json.loads(scene.answer(scene.send("/ai admin undo")["event"]))
+                check(saved()["profiles"].pop("last")["model"] == "last-model", "a deletion was not undone")
+                json.loads(scene.answer(scene.send("/ai admin undo")["event"]))
+                check(saved()["profiles"] == kept, "an undone deletion could not be made again")
+                change("add last head last-model", lambda d: d["profiles"]["last"]["model"], "last-model")
+                check("version_conflict" in ask(f"rollback {last}") and "last" in saved()["profiles"],
+                      "a profile made anew was deleted by the number of the first")
+                json.loads(scene.answer(scene.send("/ai admin undo")["event"]))
+                check(saved()["profiles"] == kept, "the profile made anew was kept")
             with trial.run("model stale confirmation"):
                 change("add stale head stale-model", lambda d: d["profiles"]["stale"]["model"], "stale-model")
                 asked = scene.send(admin + " delete stale")["event"]

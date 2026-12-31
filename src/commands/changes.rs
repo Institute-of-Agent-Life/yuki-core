@@ -223,7 +223,7 @@ impl Reverse {
 fn never(number: i64, why: &str) -> super::Failure {
     said(format!("第 {number} 项{why}，不能撤回。"))
 }
-fn conflict(why: &str) -> super::Failure {
+pub(super) fn conflict(why: &str) -> super::Failure {
     said(format!("操作未完成：version_conflict。{why}"))
 }
 

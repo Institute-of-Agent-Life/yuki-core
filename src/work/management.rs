@@ -178,12 +178,13 @@ pub(crate) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) 
     };
     Ok(json!({"items":items,"next_cursor":next}))
 }
-/// The hard boundary of a conversation, a new session or a stop: every Work in it that was open when the message
-/// `before` came is cancelled with everything under it, whoever it belongs to. Returns how many.
+/// The hard boundary of a conversation, a new session or a stop: every Work open in it is cancelled with everything
+/// under it, whoever it belongs to. For a typed one it is what was open when the message `before` came. Returns how
+/// many.
 pub(crate) async fn stop_open(
     db: &mut SqliteConnection,
     entry: &str,
-    before: i64,
+    before: Option<i64>,
     key: &str,
 ) -> Result<usize> {
     let open: Vec<(String, String, bool)> = sqlx::query_as(
@@ -191,7 +192,7 @@ pub(crate) async fn stop_open(
           SELECT w.id FROM work_nodes w LEFT JOIN executions x ON x.id=w.owner_execution
            LEFT JOIN work_admin_metadata m ON m.work=w.id
            WHERE w.entry=?1 AND w.status NOT IN('completed','cancelled','failed')
-            AND coalesce(x.source<?2,m.created_ms<=(SELECT observed_at FROM events WHERE id=?2),1)
+            AND (?2 IS NULL OR coalesce(x.source<?2,m.created_ms<=(SELECT observed_at FROM events WHERE id=?2),1))
           UNION SELECT under.id FROM branch JOIN work_nodes under ON under.parent=branch.id)
          SELECT w.id,w.owner_execution,w.parent IS NULL OR w.parent NOT IN(SELECT id FROM branch)
          FROM branch CROSS JOIN work_nodes w ON w.id=branch.id

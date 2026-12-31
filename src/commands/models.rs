@@ -721,6 +721,59 @@ fn path(edit: &Value) -> Option<Vec<&str>> {
     edit["path"].as_array()?.iter().map(Value::as_str).collect()
 }
 
+/// The same places the other way round.
+fn reversed(made: &[Value]) -> Vec<Value> {
+    made.iter()
+        .rev()
+        .map(|edit| {
+            let mut back =
+                json!({"path":edit["path"],"before":edit["after"],"after":edit["before"]});
+            // What tells a profile from another of its name, and where its headers come from.
+            for name in ["whole", "headers_of"] {
+                if edit[name].is_string() {
+                    back[name] = edit[name].clone();
+                }
+            }
+            back
+        })
+        .collect()
+}
+
+/// Whether a change after `made` touched a place of it and still stands. A rollback takes away the change it took
+/// back; a profile deleted and made anew under its name is another one, however equal.
+fn overtaken(made: &[Value], later: &[(String, Vec<Value>)]) -> bool {
+    let places = |edits: &[Value]| -> Vec<(Value, Value, Value)> {
+        let place = |edit: &Value| {
+            (
+                edit["path"].clone(),
+                edit["before"].clone(),
+                edit["after"].clone(),
+            )
+        };
+        edits.iter().map(place).collect()
+    };
+    let touches = |edits: &[Value]| {
+        edits.iter().filter_map(path).any(|one| {
+            made.iter()
+                .filter_map(path)
+                .any(|other| one.iter().zip(&other).all(|(a, b)| a == b))
+        })
+    };
+    let mut standing: Vec<&[Value]> = Vec::new();
+    for (command, edits) in later.iter().filter(|(_, edits)| touches(edits)) {
+        let back = standing
+            .iter()
+            .rposition(|one| command == ROLLBACK && places(&reversed(one)) == places(edits));
+        match back {
+            Some(index) => {
+                standing.remove(index);
+            }
+            None => standing.push(edits),
+        }
+    }
+    !standing.is_empty()
+}
+
 /// Back over a recorded change: the one `undo` named, else the latest change of who answers. It asks
 /// no model, for it is the last resort when none answers.
 async fn rollback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer> {
@@ -739,18 +792,23 @@ async fn rollback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     .await?
     .ok_or_else(|| said("还没有用命令切换过模型，没有可撤回的。"))?;
     let made: Vec<Value> = serde_json::from_str(row.try_get("model")?)?;
-    let edits: Vec<Value> = made
-        .iter()
-        .rev()
-        .map(|edit| {
-            let mut back =
-                json!({"path":edit["path"],"before":edit["after"],"after":edit["before"]});
-            if edit["whole"].is_string() {
-                back["whole"] = edit["whole"].clone();
-            }
-            back
-        })
-        .collect();
+    if let Some(number) = number {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT command,json_extract(detail,'$.model') FROM chat_changes
+             WHERE id>? AND json_type(detail,'$.model')='array' ORDER BY id",
+        )
+        .bind(number)
+        .fetch_all(call.store.readers())
+        .await?;
+        let later: Vec<(String, Vec<Value>)> = rows
+            .into_iter()
+            .map(|(command, edits)| Ok((command, serde_json::from_str(&edits)?)))
+            .collect::<Result<_>>()?;
+        if overtaken(&made, &later) {
+            return Err(super::changes::conflict("这里后来又改过，没有覆盖。"));
+        }
+    }
+    let edits = reversed(&made);
     // Taking an addition back deletes the configuration, unless something came to use it since.
     if let [edit] = edits.as_slice()
         && let Some(["profiles", name]) = path(edit).as_deref()
@@ -864,4 +922,49 @@ fn usage(line: &str) -> Failure {
 /// What follows this many words, for a value that keeps its spaces.
 fn after(text: &str, words: usize) -> &str {
     (0..words).fold(text, |rest, _| word(rest).1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_numbered_rollback_sees_what_later_changes_left() {
+        let edit = |path: Value, before: Value, after: Value| {
+            vec![json!({"path":path,"before":before,"after":after})]
+        };
+        let made = |command: &str, edits: &[Value]| (command.to_owned(), edits.to_vec());
+        let profile = json!({"model":"spare-model"});
+        let mut added = edit(json!(["profiles", "spare"]), Value::Null, profile);
+        added[0]["whole"] = json!("digest");
+        added[0]["headers_of"] = json!("head");
+        let model = edit(
+            json!(["profiles", "spare", "model"]),
+            json!("spare-model"),
+            json!("other"),
+        );
+        let route = edit(
+            json!(["fallbacks", "chat_agent"]),
+            Value::Null,
+            json!(["spare"]),
+        );
+        let deleted = reversed(&added);
+        assert_eq!(reversed(&deleted), added);
+        assert!(!overtaken(&added, &[]));
+        // Another place, and a change that was taken back.
+        assert!(!overtaken(&added, &[made("model fallback", &route)]));
+        let edited = made("model edit", &model);
+        assert!(overtaken(&added, std::slice::from_ref(&edited)));
+        assert!(!overtaken(
+            &added,
+            &[edited, made(ROLLBACK, &reversed(&model))]
+        ));
+        // Taken back itself, then made again as it was.
+        let gone = made(ROLLBACK, &deleted);
+        assert!(overtaken(
+            &added,
+            &[gone.clone(), made("model add", &added)]
+        ));
+        assert!(!overtaken(&deleted, &[made(ROLLBACK, &added), gone]));
+    }
 }

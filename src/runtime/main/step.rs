@@ -90,6 +90,7 @@ pub async fn prepare(
     let mut media = crate::context::request_media::Window::default();
     let mut measure = crate::context::trigger::Measure::default();
     let mut original_logical = None;
+    let mut private = None;
     // The hop whose protocol the conversation is held in: the one that answered the previous
     // request, or the head for a first request.
     let mut shape = (0, cfg.clone());
@@ -258,7 +259,8 @@ pub async fn prepare(
         }
         if crate::work::bound(conn, exec).await?.is_some() {
             let mut state = crate::work::context(conn, exec).await?;
-            let inbox = crate::work::private_input(conn, exec).await?;
+            let (inbox, last) = crate::work::private_input(conn, exec).await?;
+            private = last;
             if !inbox.is_empty() {
                 state["private_inbox"] = json!(inbox);
             }
@@ -292,7 +294,8 @@ pub async fn prepare(
             origin_kind = Some(kind);
         }
         let mut work = crate::work::context(conn, exec).await?;
-        let inbox = crate::work::private_input(conn, exec).await?;
+        let (inbox, last) = crate::work::private_input(conn, exec).await?;
+        private = last;
         if !inbox.is_empty() {
             work["private_inbox"] = json!(inbox);
         }
@@ -469,6 +472,9 @@ pub async fn prepare(
     )
     .await?;
     crate::tools::registry::refreeze(conn, exec, cfg).await?;
+    if let Some(last) = private {
+        crate::work::private_sent(conn, exec, last).await?;
+    }
     sqlx::query("UPDATE main_inputs SET consumed=1 WHERE execution=?")
         .bind(exec)
         .execute(&mut *conn)
@@ -599,6 +605,42 @@ mod tests {
         {"id":"call","type":"function","function":{"name":"send","arguments":"{\"text\":\"late\"}"}}]}}]}');
      INSERT INTO operations(namespace,operation_id,action,target,payload,state) VALUES('turn-3','send-1','external','send','{"text":"late"}','intent');
      INSERT INTO model_tool_intents(logical,ordinal,call_id,execution,operation_id) VALUES('request',0,'call','turn-3','send-1');"#;
+
+    #[tokio::test]
+    async fn a_private_instruction_is_read_with_the_request_that_carries_it() {
+        crate::commands::tests::opened("private-inbox", async |db| {
+            sqlx::raw_sql(ANSWERED).execute(&mut *db).await?;
+            // It answered in words, and an instruction came for its Work. The request that follows is too large.
+            sqlx::raw_sql(r#"DELETE FROM model_tool_intents; DELETE FROM operations WHERE namespace='turn-3';
+                 UPDATE model_attempts SET response='{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}';
+                 UPDATE model_requests SET request_json=json_object('messages',json_array(json_object('role','user','content',printf('%.400000c','x'))));
+                 UPDATE executions SET work_id='work-3' WHERE id='turn-3';
+                 INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('turn-3','work-3','3','start');
+                 INSERT INTO work_mail(work,origin_execution,source_key,kind,body) VALUES('work-3','turn-1','told','instruction','use the blue one');"#)
+                .execute(&mut *db)
+                .await?;
+            let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9/v1/chat/completions",
+                "model":"fixture","name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128,
+                "max_input_tokens":20000}))?;
+            const READ: &str = "SELECT count(*) FROM work_consumption WHERE work='work-3' AND watermark=(SELECT max(id) FROM work_mail)";
+            assert_eq!(prepare(db, &cfg, "turn-3", "", None).await?, Value::Null);
+            assert_eq!(sqlx::query_scalar::<_, i64>(READ).fetch_one(&mut *db).await?, 0);
+            // Once it fits, the instruction is still in it.
+            sqlx::raw_sql(r#"UPDATE model_requests SET request_json='{"messages":[{"role":"user","content":"x"}]}';
+                 UPDATE executions SET state='running' WHERE id='turn-3';"#)
+                .execute(&mut *db)
+                .await?;
+            let step = prepare(db, &cfg, "turn-3", "", None).await?;
+            let sent: String = sqlx::query_scalar("SELECT request_json FROM model_requests WHERE id=?")
+                .bind(step["logical"].as_str())
+                .fetch_one(&mut *db)
+                .await?;
+            assert!(sent.contains("private_inbox") && sent.contains("use the blue one"), "{sent}");
+            assert_eq!(sqlx::query_scalar::<_, i64>(READ).fetch_one(&mut *db).await?, 1);
+            Ok(())
+        })
+        .await;
+    }
 
     #[tokio::test]
     async fn no_call_is_carried_out_for_a_turn_whose_session_is_over() {
