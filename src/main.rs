@@ -399,6 +399,7 @@ async fn execute(args: Args) -> Result<()> {
         | Action::Setup { .. }
         | Action::RenderSnowlumaConfig { .. }
         | Action::RenderSnowlumaRuntime { .. }
+        | Action::Gateway { .. }
         | Action::SnowlumaRuntime
         | Action::CheckModel
         | Action::CheckInstall
