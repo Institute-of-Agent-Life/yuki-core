@@ -28,6 +28,17 @@ fn nonce() -> Result<String> {
 }
 
 fn save(root: &Root, name: &str, data: &[u8], owner: Option<(u32, u32)>) -> Result<()> {
+    exchange(root, name, data, owner, None)
+}
+
+/// Write the new file whole beside the old one, then exchange them if the old one still has `expected`.
+fn exchange(
+    root: &Root,
+    name: &str,
+    data: &[u8],
+    owner: Option<(u32, u32)>,
+    expected: Option<&str>,
+) -> Result<()> {
     let temp = format!(".{}.tmp", nonce()?);
     let mut file = root.create(&temp)?;
     let result = (|| -> Result<()> {
@@ -40,6 +51,11 @@ fn save(root: &Root, name: &str, data: &[u8], owner: Option<(u32, u32)>) -> Resu
         let _ = owner;
         file.sync_all()?;
         drop(file);
+        if let Some(expected) = expected
+            && root.snapshot(name)?.digest != expected
+        {
+            return Err("deployment changed while preparing gateway".into());
+        }
         root.replace(&temp, name)
     })();
     if result.is_err() {
@@ -88,6 +104,15 @@ pub fn setup(command: &Setup) -> Result<()> {
         disable,
     } = command;
     let root = Root::open(deployment_root)?;
+    // The lock `yuki setup` takes on the same directory. Without it nothing is changed.
+    #[cfg(unix)]
+    let _held = {
+        let directory = fs::File::open(deployment_root)?;
+        directory
+            .try_lock()
+            .map_err(|_| "deployment changed while preparing gateway")?;
+        directory
+    };
     let original = root.snapshot(".env")?;
     let text = std::str::from_utf8(&original.data)?;
     let vars: BTreeMap<_, _> = text.lines().filter_map(assignment).collect();
@@ -148,10 +173,13 @@ pub fn setup(command: &Setup) -> Result<()> {
     let owner = Some(root.deployment_owner(".env")?);
     #[cfg(not(unix))]
     let owner = None;
-    if root.snapshot(".env")?.digest != original.digest {
-        return Err("deployment changed while preparing gateway".into());
-    }
-    save(&root, ".env", body.as_bytes(), owner)
+    exchange(
+        &root,
+        ".env",
+        body.as_bytes(),
+        owner,
+        Some(&original.digest),
+    )
 }
 
 fn setting(key: &str) -> Option<String> {
@@ -339,4 +367,36 @@ pub fn runtime() -> Result<Value> {
         json!({"config_present":data.join("config/onebot.json").is_file(),"data":data,"qq":exe,"hook_runtime":hook,
               "webui_container_port":web,"webui_host_port":mapped,"vnc_host":host,"vnc_port":vnc}),
     )
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_environment_file_is_changed_only_under_the_lock_and_only_as_it_was_read() {
+        let folder = env::temp_dir().join(format!("yuki-gateway-env-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join(".env");
+        fs::write(&file, "COMPOSE_PROFILES=snowluma\n").unwrap();
+        let disable = Setup::Snowluma {
+            deployment_root: folder.clone(),
+            image: None,
+            disable: true,
+        };
+        let held = fs::File::open(&folder).unwrap();
+        held.try_lock().unwrap();
+        assert!(setup(&disable).is_err());
+        let read = || fs::read_to_string(&file).unwrap();
+        assert_eq!(read(), "COMPOSE_PROFILES=snowluma\n");
+        drop(held);
+
+        let root = Root::open(&folder).unwrap();
+        let before = root.snapshot(".env").unwrap().digest;
+        fs::write(&file, "THEIRS=1\n").unwrap();
+        assert!(exchange(&root, ".env", b"OURS=1\n", None, Some(&before)).is_err());
+        assert_eq!(read(), "THEIRS=1\n");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }
