@@ -64,6 +64,8 @@ pub struct Profile {
     #[serde(default = "instruct")]
     pub query_instruction: String,
 }
+/// The most characters one document may send.
+const LONGEST: usize = 8192;
 fn batch() -> usize {
     16
 }
@@ -94,7 +96,7 @@ impl Profile {
             || self.model.trim().is_empty()
             || !(1..=8192).contains(&self.dimensions)
             || !(1..=100).contains(&self.batch_size)
-            || !(16..=8192).contains(&self.max_characters)
+            || !(16..=LONGEST).contains(&self.max_characters)
             || !matches!(self.template_version, 1 | 2)
             || (self.provider == Dialect::QwenDashscope
                 && (self.key_env.is_none()
@@ -242,10 +244,63 @@ pub fn document(
     .take(max)
     .collect()
 }
+/// Whether the text `hash` was made from is the same after the fact's kind, category, key and body became
+/// `after`. Neither the template nor the limit of the request is kept, but the text it sent is the start of the
+/// document under one of the templates, so an equal start with that hash is the text itself.
+pub(crate) fn unchanged(before: [&str; 4], after: [&str; 4], hash: &str) -> bool {
+    let texts = [1, 2].map(|version| {
+        [before, after].map(|[kind, category, key, body]| {
+            document(kind, category, key, body, usize::MAX, version)
+        })
+    });
+    if texts.iter().all(|[before, after]| before == after) {
+        return true;
+    }
+    texts.iter().any(|[before, after]| {
+        let (length, same) = (before.chars().count(), before == after);
+        let mut start = Sha256::new();
+        before
+            .chars()
+            .zip(after.chars())
+            .take(LONGEST)
+            .take_while(|(old, new)| old == new)
+            .enumerate()
+            .any(|(n, (c, _))| {
+                start.update(c.encode_utf8(&mut [0; 4]).as_bytes());
+                (same || n + 1 < length) && format!("{:x}", start.clone().finalize()) == hash
+            })
+    })
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_changed_fact_keeps_the_vector_of_a_text_that_did_not_change() {
+        let fact = |key, body| ["fact", "people", key, body];
+        let sent = |[kind, category, key, body]: [&str; 4], max, version| {
+            digest(document(kind, category, key, body, max, version).as_bytes())
+        };
+        let (old, new) = (
+            fact("friend", "常和 1001 一起玩"),
+            fact("friend", "常和 某人 一起玩"),
+        );
+        assert!(!unchanged(old, new, &sent(old, 2048, 2)));
+        assert!(!unchanged(old, new, &sent(old, 2048, 1)));
+        // The number stood after the limit, so the request never carried it.
+        assert!(unchanged(old, new, &sent(old, 40, 2)));
+        assert!(unchanged(old, old, &sent(old, 2048, 2)));
+        // The first template already sent a long number as "[id]".
+        let (old, new) = (fact("friend", "10010 来过"), fact("friend", "[id] 来过"));
+        assert!(unchanged(old, new, &sent(old, 2048, 1)));
+        assert!(!unchanged(old, new, &sent(old, 2048, 2)));
+        let key = fact("1001", "常和 1001 一起玩");
+        assert!(!unchanged(
+            key,
+            fact("某人", "常和 1001 一起玩"),
+            &sent(key, 2048, 2)
+        ));
+    }
     #[test]
     fn current_template_preserves_numbers_and_separates_the_profile_cache() {
         let text = "Ａ１２３４ \t 12345 12345678901234567890 123456789012345678901";
