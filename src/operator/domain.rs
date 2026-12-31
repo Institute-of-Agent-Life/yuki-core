@@ -1,7 +1,7 @@
 //! Shared management domain. Adapters supply authenticated authority, never roles.
 mod bindings;
 mod character;
-mod health;
+pub(crate) mod health;
 pub(crate) use character::{character_name, name_character, names};
 #[cfg(test)]
 pub(crate) use health::assert_history_isolation;

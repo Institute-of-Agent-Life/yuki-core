@@ -242,6 +242,8 @@ pub async fn version(
         json!({"artifact_id":id,"sha256":data.digest,"bytes":data.data.len(),"filename":v.filename,"kind":v.kind,"mime":v.mime}),
     )
 }
+/// How long a protocol object nothing owns is kept, in milliseconds.
+const PROTOCOL_GRACE: i64 = 86_400_000;
 pub async fn expire(conn: &mut SqliteConnection, at: i64) -> Result<Value> {
     let expired = sqlx::query(
         "UPDATE media_sources SET state='expired',digest=NULL,origin=NULL WHERE state='cached' AND expires<=?",
@@ -261,10 +263,25 @@ pub async fn expire(conn: &mut SqliteConnection, at: i64) -> Result<Value> {
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    // Protocol objects nothing owns: no timeline holds them and no paid request was shown them.
+    // Protocol objects nothing owns: no timeline holds them and no paid request was shown them. They stay for a day
+    // after they were last written, the newest first and only while the store's limit has room for them; what came of
+    // an erased source goes at once.
     let protocol = sqlx::query(
-        "DELETE FROM work_protocol_objects WHERE digest NOT IN(SELECT object FROM work_protocol_refs)",
+        "DELETE FROM work_protocol_objects WHERE digest IN(
+          WITH free(digest,prepared,upto) AS(
+            SELECT o.digest,o.prepared,sum(o.bytes) OVER(ORDER BY o.prepared DESC,o.digest) FROM work_protocol_objects o
+            WHERE NOT EXISTS(SELECT 1 FROM work_protocol_refs r WHERE r.object=o.digest)),
+          owned(bytes) AS(SELECT coalesce(sum(o.bytes),0) FROM work_protocol_objects o
+            WHERE EXISTS(SELECT 1 FROM work_protocol_refs r WHERE r.object=o.digest)),
+          gone(execution) AS(SELECT x.id FROM executions x JOIN invalidated_sources i ON i.source=x.source
+            UNION SELECT d.execution FROM main_dependencies d JOIN invalidated_sources i ON i.source=d.event)
+          SELECT digest FROM free WHERE prepared<?1 OR upto+(SELECT bytes FROM owned)>?2
+           OR digest IN(SELECT e.object FROM work_delegation_events e JOIN work_nodes w ON w.id=e.work
+             WHERE w.owner_execution IN(SELECT execution FROM gone) OR EXISTS(SELECT 1 FROM work_sources s
+              JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id)))",
     )
+    .bind(at - PROTOCOL_GRACE)
+    .bind(crate::settings::get().work.protocol_bytes)
     .execute(conn)
     .await?
     .rows_affected();

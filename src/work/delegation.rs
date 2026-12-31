@@ -1330,7 +1330,7 @@ pub async fn event(
     let body = payload.to_string();
     let object = format!("{:x}", Sha256::digest(&body));
     let now = tree::tick()?;
-    sqlx::query("INSERT INTO work_protocol_objects VALUES(?,?,?,?) ON CONFLICT(digest) DO NOTHING")
+    sqlx::query("INSERT INTO work_protocol_objects VALUES(?,?,?,?) ON CONFLICT(digest) DO UPDATE SET prepared=excluded.prepared")
         .bind(&object)
         .bind(&body)
         .bind(body.len() as i64)
