@@ -137,7 +137,10 @@ pub(super) async fn run(
 mod tests {
     #[test]
     fn another_person_is_named_only_by_the_word_user() {
-        assert_eq!(super::target("user abc language"), (Some("abc"), "language"));
+        assert_eq!(
+            super::target("user abc language"),
+            (Some("abc"), "language")
+        );
         assert_eq!(super::target("USER abc"), (Some("abc"), ""));
         assert_eq!(super::target("user"), (None, "user"));
         assert_eq!(super::target("language 中文"), (None, "language 中文"));

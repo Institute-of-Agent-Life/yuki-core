@@ -191,7 +191,9 @@ fn fields(header: &str) -> std::result::Result<(String, String), Refusal> {
         return Err(refused("SKILL.md 缺少名称和用途。"));
     }
     let name = match name {
-        Some(Scalar::Text(name)) if super::name(&name).as_deref() == Some(&name) && portable(&name) => {
+        Some(Scalar::Text(name))
+            if super::name(&name).as_deref() == Some(&name) && portable(&name) =>
+        {
             name
         }
         _ => {
@@ -274,7 +276,18 @@ fn typed(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
-        "" | "~" | "null" | "true" | "false" | "yes" | "no" | "on" | "off" | ".inf" | "-.inf" | "+.inf" | ".nan"
+        "" | "~"
+            | "null"
+            | "true"
+            | "false"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+            | ".inf"
+            | "-.inf"
+            | "+.inf"
+            | ".nan"
     ) {
         return true;
     }
@@ -341,7 +354,8 @@ fn written(text: &str) -> String {
     let plain = !text.is_empty()
         && text.trim() == text
         && !text.starts_with([
-            '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '=', '<',
+            '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%',
+            '@', '`', '=', '<',
         ])
         && !text.contains(": ")
         && !text.contains(" #")
@@ -380,8 +394,11 @@ mod tests {
     use super::*;
 
     fn file(header: &str) -> std::result::Result<Package, String> {
-        read("https://example.org/SKILL.md".into(), format!("---\n{header}\n---\n# Do\n\n    keep\n"))
-            .map_err(|e| e.message)
+        read(
+            "https://example.org/SKILL.md".into(),
+            format!("---\n{header}\n---\n# Do\n\n    keep\n"),
+        )
+        .map_err(|e| e.message)
     }
 
     #[test]
@@ -389,13 +406,22 @@ mod tests {
         for (written, meant) in [
             ("description: once a week", "once a week"),
             ("description: once a\n  week # note", "once a week"),
-            ("description: \"once: a \\\"week\\\" \\u5468\"", "once: a \"week\" 周"),
+            (
+                "description: \"once: a \\\"week\\\" \\u5468\"",
+                "once: a \"week\" 周",
+            ),
             ("description: 'it''s weekly'", "it's weekly"),
             ("description: >-\n  once a\n  week", "once a week"),
-            ("description: |\n  once a\n  week\nmetadata:\n  a: 1", "once a week"),
+            (
+                "description: |\n  once a\n  week\nmetadata:\n  a: 1",
+                "once a week",
+            ),
         ] {
             let found = file(&format!("name: weekly-report\n{written}")).unwrap();
-            assert_eq!((found.name.as_str(), found.purpose.as_str()), ("weekly-report", meant));
+            assert_eq!(
+                (found.name.as_str(), found.purpose.as_str()),
+                ("weekly-report", meant)
+            );
             assert_eq!(found.body, "# Do\n\n    keep");
         }
     }
@@ -417,18 +443,35 @@ mod tests {
         ] {
             assert!(file(header).is_err(), "{header}");
         }
-        for text in ["", "# no header\n", "---\nname: a\n", "---\nname: a\ndescription: b\n---\n \n"] {
+        for text in [
+            "",
+            "# no header\n",
+            "---\nname: a\n",
+            "---\nname: a\ndescription: b\n---\n \n",
+        ] {
             assert!(read(String::new(), text.into()).is_err(), "{text}");
         }
     }
 
     #[test]
     fn an_exported_skill_reads_back_the_same() {
-        for purpose in ["每周总结时", "a: b # c", "- list", "yes", "2026-01-01", "says \"hi\"", "it's"] {
+        for purpose in [
+            "每周总结时",
+            "a: b # c",
+            "- list",
+            "yes",
+            "2026-01-01",
+            "says \"hi\"",
+            "it's",
+        ] {
             let text = export("写周报", purpose, "1. one\n\n  two");
             let found = read(String::new(), text).unwrap();
             assert_eq!(
-                (found.name.as_str(), found.purpose.as_str(), found.body.as_str()),
+                (
+                    found.name.as_str(),
+                    found.purpose.as_str(),
+                    found.body.as_str()
+                ),
                 ("写周报", purpose, "1. one\n\n  two")
             );
         }
@@ -442,12 +485,21 @@ mod tests {
         let base = "https://raw.githubusercontent.com/o/r/";
         for (link, path) in [
             ("https://github.com/o/r", "HEAD/SKILL.md"),
-            ("https://github.com/o/r/tree/main/skills/a/", "main/skills/a/SKILL.md"),
-            ("https://github.com/o/r/blob/main/a/SKILL.md", "main/a/SKILL.md"),
+            (
+                "https://github.com/o/r/tree/main/skills/a/",
+                "main/skills/a/SKILL.md",
+            ),
+            (
+                "https://github.com/o/r/blob/main/a/SKILL.md",
+                "main/a/SKILL.md",
+            ),
         ] {
             assert_eq!(raw(link).unwrap(), format!("{base}{path}"));
         }
-        assert_eq!(raw("https://example.org/a#b").unwrap(), "https://example.org/a");
+        assert_eq!(
+            raw("https://example.org/a#b").unwrap(),
+            "https://example.org/a"
+        );
         for link in [
             "file:///etc/passwd",
             "https://user:pass@example.org/a",

@@ -41,11 +41,7 @@ async fn sections(conn: &mut SqliteConnection, entry: &str) -> Result<[String; 2
     let (mut common, mut taught) = (vec![], vec![]);
     for (everybody, entries) in rows {
         let entries: Vec<(String, String)> = serde_json::from_str(&entries)?;
-        let part = if everybody {
-            &mut common
-        } else {
-            &mut taught
-        };
+        let part = if everybody { &mut common } else { &mut taught };
         part.extend(entries);
     }
     Ok([render(COMMON, common), render(TAUGHT, taught)])
@@ -83,7 +79,11 @@ pub(crate) async fn listed(
 fn seated(skills: Vec<Skill>, seats: usize) -> (Vec<Skill>, Vec<Skill>) {
     let (mut kept, mut others): (Vec<_>, Vec<_>) = skills.into_iter().partition(|s| s.pinned);
     others.sort_by_key(|s| {
-        std::cmp::Reverse((s.last_used.is_some(), s.last_used.unwrap_or(s.created), s.id))
+        std::cmp::Reverse((
+            s.last_used.is_some(),
+            s.last_used.unwrap_or(s.created),
+            s.id,
+        ))
     });
     let left = others.split_off(seats.saturating_sub(kept.len()).min(others.len()));
     kept.extend(others);

@@ -66,13 +66,7 @@ pub(crate) fn rank(wanted: &Pieces, entries: Vec<Entry>) -> Vec<Entry> {
     let mut hits: Vec<(f64, f64, Entry)> = entries
         .into_iter()
         .filter(|e| wanted.iter().any(|piece| e.all.contains(piece)))
-        .map(|e| {
-            (
-                total(&e.all) + total(&e.names),
-                total(&e.summary_pieces),
-                e,
-            )
-        })
+        .map(|e| (total(&e.all) + total(&e.names), total(&e.summary_pieces), e))
         .collect();
     hits.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
@@ -88,10 +82,15 @@ mod tests {
 
     #[test]
     fn a_whole_sentence_finds_the_skill_it_is_about() {
-        let made = |name: &str, purpose: &str, body: &str| entry(name, purpose, purpose.into(), body);
+        let made =
+            |name: &str, purpose: &str, body: &str| entry(name, purpose, purpose.into(), body);
         let all = vec![
             made("写周报", "要每周总结时", "先看任务记录"),
-            made("deploy-site", "release the site", "run the release checklist"),
+            made(
+                "deploy-site",
+                "release the site",
+                "run the release checklist",
+            ),
             made("订机票", "要出差时", "先问日期"),
         ];
         let names = |found: Vec<Entry>| found.into_iter().map(|e| e.name).collect::<Vec<_>>();

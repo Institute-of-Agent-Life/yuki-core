@@ -216,7 +216,7 @@ async fn owners(
 }
 
 /// Whether the message holds words its author typed or said. Quotes, mentions and files are not theirs.
-async fn spoken(db: &mut SqliteConnection, event: i64, envelope: &str) -> Result<bool> {
+pub(crate) async fn spoken(db: &mut SqliteConnection, event: i64, envelope: &str) -> Result<bool> {
     let frame: Frame = serde_json::from_str(envelope)?;
     if !matches!(frame.kind, Kind::Message) {
         return Ok(false);

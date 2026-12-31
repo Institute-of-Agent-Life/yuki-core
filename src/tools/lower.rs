@@ -23,6 +23,8 @@ pub enum Request {
     Send,
     Recall,
     Status,
+    /// A management command of the families this Host runs for the model.
+    Manage(String),
     ShortNote(transient::Note),
     Chat(original::Request),
     Contacts(contacts::Contacts),
@@ -138,7 +140,8 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
         Yuki => match args["command"].as_str().map(str::trim) {
             Some("status") => Request::Status,
             Some("") | None => return Err(invalid("command 不能为空")),
-            _ => return Err(unsupported("该管理命令")),
+            Some(line) if crate::commands::model::handles(line) => Request::Manage(line.into()),
+            Some(_) => return Err(unsupported("该管理命令")),
         },
         // Whether anything can draw it, and each reference's source, is the drawing's to settle.
         Draw => Request::Draw(drawing::Request {

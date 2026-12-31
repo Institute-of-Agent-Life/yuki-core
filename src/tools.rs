@@ -155,6 +155,11 @@ pub async fn perform(
             lower::Request::Conversations(q) => {
                 history::query::contacts::find_conversations(&mut tx, exec, actor, q).await
             }
+            lower::Request::Manage(line) => {
+                // A fetch or the secret file must not hold a reader's snapshot.
+                drop(tx);
+                crate::commands::model::prepare(store, exec, actor, &line).await
+            }
             lower::Request::ReadResult(read) => {
                 // Release the SQLite reader before CPU-heavy JSON decoding. Publication
                 // resolves the original handle and both readers again after this await.
@@ -250,6 +255,23 @@ pub(crate) async fn finish_guarded(
                 .fetch_one(&mut *conn)
                 .await?;
                 output = Ok(json!({"ready":true,"running_plugins":running}));
+            }
+            lower::Request::Manage(line) => {
+                sqlx::query("SAVEPOINT management")
+                    .execute(&mut *conn)
+                    .await?;
+                let done =
+                    crate::commands::model::execute(conn, (exec, actor, op), &line, &read).await;
+                if done.is_err() {
+                    // A refused command leaves nothing behind.
+                    sqlx::query("ROLLBACK TO management")
+                        .execute(&mut *conn)
+                        .await?;
+                }
+                sqlx::query("RELEASE management")
+                    .execute(&mut *conn)
+                    .await?;
+                output = done.map_err(|e| failure(&*e));
             }
             lower::Request::ShortNote(note) => {
                 output = Ok(transient::update(conn, exec, &note, transient::now()?).await?);

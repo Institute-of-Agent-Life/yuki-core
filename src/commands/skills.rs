@@ -131,11 +131,7 @@ pub(super) async fn chat(
     run(conn, &asker, found).await
 }
 
-pub(super) async fn run(
-    conn: &mut SqliteConnection,
-    who: &Asker,
-    found: &Found,
-) -> Result<String> {
+pub(super) async fn run(conn: &mut SqliteConnection, who: &Asker, found: &Found) -> Result<String> {
     let rest = found.rest.trim();
     let result = match found.command.name.as_str() {
         "list" => list(conn, who, rest).await,
@@ -258,7 +254,11 @@ async fn search(conn: &mut SqliteConnection, who: &Asker, rest: &str) -> Result<
         .join("\n"))
 }
 
-async fn version(conn: &mut SqliteConnection, skill: &Skill, number: &str) -> Result<skills::Version> {
+async fn version(
+    conn: &mut SqliteConnection,
+    skill: &Skill,
+    number: &str,
+) -> Result<skills::Version> {
     let all = skills::versions(conn, skill.id).await?;
     let count = all.len();
     all.into_iter()
@@ -477,7 +477,11 @@ async fn change(
     if name == "edit" && (whole.is_none() || when.is_empty() && body.is_empty()) {
         return Err(usage("缺少名称、现在的版本，或要改的内容。"));
     }
-    let when = if name == "edit" { purpose(when)? } else { String::new() };
+    let when = if name == "edit" {
+        purpose(when)?
+    } else {
+        String::new()
+    };
     let skill = wanted(conn, who, asked).await?;
     let old = if name == "rollback" {
         Some(version(conn, &skill, number).await?)
@@ -503,7 +507,8 @@ async fn change(
                             ),
                         ));
                     }
-                    let kept = |new: &str, old: String| if new.is_empty() { old } else { new.into() };
+                    let kept =
+                        |new: &str, old: String| if new.is_empty() { old } else { new.into() };
                     (kept(&when, skill.purpose), kept(body, skill.body))
                 }
             };
@@ -565,7 +570,13 @@ async fn change(
                     "教“{title}”的人已经不在，只能通用或退役，没有修改。"
                 )));
             }
-            let state = |on: bool| if on { "所有对话通用" } else { "只有教的人能用" };
+            let state = |on: bool| {
+                if on {
+                    "所有对话通用"
+                } else {
+                    "只有教的人能用"
+                }
+            };
             (
                 "UPDATE skills SET common=?3,updated=?2 WHERE id=?1",
                 Done {
@@ -615,6 +626,9 @@ enum What {
     },
 }
 impl Review {
+    pub fn line(&self) -> &str {
+        &self.line
+    }
     /// The command line, without the door it came through.
     pub fn command(&self) -> &str {
         self.line.strip_prefix("admin ").unwrap_or(&self.line)
@@ -736,7 +750,10 @@ pub(super) async fn reviewed(conn: &mut SqliteConnection, event: i64) -> Result<
 }
 
 /// The review this message confirmed, used up.
-async fn taken(conn: &mut SqliteConnection, who: &Asker) -> Result<Option<sqlx::sqlite::SqliteRow>> {
+async fn taken(
+    conn: &mut SqliteConnection,
+    who: &Asker,
+) -> Result<Option<sqlx::sqlite::SqliteRow>> {
     Ok(sqlx::query(
         "DELETE FROM skill_reviews WHERE event=?1 AND person IN(SELECT id FROM persons WHERE coalesce(current_root,id)=?2)
          RETURNING skill,version,source_url,name,purpose,body",
@@ -829,11 +846,7 @@ async fn clean(store: &Store, text: &str) -> Result<()> {
 }
 
 /// Check what a command would keep or share before the writer sees it.
-pub(super) async fn screen(
-    store: &Store,
-    found: &Found,
-    confirms: Option<i64>,
-) -> Result<()> {
+pub(super) async fn screen(store: &Store, found: &Found, confirms: Option<i64>) -> Result<()> {
     if found.family.name != "skill" {
         return Ok(());
     }

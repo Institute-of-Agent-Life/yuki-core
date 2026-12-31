@@ -3,7 +3,7 @@
 //! A typed value is taken out of the message before admission, so no event, prompt, log or answer ever
 //! holds it. It waits in this process's memory for the worker that runs the command; a stop loses it, and
 //! the sender is asked to send it again.
-use super::{Caller, catalog::word, others, said, unavailable};
+use super::{Caller, catalog::word, said, unavailable};
 use crate::{
     Result,
     ingress::admit::{Frame, Kind, Segment},
@@ -173,9 +173,8 @@ pub(super) async fn receive(store: &Store, who: &Caller, rest: &str) -> Result<S
 async fn save(store: &Store, who: &Caller, given: &str) -> Result<String> {
     let (action, rest) = word(given);
     match action.to_ascii_lowercase().as_str() {
-        action @ ("auto" | "use" | "model" | "provider" | "connection" | "semantic" | "embedding") => {
-            model_key(store, who, action, rest).await
-        }
+        action @ ("auto" | "use" | "model" | "provider" | "connection" | "semantic"
+        | "embedding") => model_key(store, who, action, rest).await,
         // Whatever followed the word was hidden, and nothing is waiting for it.
         "cancel" => Ok("没有暂存的密钥。".into()),
         "set" => {
@@ -232,7 +231,8 @@ pub(super) async fn manage(
         ("list", "") => {
             let path = store.command_secrets.clone().ok_or_else(unavailable)?;
             let owners = owners.to_vec();
-            let names = tokio::task::spawn_blocking(move || secrets::names(&path, &owners)).await??;
+            let names =
+                tokio::task::spawn_blocking(move || secrets::names(&path, &owners)).await??;
             if names.is_empty() {
                 return Ok("没有密钥。".into());
             }
@@ -257,7 +257,10 @@ pub(super) async fn manage(
             }
             .into())
         }
-        _ => Err(said(format!("用法：secret {name}{}", if name == "delete" { " <名称>" } else { "" }))),
+        _ => Err(said(format!(
+            "用法：secret {name}{}",
+            if name == "delete" { " <名称>" } else { "" }
+        ))),
     }
 }
 
@@ -503,22 +506,16 @@ async fn model_key(store: &Store, who: &Caller, action: &str, rest: &str) -> Res
     )
 }
 
-/// A self path takes no other person's name.
-pub(super) fn own_only(rest: &str) -> Result<()> {
-    if word(rest).0.eq_ignore_ascii_case("user") {
-        return Err(others());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn frame(source: &str, text: &str) -> Frame {
-        serde_json::from_value(json!({"source":source,"native_id":"1","account":"a","bot_stage":"mask-test",
+        serde_json::from_value(
+            json!({"source":source,"native_id":"1","account":"a","bot_stage":"mask-test",
             "space":null,"topic":null,"occurred":null,"observed":1,"kind":"message",
-            "segments":[{"type":"text","text":text}],"text":text}))
+            "segments":[{"type":"text","text":text}],"text":text}),
+        )
         .unwrap()
     }
     fn held(source: &str) -> Option<String> {

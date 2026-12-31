@@ -287,9 +287,10 @@ pub(crate) async fn import(conn: &mut SqliteConnection, old: &Import) -> Result<
     {
         let have = versions(conn, id).await?;
         let same = have.len() == old.versions.len()
-            && have.iter().zip(&old.versions).all(|(a, b)| {
-                (a.version, &a.purpose, &a.body) == (b.version, &b.purpose, &b.body)
-            });
+            && have
+                .iter()
+                .zip(&old.versions)
+                .all(|(a, b)| (a.version, &a.purpose, &a.body) == (b.version, &b.purpose, &b.body));
         return if same {
             Ok(id)
         } else {
@@ -331,12 +332,18 @@ pub(crate) async fn import(conn: &mut SqliteConnection, old: &Import) -> Result<
 mod tests {
     #[test]
     fn a_name_is_stored_one_way_and_a_purpose_on_one_line() {
-        assert_eq!(super::name("Ｗeekly-Report").as_deref(), Some("weekly-report"));
+        assert_eq!(
+            super::name("Ｗeekly-Report").as_deref(),
+            Some("weekly-report")
+        );
         assert_eq!(super::name("写周报").as_deref(), Some("写周报"));
         for refused in ["", "a b", "a/b", "a.b"] {
             assert_eq!(super::name(refused), None, "{refused}");
         }
-        assert_eq!(super::name(&"字".repeat(64)).map(|n| n.chars().count()), Some(64));
+        assert_eq!(
+            super::name(&"字".repeat(64)).map(|n| n.chars().count()),
+            Some(64)
+        );
         assert_eq!(super::name(&"字".repeat(65)), None);
         assert_eq!(super::one_line(" 写\n「周报」  时 "), "写 “周报” 时");
     }
