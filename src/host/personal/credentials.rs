@@ -293,10 +293,10 @@ async fn redeem(
 ) -> Result<String> {
     sqlx::query_scalar("UPDATE personal_codes SET used=?1 WHERE code_hash=?2 AND used IS NULL AND expires>?1 AND purpose=?3 AND EXISTS(SELECT 1 FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled WHERE p.id=personal_codes.owner AND p.enabled) AND (source_stage IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=source_stage AND a.status='active' AND a.original_person=personal_codes.owner)) RETURNING owner").bind(at).bind(code).bind(purpose.name()).fetch_optional(conn).await?.ok_or_else(||"unauthenticated".into())
 }
-/// The person of a code typed from another account takes that account's person in. Says whether anybody was.
+/// The person of a code typed from another account, by its digest, takes that account's person in. Says whether anybody was.
 pub(super) async fn claim(conn: &mut SqliteConnection, code: &str, person: &str) -> Result<bool> {
     let at = now()?;
-    let owner = redeem(conn, &hash(code), Purpose::Chat, at).await?;
+    let owner = redeem(conn, code, Purpose::Chat, at).await?;
     let merge = crate::identity::person::Change::Merge(person.into(), owner);
     let result = crate::identity::person::apply(conn, &merge).await?;
     Ok(result["changed"] == true)

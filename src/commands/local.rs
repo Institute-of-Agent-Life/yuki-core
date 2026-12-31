@@ -1,5 +1,5 @@
 //! Commands whose whole effect is in this store, run in the transaction that stores their reply.
-use super::{Caller, Found, catalog::word, changes, others, said, settings, unavailable};
+use super::{Caller, Found, catalog::word, changes, others, said, secrets, settings, unavailable};
 use crate::{
     Result,
     host::personal::{chat, credentials},
@@ -532,6 +532,17 @@ pub(super) async fn own(
             if !who.private {
                 return Err(said("请在私聊中使用 /ai link。"));
             }
+            // A client of this Host is bound already and has its own page for codes (upstream processor.py).
+            let client: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM events e JOIN accounts a ON a.id=e.account_id
+                 WHERE e.id=? AND a.platform IN('app','acp'))",
+            )
+            .bind(who.event)
+            .fetch_one(&mut *conn)
+            .await?;
+            if client {
+                return Err(said("未知命令，请使用 /ai help 查看帮助。"));
+            }
             let request = who.request();
             if !rest.is_empty() {
                 // Only a person types a code: Yuki never claims one for them.
@@ -541,7 +552,7 @@ pub(super) async fn own(
                 return claim(conn, &sender(who, &request), rest).await;
             }
             let code = chat::link(conn, &sender(who, &request)).await?;
-            Ok(format!("绑定码：{code}（10 分钟内有效，使用一次后失效）。"))
+            Ok(secrets::issued(&code))
         }
         "stop" => {
             // What runs in this conversation and the Work open in it, whoever asked for them. What came after the
@@ -596,12 +607,13 @@ pub(super) async fn own(
     }
 }
 
-/// `/ai link <code>`: the account it is sent from proves itself, the code proves the other side.
+/// `/ai link <code>`: the account it is sent from proves itself, the code proves the other side. Of the code only its
+/// digest is in the line.
 async fn claim(conn: &mut SqliteConnection, from: &chat::Sender<'_>, code: &str) -> Result<String> {
-    if code.split_whitespace().count() > 1 {
+    let Some(code) = secrets::digest(code) else {
         return Err(said("用法：/ai link，或 /ai link <绑定码>。"));
-    }
-    match chat::claim(conn, from, code.trim()).await {
+    };
+    match chat::claim(conn, from, code).await {
         Ok(true) => Ok("身份已合并，原入口、会话和执行记录继续保留。".into()),
         Ok(false) => Ok("账号已绑定到目标身份。".into()),
         Err(e) if e.to_string() == "unauthenticated" => {

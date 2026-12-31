@@ -540,14 +540,15 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .bind(row.get::<&str, _>("operation"))
                 .fetch_one(&mut *conn)
                 .await?;
-                let body_kept = super::stickers::labelled(
+                let mut body_kept = super::stickers::labelled(
                     conn,
                     &exec,
                     parent.as_deref().unwrap_or_default(),
                     &args["part"].to_string(),
                 )
-                .await?
-                .to_string();
+                .await?;
+                crate::commands::secrets::kept(&mut body_kept);
+                let body_kept = body_kept.to_string();
                 // Late ACKs belong to the route accepted before dispatch even
                 // if the Work has moved again or its destination is now closed.
                 let frozen: Option<(String,String,String)> = sqlx::query_as(

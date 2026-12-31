@@ -301,10 +301,21 @@ def reminded(ctx, r):
     ctx.witness(FILE + "test_automation_sees_previous_private_execution_and_user_message_queues", sees, waits)
 
 
+def bound(ctx, r):
+    said = r.command("/ai link")
+    code = re.fullmatch(r"绑定码：([\w-]{16,})（10 分钟内有效，使用一次后失效）。", said)
+    ctx.check("/ai link gives its sender a code", code)
+    r.d.until(lambda: r.d.rows("SELECT 1 FROM social_outbound WHERE body LIKE '%绑定码：%'"))
+    readable = r.d.rows("SELECT body FROM social_outbound UNION ALL SELECT envelope FROM events")
+    told = r.turn("刚才的绑定码是什么", script(("read_chat", {"query": "绑定码"}, "find-code"), "NO_REPLY"))
+    ctx.check("the code is in no message that is kept, and Main cannot read it",
+              not any(code[1] in str(text) for text, in readable) and code[1] not in str([f["body"] for f in told]))
+
+
 def scenes(ctx):
     r = Rounds(ctx, "chat", "continuity")
     with r.running():
         for scene in (fenced, batch, looked_back, passing, interjected, resumed, incident,
-                      incident_in_a_group, reminded):
+                      incident_in_a_group, reminded, bound):
             scene(ctx, r)
     return r

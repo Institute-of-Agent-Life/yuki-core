@@ -90,6 +90,7 @@ pub async fn apply(
         }
         // A Work reads its input as words, so a credential typed there stays out of it.
         let text = crate::commands::secrets::hidden(text);
+        let text = text.as_str();
         let target = &body["agent_target"];
         let content = if target.is_null() {
             text.to_string()
