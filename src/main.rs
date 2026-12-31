@@ -19,7 +19,7 @@ mod tools;
 mod work;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::io::Read;
@@ -54,6 +54,8 @@ struct Args {
 enum Action {
     /// Describe the compiled stable plugin surface without opening a data directory.
     PluginSurface,
+    /// Print every command and argument this build accepts, for the programs that call it.
+    CommandTree,
     /// Update the bundled gateway profile in a deployment's private environment.
     Setup {
         #[command(subcommand)]
@@ -99,6 +101,37 @@ enum Action {
         #[command(subcommand)]
         command: operator::Action,
     },
+}
+
+/// One command as clap parses it. A flag has no "value"; whatever is absent is false or none.
+fn command_tree(command: &clap::Command) -> Value {
+    let mut tree = json!({});
+    for arg in command.get_arguments() {
+        let mut shape = json!({});
+        if arg.is_required_set() {
+            shape["required"] = json!(true);
+        }
+        if arg.get_action().takes_values() {
+            shape["value"] = json!(true);
+            let choices = arg.get_possible_values();
+            if !choices.is_empty() {
+                shape["choices"] = choices.iter().map(|c| json!(c.get_name())).collect();
+            }
+        }
+        if let Some(long) = arg.get_long() {
+            tree["options"][format!("--{long}")] = shape;
+        } else {
+            shape["name"] = json!(arg.get_id().as_str());
+            match &mut tree["arguments"] {
+                Value::Array(listed) => listed.push(shape),
+                none => *none = json!([shape]),
+            }
+        }
+    }
+    for next in command.get_subcommands() {
+        tree["commands"][next.get_name()] = command_tree(next);
+    }
+    tree
 }
 
 async fn ready(State(store): State<store::Store>) -> (StatusCode, Json<serde_json::Value>) {
@@ -195,6 +228,10 @@ async fn close_writer(store: &store::Store) {
 }
 
 async fn execute(args: Args) -> Result<()> {
+    if matches!(args.command, Action::CommandTree) {
+        println!("{}", command_tree(&Args::command()));
+        return Ok(());
+    }
     if matches!(args.command, Action::PluginSurface) {
         println!("{}", host::grants::profile_description());
         return Ok(());
@@ -226,6 +263,7 @@ async fn execute(args: Args) -> Result<()> {
     host::grants::select_base(stable || marked)?;
     match args.command {
         Action::PluginSurface
+        | Action::CommandTree
         | Action::Setup { .. }
         | Action::RenderSnowlumaConfig { .. }
         | Action::RenderSnowlumaRuntime { .. }
@@ -469,6 +507,25 @@ mod tests {
         for unstamped in [None, Some("")] {
             assert_eq!(reported(unstamped), env!("CARGO_PKG_VERSION"));
         }
+    }
+
+    #[test]
+    fn the_command_tree_is_what_the_parser_accepts() {
+        let tree = command_tree(&Args::command());
+        assert_eq!(tree["options"]["--data"], json!({"value":true}));
+        assert_eq!(tree["options"]["--plugin-base-1"], json!({}));
+        let operator = &tree["commands"]["operator"]["commands"];
+        assert!(operator["resident"].is_null());
+        let resident = &operator["memory"]["commands"]["resident"]["commands"];
+        assert_eq!(
+            resident["set"]["options"],
+            json!({"--space":{"value":true},"--self":{},"--facts":{"required":true,"value":true}})
+        );
+        assert_eq!(
+            operator["person"]["commands"]["set-admin"]["arguments"],
+            json!([{"name":"id","required":true,"value":true},
+                {"name":"admin","required":true,"value":true,"choices":["true","false"]}])
+        );
     }
 
     #[test]
