@@ -150,7 +150,7 @@ pub(super) async fn recent(conn: &mut SqliteConnection, exec: &str) -> Result<Va
 }
 
 /// The newest calls of a Work by what became of them. Arguments and results stay where they are.
-async fn steps(conn: &mut SqliteConnection, work: &str) -> Result<Value> {
+pub(super) async fn steps(conn: &mut SqliteConnection, work: &str) -> Result<Value> {
     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT CASE WHEN o.action='external' THEN o.target ELSE o.action END,o.state,o.result
          FROM work_activities a JOIN operations o ON o.namespace=a.execution AND o.operation_id=a.ref
@@ -159,7 +159,7 @@ async fn steps(conn: &mut SqliteConnection, work: &str) -> Result<Value> {
     )
     .bind(work)
     .bind(STEPS)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
     let mut steps = Vec::new();
     for (tool, state, result) in rows {
@@ -171,8 +171,26 @@ async fn steps(conn: &mut SqliteConnection, work: &str) -> Result<Value> {
         if matches!(state.as_str(), "dispatched" | "unknown") {
             step["uncertain"] = json!(true);
         }
-        if let Some(status) = result["status"].as_str() {
+        // A command answers with its run, which may have ended since.
+        let told = if result["data"].is_object() {
+            &result["data"]
+        } else {
+            &result
+        };
+        if let Some(status) = told["status"].as_str() {
             step["status"] = json!(status);
+        }
+        if let Some(run) = told["run_id"].as_str() {
+            step["run_id"] = json!(run);
+            let ended: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM terminal_work_calls WHERE run=? AND ended IS NOT NULL)",
+            )
+            .bind(run)
+            .fetch_one(&mut *conn)
+            .await?;
+            if told["pending"] == true && !ended {
+                step["pending"] = json!(true);
+            }
         }
         // An error is told by its code only: its words may quote what the call was given.
         if let Some(code) = result["error"]

@@ -4,6 +4,7 @@ A Work that fails is a real one whose model request the loopback service refuses
 delegation record or a protocol object into its tables, so does this file: such a Work is a copy of a real one."""
 import json
 import sqlite3
+import time
 import uuid
 from contextlib import closing
 from urllib.error import HTTPError
@@ -41,6 +42,20 @@ def ended(results):
     return [(item.get("id") or item.get("work_id"), item.get("status"), item.get("error")) for item in results]
 
 
+def hold(s, work, digest=None, size=SIZE):
+    """One protocol object of this Work's, written now; another Work's when it is named. A closed Work takes none, so the
+    guard is off while this is written."""
+    digest = digest or "object-" + key()
+    with closing(sqlite3.connect(s.svc.data / "core.sqlite", timeout=10)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        guard, = db.execute("SELECT sql FROM sqlite_master WHERE name='work_protocol_refs_open'").fetchone()
+        db.execute("DROP TRIGGER work_protocol_refs_open")
+        db.execute("INSERT OR IGNORE INTO work_protocol_objects VALUES(?,'{}',?,?)", (digest, size, round(time.time() * 1000)))
+        db.execute("INSERT INTO work_protocol_refs VALUES(?,?,'work')", (digest, work))
+        db.execute(guard)
+    return digest
+
+
 class Desk:
     def __init__(self, ctx, helpers, model):
         self.ctx, self.model = ctx, model
@@ -49,7 +64,7 @@ class Desk:
         data = self.s.svc.data
         (data / "operators.toml").write_text(
             f'[[operators]]\nprincipal_id="{key()}"\ntoken_env="YUKI_ABANDON_OPERATOR"\n'
-            'capabilities=["control.work.read","control.work.mutate"]\n', encoding="utf-8")
+            'capabilities=["control.work.read","control.work.mutate","control.health.read"]\n', encoding="utf-8")
         config = data / "yuki.toml"
         config.write_text('operator_registry_file="operators.toml"\n' + config.read_text(encoding="utf-8"),
                           encoding="utf-8")
@@ -149,17 +164,7 @@ class Desk:
         return work
 
     def hold(self, work, digest=None):
-        """One protocol object of this Work's; another Work's when it is named. A closed Work takes none, so the
-        guard is off while this is written."""
-        digest = digest or "object-" + key()
-        with closing(sqlite3.connect(self.s.svc.data / "core.sqlite", timeout=10)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            guard, = db.execute("SELECT sql FROM sqlite_master WHERE name='work_protocol_refs_open'").fetchone()
-            db.execute("DROP TRIGGER work_protocol_refs_open")
-            db.execute("INSERT OR IGNORE INTO work_protocol_objects VALUES(?,'{}',?,0)", (digest, SIZE))
-            db.execute("INSERT INTO work_protocol_refs VALUES(?,?,'work')", (digest, work))
-            db.execute(guard)
-        return digest
+        return hold(self.s, work, digest)
 
     def refs(self, work):
         return [name for name, in self.s.rows("SELECT object FROM work_protocol_refs WHERE owner=? AND kind='work'", work)]
@@ -550,6 +555,30 @@ def stopped(ctx, d):
     s.until(lambda: d.row(work)[0] == "completed")
 
 
+def dreams(ctx, d):
+    """Which Dream was the last to end, in the health the administrator reads. The watchdog reads the same rows."""
+    plugin = ("INSERT INTO maintenance_dream_runs(plugin,revision,scope,run) VALUES('nights','1','all',?)",
+              "UPDATE maintenance_dream_runs SET status=? WHERE run=?")
+
+    def last():
+        (dream,) = [part for part in d.http("/admin/v1/health")[1] if part["name"] == "memory_dream_worker"]
+        return dream["last_run_status"], dream["recent_runs"][0]["id"]
+
+    d.edit(("INSERT INTO memory_dream_runs(id,snapshot,floor,mark,status,started_at,completed_at,events) VALUES('own-first',0,0,0,"
+            "'completed',strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 hours'),strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hours'),0)",))
+    seen = [last()]
+    for name, status in (("published", "completed"), ("broken", "failed")):
+        d.edit((plugin[0], name))
+        d.edit((plugin[1], status, name))
+        seen.append(last())
+    d.edit(("INSERT INTO memory_dream_runs(id,snapshot,floor,mark,status,started_at,completed_at,events) VALUES('own-last',0,0,0,"
+            "'completed',strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),0)",))
+    seen.append(last())
+    ctx.equal("a success that ended before does not hide a Dream that failed, and one that ended later does", seen,
+              [("completed", "own-first"), ("completed", "published"), ("failed", "broken"), ("completed", "own-last")])
+    d.edit(("DELETE FROM maintenance_dream_runs",), ("DELETE FROM memory_dream_runs",))
+
+
 def run(ctx, helpers, model):
     d = Desk(ctx, helpers, model)
     with d.s.svc.running(environment=d.env), closing(Peer(d.s.svc.address, "100", d.env["YUKI_SCHEDULE_PEER"])) as peer:
@@ -560,6 +589,7 @@ def run(ctx, helpers, model):
         strangers(ctx, d)
         app(ctx, d)
         entries(ctx, d, peer)
+        dreams(ctx, d)
         for _, q in d.s.held:
             q.put(REFUSED)
     ctx.write("abandon-nodes.json", {"works": d.s.rows(

@@ -47,6 +47,8 @@ pub(crate) struct Service {
     operators: Option<PathBuf>,
     baseline: crate::runtime::main::Config,
     allow_native: Option<bool>,
+    /// Whether an Agent profile without a search connection searches with its own model.
+    own_search: bool,
     connections_suspended: bool,
     boot_revision: std::sync::RwLock<Option<u64>>,
     credentials: std::sync::RwLock<std::collections::BTreeMap<String, Arc<runtime::Credentials>>>,
@@ -158,6 +160,7 @@ impl Service {
             target,
             baseline,
             allow_native: None,
+            own_search: false,
             connections_suspended: false,
             boot_revision: Default::default(),
             credentials: Default::default(),

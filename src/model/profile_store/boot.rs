@@ -18,6 +18,7 @@ impl Service {
             self.baseline.bridge_search = search.bridge();
             self.baseline.bridge_search_limit = search.bridge().then_some(search.max_results);
             self.allow_native = Some(search.inline());
+            self.own_search = search.connection.is_none();
         }
         if pending {
             // A half-renamed connection must not start a fresh embedding provider.

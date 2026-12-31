@@ -1,5 +1,5 @@
-//! Tool calls, their stored results, and subagents. Unset, a result shows 8000 characters and its
-//! stored text has no age limit, and subtasks run side by side as the queue allows.
+//! Tool calls, their stored results, and subagents. Unset, a result shows as much as this Host
+//! allows, less than upstream's 64000 characters.
 use super::{Env, Family, Unsupported};
 use crate::{Result, config::Config};
 use std::path::Path;
@@ -60,12 +60,14 @@ impl Family for Settings {
             stores: env
                 .boolean("TOOLING_RESULT_ARTIFACT_ENABLED")?
                 .unwrap_or(true),
-            retention: env.integer("TOOLING_RESULT_ARTIFACT_RETENTION_SECONDS", 1..=i64::MAX)?,
-            // The Manager takes both or neither; the other one is upstream's.
+            retention: env
+                .integer("TOOLING_RESULT_ARTIFACT_RETENTION_SECONDS", 1..=i64::MAX)?
+                .or(Some(86400)),
+            // The Manager takes both or neither; the other one is upstream's, which the Manager has itself.
             screenshot: (side.is_some() || pixels.is_some())
                 .then(|| (side.unwrap_or(1568), pixels.unwrap_or(1_150_000))),
             subagents: env.boolean("SUBAGENTS_ENABLED")?.unwrap_or(true),
-            subagent_runs: count("SUBAGENT_CONCURRENCY")?,
+            subagent_runs: count("SUBAGENT_CONCURRENCY")?.or(Some(2)),
         })
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {

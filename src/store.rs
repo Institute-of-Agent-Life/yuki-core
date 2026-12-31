@@ -133,7 +133,8 @@ pub enum Mutation {
     ParticipationQq(Vec<String>, Vec<(String, String, String, bool)>),
     /// The QQ accounts of Yuki's that are connected now.
     QqConnections(Vec<String>),
-    ToolBudget(String, String, String),
+    /// The execution, its actor, the operation, and whether the call changes nothing.
+    ToolBudget(String, String, String, bool),
     Personal(Box<crate::host::personal::Request>),
     Host(Box<crate::host::Change>),
     Tool(Box<crate::tools::Change>),
@@ -155,7 +156,7 @@ pub enum Mutation {
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     /// The stages, as a JSON list, of the Bots online.
-    TakeContacts(String),
+    TakeContacts(String, Vec<crate::ingress::takeover::Contact>),
     TakeGroup(Box<crate::ingress::takeover::Takeover>),
     LimitSwitch(Box<crate::ingress::limits::Switch>),
     Privacy(crate::privacy::Action),
@@ -309,8 +310,9 @@ impl Driver for SqliteDriver {
                 }
                 return Ok(Value::Null);
             }
-            Mutation::ToolBudget(exec, actor, op) => {
-                return crate::tools::budget::charge(self.connection(), exec, actor, op).await;
+            Mutation::ToolBudget(exec, actor, op, read) => {
+                return crate::tools::budget::charge(self.connection(), exec, actor, op, *read)
+                    .await;
             }
             Mutation::SeedPausedGroup(namespace, group, stage) => {
                 sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision,paused) VALUES(?,?,?,0,1,1)
@@ -368,8 +370,8 @@ impl Driver for SqliteDriver {
             Mutation::RecoverGroup(request) => {
                 return crate::ingress::group_recovery::apply(self.connection(), request).await;
             }
-            Mutation::TakeContacts(online) => {
-                return crate::ingress::takeover::contact(self.connection(), online).await;
+            Mutation::TakeContacts(online, asked) => {
+                return crate::ingress::takeover::contact(self.connection(), online, asked).await;
             }
             Mutation::TakeGroup(request) => {
                 return crate::ingress::takeover::group(self.connection(), request).await;

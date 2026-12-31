@@ -10,7 +10,7 @@ use crate::{
     tools::{contract::Refusal, copy::Source},
 };
 use sqlx::SqliteConnection;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 const DIRECTORY: &str = "drawings";
 /// What a vendor's own address may answer with, whichever way it is reached.
@@ -311,10 +311,8 @@ pub(crate) async fn serve(store: Store, mut end: tokio::sync::watch::Receiver<bo
     }
 }
 
-/// Downloads a picture from the short-lived address its vendor answered with. Only a configured
-/// origin may be private; any other host must resolve to public addresses alone, and the
-/// connection goes to the addresses that were checked. `allowed` judges every address before it is asked, those it is
-/// sent on to among them.
+/// Downloads a picture from the short-lived address its vendor answered with, under the rules of `public`. `allowed`
+/// judges every address before it is asked, those it is sent on to among them.
 pub(crate) async fn fetch(
     store: &Store,
     address: &str,
@@ -323,57 +321,16 @@ pub(crate) async fn fetch(
     if !allowed(address) {
         return Err("picture address not allowed".into());
     }
-    if let Some(found) = runtime(store)?.direct(address, ANSWER).await? {
-        return Ok(found.snapshot().await?.data);
-    }
-    let mut next = address.to_owned();
-    for _ in 0..4 {
-        let (url, host) =
-            crate::model::search::public_url(&next).ok_or("picture address is not public")?;
-        let url = reqwest::Url::parse(&url)?;
-        let port = url.port_or_known_default().ok_or("picture address port")?;
-        let found: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+    let runtime = runtime(store)?;
+    let found = if super::public::is_address(address) {
+        runtime.download(address, ANSWER, allowed).await?
+    } else {
+        runtime
+            .direct(address, ANSWER)
             .await?
-            .collect();
-        if found.is_empty()
-            || !found
-                .iter()
-                .all(|a| crate::model::search::public_ip(a.ip()))
-        {
-            return Err("picture address is not public".into());
-        }
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(url.host_str().ok_or("picture address host")?, &found)
-            .timeout(ANSWER.time)
-            .build()?;
-        let mut response = client.get(url.clone()).send().await?;
-        if response.status().is_redirection() {
-            let target = response
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or("picture redirect")?;
-            next = url.join(target)?.to_string();
-            if !allowed(&next) {
-                return Err("picture address not allowed".into());
-            }
-            continue;
-        }
-        if !response.status().is_success() {
-            return Err("picture address refused".into());
-        }
-        let mut bytes = Vec::new();
-        while let Some(part) = response.chunk().await? {
-            if part.len() > ANSWER.bytes - bytes.len() {
-                return Err("media too large".into());
-            }
-            bytes.extend_from_slice(&part);
-        }
-        return Ok(bytes);
-    }
-    Err("picture redirect".into())
+            .ok_or("picture address is not public")?
+    };
+    Ok(found.snapshot().await?.data)
 }
 
 #[cfg(test)]

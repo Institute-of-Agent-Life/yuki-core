@@ -10,6 +10,7 @@ import os
 import sqlite3
 import stat
 import struct
+import subprocess
 import sys
 import time
 import uuid
@@ -19,8 +20,9 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
-                           media_rounds, message_views, outcome, plugin_vision, route_takeover, separate_pictures,
-                           social_delivery, sticker_descriptions, sticker_platforms, sticker_recovery, tool_settings)
+                           media_rounds, message_views, outcome, plugin_vision, reconnection, route_takeover,
+                           separate_pictures, social_delivery, sticker_descriptions, sticker_platforms, sticker_recovery,
+                           tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -1179,6 +1181,30 @@ def control_replay(s):
         ctx.equal("a disable under the enable's native message is a conflict", s.replied(peer),
                   SWITCH_CONFLICT)
         ctx.equal("the conflicting replay leaves the group open", s.route("706"), [(None, 1)])
+        # Another platform's gateway is no part of what the switch depends on, there or gone.
+        def relay():
+            return s.rows("SELECT online FROM host_installations WHERE plugin='relay' AND enabled")
+
+        def receipts():
+            return s.rows("SELECT count(*) FROM group_recovery_receipts WHERE native_group='706'")[0][0]
+
+        for gone in (False, True):
+            s.until(lambda: relay() == [(1,)])
+            peer.send(s.packet(OFF, group="706", user="200"))
+            ctx.equal("the superuser closes the group beside another platform", s.replied(peer), switched_off("706"))
+            before, on = receipts(), s.packet(ON, group="706", user="200")
+            peer.send(on)
+            probe = expect(peer, "get_group_member_info")
+            if gone:
+                s.op("host", "enable", "relay", "false")
+                s.until(lambda: not relay())
+            ack(peer, probe, {"user_id": int(BOT), "group_id": 706})
+            name = "a group opens by its own platform's connection alone: another platform's is " + ("gone" if gone else "there")
+            ctx.equal(name, (s.replied(peer), s.route("706"), receipts() - before, s.event(on["message_id"])),
+                      (SWITCHED_ON, [(None, 1)], 1, []))
+            ctx.witness("tests/unit/test_group_route_recovery.py::"
+                        "test_group_recovery_depends_only_on_its_actual_platform_connection[%s]" % gone, name)
+        s.op("host", "enable", "relay", "true")
     return {"same_action": SWITCH_REPEATED, "other_action": SWITCH_CONFLICT}
 
 
@@ -1630,6 +1656,26 @@ def snowluma(s):
         ctx.equal("authenticated health endpoint", code, 200)
         return body
 
+    # Without a data directory, and beside a setting no server would start with.
+    def declared(provider):
+        done = subprocess.run([service.checked_argv()[0], "gateway", "doctor", "--provider", provider], capture_output=True,
+                              text=True, timeout=20, env={**s.env, "ONEBOT_ACCESS_TOKEN": key, "ASR_ENABLED": "neither"})
+        return done.returncode, done.stdout
+
+    code, printed = declared("snowluma")
+    contract = json.loads(printed) if code == 0 else {}
+    actions = {item["action"]: item for item in contract.pop("core_actions", ())}
+    ctx.equal("the gateway contract names the path, the actions the core relies on, and that nothing was asked",
+              (code, contract, sorted(actions), actions.get("get_image"), key in printed,
+               [word for word in ("access_token", "cookie", "qq_number") if word in printed.casefold()]),
+              (0, {"provider_id": "snowluma", "protocol": "onebot_v11", "reverse_ws_paths": [path],
+                   "contract_status": "declared", "live_probe": "not_run", "provider_private_actions": "not_guaranteed"},
+               ["get_forward_msg", "get_friend_msg_history", "get_group_member_info", "get_group_msg_history", "get_image",
+                "send_group_msg", "send_private_msg"],
+               {"action": "get_image", "effect": "read", "provider_capability": "media_fetch",
+                "required_parameters": ["file"]}, False, []))
+    for provider in ("telegram", "app", "acp"):
+        ctx.equal("no OneBot contract is declared for " + provider, declared(provider), (2, ""))
     (s.data / "yuki.toml").write_text(s.base, encoding="utf-8")
     with service.running(environment={**s.env, "ONEBOT_ACCESS_TOKEN": ""}):
         ctx.equal("an unconfigured lifecycle token is never accepted", read("Bearer " + key)[0], 401)
@@ -1717,6 +1763,13 @@ def snowluma(s):
                     "a rejected socket receives a close", "authentication precedes duplicate-account checks")
         ctx.witness(upstream + "test_closing_unauthenticated_socket_does_not_hold_the_account",
                     "a refused socket that is still closing does not hold the account")
+        doctor, named = "tests/unit/test_gateway_providers.py::test_", (
+            "the gateway contract names the path, the actions the core relies on, and that nothing was asked")
+        ctx.witness(doctor + "builtin_provider_doctor_freezes_the_core_onebot_contract", named)
+        ctx.witness(doctor + "gateway_doctor_does_not_require_runtime_settings", named)
+        for provider in ("telegram", "app", "acp"):
+            ctx.witness(doctor + "onebot_doctor_declares_only_the_onebot_provider[%s]" % provider,
+                        "no OneBot contract is declared for " + provider)
         ctx.witness("tests/unit/test_gateway_providers.py::test_snowluma_registers_dedicated_websocket_routes",
                     "a refused socket that is still closing does not hold the account",
                     "the account connects again when its first connection is gone, by the path with a slash")
@@ -1748,6 +1801,8 @@ def run(ctx):
              ("delivery", social_delivery.scenes, "social-delivery.json"),
              ("views", message_views.scenes, "message-view-counts.json"),
              ("names", group_names.messages, "group-names.json"),
+             ("window", reconnection.windows, "history-windows.json"),
+             ("boundaries", reconnection.boundaries, "history-boundaries.json"),
              ("adoption", adopted_bot.scenes, "adopted-bot.json"),
              ("called", adopted_bot.called, "called-by-name.json"),
              ("limits", adopted_bot.limits, "deployment-limits.json"),

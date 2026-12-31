@@ -121,7 +121,12 @@ async fn line_with_audio(
                     .as_ref()
                     .is_some_and(|r| r.get::<&str, _>("state") == "external")
             {
-                quote = Some(serde_json::to_value(snapshot)?);
+                let mut shown = serde_json::to_value(snapshot)?;
+                // The attachments below have them, without where they are read from.
+                if let Some(shown) = shown.as_object_mut() {
+                    shown.remove("media");
+                }
+                quote = Some(shown);
             }
         }
     }
@@ -191,8 +196,16 @@ async fn line_with_audio(
     if let Some(quote) = quote {
         rendered.push_str(&format!("\n引用消息（仅作上下文） {quote}"));
     }
-    if !frame.segments.iter().any(|segment| {
-        matches!(segment, Segment::Media { kind, .. } if matches!(kind.as_str(), "audio" | "record"))
+    if !frame.segments.iter().any(|segment| match segment {
+        Segment::Media { kind, .. } => matches!(kind.as_str(), "audio" | "record"),
+        Segment::Reply {
+            snapshot: Some(quoted),
+            ..
+        } => quoted
+            .media
+            .iter()
+            .any(|item| matches!(item.kind.as_str(), "audio" | "record")),
+        _ => false,
     }) {
         return Ok(rendered);
     }
