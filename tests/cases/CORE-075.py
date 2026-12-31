@@ -102,6 +102,8 @@ def provenance(ctx):
         called = mentioned(o, "--accept")
         typed = w.say("me", "[提及Agent] 叫我宝宝", group(720))
         ex = o.op("ingress", "claim", called)["execution"]
+        # With its own root this run stays the operator's: Main would take one without for a message to answer.
+        o.op("model", "root", ex, 20, 100000)
 
         def quoted(key, event, quote, ok=True):
             return o.svc.command("operator", "memory", "edit", ex, o.actor, key, json.dumps({

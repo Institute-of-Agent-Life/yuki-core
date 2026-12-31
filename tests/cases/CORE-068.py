@@ -721,7 +721,8 @@ def group_index(ctx, s):
     s.done(g)
     months = o.rows("SELECT months FROM memory_episode_indexes WHERE owner_kind='space' AND owner_id=?", s.space)[0][0]
     s.stop()
-    # A row the index reader cannot decode: the P2.1 read fails, the P1 read does not.
+    # A row the index reader cannot decode: the P2.1 read fails, the P1 read does not. The program text names
+    # the index too, so what is looked for is the index's own heading.
     s.sql(("UPDATE memory_episode_indexes SET months='{\"2026-11\":\"unreadable\"}' WHERE owner_kind='space'"
            " AND owner_id=?", (s.space,)))
     s.start()
@@ -729,7 +730,7 @@ def group_index(ctx, s):
     head, tail = system(g["wire"]), runtime(g["wire"])
     ctx.check("a failed episode index keeps the group's resident segment as rendered", head.endswith(resident))
     ctx.check("a failed episode index puts no index and no new episodes in the turn",
-              "经历目录" not in head and "今天新记下的经历" not in tail)
+              "经历目录（" not in head and "今天新记下的经历" not in tail)
     s.done(g)
     s.stop()
     s.sql(("UPDATE memory_episode_indexes SET months=? WHERE owner_kind='space' AND owner_id=?", (months, s.space)),
