@@ -193,6 +193,27 @@ def edited(ctx, stage, telegram):
     over = "when the old time is over the old still picture goes, and the original and the new one stay"
     ctx.equal(over, held(stage, data, old, new), [True, False, True])
     ctx.witness(PREVIEWS + "test_thumbnail_replacement_does_not_renew_old_preview_lifetime", renewed, over)
+    return same, other
+
+
+def edited_photo(ctx, stage, telegram):
+    """A turn about a photo that is edited before anybody looks at it."""
+    old, new = picture((40, 41, 42)), picture((142, 41, 40))
+    for name, data in (("photo-before", old), ("photo-after", new)):
+        (telegram.folder / "originals" / name).write_bytes(data)
+    event = telegram.say([{"type": "media", "kind": "image", "reference": "photo-before"},
+                          {"type": "text", "text": "看看"}], accept=True)
+    native = telegram.native
+    stage.studio.event = event
+    stage.studio.body, stage.studio.answer = stage.o.wire(stage.http)
+    telegram.say([{"type": "media", "kind": "image", "reference": "photo-after"}], edits=native)
+    stage.studio.call("view_file", {"event_id": event, "attachment": 0, "question": "画面"}, "look-after-edit")
+    pictures = shown(stage.studio.body, "look-after-edit")
+    stage.close()
+    only = "a turn begun before its photo was edited is shown the new photo, and the old one is never fetched"
+    ctx.equal(only, (pictures, telegram.read("photo-before"), telegram.read("photo-after")), ([new], 0, 1))
+    ctx.witness("tests/integration/test_media_cache_owner_regressions.py::"
+                "test_actual_edit_ignores_old_shared_reuse_candidate", only)
 
 
 def underway(ctx, stage, telegram):
@@ -332,3 +353,5 @@ def looked(ctx, stage, telegram, shared, stillborn):
     ctx.equal(honest, ("resource_unavailable" in said, pictures, held(stage, data)), (True, [], [True]))
     ctx.witness(PREVIEWS + "test_failed_preview_does_not_fail_original_or_permanent_collection[attachment_tools0]",
                 alone, honest)
+    ctx.witness("tests/integration/test_telegram_sticker_inputs.py::"
+                "test_preview_download_failure_does_not_misclassify_native_tgs[attachment_tools0]", alone, honest)

@@ -15,7 +15,9 @@ from tests.harness.stickers import Chat, Stage
 from tests.peers.chat.recorder import Recorder
 
 EDITS = "tests/integration/test_plugin_vision_source_edits.py::"
-PER_SENDER = 4
+SHARED = "tests/unit/test_shared_inbound_media.py::"
+FAILS = "tests/unit/test_vision_retry_configuration.py::test_vision_failure_makes_one_http_request"
+PER_SENDER = 6
 
 
 class Eyes(queue.Queue):
@@ -23,13 +25,15 @@ class Eyes(queue.Queue):
 
     def __init__(self):
         super().__init__()
-        self.asked, self.lose = [], False
+        self.asked, self.lose, self.refuse = [], False, 0
 
     def put(self, item, *args, **kwargs):
         body = json.loads(item[1])
         self.asked.append(body)
         if self.lose:
             return item[2].put(None)
+        if self.refuse:
+            return item[2].put(({"error": {"message": "no"}}, 0, self.refuse))
         content = json.dumps({"items": [{"index": n + 1, "description": digest(each)} for n, each in enumerate(inline(body))],
                               "overall_description": digest(inline(body)[0])})
         item[2].put(({"choices": [{"finish_reason": "stop", "message": {"content": content}}],
@@ -123,7 +127,8 @@ def sources(ctx, looker):
     ctx.equal(twins, (len(set(events)), told, len(asked) - before, telegram.read("twin-photo")),
               (2, [looker.shown()] * 2, 1, 2))
     ctx.witness(EDITS + "test_distinct_native_events_reuse_the_same_content_hash_observation", twins)
-    return event
+    ctx.witness(SHARED + "test_same_locator_in_new_message_does_not_share_original", twins)
+    return event, (once, replaced)
 
 
 def bounds(ctx, looker, photo):
@@ -132,25 +137,32 @@ def bounds(ctx, looker, photo):
     looker.rested()
     before = len(asked)
     event, native = looker.open(looker.photo("asked-photo", (10, 90, 90)))
-    questions = ["不用看文字，只看颜色", "No OCR.\n  Only colours.", ""]
-    for question in questions:
+    looker.look(question="")
+    change(looker.stage, "UPDATE vision_observations SET prompt='an earlier wording' WHERE execution="
+           "(SELECT execution FROM vision_observations ORDER BY rowid DESC LIMIT 1)")
+    questions = ["不用看文字，只看颜色", "不关心奶龙，只看背景", "No OCR.\n  Only colours.", ""]
+    for question in (*questions, questions[0]):
         looker.look(question=question)
     texts = [body["messages"][1]["content"][-1]["text"] for body in asked[before:]]
-    ctx.equal("a plugin's question reaches the vision model as it is, and without one the picture is described",
-              [text.split("\n\n只根据图片中可见")[0] for text in texts], [*questions[:2], "描述图片的主要内容。"])
+    literal = "a plugin's question reaches the vision model as it is, and without one the picture is described"
+    ctx.equal(literal, [text.split("\n\n只根据图片中可见")[0] for text in texts],
+              ["描述图片的主要内容。", *questions[:3], "描述图片的主要内容。"])
+    plain = "a plugin's look asks for no mode of its own"
+    ctx.equal(plain, ["analysis_mode" in json.dumps(body) for body in asked[before:]], [False] * 5)
+    ctx.witness(EDITS + "test_question_and_media_reach_vision_without_guessed_modes", literal, plain)
     twice = looker.look(question="两次一起问", times=2)
     ctx.equal("two that ask the same at once are told the same by one look",
-              (twice[0] == twice[1], twice[0]["ok"], len(asked) - before), (True, True, 4))
+              (twice[0] == twice[1], twice[0]["ok"], len(asked) - before), (True, True, 6))
     ctx.equal("one more look than a sender has in a minute is refused, and what is known is still told",
-              (looker.look(question="第五个问题"), looker.look(question="")[0]["ok"], len(asked) - before),
-              ([{"ok": False, "observation": None, "error": "vision.rate_limited"}], True, 4))
+              (looker.look(question="又一个问题"), looker.look(question="")[0]["ok"], len(asked) - before),
+              ([{"ok": False, "observation": None, "error": "vision.rate_limited"}], True, 6))
     looker.stage.close()
     looker.rested()
 
     looker.open()
     ctx.equal("a message without a picture has nothing to look at",
               (looker.look(), looker.look(event=event)[0]["ok"], looker.look(event=1 << 40), len(asked) - before),
-              ([{"ok": False, "observation": None, "error": "vision.no_current_media"}], True, [{"denied": -32003}], 4))
+              ([{"ok": False, "observation": None, "error": "vision.no_current_media"}], True, [{"denied": -32003}], 6))
     looker.stage.close()
     looker.open({"type": "reply", "native_id": native})
     ctx.equal("a message without a picture is asked about with the one it answers", looker.seen(question=""),
@@ -165,7 +177,16 @@ def bounds(ctx, looker, photo):
               (lost, len(asked) - before, o.rows(
                   "SELECT x.state,t.state FROM executions x JOIN model_attempts t ON t.logical=x.origin "
                   "WHERE x.origin LIKE 'plugin-aux:vision:%' ORDER BY x.rowid DESC LIMIT 1")),
-              ([{"ok": False, "observation": None, "error": "vision.outcome_unknown"}], 5, [("held", "unknown")]))
+              ([{"ok": False, "observation": None, "error": "vision.outcome_unknown"}], 7, [("held", "unknown")]))
+    looker.stage.close()
+    looker.open(looker.photo("refused-photo", (10, 90, 10)))
+    for status in (401, 429, 503):
+        looker.eyes.refuse, known = status, len(asked)
+        answer, = looker.look(question=f"状态 {status}")
+        once = f"a look the vision model answers with {status} is one request and no observation"
+        ctx.equal(once, (answer["ok"], answer["observation"], len(asked) - known), (False, None, 1))
+        ctx.witness(f"{FAILS}[{status}]", once)
+    looker.eyes.refuse = 0
     looker.stage.close()
     ctx.equal("every look stands in the usage records as one paid request, without the picture",
               o.rows("SELECT count(*),sum(r.route_task='vision'),max(instr(r.request_json,'/9j/')) FROM model_attempts t "
@@ -195,12 +216,16 @@ def scenes(ctx):
         with stage.running():
             telegram.online()
             looker.online()
-            bounds(ctx, looker, sources(ctx, looker))
+            photo, photos = sources(ctx, looker)
+            bounds(ctx, looker, photo)
         looks = len(eyes.asked)
         stage.sees(connection)
         http.wires = Chat()
         with stage.running():
             telegram.online()
-            sticker_previews.edited(ctx, stage, telegram)
+            captioned = sticker_previews.edited(ctx, stage, telegram)
+            sticker_previews.edited_photo(ctx, stage, telegram)
+        ctx.witness("tests/unit/test_emoji_chain_repairs.py::test_attachment_origin_ignores_caption_and_segment_text",
+                    *photos, *captioned)
         ctx.equal("a chat model that sees leaves the separate vision connection alone", len(eyes.asked), looks)
         return {"vision": "stand-in", "looks": looks, "edits": stage.o.rows("SELECT count(*) FROM media_edits")}
