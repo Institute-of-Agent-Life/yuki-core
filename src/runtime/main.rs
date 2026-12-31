@@ -107,16 +107,45 @@ impl Config {
         if let Some(pinned) = &self.pinned_contract {
             return pinned.clone();
         }
+        let mut hashed = self.clone();
+        hashed.untime();
         format!(
             "chat-v1:{:x}",
-            Sha256::digest(serde_json::to_vec(self).expect("profile serializes"))
+            Sha256::digest(serde_json::to_vec(&hashed).expect("profile serializes"))
         )
     }
+    /// Leaves out how long connecting may take: that changes nothing a model is sent, so what was begun under
+    /// one time goes on under another (oracle: `connect_timeout_seconds` is never part of a revision).
+    fn untime(&mut self) {
+        let Some(binding) = &mut self.profile_binding else {
+            return;
+        };
+        if let Some(profile) = binding.profile.as_object_mut() {
+            profile.remove("connect_timeout_seconds");
+        }
+        if let Some(search) = &mut binding.search_profile {
+            search.untime();
+        }
+        binding.fallbacks.iter_mut().for_each(Self::untime);
+    }
     /// A pinned profile as stored. Its bytes must hash to `contract`, whichever surface wrote
-    /// them. v63 also wrote Code's two settings; Code is retired, so they are read and dropped,
-    /// and the profile keeps the contract it was paid under.
+    /// them, but for the connect timeouts they hold. v63 also wrote Code's two settings; Code is
+    /// retired, so they are read and dropped, and the profile keeps the contract it was paid under.
     pub fn stored(value: &str, contract: &str) -> Result<Self> {
-        if format!("chat-v1:{:x}", Sha256::digest(value.as_bytes())) != contract {
+        let whole = format!("chat-v1:{:x}", Sha256::digest(value.as_bytes())) == contract;
+        if let Ok(mut cfg) = serde_json::from_str::<Self>(value)
+            && serde_json::to_string(&cfg)? == value
+        {
+            if cfg.contract() == contract {
+                return Ok(cfg);
+            }
+            if whole {
+                // Pinned while a connect timeout was still part of the contract.
+                cfg.pinned_contract = Some(contract.to_owned());
+                return Ok(cfg);
+            }
+        }
+        if !whole {
             return Err("original_profile_unavailable".into());
         }
         if let Ok(cfg) = serde_json::from_str::<Self>(value)
@@ -389,7 +418,7 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
         Change::Prepare(exec, soul, audio, changed) => {
             step::prepare(conn, cfg, exec, soul, audio.as_ref(), changed).await
         }
-        Change::Hold(exec, reason) => step::hold(conn, exec, reason).await,
+        Change::Hold(exec, reason) => step::stop(conn, exec, reason).await,
         Change::Reconnect(exec, until) => {
             sqlx::query("UPDATE main_turns SET ready_after=max(ready_after,?) WHERE execution=?")
                 .bind(until)

@@ -8,6 +8,8 @@ use sqlx::{Row, SqliteConnection};
 pub(crate) const INVALID: &str = "LLMInvalidResponseError";
 pub(crate) const NATIVE: &str = "LLMNativeToolError";
 pub(crate) const UNSUPPORTED: &str = "LLMUnsupportedFeatureError";
+/// No usable profile, or none of its key.
+pub(crate) const UNCONFIGURED: &str = "LLMConfigurationError";
 const UNAVAILABLE: &str = "LLMUnavailableError";
 /// The process ended while its request was out.
 pub(crate) const LOST: &str = "work_response_not_persisted";
@@ -64,7 +66,7 @@ fn named(
         ("rejected", Some("quota_exhausted")) => "LLMQuotaExhaustedError",
         ("rejected", Some("model_unavailable")) => "LLMModelUnavailableError",
         ("rejected", Some("invalid_request")) => "LLMInvalidRequestError",
-        ("rejected", Some("credential_missing")) => "LLMConfigurationError",
+        ("rejected", Some("credential_missing")) => UNCONFIGURED,
         ("rejected", _) => "LLMError",
         ("unknown" | "dispatched", _) => match diagnostic {
             Some("timeout") => "LLMTimeoutError",

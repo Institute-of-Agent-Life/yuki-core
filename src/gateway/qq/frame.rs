@@ -110,6 +110,7 @@ pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
             kind: "forward".into(),
             onebot: None,
             sticker: None,
+            name: None,
             reference: id(&data["id"]).ok_or("forward lacks reference")?,
         },
         Some("reply") => Segment::Reply {
@@ -146,6 +147,7 @@ pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
                 reference,
                 onebot,
                 sticker: (kind == "image").then(|| sticker(data)).flatten(),
+                name: id(&data["name"]).or_else(|| id(&data["filename"])),
             }
         }
         Some(kind) => Segment::Opaque {

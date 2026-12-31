@@ -8,8 +8,10 @@ tests/integration/test_model_fallback_chain_e2e.py. Every model is a local vendo
 import json
 import os
 import socket
+import sqlite3
 import threading
 import time
+import tomllib
 import uuid
 from contextlib import closing
 from urllib.error import HTTPError
@@ -149,6 +151,15 @@ class Live(Wire):
         shown = self.o.op("control", "read", "work.get", json.dumps({"id": found}),
                           name="command operator control read work.get succeeds")
         return shown["state"], shown["reason"]
+
+    def resume(self, execution):
+        """Its operator has the Work of a turn go on."""
+        found, = self.o.rows("SELECT work FROM work_runs WHERE execution=?", execution)[0]
+        shown = self.o.op("control", "read", "work.get", json.dumps({"id": found}),
+                          name="command operator control read work.get succeeds")
+        self.o.op("control", "write", "work.resume", json.dumps(
+            {"id": found, "request_id": str(uuid.uuid4()), "expected_revision": shown["revision"]}),
+                  name="command operator control write work.resume succeeds")
 
     def reserved(self, execution):
         """How many requests the budget of a turn's root is charged with."""
@@ -433,6 +444,56 @@ def searches(ctx, live, seen):
     seen["searches"] = [kind for _, kind, _ in kinds]
 
 
+def spent(ctx, live, seen):
+    """T3720 and T3327: an answer is one request with the counts it reported, and a search that brought no result has
+    not ended well."""
+    counts = {"chat_completions": {"usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}},
+              "responses": {"usage": {"input_tokens": 4, "output_tokens": 2, "total_tokens": 6}},
+              "anthropic_messages": {"usage": {"input_tokens": 4, "output_tokens": 2, "cache_read_input_tokens": 0,
+                                               "cache_creation_input_tokens": 0}},
+              "gemini": {"usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2, "totalTokenCount": 6}}}
+    for index, (protocol, told) in enumerate(counts.items()):
+        with Vendor(500) as vendor:
+            live.serve((vendor, spoken(protocol)))
+            state, result, rows, _ = live.one(vendor, {**DONE[protocol], **told})
+            name = f"{KINDS[protocol]}: an answer is kept as its words and as one request with the counts it reported"
+            ctx.equal(name, (state, result["text"], vendor.requests,
+                             [[usage.get(key) for key in ("input", "output", "total")] for _, usage, _ in rows]),
+                      ("completed", "done", 1, [[4, 2, 6]]))
+            ctx.witness("tests/unit/test_provider_dispatch_preparation.py::test_success_body_preserves_usage_and_"
+                        f"finished_request_hook[{KINDS[protocol]}-body{index}]", name)
+    with Vendor(500) as vendor:
+        live.serve((vendor, {**spoken("anthropic_messages"), "capabilities": NATIVE, "search_mode": "native"}))
+        for node, content, status in (
+                ("content0-failed", {"type": "web_search_tool_result_error", "error_code": "unavailable"}, "failed"),
+                ("None-in_progress", None, "in_progress")):
+            state, result, _, execution = live.one(vendor, claude(
+                {"type": "server_tool_use", "id": "search-1", "name": "web_search", "input": {"query": "q"}},
+                {"type": "web_search_tool_result", "tool_use_id": "search-1", "content": content}, text("nothing found")))
+            name = f"a search whose result is {status} is told as that, and is the source of nothing"
+            ctx.equal(name, (state, result["citations"], live.inspected(execution)[0]["searches"]),
+                      ("completed", [], [{"id": "search-1", "query": "q", "status": status}]))
+            ctx.witness("tests/unit/test_native_search_provenance.py::test_messages_missing_or_failed_results_never_"
+                        f"become_completed[{node}]", name)
+
+
+def withdrawn(ctx, live, seen):
+    """T3722: what a request rests on is looked at again before it is sent again."""
+    with Vendor(500) as vendor:
+        live.serve((vendor, {"max_retries": 1}))
+        vendor.play(HOLD, chat("done"))
+        event = live.o.human("to be erased")
+        answer = vendor.held.get(timeout=12)
+        live.o.op("privacy", "erase", "forget-refused-origin", live.o.actor, json.dumps([event]), name="command operator privacy erase succeeds")
+        answer.put(({}, 0, 503))
+        time.sleep(3)
+        state, = live.o.rows("SELECT state FROM executions WHERE source=?", event)[0]
+        name = "a refused request whose source was erased meanwhile is not sent again"
+        ctx.equal(name, (vendor.requests, state == "completed"), (1, False))
+        ctx.witness("tests/unit/test_provider_dispatch_preparation.py::"
+                    "test_revocation_during_retry_prevents_the_next_physical_request", name)
+
+
 def bounds(ctx, live, seen):
     """T3733 and T3734: a Work whose paid or unknown request cannot be asked again fails, and says with what."""
     head = "test_runner_preserves_paid_native_boundary_without_requeue_or_local_execution"
@@ -476,9 +537,17 @@ def bounds(ctx, live, seen):
                         "has failed with that and is not asked again")
                 ctx.equal(name, (live.work(execution), vendor.requests, len(live.receipts(execution)), rows),
                           (("failed", reason), 2, 1, [kept]))
-                if failure != "unavailable_with_usage":
-                    ctx.witness(f"{BOUNDS}test_native_transport_unknown_fails_original_activation_without_automatic_"
-                                f"replay[{failure}-GeminiProvider-{searching}]", name)
+                names = [name]
+                if failure == "unavailable_with_usage":
+                    # Upstream keeps the digest of what the provider said; here it is kept whole.
+                    status, said = live.o.rows(
+                        "SELECT t.status_code,t.response FROM model_attempts t JOIN model_requests q ON q.id=t.logical "
+                        "JOIN activations a ON a.id=q.activation WHERE a.execution=? ORDER BY q.rowid DESC,t.ordinal DESC "
+                        "LIMIT 1", execution)[0]
+                    names.append(f"the failed answer is kept with its status, search {'offered' if searching else 'not offered'}")
+                    ctx.equal(names[1], (status, json.loads(said)), (503, paid))
+                ctx.witness(f"{BOUNDS}test_native_transport_unknown_fails_original_activation_without_automatic_"
+                            f"replay[{failure}-GeminiProvider-{searching}]", *names)
     seen["bounds"] = [failure for failure in ("timeout", "authentication", "unavailable_with_usage")]
 
 
@@ -615,6 +684,20 @@ def paid(ctx, live, seen):
                           ("failed", reason, 3, 0, 3, True, [(0, 8)], [(1,), (1,)]))
                 left.append(execution)
                 witnessed.append((f"reported_usage_with_mailbox_keeps_rejection_terminal[{code}-{error}-{reason}]", name))
+            live.serve((vendor, {}))
+            for case, usage in (("missing", {}), ("zero", {"usage": {"total_tokens": 0}})):
+                step = (400, {"error": {"code": "bad_request"}, **usage})
+                execution, status, why, _ = accepted(live, vendor, step, step, DONE["chat_completions"], added=True)
+                once = f"words on a refused request nobody worked for ({case}) are read again: it is asked once more, as it was"
+                ctx.equal(once, (vendor.requests, vendor.bodies[3] == vendor.bodies[2],
+                                 ADDED in json.dumps(vendor.bodies[2], ensure_ascii=False), status, why),
+                          (4, True, True, "failed", "LLMInvalidRequestError"))
+                live.resume(execution)
+                live.o.until(lambda: live.o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
+                goes_on = f"that Work ({case}) can be resumed, and goes on from the same request and its words"
+                begun = plain(vendor.bodies[2]["messages"])
+                ctx.equal(goes_on, (vendor.requests, plain(vendor.bodies[4]["messages"][:len(begun)]) == begun), (5, True))
+                ctx.witness(f"{PAID}bad_request_without_usage_keeps_its_paired_path[{case}]", once, goes_on)
             counted = live.o.rows("SELECT count(*) FROM model_attempts")
         vendor.play(DONE["chat_completions"])
         other.play(DONE["chat_completions"])
@@ -632,10 +715,12 @@ def paid(ctx, live, seen):
 
 
 class Silent:
-    """A place that takes every connection and then says nothing; as a proxy it opens each tunnel first."""
+    """A place that takes every connection and then says nothing; as a proxy it opens each tunnel first, and refuses
+    those it has a status in `refusing` for."""
 
     def __init__(self, proxy=False):
         self.proxy, self.count, self.open = proxy, 0, []
+        self.refusing, self.connects = [], []
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self.accept, daemon=True).start()
@@ -653,7 +738,12 @@ class Silent:
                     head = b""
                     while not head.endswith(b"\r\n\r\n"):
                         head += peer.recv(1) or b"\r\n\r\n"
-                    if head.startswith(b"CONNECT model.test:443 "):
+                    if head.startswith(b"CONNECT model.test:443 ") and self.refusing:
+                        status = self.refusing.pop(0)
+                        self.connects.append(status)
+                        peer.sendall(b"HTTP/1.1 %d Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % status)
+                        peer.close()
+                    elif head.startswith(b"CONNECT model.test:443 "):
                         peer.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                         self.count += 1
                 except OSError:
@@ -695,6 +785,15 @@ def transport(ctx, live, seen):
             name = "a TLS handshake that hangs in a proxy's tunnel ends at the connect timeout"
             ctx.equal(name, (got, took < 10), (expected, True))
             ctx.witness(file + "proxy_tunnel_tls_hang_is_a_connect_timeout", name)
+            proxy.refusing, opened = [502, 403, 502], proxy.count
+            live.point("https://model.test/v1", max_retries=2, **spoken("responses"))
+            execution, state, _ = live.lasted()
+            name = "a proxy that refuses the tunnel is asked twice more, and the turn then ends as one never sent"
+            ctx.equal(name, (state, live.result(execution), proxy.connects, proxy.count - opened, live.o.rows(
+                "SELECT t.state,t.refusal,t.diagnostic FROM model_attempts t JOIN model_requests q ON q.id=t.logical "
+                "JOIN activations a ON a.id=q.activation WHERE a.execution=?", execution)),
+                ("held", None, [502, 403, 502], 0, [("rejected", "connect_failed", None)] * 3))
+            ctx.witness(file + "responses_retries_a_refused_proxy_connect[exhausted]", name)
             got, expected, took = hung(silent, address, 1, max_retries=0, timeout_seconds=600.0, **spoken("responses"))
             name = "without a connect timeout of its own a profile of 600 seconds connects within the 10 of the default"
             ctx.equal(name, (got, 9.5 < took < 15), (expected, True))
@@ -717,6 +816,17 @@ def transport(ctx, live, seen):
                     ctx.equal(name, (state, vendor.requests, [(row[2], bool(row[4])) for row in live.attempts(execution)]),
                               ("held", 1, [("unknown", False)]))
                     ctx.witness(f"{file}cut_reply_is_an_unknown_outcome_without_resend[{protocol}]", name)
+            with Vendor(chat()) as vendor:
+                def revision(model=None, **fields):
+                    live.serve((vendor, fields), model=model)
+                    execution, _ = live.turn()
+                    return live.o.rows("SELECT profile_contract FROM activations WHERE execution=?", execution)[0][0]
+
+                same = {revision(), revision(connect_timeout_seconds=10.0), revision(connect_timeout_seconds=3.0)}
+                used = live.loaded().get("connect_timeout_seconds")
+                name = "how long connecting may take is no part of what a turn is pinned to, and the model is"
+                ctx.equal(name, (len(same), used, revision(model="other") in same), (1, 3.0, False))
+                ctx.witness(file + "profile_revision_ignores_connect_timeout", name)
             live.point(refused_url())
             first = live.admin()[1]["document"]
             unset = "connect_timeout_seconds" in first["profiles"]["head"]
@@ -783,6 +893,49 @@ def renewed(ctx, live, seen):
     seen["renewed"] = hops
 
 
+def stopped(ctx, live, seen):
+    """What ends a Work other than its model request: an error of the program, and a profile that cannot be used."""
+    protocol = "chat_completions"
+
+    def failed(execution):
+        live.o.until(lambda: live.o.rows("SELECT 1 FROM executions WHERE id=? AND state='held'", execution))
+        return live.work(execution)
+
+    with Vendor(500) as vendor:
+        live.serve((vendor, {"max_retries": 0}))
+        vendor.play(BEGIN[protocol], HOLD, DONE[protocol])
+        event = live.o.human("核对资料")
+        answer = vendor.held.get(timeout=12)
+        execution, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+        soul = live.studio.data / "SOUL.md"
+        kept = soul.read_bytes()
+        soul.unlink()
+        try:
+            answer.put((chat(calls=[call("help-1", "yuki", {"command": "help"})]), 0, 200))
+            ended = failed(execution)
+        finally:
+            soul.write_bytes(kept)
+        ctx.equal("a Work whose run an error of the program stopped has failed, and asks nothing more",
+                  (ended, vendor.requests), (("failed", "runner_failed"), 2))
+        vendor.play(BEGIN[protocol], 503, DONE[protocol])
+        event = live.o.human("核对资料")
+        execution, = live.o.until(lambda: live.o.rows(
+            "SELECT x.id FROM executions x JOIN work_runs r ON r.execution=x.id JOIN work_nodes n ON n.id=r.work "
+            "WHERE x.source=? AND n.status='queued'", event))[0]
+        with closing(sqlite3.connect(live.studio.data / "core.sqlite", timeout=10)) as db:
+            key, = db.execute("SELECT 'model-profile-contract:'||value FROM core_meta WHERE key=?",
+                              ("model-profile-execution:" + execution,)).fetchone()
+            pinned, = db.execute("SELECT value FROM core_meta WHERE key=?", (key,)).fetchone()
+            db.execute("UPDATE core_meta SET value='{}' WHERE key=?", (key,))
+            db.commit()
+            ended = failed(execution)
+            db.execute("UPDATE core_meta SET value=? WHERE key=?", (pinned, key))
+            db.commit()
+        ctx.equal("a Work whose own profile cannot be read any more has failed for want of one, and asks no other",
+                  (ended, vendor.requests), (("failed", "LLMConfigurationError"), 2))
+    seen["stopped"] = ["runner_failed", "LLMConfigurationError"]
+
+
 def markup(ctx, live, seen):
     """The first half of T3745: a call that DeepSeek writes as text stays text."""
     written = ('<｜｜DSML｜｜tool_calls><｜｜DSML｜｜invoke name="inspect"><｜｜DSML｜｜parameter name="query" string="true">evidence'
@@ -819,18 +972,40 @@ def context(ctx, live, vendor):
     ctx.witness(WIRE + "test_gemini_native_search_preserves_server_tool_context_across_function_receipt", told, order)
 
 
+def configured(ctx, live):
+    """What every scene below starts from. Where this is wrong they all fail, and this says why."""
+    main = tomllib.loads((live.studio.data / "yuki.toml").read_text())["main"]
+    ctx.equal("the settings all scenes share name no model in [main], and allow the addresses the scenes use",
+              {name: main.get(name) for name in ("endpoint", "model", "allow_remote")},
+              {"endpoint": "", "model": "", "allow_remote": True})
+    profiles = tomllib.loads((live.studio.data / "model_profiles.toml").read_text())["profiles"]
+    ctx.equal("the model file all scenes share holds one profile", list(profiles), ["head"])
+
+
+def loaded(ctx, live):
+    """That the owner took that configuration, and that its operator may save another."""
+    status, found = live.admin()
+    ctx.equal("the owner of all scenes started with that model file, and its operator may read it",
+              (status, list(found["document"]["profiles"]) if status == 200 else found), (200, ["head"]))
+
+
 def run(ctx):
     seen, live = {}, Live(ctx, "model-provider")
+    configured(ctx, live)
     with live.o.svc.running(environment=live.environment()):
+        loaded(ctx, live)
         document(ctx, live, seen)
         health(ctx, live, seen)
         budget(ctx, live, seen)
         refusals(ctx, live, seen)
         sessions(ctx, live, seen)
         searches(ctx, live, seen)
+        spent(ctx, live, seen)
         bounds(ctx, live, seen)
         renewed(ctx, live, seen)
+        stopped(ctx, live, seen)
         markup(ctx, live, seen)
+        withdrawn(ctx, live, seen)
     paid(ctx, live, seen)
     transport(ctx, live, seen)
     ctx.write("model-provider.json", seen)

@@ -88,15 +88,22 @@ pub(crate) fn searches(raw: &str) -> Vec<Value> {
     let parts = &body["candidates"][0]["content"]["parts"];
     let mut made = Vec::new();
     for item in items(&body["output"]).filter(|item| item["type"] == "web_search_call") {
-        made.push(json!({"id":item["id"],"query":item["action"]["query"],"status":item["status"]}));
+        // A status nobody knows is a search that is not known to have ended (oracle NativeToolStatus).
+        let status = item["status"]
+            .as_str()
+            .filter(|status| matches!(*status, "completed" | "failed" | "searching"))
+            .unwrap_or("in_progress");
+        made.push(json!({"id":item["id"],"query":item["action"]["query"],"status":status}));
     }
     for block in items(&body["content"]).filter(|block| block["type"] == "server_tool_use") {
         let found = items(&body["content"]).find(|other| other["tool_use_id"] == block["id"]);
         let status = found.map_or("in_progress", |found| {
             if found["content"].is_array() {
                 "completed"
-            } else {
+            } else if found["content"].is_object() {
                 "failed"
+            } else {
+                "in_progress"
             }
         });
         made.push(json!({"id":block["id"],"query":block["input"]["query"],"status":status}));

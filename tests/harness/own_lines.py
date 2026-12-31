@@ -93,6 +93,12 @@ def relayed(lines):
 
     request, _, q = lines.turn(SECRET)
     (to_group,), q = lines.send(q, "主人让我说一声：周六拍照", target={"space_id": spaces["700"]})
+    # The same call once more. Anything QQ was asked again would come before the next send.
+    plan = o.rows("SELECT p.namespace,p.operation_id FROM social_plans p JOIN executions x ON x.id=p.namespace WHERE x.source=?", request)
+    again = o.op("social", "deliver", *plan[0], o.actor)
+    reply(q, calls=[call("after-replay", "read_chat", {"limit": 1})])
+    wire, q = o.wire(lines.model)
+    receipt = next(json.loads(m["content"]) for m in wire["messages"] if str(m.get("tool_call_id")).startswith("send-"))["data"]
     lines.end(q, request)
     asked, history, q = lines.turn("群里有人在吗", "700")
     name = "what a private message made her say in a group names that message, and nothing of it is in the group"
@@ -100,6 +106,13 @@ def relayed(lines):
               ([("assistant", to_group, "|转达:#%d" % request, "主人让我说一声：周六拍照")], False))
 
     (own,), q = lines.send(q, "群里直接回")
+    once = "the same send asked again is answered from what was sent, which is one message with its text, and QQ gets nothing"
+    ctx.equal(once, (len(plan), again["state"], [part["state"] for part in again["parts"]],
+                     receipt["status"], receipt["event_id"], receipt["delivered_text_available"],
+                     o.rows("SELECT d.event FROM personal_deliveries d JOIN social_outbound s ON s.id=d.outbound WHERE s.namespace=?",
+                            plan[0][0]), [text for _, text in lines.sent]),
+              (1, "confirmed", ["confirmed"], "succeeded", to_group, True, [(to_group,)], ["主人让我说一声：周六拍照", "群里直接回"]))
+    ctx.witness(RELAY + "test_r1_r6_private_to_group_keeps_the_request_without_its_body", name, once)
     (private,), q = lines.send(q, "群里有人找你", target={"person_id": o.actor})
     (other,), q = lines.send(q, "那边的群在问", target={"space_id": spaces["701"]})
     lines.end(q, asked)
@@ -137,6 +150,21 @@ def looked(lines):
     silent = "and asks the platform for nothing"
     ctx.equal(silent, lines.sent[-1], ("send_group_msg", "读到了"))
     ctx.witness(CANONICAL + "test_main_history_empty_arguments_use_recent_without_schema_rejection", name, silent)
+
+
+def woken(lines, goal):
+    """A Work of group 701 that waits a second: the request it wakes with. It goes on waiting."""
+    o = lines.o
+    event, _, q = lines.turn(goal, "701")
+    reply(q, calls=[call("begin-" + goal, "manage_task", {"action": "start", "goal": goal})])
+    _, q = o.wire(lines.model)
+    reply(q, calls=[call("soon-" + goal, "wait", {"for": [{"seconds": 1}]})])
+    o.finished(event)
+    wire, q = o.wire(lines.model)
+    armed = len(o.rows("SELECT 1 FROM work_waits WHERE state='armed'"))
+    reply(q, calls=[call("rest-" + goal, "wait", {"for": [{"seconds": 3600}]})])
+    o.until(lambda: len(o.rows("SELECT 1 FROM work_waits WHERE state='armed'")) == armed + 1)
+    return wire
 
 
 def ordered(lines):
@@ -186,7 +214,8 @@ def ordered(lines):
     _, q = o.wire(lines.model)
     reply(q, calls=[call("soon", "wait", {"for": [{"seconds": 1}]})])
     o.finished(event)
-    _, q = o.wire(lines.model)
+    wire, q = o.wire(lines.model)
+    woke = [lines.marked(wire, "WORK_")]
     (first,), q = lines.send(q, "SEND_b0")
     reply(q, calls=[call("peek", "read_chat", {})])
     _, q = o.wire(lines.model)
@@ -201,6 +230,13 @@ def ordered(lines):
     name = "messages a resumed Work sent with nothing between them are one message of hers"
     ctx.equal(name, carrying, [("assistant", [first, second])])
     ctx.witness(QUEUED + "test_work_lines_with_nothing_between_keep_their_shape", name)
+
+    every = "(?:WORK_|SEND_b)"
+    chat = lines.marked(wire, every)
+    woke.append(lines.marked(woken(lines, "PROJECT_C"), every))
+    name = "a Work that wakes reads what other Works sent meanwhile, in the order it was sent, and so does the next turn"
+    ctx.equal(name, (woke, chat), ([sent, [*sent, first, second]], [*sent, first, second]))
+    ctx.witness(ORDER + "test_sends_seen_by_another_work_wake_keep_event_order", name)
 
 
 def sealed(lines):
@@ -220,6 +256,10 @@ def sealed(lines):
         lines.sealed += one
     reply(q, calls=[call("rest-r", "wait", {"for": [{"seconds": 3600}]})])
     o.finished(event)
+    wake = lines.marked(woken(lines, "PROJECT_Q"), "SEALED_")
+    name = "a Work that wakes after a compaction reads what another sent since, in the order it was sent"
+    ctx.equal(name, wake, lines.sealed[:3])
+    lines.wake = name
     event, _, q = lines.turn("USER_chat1", "701")
     for text in ("SEALED_c0", "SEALED_c1"):
         one, q = lines.send(q, text)
@@ -240,4 +280,4 @@ def reopened(lines):
     name = "after a compaction her messages are read in the order they were sent, before a restart and after it"
     ctx.equal(name, (lines.summary, sorted(lines.sealed), [*lines.shown, lines.marked(wire, "SEALED_")]),
               (True, lines.sealed, [lines.sealed] * 2))
-    # Upstream's test also reads the request of a Work that wakes in between; a resumed Work has no chat history here.
+    ctx.witness(ORDER + "test_sends_after_public_compaction_keep_event_order", name, lines.wake)

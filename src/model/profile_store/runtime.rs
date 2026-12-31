@@ -574,6 +574,67 @@ pub(crate) fn project(baseline: &Config, selected: &Config) -> Result<Config> {
     Ok(cfg)
 }
 
+/// The main model's own key and model, at the address and protocol where its vendor searches; none where the
+/// vendor offers no search, or a gateway's path does not tell (oracle search_defaults and
+/// vendor_policy.search_endpoint).
+fn own_search(main: &Config) -> Option<Config> {
+    let mut own = main.clone();
+    own.native_web_search = true;
+    own.gemini_mixed_tools = false;
+    own.tool_choice = None;
+    own.binding_endpoint = None;
+    let binding = own.profile_binding.as_mut()?;
+    if matches!(
+        binding.profile["search_mode"].as_str(),
+        Some("native" | "both" | "disabled")
+    ) {
+        return None;
+    }
+    binding.search_profile = None;
+    binding.fallbacks.clear();
+    if !matches!(
+        main.protocol,
+        Protocol::Chat | Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy
+    ) {
+        return Some(own);
+    }
+    let vendor = binding.profile["provider"].as_str()?.to_ascii_lowercase();
+    if matches!(
+        vendor.as_str(),
+        "groq" | "mistral" | "siliconflow" | "together" | "fake"
+    ) {
+        return None;
+    }
+    let mut address = reqwest::Url::parse(binding.profile["base_url"].as_str()?).ok()?;
+    let path = address.path().trim_end_matches('/').to_owned();
+    let place = match vendor.as_str() {
+        "deepseek" if matches!(path.as_str(), "" | "/v1") => {
+            own.protocol = Protocol::AnthropicMessages;
+            "/anthropic/v1/messages".to_owned()
+        }
+        "zhipu" if path == "/api/paas/v4" => {
+            own.protocol = Protocol::OpenaiResponses;
+            "/api/v1/responses".to_owned()
+        }
+        "deepseek" | "zhipu" => return None,
+        _ => {
+            own.protocol = Protocol::OpenaiResponses;
+            format!("{path}/responses")
+        }
+    };
+    address.set_path(&place);
+    own.endpoint = address.to_string();
+    binding.id.push_str("_search");
+    binding.profile["thinking_enabled"] = json!(false);
+    if let Some(profile) = binding.profile.as_object_mut() {
+        profile.remove("reasoning_effort");
+    }
+    own.reasoning_effort = None;
+    own.messages_thinking = false;
+    own.thinking_budget = None;
+    Some(own)
+}
+
 pub(crate) async fn search(
     store: &Store,
     execution: &str,
@@ -585,27 +646,44 @@ pub(crate) async fn search(
     }
     let main = current(store).await?.ok_or("main_profile_unavailable")?;
     let main = original(store, execution, main).await?;
-    let selected = main
+    let mut selected = main
         .profile_binding
         .as_ref()
-        .and_then(|b| b.search_profile.as_deref());
-    if let Some(selected) = selected {
-        let policy = baseline
-            .connection
-            .as_ref()
-            .ok_or("independent_search_policy_unavailable")?;
-        let mut profile = project(policy, selected)?;
+        .and_then(|b| b.search_profile.as_deref().cloned());
+    if selected.is_none() && baseline.connection.is_none() {
+        selected = own_search(&main);
+    }
+    if let Some(selected) = &selected {
+        // Without a policy of its own a search has the main model's budget and may write what its profile says.
+        let policy = baseline.connection.clone().unwrap_or_else(|| Config {
+            max_output: selected.max_output,
+            tool_choice: None,
+            binding_endpoint: None,
+            ..(*main).clone()
+        });
+        let mut profile = project(&policy, selected)?;
         profile.native_web_search = true;
         profile.gemini_mixed_tools = false;
         let binding = profile
             .profile_binding
             .as_ref()
             .ok_or("search_profile_unavailable")?;
-        if !binding.profile["capabilities"]
-            .as_array()
-            .is_some_and(|caps| caps.iter().any(|c| c == "native_web_search"))
-        {
+        // What can search is told by vendor and protocol, not by what the profile declares
+        // (oracle vendor_policy.supports_native_search).
+        if matches!(
+            selected.protocol,
+            Protocol::Chat | Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy
+        ) {
             return Err("search_profile_capability_unavailable".into());
+        }
+        // The oracle does not cut what a search may write down to the limit: it makes no such search
+        // (NativeSearchBridge.__init__).
+        if let (Some(default), Some(limit)) = (
+            binding.profile["default_max_output_tokens"].as_i64(),
+            binding.profile["max_output_tokens_limit"].as_i64(),
+        ) && default > limit
+        {
+            return Err("search default exceeds configured provider output limit".into());
         }
         cfg.connection_id = Some(binding.id.clone());
         cfg.credential_namespace = Some(binding.credential_hash.clone());
@@ -677,7 +755,14 @@ pub(crate) async fn current(store: &Store) -> Result<Option<Arc<Config>>> {
 
 pub(crate) async fn pin(db: &mut SqliteConnection, execution: &str, cfg: &Config) -> Result<()> {
     let key = format!("model-profile-contract:{}", cfg.contract());
-    sqlx::query("INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING")
+    // The same contract may come with another connect timeout, and the one used last is kept. A profile read under
+    // an older contract is not written again: its bytes are what that contract hashes.
+    let keep = if cfg.pinned_contract.is_some() {
+        "INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING"
+    } else {
+        "INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value"
+    };
+    sqlx::query(keep)
         .bind(key)
         .bind(serde_json::to_string(cfg)?)
         .execute(&mut *db)
@@ -741,6 +826,68 @@ mod tests {
         );
         let missing = json!({"base_url":shown,"base_url_env":"YUKI_NO_SUCH_ADDRESS"});
         assert!(address(&missing).is_err());
+    }
+
+    #[test]
+    fn a_main_model_searches_at_its_vendors_own_address() {
+        let main = |protocol: Protocol, vendor: &str, base: &str| {
+            let mut cfg = profile("main", "chosen", 9, 0.4);
+            cfg.protocol = protocol;
+            let binding = cfg.profile_binding.as_mut().unwrap();
+            binding.profile["provider"] = json!(vendor);
+            binding.profile["base_url"] = json!(base);
+            cfg
+        };
+        let found = |cfg: &Config| {
+            own_search(cfg).map(|own| (own.endpoint, own.profile_binding.unwrap().id, own.model))
+        };
+        let told = |url: &str| {
+            Some((
+                url.to_owned(),
+                "main_search".to_owned(),
+                "chosen".to_owned(),
+            ))
+        };
+        assert_eq!(
+            found(&main(Protocol::Chat, "DeepSeek", "https://d.example/v1/")),
+            told("https://d.example/anthropic/v1/messages")
+        );
+        assert_eq!(
+            found(&main(
+                Protocol::DeepseekResponsesLegacy,
+                "deepseek",
+                "https://d.example"
+            )),
+            told("https://d.example/anthropic/v1/messages")
+        );
+        assert_eq!(
+            found(&main(
+                Protocol::Chat,
+                "zhipu",
+                "https://z.example/api/paas/v4"
+            )),
+            told("https://z.example/api/v1/responses")
+        );
+        assert_eq!(
+            found(&main(Protocol::Chat, "agm", "https://a.example/v1")),
+            told("https://a.example/v1/responses")
+        );
+        // A gateway's own path does not tell where its search is, and these offer none.
+        assert!(
+            found(&main(
+                Protocol::Chat,
+                "deepseek",
+                "https://d.example/gate/v1"
+            ))
+            .is_none()
+        );
+        assert!(found(&main(Protocol::Chat, "groq", "https://g.example/v1")).is_none());
+        let same = main(Protocol::Gemini, "gemini", "https://g.example/v1beta");
+        let own = found(&same).unwrap();
+        assert_eq!((own.0, own.1.as_str()), (same.endpoint, "main"));
+        let mut inline = main(Protocol::Chat, "agm", "https://a.example/v1");
+        inline.profile_binding.as_mut().unwrap().profile["search_mode"] = json!("native");
+        assert!(found(&inline).is_none());
     }
 
     fn profile(id: &str, model: &str, port: u16, temperature: f64) -> Config {
@@ -817,5 +964,25 @@ mod tests {
             cfg.contract(),
             "chat-v1:e6886aec2046cfe490ed4106c3c05b15c78f653cc9d974c211ac45c22c3f4a29"
         );
+    }
+
+    #[test]
+    fn a_connect_timeout_is_kept_with_a_contract_and_is_no_part_of_it() {
+        let plain = profile("head", "head-model", 1, 0.4);
+        let timed = |seconds: f64| {
+            let mut cfg = plain.clone();
+            cfg.profile_binding.as_mut().unwrap().profile["connect_timeout_seconds"] =
+                json!(seconds);
+            cfg
+        };
+        assert_eq!(timed(3.0).contract(), plain.contract());
+        let raw = serde_json::to_string(&timed(3.0)).unwrap();
+        let read = Config::stored(&raw, &plain.contract()).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), raw);
+        // One pinned while it was a part goes on under the contract it has.
+        let whole = format!("chat-v1:{}", super::super::digest(raw.as_bytes()));
+        assert_eq!(Config::stored(&raw, &whole).unwrap().contract(), whole);
+        let other = raw.replace("head-model", "other-model");
+        assert!(Config::stored(&other, &plain.contract()).is_err());
     }
 }
