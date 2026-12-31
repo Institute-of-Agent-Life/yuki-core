@@ -72,7 +72,7 @@ def drawn(*pictures, **extra):
              "usage": DRAWN_USAGE, **extra}, 0)
 
 
-def failed(status, code, message="", **extra):
+def failed(status, code, message="", /, **extra):
     return {"error": {"code": code, "message": message, **extra}}, 0, status
 
 
