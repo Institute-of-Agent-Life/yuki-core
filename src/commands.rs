@@ -16,6 +16,7 @@ mod run;
 pub(crate) mod secrets;
 mod settings;
 mod skills;
+mod sticker;
 
 use crate::{
     Result,

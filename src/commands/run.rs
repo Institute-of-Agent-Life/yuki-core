@@ -256,6 +256,7 @@ pub(super) async fn run(
         "operation" => operation(&call, name, rest).await,
         "work" => work(&call, name, rest).await,
         "plugin" => plugin(&call, name, rest).await,
+        "sticker" => super::sticker::run(&call, name, rest).await,
         "memory" => memory(&call, name, rest).await,
         "environment" => super::ops::environment(&call, name, rest).await,
         "logs" => super::ops::logs(&call, rest).await,
