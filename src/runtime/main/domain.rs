@@ -242,7 +242,8 @@ pub async fn admit_human(
         return Ok(());
     }
     let group = row.try_get::<&str, _>("scope")? == "group";
-    let waits = crate::settings::get()
+    let waits = crate::settings::stored::of_entry(conn, &entry)
+        .await?
         .conversation
         .quiet_ms
         .filter(|_| group);

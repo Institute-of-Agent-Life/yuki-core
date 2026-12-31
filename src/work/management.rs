@@ -178,6 +178,48 @@ pub(crate) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) 
     };
     Ok(json!({"items":items,"next_cursor":next}))
 }
+/// Cancel what a person has open in one conversation, with everything under it. Returns how many.
+pub(crate) async fn stop_open(
+    db: &mut SqliteConnection,
+    entry: &str,
+    root: &str,
+    key: &str,
+) -> Result<usize> {
+    const OPEN: &str = "status NOT IN('completed','cancelled','failed')";
+    let open: Vec<(String, String)> = sqlx::query_as(&format!(
+        "SELECT w.id,w.owner_execution FROM work_nodes w JOIN persons p ON p.id=w.principal
+         WHERE w.entry=? AND coalesce(p.current_root,p.id)=? AND w.{OPEN}
+          AND NOT EXISTS(SELECT 1 FROM work_nodes above WHERE above.id=w.parent AND above.{OPEN})
+         ORDER BY w.id"
+    ))
+    .bind(entry)
+    .bind(root)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, manager) in &open {
+        super::control::halt(
+            db,
+            None,
+            manager,
+            key,
+            id,
+            "cancelled",
+            "hard_boundary",
+            false,
+        )
+        .await?;
+        sqlx::query("UPDATE personal_work_revisions SET revision=revision+1 WHERE work=?")
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("UPDATE work_admin_metadata SET reason='hard_boundary' WHERE work=?")
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(open.len())
+}
+
 pub(crate) async fn mutate(
     db: &mut SqliteConnection,
     id: &str,

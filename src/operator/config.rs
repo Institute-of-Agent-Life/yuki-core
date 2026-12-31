@@ -144,6 +144,11 @@ pub(crate) enum Authority {
     },
     /// The person whose chat command this execution is.
     Chat(String),
+    /// The person behind the turn in which Yuki makes this call of her `yuki` tool.
+    Tool {
+        execution: String,
+        operation: String,
+    },
 }
 
 /// What Yuki 4.2.1 gives an administrator besides the v4 list (admin/control_resolution.py).
@@ -174,8 +179,16 @@ pub(crate) async fn member(
     db: &mut SqliteConnection,
     authority: &Authority,
 ) -> Result<Option<String>> {
-    let Authority::Chat(execution) = authority else {
-        return Ok(None);
+    let execution = match authority {
+        Authority::Chat(execution) => execution,
+        Authority::Tool { execution, .. } => {
+            // Behind a turn of her own stands nobody, who owns nothing.
+            return Ok(match crate::commands::model::person(db, execution).await? {
+                Some(person) => (!person.admin).then_some(person.root),
+                None => Some(String::new()),
+            });
+        }
+        _ => return Ok(None),
     };
     let (root, admin): (String, bool) = sqlx::query_as("SELECT r.id,r.admin FROM executions x JOIN persons p ON p.id=x.original_actor AND p.enabled JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled WHERE x.id=?")
         .bind(execution).fetch_optional(db).await?.ok_or("unauthenticated")?;
@@ -215,6 +228,28 @@ pub(crate) async fn authorize(
                 });
             }
             return person_access(owner, !own, capability);
+        }
+        Authority::Tool {
+            execution,
+            operation,
+        } => {
+            let actor: String = sqlx::query_scalar("SELECT x.original_actor FROM operations o JOIN executions x ON x.id=o.namespace WHERE o.namespace=? AND o.operation_id=? AND o.target='yuki' AND o.state='intent'")
+                .bind(execution).bind(operation).fetch_optional(&mut *db).await?.ok_or("unauthenticated")?;
+            crate::runtime::effects::authorize(db, execution, &actor, true).await?;
+            let person = crate::commands::model::person(db, execution).await?;
+            let admin = person.as_ref().is_some_and(|person| person.admin);
+            if !admin && CHAT_MEMBER.contains(&capability)
+                || admin && CHAT_ADMIN.contains(&capability)
+            {
+                return Ok(Actor {
+                    namespace: person.as_ref().map_or_else(
+                        || format!("execution:{execution}"),
+                        |person| format!("person:{}", person.id),
+                    ),
+                    source_person: person.map(|person| person.id),
+                });
+            }
+            return person_access(person.ok_or("forbidden")?.id, admin, capability);
         }
         Authority::Os => {
             return Ok(Actor {

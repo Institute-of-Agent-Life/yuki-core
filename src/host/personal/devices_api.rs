@@ -389,11 +389,16 @@ async fn link(
 async fn directory(s: &Store, h: &HeaderMap) -> Result<Value> {
     let mut db = s.readers().begin().await?;
     let who = authorize(&mut db, h, Purpose::Chat).await?;
+    owned(&mut db, &who.root).await
+}
+
+/// A person's paired computers and the agents on them.
+pub(super) async fn owned(db: &mut SqliteConnection, root: &str) -> Result<Value> {
     let rows=sqlx::query("SELECT d.id,d.label,l.connection,l.capabilities FROM personal_devices d
         JOIN device_origins o ON o.device_id=d.id JOIN persons p ON p.id=o.original_person AND p.enabled
         LEFT JOIN agent_links l ON l.device=d.id WHERE d.purpose='connector' AND d.revoked IS NULL
         AND coalesce(p.current_root,p.id)=? ORDER BY d.created,d.id")
-        .bind(&who.root).fetch_all(&mut *db).await?;
+        .bind(root).fetch_all(&mut *db).await?;
     let mut devices = vec![];
     let mut instances = vec![];
     for row in rows {
@@ -545,7 +550,8 @@ async fn record_event(db: &mut SqliteConnection, who: &Principal, v: &Value) -> 
     if terminal {
         // A command this Host sent out names its run after its call. A short one ends before that
         // call has settled, so the call itself vouches for the report.
-        let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_calls WHERE handle=?1 AND handle=?2 AND method='tool.call' AND state NOT IN('queued','not_dispatched') AND json_extract(args,'$.device_id')=?3)")
+        // Its record still does when the message behind it was forgotten and the arguments are gone.
+        let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_calls WHERE handle=?1 AND handle=?2 AND method='tool.call' AND state NOT IN('queued','not_dispatched') AND (json_extract(args,'$.device_id')=?3 OR EXISTS(SELECT 1 FROM terminal_work_calls WHERE handle=?1 AND device=?3)))")
             .bind(operation)
             .bind(text(&v["request_id"])?)
             .bind(&who.device)
@@ -575,6 +581,14 @@ async fn record_event(db: &mut SqliteConnection, who: &Principal, v: &Value) -> 
        DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint=excluded.fingerprint RETURNING event_id")
         .bind(&who.device).bind(event).bind(operation).bind(terminal).bind(credentials::hash(&v.to_string())).bind(kind)
         .fetch_optional(db).await?.ok_or("request_conflict")?;
+    if terminal
+        && kind == "completed"
+        && let Some(exit) = crate::host::terminal_work::Exit::of(operation, &v["result"])
+        && exit.run == operation
+    {
+        // Stored with the report, so it is acknowledged only once the Host has it.
+        crate::host::terminal_work::ended(db, &exit, None).await?;
+    }
     Ok(json!({"type":"ack","event_id":event}))
 }
 
@@ -710,6 +724,17 @@ async fn runs(
         }
         if !v["pending"].is_boolean() {
             v["pending"] = json!(true);
+        }
+        // The first answer only said how it began; its record knows how it stands.
+        if let Some((status, pending, code)) =
+            crate::host::terminal_work::standing(db, row.get("request_id")).await?
+        {
+            v["uncertain"] = json!(status == "unknown");
+            v["status"] = json!(status);
+            v["pending"] = json!(pending);
+            if code.is_some() {
+                v["exit_code"] = json!(code);
+            }
         }
         items.push(v);
         if items.len() > q.count()? {

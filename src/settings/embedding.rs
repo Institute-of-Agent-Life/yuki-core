@@ -72,9 +72,9 @@ impl Connection {
             Some("qwen_dashscope") => Some(Dialect::QwenDashscope),
             Some("openai_compatible") => Some(Dialect::OpenaiCompatible),
             Some(_) => {
-                return Err(
-                    "MEMORY_EMBEDDING_PROVIDER must be qwen_dashscope or openai_compatible".into(),
-                );
+                return Err(crate::refused(
+                    "MEMORY_EMBEDDING_PROVIDER must be qwen_dashscope or openai_compatible",
+                ));
             }
         };
         let dimensions = env

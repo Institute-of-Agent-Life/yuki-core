@@ -140,7 +140,8 @@ pub(super) async fn scoped(
     }
     let settings = &crate::settings::get().retrieval;
     let candidates = q.candidates(settings.lexical_candidates);
-    let index = store.vectors.as_ref().map(|e| Index {
+    let vectors = store.vectors.as_ref().filter(|_| settings.semantic());
+    let index = vectors.map(|e| Index {
         profile: e.profile.identity(),
         dimension: e.profile.dimensions,
         max_chars: e.profile.max_characters,

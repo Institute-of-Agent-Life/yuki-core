@@ -298,6 +298,11 @@ pub fn precheck(name: &str, args: &Value) -> Option<Refusal> {
 /// with status unknown where an effect may already have happened. Execution facts stay in the
 /// receipt.
 pub fn model_payload(tool: &str, receipt: &Value) -> Value {
+    if receipt["state"] == "failed"
+        && let Some(told) = command_failure(tool, &receipt["result"])
+    {
+        return told;
+    }
     let mut data = payload(receipt);
     if receipt["state"] == "confirmed" {
         present(tool, &mut data);
@@ -318,6 +323,68 @@ const COMMAND_INTERNAL: [&str; 11] = [
     "pending",
     "error",
 ];
+fn commands(builtin: Option<Builtin>) -> bool {
+    matches!(
+        builtin,
+        Some(Builtin::RunCommand | Builtin::ReadCommand | Builtin::ControlCommand)
+    )
+}
+/// Upstream command_view: the run is `id`, a pending run is running, bookkeeping stays out.
+fn command_view(map: &mut Map<String, Value>) {
+    let run = map.get("run_id").and_then(Value::as_str).map(str::to_owned);
+    let pending = map.get("pending") == Some(&Value::Bool(true));
+    map.retain(|k, v| !v.is_null() && !COMMAND_INTERNAL.contains(&k.as_str()));
+    if let Some(run) = run {
+        map.entry("id").or_insert(json!(run));
+    }
+    if pending {
+        map.entry("status").or_insert(json!("running"));
+    }
+    if let Some(cursor) = map.get_mut("next_cursor")
+        && let Some(n) = cursor.as_i64()
+    {
+        *cursor = json!(n.to_string());
+    }
+}
+/// An answer with an error that is about a known run (upstream _command_detail): how the run ended when it
+/// did, else only that this call failed. Nothing here says that the command did not run.
+fn command_failure(tool: &str, result: &Value) -> Option<Value> {
+    let builtin = Builtin::from_name(tool).filter(|b| commands(Some(*b)))?;
+    let mut data = result["data"].as_object()?.clone();
+    if !data.get("run_id").is_some_and(Value::is_string) {
+        return None;
+    }
+    let error = result["error"].as_str().filter(|e| !e.is_empty())?;
+    let ended = data.get("pending") != Some(&Value::Bool(true))
+        && matches!(
+            data.get("status").and_then(Value::as_str),
+            Some("succeeded" | "failed" | "cancelled")
+        );
+    let said = data.remove("message");
+    let message = match said.as_ref().and_then(Value::as_str) {
+        _ if ended => format!(
+            "命令已经结束：{}",
+            match error {
+                "timeout" => "超过 timeout_seconds 设的时限，被停止",
+                "cancelled" => "被取消",
+                "cancelled_before_launch" => "启动前被取消，没有执行",
+                "environment_restored" => "环境还原或重建，运行中断",
+                "environment_recreated" => "环境重启或重建，运行中断",
+                "environment_stopped" => "环境停止，运行中断",
+                other => other,
+            }
+        ),
+        Some(said) => said.to_owned(),
+        None if builtin == Builtin::ReadCommand => "这次读取没有结果，不代表原命令失败".to_owned(),
+        None if builtin == Builtin::ControlCommand => "控制没有执行".to_owned(),
+        None => "执行没有完成".to_owned(),
+    };
+    command_view(&mut data);
+    data.insert("ok".into(), json!(false));
+    data.insert("error".into(), json!(error));
+    data.insert("message".into(), json!(message));
+    Some(Value::Object(data))
+}
 /// A domain result keeps its own page position; the contract hands the model an opaque string
 /// it passes back unchanged as cursor.
 fn present(tool: &str, data: &mut Value) {
@@ -336,20 +403,8 @@ fn present(tool: &str, data: &mut Value) {
     let Some(map) = data.as_object_mut() else {
         return;
     };
-    if matches!(
-        builtin,
-        Some(Builtin::RunCommand | Builtin::ReadCommand | Builtin::ControlCommand)
-    ) {
-        // Upstream command_view: the run is `id`, a pending run is running, bookkeeping stays out.
-        let run = map.get("run_id").and_then(Value::as_str).map(str::to_owned);
-        let pending = map.get("pending") == Some(&Value::Bool(true));
-        map.retain(|k, v| !v.is_null() && !COMMAND_INTERNAL.contains(&k.as_str()));
-        if let Some(run) = run {
-            map.entry("id").or_insert(json!(run));
-        }
-        if pending {
-            map.entry("status").or_insert(json!("running"));
-        }
+    if commands(builtin) {
+        command_view(map);
     }
     if builtin == Some(Builtin::ReadResult)
         && let Some(offset) = map.remove("next_offset")
@@ -517,6 +572,13 @@ mod tests {
         assert_eq!(
             model_payload("run_command", &receipt),
             json!({"id":"r","status":"running","next_cursor":"3","output":"a"})
+        );
+        let stopped = json!({"state":"failed","result":{"ok":false,"error":"timeout","data":
+            {"run_id":"r","status":"failed","pending":false,"exit_code":-15,"next_cursor":3,"output":"a"}}});
+        assert_eq!(
+            model_payload("run_command", &stopped),
+            json!({"ok":false,"error":"timeout","message":"命令已经结束：超过 timeout_seconds 设的时限，被停止",
+                "id":"r","status":"failed","exit_code":-15,"next_cursor":"3","output":"a"})
         );
         let copied = json!({"state":"confirmed","result":{"ok":true,"data":{"size":1}}});
         assert_eq!(model_payload("copy_file", &copied), json!({"size":1}));

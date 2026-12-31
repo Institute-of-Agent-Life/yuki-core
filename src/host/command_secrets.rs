@@ -107,7 +107,8 @@ async fn perform(
             .await?
         }
     };
-    if let Some(run) = answer["run_id"].as_str() {
+    let run = answer["run_id"].as_str().map(str::to_owned);
+    if let Some(run) = &run {
         write(
             store,
             Change::Callback(
@@ -126,11 +127,13 @@ async fn perform(
         .map(str::to_owned);
     if answer["uncertain"] == true
         || error.is_some() && answer["status"] == "unknown"
-        || error.as_deref() == Some("unknown_request")
+        || run.is_none() && !error.as_deref().is_some_and(super::terminal_work::unsent)
     {
         return Ok(Outcome::Unknown);
     }
-    if let Some(error) = error {
+    if let Some(error) = &error
+        && run.is_none()
+    {
         let message = answer["message"]
             .as_str()
             .unwrap_or(match error.as_str() {
@@ -138,12 +141,16 @@ async fn perform(
                 _ => "命令没有执行",
             })
             .to_owned();
-        return Ok(Outcome::Refused(error, message));
+        return Ok(Outcome::Refused(error.clone(), message));
     }
     if let Some(map) = answer.as_object_mut() {
         map.retain(|key, value| !value.is_null() && !INTERNAL.contains(&key.as_str()));
     }
-    Ok(Outcome::Done(answer))
+    Ok(match error {
+        // It ran: the answer keeps its run and its exit.
+        Some(error) => Outcome::Failed(error, answer),
+        None => Outcome::Done(answer),
+    })
 }
 
 /// The person who may use their credentials here and the people merged into them: only the author of the
@@ -217,7 +224,7 @@ async fn owners(
 }
 
 /// Whether the message holds words its author typed or said. Quotes, mentions and files are not theirs.
-async fn spoken(db: &mut SqliteConnection, event: i64, envelope: &str) -> Result<bool> {
+pub(crate) async fn spoken(db: &mut SqliteConnection, event: i64, envelope: &str) -> Result<bool> {
     let frame: Frame = serde_json::from_str(envelope)?;
     if !matches!(frame.kind, Kind::Message) {
         return Ok(false);

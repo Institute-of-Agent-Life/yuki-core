@@ -211,7 +211,9 @@ pub async fn pinned(
         // Code projection is retired; the column keeps what earlier executions recorded.
         .bind(false)
         .bind(
-            cfg.result_page_budget
+            crate::settings::get()
+                .result_page()
+                .or(cfg.result_page_budget)
                 .unwrap_or(super::results::DEFAULT_PAGE) as i64,
         )
         .bind(

@@ -10,7 +10,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     time::Duration,
@@ -173,7 +173,7 @@ pub(super) async fn gone(store: &Store, path: &str) -> Result<Value> {
     Ok(json!({"removed":true}))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_uppercase())
         && name
@@ -185,7 +185,7 @@ fn valid_name(name: &str) -> bool {
 /// Store one value for a person who may use it. The writers' lock is held from before the person is looked up
 /// until the file is written: a forget that is already done is seen, and a later one clears the file after
 /// this. The refusals are upstream's codes and repeat nothing.
-pub(super) async fn save(store: &Store, person: &str, name: &str, value: &str) -> Result<Value> {
+pub(crate) async fn save(store: &Store, person: &str, name: &str, value: &str) -> Result<Value> {
     if !valid_name(name) {
         return Err("invalid_name".into());
     }
@@ -296,25 +296,68 @@ pub(crate) fn start(store: Store) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// The names of one person's command secrets. The values stay in the file.
-pub(crate) fn names(path: &Path, person: &str) -> Result<Vec<String>> {
+/// What `owners`, one person and the people merged into them, saved: each name and when a command last used
+/// it. The values stay in the file.
+pub(crate) fn names(path: &Path, owners: &[String]) -> Result<BTreeMap<String, Option<String>>> {
+    let entries = read(path)?;
+    let mut found = BTreeMap::new();
+    // The person's own entry is read last, so it wins over one a merge brought.
+    for owner in owners.iter().rev() {
+        let saved = entries.get(owner).and_then(Value::as_object);
+        for (name, saved) in saved.into_iter().flatten() {
+            found.insert(name.clone(), saved["last_use"].as_str().map(str::to_owned));
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a text holds anybody's saved value. The answer names neither the value nor its owner.
+pub(crate) fn contains_value(path: &Path, text: &str) -> Result<bool> {
+    Ok(read(path)?
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(Map::values)
+        .filter_map(|saved| saved["value"].as_str())
+        .any(|value| !value.is_empty() && text.contains(value)))
+}
+
+fn read(path: &Path) -> Result<Map<String, Value>> {
     let folder = path.parent().ok_or(UNAVAILABLE)?;
     if !folder.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(Map::new());
     }
-    let Some(current) = Root::open(&folder.canonicalize()?)?.snapshot_optional(FILE)? else {
-        return Ok(Vec::new());
-    };
-    if current.data.is_empty() {
-        return Ok(Vec::new());
+    match Root::open(&folder.canonicalize()?)?.private_snapshot_optional(FILE)? {
+        Some(current) if !current.data.is_empty() => {
+            serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE.into())
+        }
+        _ => Ok(Map::new()),
     }
-    let entries: Map<String, Value> =
-        serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE)?;
-    Ok(entries
-        .get(person)
-        .and_then(Value::as_object)
-        .map(|named| named.keys().cloned().collect())
-        .unwrap_or_default())
+}
+
+/// Take a name away from every one of `owners`. Says whether one of them had it.
+pub(crate) fn remove(path: &Path, owners: &[String], name: &str) -> Result<bool> {
+    let folder = path.parent().ok_or(UNAVAILABLE)?;
+    if !folder.try_exists()? {
+        return Ok(false);
+    }
+    let _held = hold(&folder.join(LOCK))?;
+    let mut entries = read(path)?;
+    let mut removed = false;
+    for owner in owners {
+        if let Some(saved) = entries.get_mut(owner).and_then(Value::as_object_mut) {
+            removed |= saved.remove(name).is_some();
+            if saved.is_empty() {
+                entries.remove(owner);
+            }
+        }
+    }
+    if removed {
+        let root = Root::open(&folder.canonicalize()?)?;
+        root.unlink(STAGED)?;
+        root.stage(STAGED, &serde_json::to_vec(&entries)?)?;
+        root.replace(STAGED, FILE)?;
+    }
+    Ok(removed)
 }
 
 fn erase(path: &Path, forgotten: &HashSet<String>) -> Result<()> {
@@ -516,6 +559,36 @@ mod tests {
         ] {
             assert_eq!(valid_name(name), valid, "{name}");
         }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_family_sees_its_names_and_loses_the_one_it_deletes() {
+        let folder =
+            std::env::temp_dir().join(format!("yuki-command-names-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join(FILE);
+        let family = ["root".to_owned(), "merged".to_owned()];
+        assert!(names(&path, &family).unwrap().is_empty());
+        let root = Root::open(&folder.canonicalize().unwrap()).unwrap();
+        let saved = json!({"root":{"BOTH":{"value":"mine","last_use":"now"}},
+            "merged":{"BOTH":{"value":"theirs"},"TWO":{"value":"second"}},"other":{"BOTH":{"value":"third"}}});
+        root.stage(STAGED, saved.to_string().as_bytes()).unwrap();
+        root.replace(STAGED, FILE).unwrap();
+        let both = ("BOTH".to_owned(), Some("now".to_owned()));
+        assert_eq!(
+            names(&path, &family).unwrap(),
+            BTreeMap::from([both, ("TWO".to_owned(), None)])
+        );
+        assert!(contains_value(&path, "a text with third in it").unwrap());
+        assert!(!contains_value(&path, "a text with a fourth").unwrap());
+        assert!(remove(&path, &family, "BOTH").unwrap());
+        assert!(!remove(&path, &family, "BOTH").unwrap());
+        assert_eq!(
+            names(&path, &family).unwrap(),
+            BTreeMap::from([("TWO".to_owned(), None)])
+        );
+        assert_eq!(names(&path, &["other".to_owned()]).unwrap().len(), 1);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

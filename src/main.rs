@@ -16,6 +16,7 @@ mod operator;
 mod privacy;
 mod runtime;
 mod settings;
+mod skills;
 mod social;
 mod store;
 mod tools;
@@ -339,6 +340,11 @@ async fn execute(args: Args) -> Result<()> {
             | Action::ImportModels(_)
     ) {
         settings::load()?;
+        if matches!(args.command, Action::Run | Action::Doctor) {
+            for notice in settings::stored::start(&data).await? {
+                eprintln!("{}", json!({"notice":notice}));
+            }
+        }
     }
     match args.command {
         Action::PluginSurface

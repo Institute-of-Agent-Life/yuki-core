@@ -23,6 +23,8 @@ pub enum Request {
     Send,
     Recall,
     Status,
+    /// A management command of the families this Host runs for the model.
+    Manage(String),
     ShortNote(transient::Note),
     Chat(original::Request),
     Contacts(contacts::Contacts),
@@ -138,7 +140,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
         Yuki => match args["command"].as_str().map(str::trim) {
             Some("status") => Request::Status,
             Some("") | None => return Err(invalid("command 不能为空")),
-            _ => return Err(unsupported("该管理命令")),
+            Some(line) => Request::Manage(line.into()),
         },
         // Whether anything can draw it, and each reference's source, is the drawing's to settle.
         Draw => Request::Draw(drawing::Request {
@@ -490,7 +492,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     _ => wire.insert(key.clone(), value.clone()),
                 };
             }
-            if let (Computer, Some((side, pixels))) =
+            if let (Computer | Browser, Some((side, pixels))) =
                 (tool, crate::settings::get().tooling.screenshot)
             {
                 wire.insert("max_dimension".into(), json!(side));
@@ -502,8 +504,17 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             )
         }
         GetTasks => {
-            if args.get("agents").is_some() || args.get("history").is_some() {
-                return Err(unsupported("编码 Agent 目录"));
+            if args.get("history").is_some() {
+                return Err(unsupported("编码 Agent 的历史"));
+            }
+            if let Some(agents) = args.get("agents") {
+                // A session is known to the device alone, which only its delegation may ask.
+                if agents.get("agent").is_some() || agents.get("session").is_some() {
+                    return Err(unsupported("编码 Agent 的会话"));
+                }
+                return Ok(Request::Work(work::Request::Agents {
+                    device: text(agents, "device"),
+                }));
             }
             Request::Work(if let Some(id) = text(args, "id") {
                 if args["native_usage"] == true {

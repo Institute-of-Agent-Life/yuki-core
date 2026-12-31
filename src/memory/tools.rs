@@ -337,7 +337,7 @@ async fn save(
 fn worded(source: &Source) -> bool {
     matches!(source, Source::Event { quote, .. } if !quote.trim().is_empty())
 }
-async fn commit(
+pub(super) async fn commit(
     conn: &mut SqliteConnection,
     r: &Reader,
     exec: &str,

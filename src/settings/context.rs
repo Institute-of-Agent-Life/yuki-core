@@ -5,11 +5,11 @@ use crate::{Result, config::Config};
 use std::path::Path;
 
 pub(crate) struct Settings {
-    compact_trigger: Option<u64>,
+    pub(crate) compact_trigger: Option<u64>,
     timezone: Option<String>,
-    result_page: Option<usize>,
-    frames: Option<usize>,
-    search_results: Option<usize>,
+    pub(crate) result_page: Option<usize>,
+    pub(crate) frames: Option<usize>,
+    pub(crate) search_results: Option<usize>,
 }
 
 /// An IANA zone's name.
@@ -19,7 +19,9 @@ pub(super) fn timezone(env: &Env, name: &str) -> Result<Option<String>> {
         .as_ref()
         .is_some_and(|zone| zone.parse::<chrono_tz::Tz>().is_err())
     {
-        return Err(format!("{name} must be a valid IANA timezone").into());
+        return Err(crate::refused(format!(
+            "{name} must be a valid IANA timezone"
+        )));
     }
     Ok(zone)
 }
