@@ -1204,6 +1204,10 @@ async fn pair(conn: &mut SqliteConnection, logical: &str, ordinal: i64) -> Resul
             row.try_get("target")?,
             &tool_receipt(conn, &exec, &actor, &id).await?,
         );
+        let receipt = match crate::social::model_receipt::view(conn, &exec, &id).await? {
+            Some(view) => view,
+            None => receipt,
+        };
         let policy: Option<(i64, i64)> = sqlx::query_as(
             "SELECT page_budget,storage_quota FROM execution_tool_views WHERE execution=?",
         )

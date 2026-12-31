@@ -122,7 +122,6 @@ def reads(t):
         call = t.answers(q, ("send", dict(text="SCHEDULED_SHARED_SOCIAL")))
         t.takes("send_group_msg", 7200 + number, asked)
         sent, q = t.after(call)
-        sent = sent["data"]
         read, q = t.after(t.answers(q, ("read_chat", dict(target=dict(operation_id=sent["operation_id"])))))
         call = t.answers(q, ("recall_message", dict(event_id=sent["event_id"])))
         back = t.takes("delete_msg", 0, asked)
@@ -217,7 +216,6 @@ def handed(t):
         call = t.answers(q, ("send", dict(text="old", target=dict(person_id=who))))
         t.takes("send_private_msg", 7400 + forgotten)
         sent, q = t.after(call)
-        sent = sent["data"]
         s.reply(q, "NO_REPLY")
         s.finished(event)
         at = 100 * s.seq + 50
