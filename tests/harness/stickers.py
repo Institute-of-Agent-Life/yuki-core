@@ -104,19 +104,19 @@ def pictured(params):
 
 
 class Stage:
-    def __init__(self, ctx, http):
+    def __init__(self, ctx, http, name="stickers"):
         self.ctx, self.http = ctx, http
-        self.folder = ctx.working / "sticker-plugin"
+        self.folder = ctx.working / (name + "-plugin")
         self.folder.mkdir()
-        inputs = ctx.working / "stickers" / "media-inputs"
+        inputs = ctx.working / name / "media-inputs"
         argv = [str(ctx.root / "tests/peers/stickers/peer.py"), str(self.folder), str(ctx.root / "sdk/python"),
                 str(inputs)]
-        transfer = "gateway_transfer_directory=" + json.dumps(str(ctx.working / "stickers" / "media-transfer")) + "\n"
+        transfer = "gateway_transfer_directory=" + json.dumps(str(ctx.working / name / "media-transfer")) + "\n"
         plugin = (transfer + '\n[[plugins]]\nid="stickers"\nnamespace="official.stickers"\nprogram=' + json.dumps(sys.executable)
                   + "\nargs=" + json.dumps(argv) + '\ngrants=["tool.call","forget.owner"]\n'
                   '[[plugins.tools]]\nname="sticker_catalog"\ndescription="Collect a sticker or pick one."\n'
                   'parallel_read=false\ncacheable=false\nschema={type="object"}\n')
-        self.studio = Studio(ctx, "stickers", http, {"main": profile(base(http), "openai_compatible")},
+        self.studio = Studio(ctx, name, http, {"main": profile(base(http), "openai_compatible")},
                              schema=66, extra=plugin)
         self.o = self.studio.o
         with self.o.svc.running():
