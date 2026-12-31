@@ -70,12 +70,12 @@ pub(super) async fn current(
     zone: &str,
 ) -> Result<Option<Fragment>> {
     let row=sqlx::query("SELECT h.id,h.revision,h.source_event,h.outbound,e.envelope,e.occurred_at,o.body,o.namespace,o.child,o.stage,o.observed_at AS sent_at,d.event AS delivered,m.ref AS origin,m.kind AS origin_kind,
-      (SELECT p.event FROM notification_publications p WHERE p.origin=m.ref) AS notice,
+      (SELECT p.event FROM notification_publications p WHERE p.origin=m.ref AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=p.event)) AS notice,
       (WITH RECURSIVE up(id) AS(SELECT o.namespace UNION SELECT g.parent FROM up JOIN executions u ON u.id=up.id JOIN main_origins g ON g.ref=u.origin AND g.kind IN('work','child') WHERE g.parent IS NOT NULL)
        SELECT s.id FROM up JOIN executions u ON u.id=up.id JOIN events s ON s.id=u.source WHERE s.entry_id!=o.entry AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=s.id) LIMIT 1) AS cause
       FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound
       LEFT JOIN personal_deliveries d ON d.outbound=o.id LEFT JOIN executions x ON x.id=o.namespace LEFT JOIN main_origins m ON m.ref=x.origin
-      WHERE h.id=? AND h.visible AND ((h.source_event IS NOT NULL AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)) OR (h.outbound IS NOT NULL AND o.body!='{}' AND NOT o.recalled))")
+      WHERE h.id=? AND h.visible AND ((h.source_event IS NOT NULL AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)) OR (h.outbound IS NOT NULL AND o.body!='{}' AND NOT o.recalled AND NOT EXISTS(SELECT 1 FROM kept_after_forget k WHERE k.outbound=o.id AND NOT k.shown)))")
         .bind(item).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(None) };
     let event: Option<i64> = row.try_get("source_event")?;
@@ -140,7 +140,7 @@ pub(super) async fn bind(conn: &mut SqliteConnection, exec: &str, f: &Fragment) 
         .await?;
     }
     if let Some(producer) = &f.producer {
-        sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(exec).bind(producer).execute(conn).await?;
+        sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)").bind(exec).bind(producer).execute(conn).await?;
     }
     Ok(())
 }

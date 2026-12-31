@@ -221,7 +221,7 @@ async fn finish(
         .await?;
     let (exec, logical): (String, String) = (row.try_get("execution")?, row.try_get("logical")?);
     let erased =
-        crate::privacy::source::execution_erased(conn, &exec, row.try_get("source")?).await?;
+        crate::privacy::source::product_erased(conn, &exec, row.try_get("source")?).await?;
     let (state, result) = if erased {
         ("failed", forgotten())
     } else {
@@ -290,7 +290,7 @@ async fn show(
     let mut state: String = row.try_get("state")?;
     let producer: String = row.try_get("execution")?;
     let gone =
-        crate::privacy::source::execution_erased(conn, &producer, row.try_get("source")?).await?;
+        crate::privacy::source::product_erased(conn, &producer, row.try_get("source")?).await?;
     let mut value: Value = match row.try_get::<Option<&str>, _>("result")? {
         _ if gone => {
             state = "failed".into();
@@ -367,7 +367,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .bind(run)
                 .fetch_one(&mut *conn)
                 .await?;
-            let erased = crate::privacy::source::execution_erased(conn, &exec, source).await?;
+            let erased = crate::privacy::source::product_erased(conn, &exec, source).await?;
             sqlx::query(
                 "INSERT OR IGNORE INTO drawing_files(run,name,digest,doomed) VALUES(?,?,?,?)",
             )
@@ -1020,7 +1020,10 @@ mod tests {
                 "session",
                 "INSERT INTO plugin_session_redactions VALUES('a','r')",
             ),
-            ("memory", "INSERT INTO memory_read_redactions VALUES('a')"),
+            (
+                "memory",
+                "INSERT INTO memory_read_redactions(execution) VALUES('a')",
+            ),
         ] {
             let data =
                 std::env::temp_dir().join(format!("yuki-drawn-{table}-{}", std::process::id()));

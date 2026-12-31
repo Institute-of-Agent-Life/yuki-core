@@ -164,6 +164,9 @@ pub struct ReplySnapshot {
     pub segments: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// The number of whoever wrote what is quoted, by which their being forgotten finds these words. Never shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     /// The attachments of a quoted message that this Host never stored. They are the reply's to read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<QuotedMedia>,

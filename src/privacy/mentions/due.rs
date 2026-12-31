@@ -21,15 +21,20 @@ const PEOPLE: &str = "WITH person(watermark,id) AS MATERIALIZED (
    SELECT DISTINCT p.watermark,a.id,a.native FROM person p JOIN assignments s ON s.original_person=p.id
    JOIN accounts a ON a.id=s.account_id
  )";
-/// A mention that names one of them, or one nobody could attribute that stands on an account they held.
+/// A mention that names one of them, or one nobody could attribute that stands on an account they held; and a quote of
+/// words they wrote in a message that is not stored.
 const EVENTS: &str = ", mention(event,original,account,native) AS MATERIALIZED (
    SELECT e.id,json_extract(m.value,'$.original'),json_extract(m.value,'$.account'),json_extract(m.value,'$.native')
    FROM events e JOIN json_each(e.mentions) m WHERE e.mentions<>'[]'
    AND (json_extract(m.value,'$.original') IS NOT NULL OR json_extract(m.value,'$.assignment') IS NULL)
+ ), quote(event,native) AS MATERIALIZED (
+   SELECT e.id,json_extract(part.value,'$.snapshot.author') FROM events e JOIN json_each(e.envelope,'$.segments') part
+   WHERE instr(e.envelope,'snapshot')>0 AND json_extract(part.value,'$.type')='reply'
  ), named(watermark,event) AS (
    SELECT p.watermark,n.event FROM mention n JOIN person p ON p.id=n.original
    UNION SELECT h.watermark,n.event FROM mention n JOIN held h ON h.account=n.account WHERE n.original IS NULL
    UNION SELECT h.watermark,n.event FROM mention n JOIN held h ON h.native=n.native WHERE n.original IS NULL
+   UNION SELECT h.watermark,q.event FROM quote q JOIN held h ON h.native=q.native
  )";
 
 /// The numbers an OneBot message mentions, as text.

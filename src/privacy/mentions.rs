@@ -14,7 +14,7 @@ mod text;
 use super::source;
 use crate::{
     Result,
-    ingress::admit::{Frame, Segment},
+    ingress::admit::{Frame, ReplySnapshot, Segment},
     memory::{evidence, extract},
 };
 pub(super) use due::{Due, due};
@@ -116,7 +116,9 @@ impl Mentions {
             })
             .collect();
         let hits = self.hits(people, &theirs);
-        if hits.is_empty() {
+        // Upstream `_forget_quote_snapshot`: the words of a quoted message that is not stored go with who wrote it.
+        let quoted = unquote(frame, |author| theirs.iter().any(|h| h.native == author));
+        if hits.is_empty() && !quoted {
             return None;
         }
         // A mention resolved to the person by itself says which of their accounts it named.
@@ -149,6 +151,33 @@ impl Mentions {
             names,
         ))
     }
+}
+
+/// Take the words of a quote away when these people wrote them, and keep its attachments, as upstream does. Says
+/// whether there were any.
+fn unquote(frame: &mut Frame, theirs: impl Fn(&str) -> bool) -> bool {
+    let mut found = false;
+    for segment in &mut frame.segments {
+        if let Segment::Reply { snapshot, .. } = segment
+            && snapshot
+                .as_ref()
+                .and_then(|quote| quote.author.as_deref())
+                .is_some_and(&theirs)
+        {
+            *snapshot = snapshot
+                .take()
+                .filter(|quote| !quote.media.is_empty())
+                .map(|quote| ReplySnapshot {
+                    text: String::new(),
+                    segments: vec![],
+                    attachments: vec![],
+                    author: None,
+                    ..quote
+                });
+            found = true;
+        }
+    }
+    found
 }
 
 /// Rewrite one stored message with everything kept beside its text. Returns the names it went by, or
@@ -590,16 +619,30 @@ pub(crate) async fn arrive(
     frame: &Frame,
     mentions: &Value,
 ) -> Result<Option<Arrival>> {
+    let quoted: Vec<&str> = frame
+        .segments
+        .iter()
+        .filter_map(|segment| match segment {
+            Segment::Reply {
+                snapshot: Some(quote),
+                ..
+            } => quote.author.as_deref(),
+            _ => None,
+        })
+        .collect();
     let families: Vec<(i64, String)> = sqlx::query_as(
         "SELECT p.watermark,p.members FROM person_forgets p WHERE p.watermark IN(
            SELECT f.watermark FROM forgotten_people f JOIN json_each(?) m
            WHERE json_extract(m.value,'$.original')=f.person
            OR (json_extract(m.value,'$.assignment') IS NULL AND EXISTS(
              SELECT 1 FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.original_person=f.person
-             AND (a.id=json_extract(m.value,'$.account') OR a.native=json_extract(m.value,'$.native')))))
+             AND (a.id=json_extract(m.value,'$.account') OR a.native=json_extract(m.value,'$.native'))))
+           UNION SELECT f.watermark FROM forgotten_people f JOIN assignments s ON s.original_person=f.person
+            JOIN accounts a ON a.id=s.account_id WHERE a.native IN(SELECT value FROM json_each(?)))
          ORDER BY p.watermark",
     )
     .bind(mentions.to_string())
+    .bind(serde_json::to_string(&quoted)?)
     .fetch_all(&mut *db)
     .await?;
     if families.is_empty() {
@@ -704,6 +747,7 @@ pub(crate) async fn replay(
         hits, mut names, ..
     } in taken
     {
+        unquote(frame, |author| names.contains(author));
         redact(frame, &hits, &mut names);
     }
     Ok(true)

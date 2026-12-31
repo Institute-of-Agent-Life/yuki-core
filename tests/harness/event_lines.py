@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import os
 import re
 import uuid
 
@@ -15,6 +16,7 @@ FRAGMENTS = "tests/unit/test_incremental_event_fragments.py::"
 BODY = "tests/unit/test_message_body_preservation.py::"
 SCOPE = "tests/integration/test_permanent_history_scope.py::"
 LIMIT = "tests/integration/test_read_chat_around_limit.py::"
+DISPATCH = "tests/unit/test_history_dispatch_ownership.py::"
 DIRECTORY = "tests/integration/test_history_directory.py::"
 INTERFACES = "tests/integration/test_history_interfaces.py::"
 GROUP = "3200"
@@ -63,8 +65,9 @@ class Room:
 def exercise(ctx):
     with Recorder() as model:
         room = Room(ctx, model)
-        with room.o.svc.running():
+        with room.o.svc.running(environment={**os.environ, "RECENT_HISTORY_TOOL_LIMIT": "25"}):
             asker = lines(ctx, room)
+            files(ctx, room, asker)
             frozen(ctx, room)
             tools(ctx, room, asker)
     return {"events": room.o.rows("SELECT count(*) FROM events")[0][0]}
@@ -176,6 +179,61 @@ def lines(ctx, room):
     return third
 
 
+def files(ctx, room, asker):
+    """What a turn is told of the files of its message, which the line that stays does not keep."""
+    o, space = room.o, "3297"
+
+    def turn(*parts, **fields):
+        event, wire, q = room.open(asker, list(parts), space=space, **fields)
+        said = [m["content"] for m in wire["messages"] if isinstance(m.get("content"), str)]
+        reply(q, "NO_REPLY")
+        o.finished(event)
+        return event, said
+
+    def rest(event, said):
+        """The turn's own message after its line, as far as the words upstream uses for a turn only."""
+        body = said[-1]
+        cut = min([body.find(mark) for mark in ("\n[本轮附件索引]\n", "\n[部分语音未识别") if mark in body] or [len(body)])
+        head = body[:cut]
+        return head[head.rindex("\n", 0, head.index("#%d" % event) - 1) + 1:], body[cut:]
+
+    words = {"type": "text", "text": "看看这个"}
+    first, said = turn({"type": "media", "kind": "file", "reference": "fixture-file", "name": "dir\\report.csv"}, words,
+                       native_id="filed")
+    line, tail = rest(first, said)
+    mark = "\n[本轮附件索引]\n"
+    listed = json.loads(tail[len(mark):].split("\n")[0]) if tail.startswith(mark) else tail
+    ctx.equal("a turn is given the files of its own message by the number view_file takes", listed,
+              [{"source": "current", "event_id": first, "attachment": 0, "kind": "file", "filename": "report.csv",
+                "cache_status": "uncached"}])
+    second, said = turn({"type": "reply", "native_id": "filed"}, words)
+    ctx.equal("the next turn reads the message as its line alone, byte for byte",
+              ([m for m in said[:-1] if "#%d" % first in m], "[本轮附件索引]" in "".join(said[:-1])), ([line], False))
+    _, tail = rest(second, said)
+    listed = json.loads(tail[len(mark):].split("\n")[0]) if tail.startswith(mark) else tail
+    ctx.equal("a turn that answers a message is given that message's files by its ID", listed,
+              [{"source": "reply", "event_id": first, "attachment": 0, "kind": "file", "filename": "report.csv",
+                "cache_status": "uncached"}])
+    third, said = turn({"type": "media", "kind": "record", "reference": "fixture-voice"}, words)
+    line, tail = rest(third, said)
+    ctx.check("a recording nobody transcribed is said to be unheard, and why, in upstream's words",
+              "\n[部分语音未识别：语音识别未开启。 不得猜测未识别内容。]" in tail)
+    _, said = turn(words)
+    ctx.equal("that is said in its own turn only",
+              ([m for m in said if "#%d" % third in m], "部分语音未识别" in "".join(said)), ([line], False))
+
+
+def window(ctx, room, asker, ask):
+    """RECENT_HISTORY_TOOL_LIMIT is above the twenty messages a read used to be held to."""
+    kept = [room.store(asker, "source %d" % n, space="3298") for n in range(30)]
+    entry, = room.o.rows("SELECT entry_id FROM events WHERE id=?", kept[0])[0]
+    read, = ask("read_chat", {"target": {"conversation_id": entry}})
+    name = "read_chat without a limit reads as many messages as the setting says, the newest ones"
+    ctx.equal(name, ("ok" in read, len(read["events"]), {row["content"] for row in read["events"]}),
+              (False, 25, {"source %d" % n for n in range(5, 30)}))
+    ctx.witness(DISPATCH + "test_recent_history_uses_configured_window_above_old_twenty_cap", name)
+
+
 def tools(ctx, room, asker):
     o = room.o
     who = PEOPLE["C"]
@@ -199,6 +257,7 @@ def tools(ctx, room, asker):
         read = {m["tool_call_id"]: json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id")}
         return [read[c["id"]] for c in calls]
 
+    window(ctx, room, asker, ask)
     middle, missing = group[5], max(group + private) + 1000
     wide = ask("read_chat", *({"around": middle, "context": 4, **more} for more in ({}, {"limit": 15}, {"limit": 3})))
     alone = ask("read_chat", *({"around": middle, "context": 0, **more} for more in ({}, {"limit": 1})))
