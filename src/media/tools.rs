@@ -475,8 +475,13 @@ async fn version_now(store: &Store, path: &str) -> std::result::Result<String, S
     }
 }
 
-/// Yuki's own files this turn looked at by path and that are gone, changed or out of reach now: operation and reason.
-pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<String, String>> {
+/// Adds Yuki's own files this turn looked at by path and that are gone, changed or out of reach now: operation and
+/// reason. A look already known to show nothing any more is not checked again.
+pub(crate) async fn changed_files(
+    store: &Store,
+    exec: &str,
+    changed: &mut HashMap<String, String>,
+) -> Result<()> {
     let rows: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT r.operation,o.target,o.payload,v.digest FROM media_version_reads r
          JOIN operations o ON o.namespace=r.execution AND o.operation_id=r.operation
@@ -487,8 +492,10 @@ pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<S
     .fetch_all(store.readers())
     .await?;
     let mut now: HashMap<String, std::result::Result<String, String>> = HashMap::new();
-    let mut changed = HashMap::new();
     for (op, target, payload, digest) in rows {
+        if changed.contains_key(&op) {
+            continue;
+        }
         let Ok(crate::tools::lower::Request::View(View::Path(path))) =
             crate::tools::lower::stored(&target, &payload)
         else {
@@ -512,7 +519,7 @@ pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<S
             }
         }
     }
-    Ok(changed)
+    Ok(())
 }
 pub(crate) fn image_block(p: Protocol, mime: &str, encoded: &str) -> Value {
     if p.is_messages() {
