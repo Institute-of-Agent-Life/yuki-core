@@ -93,6 +93,12 @@ def relayed(lines):
 
     request, _, q = lines.turn(SECRET)
     (to_group,), q = lines.send(q, "主人让我说一声：周六拍照", target={"space_id": spaces["700"]})
+    # The same call once more. Anything QQ was asked again would come before the next send.
+    plan = o.rows("SELECT p.namespace,p.operation_id FROM social_plans p JOIN executions x ON x.id=p.namespace WHERE x.source=?", request)
+    again = o.op("social", "deliver", *plan[0], o.actor)
+    reply(q, calls=[call("after-replay", "read_chat", {"limit": 1})])
+    wire, q = o.wire(lines.model)
+    receipt = next(json.loads(m["content"]) for m in wire["messages"] if str(m.get("tool_call_id")).startswith("send-"))["data"]
     lines.end(q, request)
     asked, history, q = lines.turn("群里有人在吗", "700")
     name = "what a private message made her say in a group names that message, and nothing of it is in the group"
@@ -100,6 +106,13 @@ def relayed(lines):
               ([("assistant", to_group, "|转达:#%d" % request, "主人让我说一声：周六拍照")], False))
 
     (own,), q = lines.send(q, "群里直接回")
+    once = "the same send asked again is answered from what was sent, which is one message with its text, and QQ gets nothing"
+    ctx.equal(once, (len(plan), again["state"], [part["state"] for part in again["parts"]],
+                     receipt["status"], receipt["event_id"], receipt["delivered_text_available"],
+                     o.rows("SELECT d.event FROM personal_deliveries d JOIN social_outbound s ON s.id=d.outbound WHERE s.namespace=?",
+                            plan[0][0]), [text for _, text in lines.sent]),
+              (1, "confirmed", ["confirmed"], "succeeded", to_group, True, [(to_group,)], ["主人让我说一声：周六拍照", "群里直接回"]))
+    ctx.witness(RELAY + "test_r1_r6_private_to_group_keeps_the_request_without_its_body", name, once)
     (private,), q = lines.send(q, "群里有人找你", target={"person_id": o.actor})
     (other,), q = lines.send(q, "那边的群在问", target={"space_id": spaces["701"]})
     lines.end(q, asked)

@@ -7,6 +7,7 @@ import select
 import uuid
 from contextlib import closing
 
+from tests.harness import turn_material
 from tests.harness.compact import Owner, call, reply
 from tests.harness.history_ledger import ids
 from tests.harness.own_lines import GROUPS, RELAY, Lines
@@ -38,6 +39,7 @@ def exercise(ctx):
             commands(reach)
             threads(reach)
             once(reach)
+            turn_material.exercise(reach)
     return {"sent": reach.sent}
 
 
@@ -91,6 +93,13 @@ class Reach(Lines):
             self.qq = original
         params = self.wanted["params"]
         return event, (self.wanted["action"], params.get("user_id") or params.get("group_id")), q
+
+    def turn_wire(self, text, group):
+        """A turn that says nothing, and the request it began with."""
+        event = self.o.human(text, GROUPS[group])
+        wire, q = self.o.wire(self.model)
+        self.end(q, event)
+        return wire
 
     def quiet(self):
         return not select.select([self.qq.socket], [], [], 0.3)[0]
