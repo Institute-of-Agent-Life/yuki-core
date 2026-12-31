@@ -231,7 +231,15 @@ impl Held {
     }
 }
 
-type Stage = (String, String, String, String, Option<i64>, Option<i64>, bool);
+type Stage = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    bool,
+);
 type Sent = (i64, String, String, String, Option<i64>, String, String);
 
 async fn held(db: &mut SqliteConnection, people: &str) -> Result<Vec<Held>> {
@@ -535,11 +543,13 @@ pub(super) async fn scrub(db: &mut SqliteConnection, family: &str, watermark: i6
     .fetch_all(&mut *db)
     .await?;
     let shown = serde_json::to_string(&shown)?;
-    sqlx::query("INSERT OR IGNORE INTO participation_mention_redactions SELECT value,?2 FROM json_each(?1)")
-        .bind(&shown)
-        .bind(watermark)
-        .execute(&mut *db)
-        .await?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO participation_mention_redactions SELECT value,?2 FROM json_each(?1)",
+    )
+    .bind(&shown)
+    .bind(watermark)
+    .execute(&mut *db)
+    .await?;
     source::redact_executions(db, &shown).await?;
     scrub_copies(db, &shown, &events).await?;
     // Quotes taken from what those executions read, not from the message itself.
@@ -578,7 +588,10 @@ async fn reindex(db: &mut SqliteConnection, events: &str, sent: &str) -> Result<
         "UPDATE history_anchor_rows SET projection=NULL WHERE item IN(SELECT value FROM json_each(?1))",
         "UPDATE history_public_rows SET body=NULL WHERE item IN(SELECT value FROM json_each(?1))",
     ] {
-        sqlx::query(statement).bind(&items).execute(&mut *db).await?;
+        sqlx::query(statement)
+            .bind(&items)
+            .execute(&mut *db)
+            .await?;
     }
     Ok(())
 }
@@ -795,7 +808,8 @@ mod tests {
 
     #[test]
     fn json_numbers_and_escaped_text_stay_valid() {
-        let mut value = json!({"owner":1001,"keep":true,"near":10012,"note":"escaped \"1001\"","1001":[1001]});
+        let mut value =
+            json!({"owner":1001,"keep":true,"near":10012,"note":"escaped \"1001\"","1001":[1001]});
         redact_json(&mut value, &names(&["1001"]));
         assert_eq!(
             value,

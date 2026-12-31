@@ -36,9 +36,7 @@ impl Target {
             (id, name) if id.is_some() != name.is_some() => {
                 let found:Vec<String> = sqlx::query_scalar("SELECT DISTINCT d.space FROM entries d JOIN json_each(?1) a ON a.value=d.id WHERE d.scope='group' AND (d.space=?2 OR d.space=(SELECT space_key FROM contact_spaces WHERE id=lower(?2)) OR (?3 IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.entry_id=d.id AND json_extract(e.envelope,'$.group_name')=?3 AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)))) ORDER BY d.space LIMIT 2").bind(&spaces).bind(id).bind(name).fetch_all(&mut *db).await?;
                 let [one] = found.as_slice() else {
-                    return Err(
-                        Refusal::new("permission_denied", "没有该群记忆的读取授权").into()
-                    );
+                    return Err(Refusal::new("permission_denied", "没有该群记忆的读取授权").into());
                 };
                 Some(one.clone())
             }

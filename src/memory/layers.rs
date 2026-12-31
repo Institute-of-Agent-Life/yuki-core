@@ -636,8 +636,8 @@ pub(super) async fn load(
         let not_third = authority.as_deref() != Some("third_party");
         let listable = active && mkind == "episode" && unexpired && not_third;
         let person = matches!(scope.as_str(), "person" | "person_group");
-        let lasting = matches!(mkind.as_str(), "fact" | "preference")
-            && (!person || (not_third && enabled));
+        let lasting =
+            matches!(mkind.as_str(), "fact" | "preference") && (!person || (not_third && enabled));
         let dreamed: bool = row.try_get("dreamed")?;
         // The first change since the last publication, by whether the fact was active and undisputed before it.
         let changed: Option<bool> = row.try_get("changed")?;
