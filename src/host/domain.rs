@@ -274,7 +274,9 @@ async fn inbound(
             .bind(sender)
             .fetch_one(&mut *conn)
             .await?;
-    let mut segments: Vec<admit::Segment> = serde_json::from_value(p["segments"].clone())?;
+    let mut said = p["segments"].clone();
+    let previews = crate::media::previews::take(&mut said)?;
+    let mut segments: Vec<admit::Segment> = serde_json::from_value(said)?;
     for segment in &mut segments {
         if let admit::Segment::Mention {
             account, native, ..
@@ -340,6 +342,12 @@ async fn inbound(
         created,
     )
     .await?;
+    if created && let Some(event) = result["event"].as_i64() {
+        crate::media::previews::record(conn, event, &previews).await?;
+        if p["kind"] == "edit" {
+            crate::media::previews::edited(conn, event).await?;
+        }
+    }
     if let Some(identity) = media {
         super::gateway_media::record(
             conn,

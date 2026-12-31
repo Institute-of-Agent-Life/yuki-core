@@ -1,6 +1,6 @@
 //! What a drawing needs of the media roots: its references' bytes, the directory its pictures go
 //! to, and a picture the vendor answered with an address for.
-use super::{MAX_BYTES, Snapshot, acquire, environment_snapshot, handles, runtime};
+use super::{Bound, MAX_BYTES, Snapshot, acquire, environment_snapshot, handles, runtime};
 use crate::{
     Result,
     gateway::qq::Hub,
@@ -12,6 +12,11 @@ use sqlx::SqliteConnection;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 const DIRECTORY: &str = "drawings";
+/// What a vendor's own address may answer with, whichever way it is reached.
+const ANSWER: Bound = Bound {
+    bytes: MAX_BYTES,
+    time: Duration::from_secs(60),
+};
 
 /// The original bytes view_file would look at, from the same three sources.
 pub(crate) async fn reference(
@@ -121,22 +126,36 @@ pub(crate) async fn writable(store: &Store) -> Result<bool> {
     .await?
 }
 
-/// Writes one picture beside the others and returns the path Yuki knows it by. A name is written
-/// once; an existing file is never replaced.
-pub(crate) async fn keep(store: &Store, name: &str, picture: Arc<Snapshot>) -> Result<String> {
+/// Writes one picture beside the others and returns the name it got and the path Yuki knows it by.
+/// A name is written once; an existing file is never replaced, so a drawing whose `name` is taken
+/// is kept under `full`, which no other run has.
+pub(crate) async fn keep(
+    store: &Store,
+    name: String,
+    full: String,
+    picture: Arc<Snapshot>,
+) -> Result<(String, String)> {
     let rt = runtime(store)?.clone();
-    let file = name.to_owned();
-    tokio::task::spawn_blocking(move || {
+    let file = tokio::task::spawn_blocking(move || -> Result<String> {
         let directory = rt.inputs.directory(DIRECTORY)?;
-        directory.stage(&file, &picture.data)?;
+        let file = match directory.stage(&name, &picture.data) {
+            Ok(()) => name,
+            Err(_) if directory.file(&name).is_ok() => {
+                directory.stage(&full, &picture.data)?;
+                full
+            }
+            Err(error) => return Err(error),
+        };
         // A configured workspace is also the environment's, which runs under another account.
         if rt.published {
             directory.share(&file)?;
         }
-        directory.sync()
+        directory.sync()?;
+        Ok(file)
     })
     .await??;
-    Ok(format!("/workspace/{DIRECTORY}/{name}"))
+    let path = format!("/workspace/{DIRECTORY}/{file}");
+    Ok((file, path))
 }
 
 /// Takes back a picture whose source was erased while it was being kept.
@@ -150,10 +169,7 @@ pub(crate) async fn discard(store: &Store, name: &str) -> Result<()> {
 /// origin may be private; any other host must resolve to public addresses alone, and the
 /// connection goes to the addresses that were checked.
 pub(crate) async fn fetch(store: &Store, address: &str) -> Result<Vec<u8>> {
-    if let Some(found) = runtime(store)?
-        .direct(address, super::Bound::of("image"))
-        .await?
-    {
+    if let Some(found) = runtime(store)?.direct(address, ANSWER).await? {
         return Ok(found.data);
     }
     let mut next = address.to_owned();
@@ -176,7 +192,7 @@ pub(crate) async fn fetch(store: &Store, address: &str) -> Result<Vec<u8>> {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(url.host_str().ok_or("picture address host")?, &found)
-            .timeout(Duration::from_secs(60))
+            .timeout(ANSWER.time)
             .build()?;
         let mut response = client.get(url.clone()).send().await?;
         if response.status().is_redirection() {
@@ -193,7 +209,7 @@ pub(crate) async fn fetch(store: &Store, address: &str) -> Result<Vec<u8>> {
         }
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await? {
-            if part.len() > MAX_BYTES - bytes.len() {
+            if part.len() > ANSWER.bytes - bytes.len() {
                 return Err("media too large".into());
             }
             bytes.extend_from_slice(&part);

@@ -3,7 +3,7 @@ use crate::{
     Result,
     media::{
         blob::{MAX_BYTES, Snapshot},
-        handles,
+        handles, previews,
     },
     store::Store,
 };
@@ -85,10 +85,13 @@ pub(crate) async fn cached_authority(db: &mut SqliteConnection, event: i64) -> R
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Gate {
-    exec: String,
-    actor: String,
+    /// The turn that reads it: execution and actor. None when Yuki's own sticker collection does.
+    reader: Option<(String, String)>,
     event: i64,
     slot: i64,
+    /// The still picture the platform gives with it, not the original.
+    #[serde(default)]
+    preview: bool,
     plugin: String,
     generation: String,
     descriptor: Value,
@@ -103,24 +106,38 @@ async fn descriptor(db: &mut SqliteConnection, proof: &Value) -> Result<(String,
     let value = json!({"namespace":r.get::<String,_>("namespace"),"platform":r.get::<String,_>("platform"),"bot_stage":r.get::<String,_>("stage"),"media_identity":serde_json::from_str::<Identity>(r.get("identity"))?,"source_event":source,"attachment_index":proof["slot"],"segment_index":proof["segment"],"kind":proof["kind"],"reference":proof["origin"],"locator":serde_json::from_str::<Value>(r.get("locator"))?});
     Ok((plugin, generation, value))
 }
+/// The original as its reader may see it now.
+async fn original(
+    db: &mut SqliteConnection,
+    reader: Option<&(String, String)>,
+    event: i64,
+    slot: i64,
+) -> Result<Value> {
+    match reader {
+        Some((exec, actor)) => handles::original(db, exec, actor, event, slot).await,
+        None => crate::media::stickers::proof(db, event, slot).await,
+    }
+}
 impl Gate {
     async fn new(
         db: &mut SqliteConnection,
-        exec: &str,
-        actor: &str,
+        reader: Option<(String, String)>,
         event: i64,
         slot: i64,
+        preview: bool,
     ) -> Result<Self> {
-        let proof = handles::original(db, exec, actor, event, slot).await?;
-        if proof["state"] != "unprepared" {
+        let mut proof = original(db, reader.as_ref(), event, slot).await?;
+        if preview {
+            proof = previews::proof(db, &proof).await?;
+        } else if proof["state"] != "unprepared" {
             return Err("original attachment unavailable".into());
         }
         let (plugin, generation, descriptor) = descriptor(db, &proof).await?;
         Ok(Self {
-            exec: exec.into(),
-            actor: actor.into(),
+            reader,
             event,
             slot,
+            preview,
             plugin,
             generation,
             descriptor,
@@ -135,7 +152,10 @@ impl Gate {
         if self.plugin != id || self.generation != generation {
             return Err("different gateway generation".into());
         }
-        let proof = handles::original(db, &self.exec, &self.actor, self.event, self.slot).await?;
+        let mut proof = original(db, self.reader.as_ref(), self.event, self.slot).await?;
+        if self.preview {
+            proof = previews::proof(db, &proof).await?;
+        }
         if !matches!(proof["state"].as_str(), Some("unprepared" | "cached")) {
             return Err("original attachment unavailable".into());
         }
@@ -151,14 +171,31 @@ impl Gate {
 }
 pub(crate) async fn fetch(
     store: &Store,
-    exec: &str,
-    actor: &str,
+    reader: Option<(String, String)>,
     event: i64,
     slot: i64,
 ) -> Result<(Snapshot, Gate)> {
+    transfer(store, reader, event, slot, false).await
+}
+/// The still picture of the sticker there, by the same way and under the same checks.
+pub(crate) async fn fetch_preview(
+    store: &Store,
+    reader: Option<(String, String)>,
+    event: i64,
+    slot: i64,
+) -> Result<(Snapshot, Gate)> {
+    transfer(store, reader, event, slot, true).await
+}
+async fn transfer(
+    store: &Store,
+    reader: Option<(String, String)>,
+    event: i64,
+    slot: i64,
+    preview: bool,
+) -> Result<(Snapshot, Gate)> {
     let gate = {
         let mut tx = store.readers().begin().await?;
-        Gate::new(&mut tx, exec, actor, event, slot).await?
+        Gate::new(&mut tx, reader, event, slot, preview).await?
     };
     let install = store
         .host

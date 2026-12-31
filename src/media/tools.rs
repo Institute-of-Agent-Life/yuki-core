@@ -91,6 +91,23 @@ async fn inspect(
         let data = Snapshot::new(bytes)?;
         let kind = proof["mime"].as_str().ok_or("missing media type")?;
         let mut out = material(&data, kind, cfg.vision_input);
+        // An animated sticker is no picture a model reads: the platform's still one is shown, and said to be one.
+        if cfg.vision_input && out["reason"] == "codec_unavailable" {
+            let source = proof["source"].as_i64().zip(proof["slot"].as_i64());
+            let reader = Some((exec.to_owned(), actor.to_owned()));
+            let still = super::previews::of(
+                store,
+                reader,
+                (event, slot),
+                source.ok_or("missing attachment source")?,
+            )
+            .await
+            .map_err(|_| "resource_unavailable")?;
+            if let Some(still) = still {
+                out = json!({"state":"native_image","shown":"static_preview"});
+                proof["shown"] = json!({"digest":still.digest,"mime":super::mime(&still)});
+            }
+        }
         out["event_id"] = json!(event);
         out["attachment_index"] = json!(slot);
         out["sha256"] = json!(data.digest);
@@ -228,13 +245,18 @@ pub(super) async fn finish(
                     .await?;
             }
             if value["state"] == "native_image" {
+                let shown = if p["shown"].is_object() {
+                    &p["shown"]
+                } else {
+                    p
+                };
                 sqlx::query("INSERT OR IGNORE INTO media_reads VALUES(?,?,?,?,?,?)")
                     .bind(exec)
                     .bind(op)
                     .bind(original["source"].as_i64())
                     .bind(original["slot"].as_i64())
-                    .bind(p["digest"].as_str())
-                    .bind(p["mime"].as_str())
+                    .bind(shown["digest"].as_str())
+                    .bind(shown["mime"].as_str())
                     .execute(&mut *conn)
                     .await?;
             }

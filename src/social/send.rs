@@ -148,27 +148,77 @@ async fn prepare(
                 .await?;
         }
     }
+    if let Some(img) = &msg.sticker {
+        let place = (r.stage.as_str(), r.entry.as_str(), r.window);
+        let ordinal = parts.len() as i64;
+        picture(conn, (exec, id, actor), place, img, ordinal, ordinal > 0).await?;
+    }
+    sqlx::query("UPDATE operations SET state='dispatched' WHERE namespace=? AND operation_id=? AND state='intent'").bind(exec).bind(id).execute(conn).await?;
+    Ok(())
+}
+
+/// Records the picture a planned send asks for beside its text: the sticker plugin chooses it, and
+/// it is sent on its own. Without a library a send with text goes without it, and one that is
+/// nothing else is refused. `place` is the receiver, the conversation and its window.
+async fn picture(
+    conn: &mut SqliteConnection,
+    (exec, id, actor): (&str, &str, &str),
+    (stage, entry, window): (&str, &str, i64),
+    img: &content::Emoji,
+    ordinal: i64,
+    spoken: bool,
+) -> Result<()> {
     let selected:Option<(String,String)>=sqlx::query_as("SELECT s.owner,s.digest FROM social_image_selection s JOIN source_owners o ON o.id=s.owner AND o.enabled WHERE s.singleton=1").fetch_optional(&mut *conn).await?;
     let selected = match selected {
         Some(chosen) => Some(chosen),
         None => crate::host::stickers::owner(conn).await?,
     };
-    if msg.sticker.is_some() && selected.is_none() && parts.is_empty() {
-        return Err(crate::tools::contract::Refusal::new(
-            NO_LIBRARY,
-            "这里没有可用的表情库，未发送。",
-        )
-        .into());
-    }
-    if let (Some(img), Some((owner, digest))) = (msg.sticker, selected) {
-        let child = crate::identity::new_id(conn).await?;
-        sqlx::query("INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state) VALUES(?,?,'external','selected_image',?,?,?,'intent')")
-            .bind(exec).bind(&child).bind(serde_json::to_string(&img)?).bind(id).bind(parts.len() as i64).execute(&mut *conn).await?;
-        sqlx::query("INSERT INTO social_images(namespace,operation_id,child,goal,emotion,actor,stage,entry,window,owner,digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-            .bind(exec).bind(id).bind(child).bind(img.goal).bind(img.emotion).bind(actor).bind(&r.stage).bind(&r.entry).bind(r.window).bind(&owner).bind(&digest).execute(&mut *conn).await?;
-    }
-    sqlx::query("UPDATE operations SET state='dispatched' WHERE namespace=? AND operation_id=? AND state='intent'").bind(exec).bind(id).execute(conn).await?;
+    let Some((owner, digest)) = selected else {
+        return if spoken {
+            Ok(())
+        } else {
+            Err(
+                crate::tools::contract::Refusal::new(NO_LIBRARY, "这里没有可用的表情库，未发送。")
+                    .into(),
+            )
+        };
+    };
+    let child = crate::identity::new_id(conn).await?;
+    sqlx::query("INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state) VALUES(?,?,'external','selected_image',?,?,?,'intent')")
+        .bind(exec).bind(&child).bind(serde_json::to_string(img)?).bind(id).bind(ordinal).execute(&mut *conn).await?;
+    sqlx::query("INSERT INTO social_images(namespace,operation_id,child,goal,emotion,actor,stage,entry,window,owner,digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(exec).bind(id).bind(child).bind(&img.goal).bind(&img.emotion).bind(actor).bind(stage).bind(entry).bind(window).bind(&owner).bind(&digest).execute(&mut *conn).await?;
     Ok(())
+}
+
+/// Where a send that leaves through an installed gateway or the App goes.
+pub(crate) struct Place {
+    pub stage: String,
+    pub entry: String,
+    pub recipient: Option<String>,
+    pub native: String,
+    pub group: bool,
+    pub window: i64,
+}
+
+/// The picture of a send outside QQ. Its text is planned and sent by the gateway or the App; this
+/// keeps the plan its picture hangs on. A send resumed after an interruption has it already.
+pub(crate) async fn picture_elsewhere(
+    conn: &mut SqliteConnection,
+    (exec, id, actor): (&str, &str, &str),
+    at: &Place,
+    img: &content::Emoji,
+    spoken: bool,
+) -> Result<()> {
+    let planned = sqlx::query("INSERT OR IGNORE INTO social_plans(namespace,operation_id,actor,entry,stage,recipient_stage,native_target,scope,window,route_revision) VALUES(?,?,?,?,?,?,?,?,?,NULL)")
+        .bind(exec).bind(id).bind(actor).bind(&at.entry).bind(&at.stage).bind(&at.recipient).bind(&at.native)
+        .bind(if at.group { "group" } else { "private" }).bind(at.window).execute(&mut *conn).await?.rows_affected();
+    if planned == 0 {
+        return Ok(());
+    }
+    // Past every ordinal a gateway's own plan and parts can take under this send.
+    let place = (at.stage.as_str(), at.entry.as_str(), at.window);
+    picture(conn, (exec, id, actor), place, img, 1 << 20, spoken).await
 }
 
 pub async fn inspect(
@@ -262,7 +312,11 @@ const NO_LIBRARY: &str = "sticker_library_unavailable";
 
 /// What became of the picture a send asked for, apart from its text: accepted until its own send
 /// has an outcome. None when the send asked for none, or was erased.
-async fn sticker(conn: &mut SqliteConnection, exec: &str, id: &str) -> Result<Option<Value>> {
+pub(crate) async fn sticker(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    id: &str,
+) -> Result<Option<Value>> {
     let asked: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT i.state,i.delivery,i.error FROM operations o
          LEFT JOIN social_images i ON i.namespace=o.namespace AND i.operation_id=o.operation_id
@@ -402,7 +456,9 @@ pub async fn settle(
         let body = if erased {
             "{}".to_owned()
         } else {
-            crate::host::stickers::labelled(conn, exec, id, row.try_get("params")?).await?
+            crate::host::stickers::labelled(conn, exec, id, row.try_get("params")?)
+                .await?
+                .to_string()
         };
         sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at,file_id) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)")
             .bind(&stage).bind(&entry).bind(&locator).bind(exec).bind(&child).bind(row.try_get::<String,_>("actor")?)

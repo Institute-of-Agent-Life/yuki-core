@@ -19,7 +19,6 @@ from itertools import count
 
 from tests.harness.compact import call, reply
 from tests.harness.drawing import BLUE, GREEN, RED, Studio, answer_of, base, picture, profile
-from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 SOCIAL = "tests/unit/test_social_illustrations.py::"
@@ -27,7 +26,7 @@ RECOVERY = "tests/unit/test_social_illustration_recovery.py::"
 ADMISSION = "tests/unit/test_sticker_text_admission_recovery.py::"
 ORDINARY = "tests/unit/test_sticker_ordinary_admission.py::"
 PLATFORMS = "tests/unit/test_sticker_platforms.py::"
-KEY = "sticker-gateway-synthetic"
+KEY, OTHER_KEY = "sticker-gateway-synthetic", "sticker-other-gateway-synthetic"
 CHAT, QUIET = "820", "821"  # one group Yuki answers in when named, one she only reads
 HAPPY = {"text": "正文先到", "sticker": {"goal": "开心", "emotion": "高兴"}}
 
@@ -36,10 +35,10 @@ class Gateway:
     """A stand-in for SnowLuma. It answers each send with a message number unless `fate` says otherwise:
     fate(params) gives the answer's fields, or None to leave the send unanswered until `release`."""
 
-    def __init__(self, address, pictures):
+    def __init__(self, address, pictures, bot="100", key=KEY):
         self.pictures, self.sent, self.held, self.fate = pictures, [], [], None
         self.numbers, self.lock = count(91001), threading.Lock()
-        self.peer = Peer(address, "100", KEY)
+        self.peer = Peer(address, bot, key)
         self.peer.socket.settimeout(None)
         plain = self.peer.frame
 
@@ -105,26 +104,31 @@ def pictured(params):
 
 
 class Stage:
-    def __init__(self, ctx, http):
+    def __init__(self, ctx, http, name="stickers"):
         self.ctx, self.http = ctx, http
-        self.folder = ctx.working / "sticker-plugin"
+        self.folder = ctx.working / (name + "-plugin")
         self.folder.mkdir()
-        inputs = ctx.working / "stickers" / "media-inputs"
+        inputs = ctx.working / name / "media-inputs"
         argv = [str(ctx.root / "tests/peers/stickers/peer.py"), str(self.folder), str(ctx.root / "sdk/python"),
                 str(inputs)]
-        transfer = "gateway_transfer_directory=" + json.dumps(str(ctx.working / "stickers" / "media-transfer")) + "\n"
+        transfer = "gateway_transfer_directory=" + json.dumps(str(ctx.working / name / "media-transfer")) + "\n"
         plugin = (transfer + '\n[[plugins]]\nid="stickers"\nnamespace="official.stickers"\nprogram=' + json.dumps(sys.executable)
                   + "\nargs=" + json.dumps(argv) + '\ngrants=["tool.call","forget.owner"]\n'
                   '[[plugins.tools]]\nname="sticker_catalog"\ndescription="Collect a sticker or pick one."\n'
                   'parallel_read=false\ncacheable=false\nschema={type="object"}\n')
-        self.studio = Studio(ctx, "stickers", http, {"main": profile(base(http), "openai_compatible")},
+        self.studio = Studio(ctx, name, http, {"main": profile(base(http), "openai_compatible")},
                              schema=66, extra=plugin)
         self.o = self.studio.o
+        with self.o.svc.running():
+            self.other_bot = self.o.op("account", "open", "qq", "compact", "101", 1, "--start", 1,
+                                       name="open Yuki's second account")
         settings = self.studio.data / "yuki.toml"
         settings.write_text(settings.read_text() + '\n[qq]\nnamespace="compact"\ndesignated_ingress="100"\n[qq.groups]\n'
                             f'"{CHAT}"="open"\n"{QUIET}"="observe"\n[[qq.bots]]\nself_id="100"\nstage='
-                            + json.dumps(self.o.bot["assignment"]) + '\ntoken_env="STICKER_QQ_KEY"\n')
-        self.env = {**os.environ, "STICKER_QQ_KEY": KEY}
+                            + json.dumps(self.o.bot["assignment"]) + '\ntoken_env="STICKER_QQ_KEY"\n'
+                            '[[qq.bots]]\nself_id="101"\nstage=' + json.dumps(self.other_bot["assignment"])
+                            + '\ntoken_env="STICKER_OTHER_KEY"\n')
+        self.env = {**os.environ, "STICKER_QQ_KEY": KEY, "STICKER_OTHER_KEY": OTHER_KEY}
         self.native, self.calls = count(83001), count(1)
         self.pictures, self.gateway = {}, None
 
@@ -165,11 +169,11 @@ class Stage:
                 server.wait(timeout=10)
             server.stdout.close()
 
-    def say(self, segments, group=None, mid=None):
+    def say(self, segments, group=None, mid=None, user=200):
         """A message through the gateway; returns its event. `mid` repeats an earlier one."""
         mid = mid or next(self.native)
         self.last = mid
-        frame = {"self_id": 100, "user_id": 200, "post_type": "message", "message_id": mid,
+        frame = {"self_id": 100, "user_id": user, "post_type": "message", "message_id": mid,
                  "time": 1_700_000_000 + mid, "sender": {"nickname": "Alice"}, "message": segments,
                  "message_type": "group" if group else "private", "sub_type": "normal" if group else "friend"}
         if group:
@@ -177,12 +181,12 @@ class Stage:
         self.gateway.peer.send(frame)
         return self.o.until(lambda: self.o.rows("SELECT event_id FROM event_locators WHERE native_id=?", str(mid)))[0][0]
 
-    def ask(self, text, group=False):
+    def ask(self, text, group=False, user=200):
         """One live turn; the scene answers for the model."""
         segments = [{"type": "text", "data": {"text": text}}]
         if group:
             segments.insert(0, {"type": "at", "data": {"qq": "100"}})
-        self.studio.event = self.say(segments, CHAT if group else None)
+        self.studio.event = self.say(segments, CHAT if group else None, user=user)
         self.studio.body, self.studio.answer = self.o.wire(self.http)
         return self.studio.execution()
 
@@ -202,16 +206,17 @@ class Stage:
     def close(self):
         self.studio.close()
 
-    def once(self, text, args, group=False):
+    def once(self, text, args, group=False, user=200):
         """A whole turn that sends once and ends."""
-        execution = self.ask(text, group)
+        execution = self.ask(text, group, user)
         said = self.send(args)
         self.close()
         return execution, said
 
-    def hold(self, held=True):
+    def hold(self, held=True, words=""):
+        """The plugin answers no choice, or none whose goal has one of `words`."""
         path = self.folder / "hold-select"
-        path.write_text("") if held else path.unlink(missing_ok=True)
+        path.write_text(words, encoding="utf-8") if held else path.unlink(missing_ok=True)
 
     def asked(self, action, kind="answered"):
         log = self.folder / "observed.jsonl"
@@ -625,16 +630,3 @@ def restarts(ctx, stage, source):
     counts = o.rows("SELECT max(n) FROM (SELECT count(*) AS n FROM social_images i JOIN social_parts p "
                     "ON p.namespace=i.namespace AND p.operation_id=i.delivery GROUP BY i.namespace,i.operation_id)")
     ctx.equal("no request for a sticker ever had more than one platform message", counts, [(1,)])
-
-
-def scenes(ctx):
-    with Recorder() as http:
-        stage = Stage(ctx, http)
-        with stage.running():
-            source = collecting(ctx, stage)
-            illustrating(ctx, stage)
-            outcomes(ctx, stage)
-            revoking(ctx, stage)
-        restarts(ctx, stage, source)
-        return {"gateway": "synthetic stand-in for SnowLuma", "plugin": "stand-in for the sticker plugin",
-                "images": stage.o.rows("SELECT state,error,count(*) FROM social_images GROUP BY state,error ORDER BY 1,2")}

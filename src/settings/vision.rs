@@ -1,5 +1,6 @@
-//! Images on their way to the model. Main reads them itself: there is no separate vision model,
-//! so upstream's variables for one change nothing here.
+//! Images on their way to the model. Main reads them itself. A separate vision connection, the model
+//! file's `[vision]`, only describes new stickers, under upstream's limits for it; its other variables
+//! change nothing here.
 use super::{Env, Family, Unsupported};
 use crate::{Result, config::Config, media::blob::MAX_BYTES};
 use std::{path::Path, time::Duration};
@@ -11,6 +12,9 @@ const PREPARED_BYTES: usize = 16_777_216;
 pub(crate) struct Settings {
     pub(crate) download_timeout: Duration,
     pub(crate) max_download_bytes: usize,
+    /// Stickers described in a minute, by who sent them and by the group they came in.
+    pub(crate) per_person: i64,
+    pub(crate) per_group: i64,
     clamped: bool,
     max_prepared_bytes: Option<usize>,
 }
@@ -38,8 +42,6 @@ impl Family for Settings {
         Unsupported("VISION_VIDEO_MAX_DOWNLOAD_BYTES", &["209715200"]),
         Unsupported("VISION_MAX_DIMENSION", &["4096"]),
         Unsupported("VISION_MAX_PIXELS", &["16777216"]),
-        Unsupported("VISION_PER_USER_REQUESTS_PER_MINUTE", &["20"]),
-        Unsupported("VISION_PER_GROUP_REQUESTS_PER_MINUTE", &["60"]),
         Unsupported("VISION_ANALYSIS_RETENTION_DAYS", &["7"]),
     ];
     fn read(env: &Env) -> Result<Self> {
@@ -59,6 +61,12 @@ impl Family for Settings {
                 )?
                 .map_or(Duration::from_secs(20), Duration::from_secs_f64),
             max_download_bytes: download.min(MAX_BYTES),
+            per_person: env
+                .integer("VISION_PER_USER_REQUESTS_PER_MINUTE", 1..=i64::MAX)?
+                .unwrap_or(20),
+            per_group: env
+                .integer("VISION_PER_GROUP_REQUESTS_PER_MINUTE", 1..=i64::MAX)?
+                .unwrap_or(60),
             // Upstream's default is above it too, and is not worth a notice.
             clamped: download > MAX_BYTES && env.differs(DOWNLOAD_BYTES, &["20971520"]),
             max_prepared_bytes: bytes("VISION_MAX_PREPARED_BYTES")?,

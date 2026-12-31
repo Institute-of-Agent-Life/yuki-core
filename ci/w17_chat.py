@@ -1917,6 +1917,85 @@ for line in sys.stdin.buffer:
 """
 
 
+# The sticker collection's private tool as the Host asks it, on two collections counted in a file.
+_STICKERS = """
+import json, os, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+binding = json.loads(os.environ["YUKI_PLUGIN_BINDING"])
+version = dict(major=1, minor=0)
+def send(**frame):
+    print(json.dumps(dict(jsonrpc="2.0", **frame)), flush=True)
+send(id=1, method="initialize", params=dict(versions=dict(min=version, max=version), required_features=["initialize"],
+     manifest_revision=binding["manifest_revision"], declarations=binding["declarations"]))
+json.loads(sys.stdin.buffer.readline())["result"]
+ready = dict(qq=False, telegram=False)
+for line in sys.stdin.buffer:
+    frame = json.loads(line)
+    if frame.get("method") != "tool.call":
+        continue
+    asked = frame["params"]["arguments"]
+    with (folder / "asked.jsonl").open("a") as log:
+        log.write(json.dumps(asked) + chr(10))
+    if asked["action"] == "rebuild":
+        chosen = [asked["platform"]] if "platform" in asked else list(ready)
+        ready.update(dict.fromkeys(chosen, True))
+        data = dict(files=3 * len(chosen), assets=2 * len(chosen), errors=0)
+    else:
+        data = dict(platforms=[dict(platform=p, count=2, ready=r) for p, r in ready.items()])
+    send(id=frame["id"], result=dict(ok=True, data=data))
+"""
+
+
+def stickers(trial, scene):
+    """`sticker` asks the plugin that keeps the collections, and says so when there is none."""
+    host, admin = scene.host, "/ai admin sticker"
+
+    def ask(text="", **kw):
+        return scene.answer(scene.send((admin + " " + text).strip(), **kw)["event"])
+
+    with host.running():
+        host.op("person", "set-admin", scene.actor, "true")
+        with trial.run("sticker missing"):
+            check(ask() == "表情库暂时不可用，请检查运行环境。", "invented a collection")
+            check(ask("rebuild") == "表情索引重建失败，请检查运行环境。", "claimed a rebuild without a collection")
+    folder = host.work / "stickers"
+    folder.mkdir()
+    host.config.write_text(host.base + f"""
+[[plugins]]
+id="fixture.stickers"
+namespace="fixture.stickers"
+program={json.dumps(sys.executable)}
+args={json.dumps(["-I", "-B", "-c", _STICKERS, str(folder)])}
+grants=["tool.call","forget.owner"]
+[[plugins.tools]]
+name="sticker_catalog"
+description="Fixture collection."
+parallel_read=false
+cacheable=false
+schema={{type="object"}}
+""")
+    with host.running(), trial.run("sticker"):
+        from backend_lifecycle import wait
+        wait(lambda: scene.rows("SELECT 1 FROM host_installations WHERE plugin='fixture.stickers' AND online"),
+             "sticker plugin offline")
+        before = "qq · 2 个表情 · 索引未建立\ntelegram · 2 个表情 · 索引未建立"
+        check(ask() == before, "wrong collections")
+        trial.observe(admin, "Rust ingress")
+        check("只限超级管理员" in ask("rebuild qq", other=True), "member rebuilt the index")
+        check(ask() == before, "a refused rebuild changed an index")
+        source = key()
+        done = "表情索引重建：3 个文件，2 个表情，0 个错误。"
+        check(ask("rebuild qq", source=source) == done, "wrong rebuild")
+        check(ask("rebuild qq", source=source) == done, "a repeated message was answered differently")
+        check(ask() == before.replace("未建立", "已建立", 1), "the chosen platform was not rebuilt alone")
+        check(ask("rebuild") == "表情索引重建：6 个文件，4 个表情，0 个错误。", "wrong rebuild of every platform")
+        asked = [json.loads(line) for line in (folder / "asked.jsonl").read_text().splitlines()]
+        check([a for a in asked if a["action"] == "rebuild"] ==
+              [dict(action="rebuild", platform="qq"), dict(action="rebuild")], "a rebuild was refused or repeated wrongly")
+        trial.observe(admin + " rebuild", "Rust ingress", requests=2)
+
+
 def plugins(trial, scene):
     """The commands on an installed fixture plugin: its process, its approval, its settings, its undelivered notice."""
     from peer import Peer
@@ -2341,7 +2420,7 @@ def scenarios(root, source, lease):
         for name, case in (("controls", controls), ("management", management),
                            ("knowledge", knowledge), ("models", models),
                            ("settings", settings), ("operations", operations),
-                           ("plugins", plugins), ("work", work),
+                           ("plugins", plugins), ("stickers", stickers), ("work", work),
                            ("groups", groups), ("forget", forget),
                            ("night", lambda t, s: night(t, s, root / "ext")),
                            ("memory", lambda t, s: memory(t, s, False)),

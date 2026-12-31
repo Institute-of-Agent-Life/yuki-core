@@ -1,6 +1,7 @@
 pub mod blob;
 pub(crate) mod drawings;
 pub(crate) mod handles;
+pub(crate) mod previews;
 pub(crate) mod stickers;
 pub(crate) mod tools;
 use crate::{
@@ -105,12 +106,17 @@ impl Runtime {
                 .build()?,
         }))
     }
-    async fn receive(&self, store: &Store, hub: &Hub, proof: &Value) -> Result<Snapshot> {
+    async fn receive(
+        &self,
+        store: &Store,
+        hub: &Hub,
+        proof: &Value,
+        bound: Bound,
+    ) -> Result<Snapshot> {
         let reference = proof["origin"]
             .as_str()
             .ok_or("original media reference unavailable")?;
         let kind = proof["kind"].as_str().ok_or("missing media kind")?;
-        let bound = Bound::of(kind);
         if let Some(s) = self.direct(reference, bound).await? {
             return Ok(s);
         }
@@ -308,6 +314,12 @@ pub enum Change {
         proof: Value,
         data: Snapshot,
     },
+    /// The still picture of the sticker at this event and slot.
+    Preview {
+        source: (i64, i64),
+        gate: crate::host::gateway_media::Gate,
+        data: Snapshot,
+    },
     Cache {
         exec: String,
         actor: String,
@@ -366,6 +378,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             proof,
             data,
         } => stickers::keep(conn, *event, *slot, proof, data).await,
+        Change::Preview { source, gate, data } => previews::keep(conn, *source, gate, data).await,
         Change::Cache {
             exec,
             actor,
@@ -575,8 +588,13 @@ pub(crate) async fn acquire(
         if local.is_some() {
             return Err("installed gateway requires its original receiver".into());
         }
-        let (data, gate) =
-            crate::host::gateway_media::fetch(store, exec, actor, event, slot).await?;
+        let (data, gate) = crate::host::gateway_media::fetch(
+            store,
+            Some((exec.into(), actor.into())),
+            event,
+            slot,
+        )
+        .await?;
         proof["gateway_fetch"] = serde_json::to_value(gate)?;
         data
     } else if let Some((_, _, path)) = local {
@@ -584,7 +602,8 @@ pub(crate) async fn acquire(
         let root = rt.inputs.clone();
         tokio::task::spawn_blocking(move || root.snapshot(&path)).await??
     } else {
-        rt.receive(store, hub, &proof).await?
+        let bound = Bound::of(proof["kind"].as_str().ok_or("missing media kind")?);
+        rt.receive(store, hub, &proof, bound).await?
     };
     proof["acquired_via"] = json!(if hosted {
         "gateway.media"

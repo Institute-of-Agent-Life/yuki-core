@@ -562,6 +562,28 @@ fn without_pictures(value: &mut Value) {
         _ => {}
     }
 }
+/// Whether an answer that refuses also shows a picture, or says it succeeded. What an error says of
+/// itself is no picture.
+fn drew(answer: &Value) -> bool {
+    fn pictured(value: &Value) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(pictured),
+            Value::Object(fields) => fields.iter().any(|(key, value)| match value {
+                Value::String(text) => {
+                    matches!(key.as_str(), "b64_json" | "url") && !text.is_empty()
+                        || key == "data" && text.len() > 256
+                }
+                other => key != "error" && pictured(other),
+            }),
+            _ => false,
+        }
+    }
+    pictured(answer)
+        || matches!(
+            answer["status"].as_str(),
+            Some("success" | "succeeded" | "completed")
+        )
+}
 fn usage(raw: &Value) -> Value {
     let count = |names: [&str; 3]| {
         names
@@ -583,10 +605,11 @@ fn usage(raw: &Value) -> Value {
 
 pub(super) fn read(connection: &Connection, status: u16, bytes: &[u8]) -> Reply {
     let provider = connection.provider.to_lowercase();
-    let mut answer: Value = serde_json::from_slice(bytes)
-        .ok()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    let read: Option<Value> = serde_json::from_slice(bytes).ok().filter(Value::is_object);
+    // An error that cannot be read, or that contradicts itself, proves nothing about the picture.
+    let unclear =
+        status != 200 && (status < 300 || !read.as_ref().is_some_and(|answer| !drew(answer)));
+    let mut answer = read.unwrap_or_else(|| json!({}));
     let counts = usage(
         &answer[if connection.gemini {
             "usageMetadata"
@@ -607,6 +630,8 @@ pub(super) fn read(connection: &Connection, status: u16, bytes: &[u8]) -> Reply 
                 Ok((pictures, missing))
             }
         })
+    } else if unclear {
+        Err(Failure::new(UNKNOWN))
     } else if answer["error"].is_object() {
         Err(refused(status, &answer["error"], &provider))
     } else {
@@ -766,6 +791,44 @@ mod tests {
             br#"{"code":20012,"message":"Model does not exist"}"#,
         );
         assert_eq!(flat.outcome.unwrap_err().code, "model_unavailable");
+    }
+
+    #[test]
+    fn an_error_that_proves_nothing_is_unknown() {
+        let openai = connection(Some("openai"), "m");
+        let gemini = connection(Some("gemini"), "m");
+        let long = "a".repeat(300);
+        for (connection, status, answer) in [
+            (&openai, 503, r#"{"data":[{"b64_json":"YQ=="}]}"#.to_owned()),
+            (
+                &openai,
+                429,
+                r#"{"error":{"code":"slow"},"images":[{"url":"http://127.0.0.1/a.png"}]}"#.into(),
+            ),
+            (
+                &gemini,
+                503,
+                json!({"candidates":[{"content":{"parts":[{"inlineData":{"data":long}}]}}]})
+                    .to_string(),
+            ),
+            (&openai, 529, r#"{"status":"succeeded"}"#.into()),
+            (&openai, 503, "<html>busy</html>".into()),
+            (&openai, 429, String::new()),
+            (&openai, 202, "{}".into()),
+        ] {
+            let failure = read(connection, status, answer.as_bytes())
+                .outcome
+                .unwrap_err();
+            assert_eq!(failure.code, UNKNOWN, "{status} {answer}");
+            assert!(!failure.not_drawn());
+        }
+        // An error may name a page about itself.
+        let named = read(
+            &openai,
+            429,
+            br#"{"error":{"code":"slow","url":"https://example.com/limits"},"data":[]}"#,
+        );
+        assert_eq!(named.outcome.unwrap_err().code, "rate_limited");
     }
 
     #[test]

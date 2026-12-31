@@ -32,8 +32,26 @@ fn inbound(raw: &str) -> Result<String> {
         .filter_map(|s| s["text"].as_str())
         .collect())
 }
+/// A sticker as Yuki reads it: by its tags, since nobody describes it in the chat.
+fn sticker(tags: &Value) -> String {
+    let tags: Vec<&str> = tags
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if tags.is_empty() {
+        "[表情]".into()
+    } else {
+        format!("[表情: {}]", tags.join("、"))
+    }
+}
 pub(crate) fn outbound(raw: &str) -> Result<String> {
     let body: Value = serde_json::from_str(raw)?;
+    // A sticker sent outside QQ: its body is the gateway's or the App's one part.
+    if body["sticker"].is_object() {
+        return Ok(sticker(&body["sticker"]["tags"]));
+    }
     if let Some(text) = body["text"].as_str() {
         return Ok(text.to_owned());
     }
@@ -49,17 +67,7 @@ pub(crate) fn outbound(raw: &str) -> Result<String> {
                 }
             }
             Some("image") if seg["data"]["sub_type"] == 1 => {
-                let tags: Vec<&str> = seg["data"]["tags"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                if tags.is_empty() {
-                    text.push_str("[表情]");
-                } else {
-                    text.push_str(&format!("[表情: {}]", tags.join("、")));
-                }
+                text.push_str(&sticker(&seg["data"]["tags"]));
             }
             // A private file is a file segment; an upload names its file in the body.
             Some("file") => name = name.or(seg["data"]["name"].as_str()),

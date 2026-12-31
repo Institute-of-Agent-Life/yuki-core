@@ -1,0 +1,253 @@
+"""What a new sticker shows, bought once from the model file's [vision] connection, on the real owner.
+
+The vision model, the chat model, the sticker plugin, the QQ gateway and the Telegram gateway are local stand-ins."""
+
+import base64
+import json
+import random
+import sqlite3
+import struct
+import time
+import zlib
+from contextlib import closing
+
+from tests.harness import sticker_previews
+from tests.harness.drawing import GREEN, RED, base, picture, profile
+from tests.harness.sticker_platforms import TGS, Telegram
+from tests.harness.stickers import QUIET, Stage, sticker
+from tests.peers.chat.recorder import Recorder
+
+LIBRARY = "tests/unit/test_sticker_library.py::"
+READS = "tests/unit/test_emoji_description_reads.py::"
+LIMITS = "tests/integration/test_sticker_vision_admission_e2e.py::"
+READ_CAP, PER_SENDER = 16384, 2
+
+
+def noise(seed, side):
+    """A PNG no compressor makes smaller."""
+    def chunk(kind, data):
+        return struct.pack("!I", len(data)) + kind + data + struct.pack("!I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + random.Random(seed * 1000 + y).randbytes(side * 3) for y in range(side))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", side, side, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def seen(tags, description="一只猫在笑", ocr="加油"):
+    """A vision model's answer."""
+    item = {"index": 1, "ocr_text": ocr, "emotion_tags": tags, "usage_scenarios": ["庆祝", *tags]}
+    content = json.dumps({"items": [item], "overall_description": description}, ensure_ascii=False)
+    return ({"choices": [{"finish_reason": "stop", "message": {"content": content}}],
+             "usage": {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12}}, 0)
+
+
+class Gallery:
+    """The stage, and what was bought for each picture."""
+
+    def __init__(self, stage, vision):
+        self.stage, self.vision, self.o = stage, vision, stage.o
+        self.catalog = stage.folder / "catalog.json"
+
+    def give(self, name, data, user):
+        self.stage.pictures[name] = data
+        return self.stage.say([sticker(name, sub_type=1, summary="[原来的]")], QUIET, user=user)
+
+    def collected(self, *events):
+        marks = ",".join("?" * len(events))
+
+        def states():
+            rows = self.o.rows(f"SELECT state FROM sticker_sources WHERE event IN({marks}) ORDER BY event", *events)
+            return len(rows) == len(events) and all(row[0] != "queued" for row in rows) and rows
+        return [row[0] for row in self.o.until(states)]
+
+    def bought(self, event):
+        rows = self.o.rows("SELECT state,error FROM sticker_descriptions WHERE event=?", event)
+        return rows[0] if rows else None
+
+    def ended(self, event):
+        def over():
+            row = self.bought(event)
+            return row and row[0] not in ("queued", "sent", "answered") and row
+        return self.o.until(over)
+
+    def asked(self):
+        path, raw, answer = self.vision.wires.get(timeout=12)
+        return path, json.loads(raw), answer
+
+    def silent(self, seconds=1.5):
+        time.sleep(seconds)
+        return self.vision.wires.empty()
+
+    def tags(self, digest):
+        return next((item["tags"] for item in json.loads(self.catalog.read_text(encoding="utf-8")).values()
+                     if item["sha256"] == digest), None)
+
+    def edit(self, change):
+        items = json.loads(self.catalog.read_text(encoding="utf-8"))
+        change(items)
+        self.catalog.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+
+    def digest(self, event):
+        return self.o.rows("SELECT digest FROM media_sources WHERE event=?", event)[0][0]
+
+
+def limited(ctx, gallery):
+    """Upstream's limits: two a minute for each sender, one request at a time, and no larger than the read cap."""
+    small = [noise(seed, 8) for seed in range(5)]
+    large = noise(99, 96)
+    ctx.check("the fixture pictures lie on both sides of the read cap",
+              max(map(len, small)) < READ_CAP < len(large))
+    events = [gallery.give(f"small-{index}", data, 200) for index, data in enumerate(small)]
+    events.append(gallery.give("large", large, 201))
+    kept = "every sticker is collected, also those that will not be described"
+    ctx.equal(kept, gallery.collected(*events), ["collected"] * 6)
+    path, body, answer = gallery.asked()
+    alone = "a second description is not asked for while one is open"
+    ctx.check(alone, gallery.silent())
+    content = body["messages"][1]["content"]
+    image = base64.b64decode(content[0]["image_url"]["url"].removeprefix("data:image/jpeg;base64,"))
+    ctx.equal("a description asks the configured vision model with one picture and its own instruction",
+              (path, body["model"], [part["type"] for part in content], image[:3], "共享表情图片" in content[1]["text"],
+               gallery.vision.header_shapes[-1]["bearer"]),
+              ("/v1/chat/completions", "fixture-vision", ["image_url", "text"], b"\xff\xd8\xff", True, True))
+    answer.put(seen(["开心"]))
+    _, _, answer = gallery.asked()
+    answer.put(seen(["得意"]))
+    outcomes = [gallery.ended(event) for event in events]
+    bounded = "a sender's stickers beyond the limit and one over the read cap are kept undescribed"
+    ctx.equal(bounded, outcomes, [("described", None)] * PER_SENDER + [("skipped", "rate_limited")] * 3
+              + [("skipped", "sticker_too_large")])
+    later = "a description refused by a limit is not bought later"
+    ctx.check(later, gallery.silent())
+    ctx.witness(LIMITS + "test_sticker_descriptions_use_vision_limits", kept, alone, bounded, later)
+    ctx.equal("what the model saw becomes the sticker's tags, without repeats",
+              [gallery.tags(gallery.digest(event)) for event in events[:3]],
+              [["开心", "庆祝"], ["得意", "庆祝"], ["[原来的]"]])
+    noted = gallery.stage.asked("annotate")[0]
+    ctx.equal("the plugin is given the description and the text in the picture",
+              (noted["description"], noted["ocr_text"]), ("一只猫在笑", "加油"))
+    ctx.equal("a description says nothing in the chat and asks no chat model",
+              (gallery.stage.gateway.sent, gallery.stage.paid(), gallery.stage.http.wires.empty()), ([], 0, True))
+    return events
+
+
+def once(ctx, gallery):
+    """One picture is bought once, however often and however quickly it comes."""
+    red = picture(RED)
+    first, second = gallery.give("twin-a", red, 202), gallery.give("twin-b", red, 203)
+    gallery.collected(first, second)
+    _, _, answer = gallery.asked()
+    answer.put(seen(["大笑"]))
+    gallery.o.until(lambda: gallery.o.rows("SELECT 1 FROM sticker_descriptions WHERE digest=? AND state='described'",
+                                           gallery.digest(first)))
+    single = "one picture sent twice at once is described once"
+    ctx.equal(single, (gallery.silent(), gallery.o.rows("SELECT count(*) FROM sticker_descriptions WHERE digest=?",
+                                                        gallery.digest(first))), (True, [(1,)]))
+    ctx.witness(LIBRARY + "test_concurrent_first_create_has_one_optional_caption", single)
+    digest = gallery.digest(first)
+    gallery.edit(lambda items: next(i for i in items.values() if i["sha256"] == digest).update(tags=["manual_tag"]))
+    handed, noted = len(gallery.stage.asked("collect")), len(gallery.stage.asked("annotate"))
+    for user in (204, 205):
+        gallery.collected(gallery.give(f"again-{user}", red, user))
+    repeat = "a known sticker is neither read into the collection again, nor described, nor retagged"
+    ctx.equal(repeat, (gallery.silent(), len(gallery.stage.asked("collect")), len(gallery.stage.asked("annotate")),
+                       gallery.tags(digest)), (True, handed, noted, ["manual_tag"]))
+    ctx.witness(LIBRARY + "test_duplicate_sticker_keeps_first_caption_without_reloading_original", repeat)
+
+
+def failing(ctx, gallery):
+    """An answer that is no description, or never comes, is paid for once and leaves the sticker as it is."""
+    refused = gallery.give("refused", noise(20, 8), 206)
+    _, _, answer = gallery.asked()
+    answer.put(({"error": {"message": "slow down"}}, 0, 429))
+    ctx.equal("a refused description is not asked for again", (gallery.ended(refused), gallery.silent()),
+              (("failed", "rate_limited"), True))
+    lost = gallery.give("lost", noise(21, 8), 207)
+    _, _, answer = gallery.asked()
+    answer.put(None)
+    ctx.equal("a description whose answer was lost is unknown and not asked for again",
+              (gallery.ended(lost), gallery.silent(), gallery.tags(gallery.digest(lost))),
+              (("unknown", None), True, ["[原来的]"]))
+    return lost
+
+
+def animated(ctx, gallery, telegram):
+    """There is no still picture of a Telegram animation here, so no model is asked about one."""
+    (telegram.folder / "originals" / "tgs").write_bytes(TGS)
+    event = telegram.say([{"type": "media", "kind": "file", "reference": "tgs", "sticker": {"summary": "😂"}}])
+    states = gallery.collected(event)
+    kept = "an animated sticker without a preview is kept as it is and no vision model is asked"
+    file, = (gallery.stage.studio.workspace / "stickers/telegram/files").iterdir()
+    ctx.equal(kept, (states, gallery.bought(event), file.read_bytes() == TGS, gallery.silent(),
+                     gallery.tags(gallery.digest(event))), (["collected"], None, True, True, ["😂"]))
+    ctx.witness(LIBRARY + "test_tgs_no_preview_stays_original_and_does_not_call_vision", kept)
+
+
+def changed(ctx, gallery, event, fresh):
+    """While the owner is stopped the kept bytes of two originals are damaged: one waits to be described, the other,
+    unknown to the collection, to be collected."""
+    digest, other = gallery.digest(event), gallery.digest(fresh)
+    with closing(sqlite3.connect(gallery.stage.studio.data / "core.sqlite")) as db:
+        for name in (digest, other):
+            size, = db.execute("SELECT size FROM media_objects WHERE digest=?", (name,)).fetchone()
+            db.execute("UPDATE media_objects SET bytes=? WHERE digest=?", (noise(77, 64)[:size], name))
+        db.execute("UPDATE sticker_descriptions SET at=at-120000")  # the sender's minute is over
+        db.execute("UPDATE sticker_descriptions SET state='queued',error=NULL WHERE digest=?", (digest,))
+        db.execute("DELETE FROM sticker_descriptions WHERE digest=?", (other,))
+        db.execute("UPDATE sticker_sources SET state='queued',error=NULL WHERE event=?", (fresh,))
+        db.commit()
+    gallery.edit(lambda items: [items.pop(key) for key in list(items) if items[key]["sha256"] == other])
+    return digest, other
+
+
+def scenes(ctx):
+    with Recorder() as http, Recorder() as vision:
+        stage = Stage(ctx, http, "described-stickers")
+        telegram = Telegram(stage, "described-telegram")
+        main = {"main": profile(base(http), "openai_compatible")}
+        stage.studio.profiles(main, extra=["[vision]", "enabled = true", 'protocol = "chat_completions"',
+                                           f"base_url = {json.dumps(base(vision))}", 'model = "fixture-vision"',
+                                           'api_key_env = "DRAW_FIXTURE_KEY"', "timeout_seconds = 20.0"])
+        stage.env.update(VISION_PER_USER_REQUESTS_PER_MINUTE=str(PER_SENDER),
+                         VISION_MAX_DOWNLOAD_BYTES=str(READ_CAP))
+        gallery = Gallery(stage, vision)
+        with stage.running():
+            telegram.online()
+            events = limited(ctx, gallery)
+            once(ctx, gallery)
+            lost = failing(ctx, gallery)
+            animated(ctx, gallery, telegram)
+            sticker_previews.described(ctx, gallery, telegram, seen)
+            cut = gallery.give("cut", picture(GREEN), 208)
+            gallery.asked()
+        damaged, unread = changed(ctx, gallery, events[2], events[3])
+        with stage.running():
+            closed = "a description open when the owner stopped is unknown, never asked for again, and its sticker stays"
+            refused = gallery.o.until(lambda: (rows := gallery.o.rows(
+                "SELECT state,error FROM sticker_descriptions WHERE digest=? AND state='failed'", damaged)) and rows)
+            unkept = gallery.collected(events[3])
+            stage.pictures["cut-again"] = picture(GREEN)
+            again = stage.say([sticker("cut-again", sub_type=1)], QUIET, user=209)
+            ctx.equal(closed, (gallery.collected(again), gallery.silent(), gallery.bought(cut), gallery.bought(lost),
+                               gallery.tags(gallery.digest(cut))),
+                      (["collected"], True, ("unknown", None), ("unknown", None), ["[原来的]"]))
+            ctx.witness(LIBRARY + "test_close_cancels_optional_caption_without_retries", closed)
+            differs = "an original that changed is not described, and its sticker stays in the collection"
+            ctx.equal(differs, (refused, gallery.tags(damaged)), ([("failed", "sticker_original_changed")], ["[原来的]"]))
+            ctx.witness(READS + "test_description_rejects_a_changed_original_and_keeps_the_asset", differs)
+            untaken = "an original that changed before it was collected never reaches the collection"
+            ctx.equal(untaken, (unkept, gallery.o.rows("SELECT error FROM sticker_sources WHERE event=?", events[3]),
+                                gallery.tags(unread)), (["failed"], [("sticker_original_changed",)], None))
+            ctx.witness(LIBRARY + "test_new_sticker_rejects_changed_cache_before_copy", untaken)
+            # Forgotten before anybody looked: the open request keeps the next one waiting.
+            first = gallery.give("holding", noise(30, 8), 210)
+            _, _, answer = gallery.asked()
+            waiting = gallery.give("forgotten", noise(31, 8), 200)
+            gallery.collected(waiting)
+            stage.o.op("privacy", "erase", "undescribed-sticker", stage.o.actor, json.dumps([waiting]),
+                       name="erase the message a sticker not yet described came in")
+            answer.put(seen(["稍等"]))
+            ctx.equal("a message withdrawn before its sticker was described buys nothing",
+                      (gallery.ended(first), gallery.ended(waiting), gallery.silent()),
+                      (("described", None), ("skipped", "sticker_source_removed"), True))
+        return {"vision": "stand-in", "requests": len(vision.header_shapes), "descriptions": stage.o.rows(
+            "SELECT platform,state,error,count(*) FROM sticker_descriptions GROUP BY 1,2,3 ORDER BY 1,2,3")}

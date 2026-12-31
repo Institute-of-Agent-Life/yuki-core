@@ -341,6 +341,11 @@ async fn write(store: &Store, change: Change) -> Result<Value> {
     store.write(Mutation::Drawing(Box::new(change))).await
 }
 
+/// Any picture as the JPEG every vision model takes, or a fixed code when it cannot be one.
+pub(crate) fn readable_picture(data: &[u8]) -> std::result::Result<Vec<u8>, &'static str> {
+    picture::prepare(data).map_err(|(code, _)| code)
+}
+
 /// A request that outlived its process has no result to wait for, and it is never sent again.
 pub(crate) async fn recover(conn: &mut SqliteConnection) -> Result<()> {
     let (state, result) = failed(&Failure::new(UNKNOWN));
@@ -436,7 +441,12 @@ async fn request(store: &Store, job: &Job) -> Result<Drawn> {
                                 body: reply.receipt,
                                 usage: reply.usage,
                                 partial_bytes: None,
-                                diagnostic: "gateway_timeout".into(),
+                                diagnostic: if wire::gave_up(status) {
+                                    "gateway_timeout"
+                                } else {
+                                    "contradictory_answer"
+                                }
+                                .into(),
                                 unknown: true,
                                 status: i64::from(status),
                             },
@@ -510,13 +520,12 @@ async fn keep(
         return Err(Failure::new("invalid_image"));
     };
     let lost = || drawn_but("image_not_stored", "没能存进工作区", &address);
-    let name = format!(
-        "{}-{number}.{}",
-        &run[..8],
-        if format == "jpeg" { "jpg" } else { format }
-    );
+    let name = |run: &str| {
+        let suffix = if format == "jpeg" { "jpg" } else { format };
+        format!("{run}-{number}.{suffix}")
+    };
     let data = Arc::new(Snapshot::new(data).map_err(|_| lost())?);
-    let path = drawings::keep(store, &name, data.clone())
+    let (name, path) = drawings::keep(store, name(&run[..8]), name(run), data.clone())
         .await
         .map_err(|_| lost())?;
     Ok((

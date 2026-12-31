@@ -1,16 +1,23 @@
 //! Stickers on the Host's side. The plugin keeps the collection and picks from it. The Host keeps
 //! what a plugin may not: the original somebody sent, the version of a chosen picture, and its one
-//! delivery. No model is asked anywhere here.
+//! delivery. No model is asked here but for `describe`, once for each new sticker.
 //!
 //! A picture a send asked for goes pending, chosen, sending, then to its outcome. The choice is
 //! frozen before a send exists for it, that send is one operation of its own, and `social::deliver`
 //! never hands an operation's part to a platform twice. So however often this is resumed, one
 //! request gives at most one picture, and one whose receipt was lost stays unknown.
+mod describe;
+
 use super::{Hub, write};
 use crate::{
     Result,
     gateway::qq,
     runtime::effects,
+    social::{
+        content::Emoji,
+        destination::Refused,
+        send::{Place, picture_elsewhere},
+    },
     store::Store,
     tools::contract::{Refusal, STICKER_CATALOG},
 };
@@ -37,14 +44,19 @@ const TRIES: u8 = 3;
 const ENVIRONMENT: &str = "sandbox_unavailable";
 
 pub enum Change {
+    /// The picture a send through an installed gateway asks for: execution, operation, actor, where
+    /// it goes, what it asks, whether it says anything else.
+    Asked(String, String, String, Place, Emoji, bool),
     /// The plugin's one choice for a picture: execution, picture, choice.
     Chosen(String, String, Value),
     /// Creates the one send that carries a chosen picture: execution, picture.
     Open(String, String),
     /// A picture's outcome: execution, picture, state, error.
     Settled(String, String, &'static str, Option<String>),
-    /// A sticker reached the collection, or an error says why it never will: event, slot, error.
-    Collected(i64, i64, Option<String>),
+    /// A sticker reached the collection, or an error says why it never will: event, slot, error, and
+    /// the picture when the collection did not have it.
+    Collected(i64, i64, Option<String>, Option<describe::New>),
+    Description(describe::Change),
 }
 
 /// The plugin has no running session. Nothing says it saw the call; both calls it is asked here are
@@ -105,7 +117,10 @@ async fn standing(
 ) -> Result<Standing> {
     let row = sqlx::query(
         "SELECT x.cancelled,coalesce((SELECT generation FROM main_windows WHERE conversation=?2),1) AS window,
-                EXISTS(SELECT 1 FROM work_suspensions WHERE work=x.work_id) AS held
+                EXISTS(SELECT 1 FROM work_suspensions WHERE work=x.work_id) AS held,
+                EXISTS(SELECT 1 FROM main_origins o WHERE o.ref=x.origin AND o.kind='child')
+                  AND (x.state='held' OR EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work
+                    WHERE r.execution=x.id AND w.status='failed')) AS subtask_failed
          FROM executions x WHERE x.id=?1",
     )
     .bind(exec)
@@ -115,14 +130,18 @@ async fn standing(
     if crate::privacy::source::execution_erased(conn, exec, None).await? {
         return Ok(Standing::Gone("emoji_source_removed"));
     }
-    if row.try_get::<bool, _>("cancelled")? {
-        return Ok(Standing::Gone("emoji_source_cancelled"));
-    }
     if row.try_get::<i64, _>("window")? != window {
         return Ok(Standing::Gone("emoji_source_obsolete"));
     }
+    if row.try_get::<bool, _>("cancelled")? {
+        return Ok(Standing::Gone("emoji_source_cancelled"));
+    }
     if row.try_get::<bool, _>("held")? {
         return Ok(Standing::Held);
+    }
+    // A subtask that failed takes back what it had not sent; a failed turn of Main's does not.
+    if row.try_get::<bool, _>("subtask_failed")? {
+        return Ok(Standing::Gone("emoji_source_cancelled"));
     }
     match effects::authorize(conn, exec, actor, true).await {
         Ok(_) => Ok(Standing::Live),
@@ -155,6 +174,10 @@ fn code(error: &Failure, otherwise: &str) -> String {
 
 pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
+        Change::Asked(exec, op, actor, place, img, spoken) => {
+            picture_elsewhere(conn, (exec, op, actor), place, img, *spoken).await?;
+            Ok(Value::Null)
+        }
         Change::Chosen(exec, child, chosen) => {
             sqlx::query("UPDATE social_images SET chosen=?,state='chosen' WHERE namespace=? AND child=? AND state='pending'")
                 .bind(chosen.to_string())
@@ -184,7 +207,9 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
             sqlx::query(
                 "UPDATE operations SET state='failed',result=?1 WHERE namespace=?2 AND operation_id=?3
                  AND state IN('intent','dispatched') AND NOT EXISTS(SELECT 1 FROM social_parts
-                     WHERE namespace=?2 AND operation_id=?3 AND state!='prepared')",
+                     WHERE namespace=?2 AND operation_id=?3 AND state!='prepared')
+                 AND NOT EXISTS(SELECT 1 FROM operations part JOIN host_calls c ON c.execution=part.namespace AND c.operation=part.operation_id
+                     WHERE part.namespace=?2 AND part.parent=?3 AND c.method='gateway.dispatch_part' AND c.state NOT IN('queued','not_dispatched'))",
             )
             .bind(&receipt)
             .bind(exec)
@@ -202,14 +227,18 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
             .await?;
             Ok(Value::Null)
         }
-        Change::Collected(event, slot, error) => {
-            sqlx::query("UPDATE sticker_sources SET state=?,error=? WHERE event=? AND slot=? AND state='queued'")
+        Change::Description(change) => describe::apply(conn, change).await,
+        Change::Collected(event, slot, error, new) => {
+            let taken = sqlx::query("UPDATE sticker_sources SET state=?,error=? WHERE event=? AND slot=? AND state='queued'")
                 .bind(if error.is_some() { "failed" } else { "collected" })
                 .bind(error)
                 .bind(event)
                 .bind(slot)
-                .execute(conn)
+                .execute(&mut *conn)
                 .await?;
+            if let (1, Some(new)) = (taken.rows_affected(), new) {
+                describe::admit(conn, *event, new).await?;
+            }
             Ok(Value::Null)
         }
     }
@@ -217,9 +246,11 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
 
 async fn open(conn: &mut SqliteConnection, exec: &str, child: &str) -> Result<Value> {
     let row = sqlx::query(
-        "SELECT i.operation_id,i.actor,i.stage,i.entry,i.window,i.chosen,o.payload,
-                EXISTS(SELECT 1 FROM social_parts p WHERE p.namespace=i.namespace AND p.operation_id=i.operation_id) AS text
+        "SELECT i.operation_id,i.actor,i.stage,i.entry,i.window,i.chosen,o.payload,a.platform,
+                (coalesce(json_extract(o.payload,'$.text'),'')!='' OR EXISTS(SELECT 1 FROM social_parts p
+                  WHERE p.namespace=i.namespace AND p.operation_id=i.operation_id)) AS text
          FROM social_images i JOIN operations o ON o.namespace=i.namespace AND o.operation_id=i.operation_id
+         JOIN assignments b ON b.id=i.stage JOIN accounts a ON a.id=b.account_id
          WHERE i.namespace=? AND i.child=? AND i.state='chosen'",
     )
     .bind(exec)
@@ -247,14 +278,35 @@ async fn open(conn: &mut SqliteConnection, exec: &str, child: &str) -> Result<Va
         .bind(child)
         .execute(&mut *conn)
         .await?;
-    // The same receiver and conversation as the send it belongs to, found afresh.
+    // The Work may have moved since. Its text went where it stood then, and the picture follows it.
+    sqlx::query("DELETE FROM personal_send_moves WHERE execution=? AND operation=?")
+        .bind(exec)
+        .bind(&delivery)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("INSERT INTO personal_send_moves SELECT execution,?,location FROM personal_send_moves WHERE execution=? AND operation=?")
+        .bind(&delivery)
+        .bind(exec)
+        .bind(row.try_get::<&str, _>("operation_id")?)
+        .execute(&mut *conn)
+        .await?;
+    // The same receiver and conversation as the send it belongs to, found afresh. A gateway's own
+    // route comes from the turn's message when it is sent.
     let actor: &str = row.try_get("actor")?;
-    let route = crate::social::destination::select(conn, exec, actor, &delivery)
-        .await?
-        .0;
-    if route.stage != row.try_get::<&str, _>("stage")?
-        || route.entry != row.try_get::<&str, _>("entry")?
-        || route.window != row.try_get::<i64, _>("window")?
+    let found = if row.try_get::<&str, _>("platform")? == "qq" {
+        let route = crate::social::destination::select(conn, exec, actor, &delivery)
+            .await?
+            .0;
+        Some((route.stage, route.entry, route.window))
+    } else {
+        super::personal::delivery::route(conn, exec, &delivery)
+            .await?
+            .map(|route| (route.stage, route.entry, route.generation))
+    };
+    if let Some((stage, entry, window)) = found
+        && (stage != row.try_get::<&str, _>("stage")?
+            || entry != row.try_get::<&str, _>("entry")?
+            || window != row.try_get::<i64, _>("window")?)
     {
         return Err("emoji_route_changed".into());
     }
@@ -275,7 +327,8 @@ pub(crate) async fn labelled(
     exec: &str,
     delivery: &str,
     params: &str,
-) -> Result<String> {
+) -> Result<Value> {
+    let mut body: Value = serde_json::from_str(params)?;
     let chosen: Option<Option<String>> =
         sqlx::query_scalar("SELECT chosen FROM social_images WHERE namespace=? AND delivery=?")
             .bind(exec)
@@ -283,16 +336,41 @@ pub(crate) async fn labelled(
             .fetch_optional(conn)
             .await?;
     let Some(chosen) = chosen.flatten() else {
-        return Ok(params.into());
+        return Ok(body);
     };
     let tags = serde_json::from_str::<Value>(&chosen)?["tags"].take();
-    let mut body: Value = serde_json::from_str(params)?;
+    if !body["message"].is_array() {
+        body["sticker"] = json!({"tags":tags});
+        return Ok(body);
+    }
     for segment in body["message"].as_array_mut().into_iter().flatten() {
         if segment["type"] == "image" {
             segment["data"]["tags"] = tags.clone();
         }
     }
-    Ok(body.to_string())
+    Ok(body)
+}
+
+/// The type of a chosen sticker, for a platform that has a message of its own for each: Telegram
+/// sends an animated or video sticker as what it is. None for a send that carries no sticker.
+pub(super) async fn format(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    delivery: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar::<_, Option<String>>(
+        "SELECT json_extract(chosen,'$.mime') FROM social_images WHERE namespace=? AND delivery=? AND chosen IS NOT NULL",
+    )
+    .bind(exec)
+    .bind(delivery)
+    .fetch_optional(conn)
+    .await?
+    .flatten())
+}
+
+/// Telegram's stickers that are no pictures.
+fn animated(mime: &str) -> bool {
+    matches!(mime, "application/x-tgsticker" | "video/webm")
 }
 
 pub(super) fn serve(hub: &Arc<Hub>, store: &Store, qq: &qq::Hub, end: &watch::Receiver<bool>) {
@@ -303,6 +381,7 @@ pub(super) fn serve(hub: &Arc<Hub>, store: &Store, qq: &qq::Hub, end: &watch::Re
         end.clone(),
     ));
     tokio::spawn(collect(hub.clone(), store.clone(), qq.clone(), end.clone()));
+    tokio::spawn(describe::serve(hub.clone(), store.clone(), end.clone()));
 }
 
 async fn illustrate(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Receiver<bool>) {
@@ -352,7 +431,7 @@ async fn open_pictures(store: &Store) -> Result<Vec<Picture>> {
          JOIN host_installations h ON h.plugin=i.owner
          JOIN operations o ON o.namespace=i.namespace AND o.operation_id=i.operation_id
          JOIN assignments b ON b.id=i.stage JOIN accounts a ON a.id=b.account_id
-         WHERE i.state IN('pending','chosen','sending') ORDER BY i.rowid LIMIT 1024",
+         WHERE i.state IN('pending','chosen','sending') ORDER BY i.rowid",
     )
     .fetch_all(store.readers())
     .await?
@@ -465,7 +544,8 @@ impl Hub {
                 &p.owner,
                 store,
                 &p.child,
-                json!({"action":"select","platform":p.platform,"goal":p.goal,"emotion":p.emotion}),
+                // The App has no stickers of its own: it shows a picture of any collection.
+                json!({"action":"select","platform":p.platform,"shared":p.platform == "app","goal":p.goal,"emotion":p.emotion}),
             )
             .await;
         let found = match answer {
@@ -483,7 +563,7 @@ impl Hub {
         {
             return Ok(refused("sticker_index_failed"));
         }
-        let chosen = json!({"id":found["id"],"path":found["path"],"sha256":found["sha256"],"tags":found["tags"]});
+        let chosen = json!({"id":found["id"],"path":found["path"],"sha256":found["sha256"],"mime":found["mime"],"tags":found["tags"]});
         write(
             store,
             super::Change::Sticker(Change::Chosen(p.exec.clone(), p.child.clone(), chosen)),
@@ -525,10 +605,23 @@ impl Hub {
         if digest.as_deref() != chosen["sha256"].as_str() {
             return Ok(refused("sticker_file_changed"));
         }
-        if kind != "image" {
+        let native = p.platform == "telegram" && chosen["mime"].as_str().is_some_and(animated);
+        if kind != "image" && !native {
             return Ok(refused("sticker_not_an_image"));
         }
-        match crate::social::deliver(store, qq, &p.exec, delivery, &p.actor).await {
+        let handed = match p.platform.as_str() {
+            "qq" => crate::social::deliver(store, qq, &p.exec, delivery, &p.actor).await,
+            "app" | "acp" => {
+                use super::personal::{Request, write};
+                let send = Request::PublishWork(p.exec.clone(), p.actor.clone(), delivery.into());
+                write(store, send).await
+            }
+            _ => self
+                .deliver(store, &p.exec, &p.actor, delivery)
+                .await
+                .and_then(|sent| sent.ok_or_else(|| "gateway_disconnected".into())),
+        };
+        match handed {
             Ok(receipt) => Ok(receipt["state"]
                 .as_str()
                 .and_then(finished)
@@ -540,6 +633,23 @@ impl Hub {
                     || error.is::<qq::NotEnqueued>() =>
             {
                 Err(error)
+            }
+            // A gateway that is away is waited for too. One that was handed the picture still owes
+            // its receipt, and the send stays its own until then.
+            Err(error)
+                if !matches!(p.platform.as_str(), "qq" | "app" | "acp")
+                    && !error.is::<Refused>()
+                    && !error.is::<Refusal>() =>
+            {
+                let left: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM operations part JOIN host_calls c ON c.execution=part.namespace AND c.operation=part.operation_id
+                     WHERE part.namespace=? AND part.parent=? AND c.method='gateway.dispatch_part' AND c.state NOT IN('queued','not_dispatched'))",
+                )
+                .bind(&p.exec)
+                .bind(delivery)
+                .fetch_one(store.readers())
+                .await?;
+                if left { Ok(None) } else { Err(error) }
             }
             Err(error) => {
                 let said = error
@@ -644,14 +754,14 @@ impl Hub {
         }))
     }
 
-    /// Hands one original to the plugin, unless the collection already has it.
+    /// Hands one original to the plugin, unless the collection already has it. Says what was new.
     async fn hand_in(
         &self,
         store: &Store,
         qq: &qq::Hub,
         plugin: &str,
         (event, slot, platform, summary): &Waiting,
-    ) -> Result<()> {
+    ) -> Result<Option<describe::New>> {
         let data = crate::media::stickers::original(store, qq, *event, *slot)
             .await
             .map_err(|error| Unread(code(&error, "sticker_original_unavailable")))?;
@@ -665,7 +775,18 @@ impl Hub {
             )
             .await?;
         if known["known"] == true {
-            return Ok(());
+            return Ok(None);
+        }
+        // The message may have been forgotten or edited while its picture was on the way.
+        let wanted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sticker_sources WHERE event=? AND slot=? AND state='queued')",
+        )
+        .bind(event)
+        .bind(slot)
+        .fetch_one(store.readers())
+        .await?;
+        if !wanted {
+            return Ok(None);
         }
         let mut offset = 0;
         for part in data.data.chunks(PART) {
@@ -683,7 +804,13 @@ impl Hub {
                 return Err("sticker_transfer_failed".into());
             }
         }
-        Ok(())
+        Ok(Some(describe::New {
+            platform: platform.clone(),
+            digest: data.digest.clone(),
+            mime: crate::media::mime(&data),
+            size: data.data.len(),
+            slot: *slot,
+        }))
     }
 }
 
@@ -733,8 +860,12 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
             if before.is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
                 continue;
             }
+            let mut new = None;
             let error = match hub.hand_in(&store, &qq, &plugin, &row).await {
-                Ok(()) => None,
+                Ok(found) => {
+                    new = found;
+                    None
+                }
                 // The plugin or the environment behind it is not up: all of them wait.
                 Err(error) if error.is::<Away>() || error.to_string() == ENVIRONMENT => {
                     break;
@@ -746,6 +877,8 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
                         "sticker_source_removed"
                             | "sticker_original_expired"
                             | "sticker_not_an_image"
+                            | "sticker_original_unbound"
+                            | "sticker_original_changed"
                     );
                     if tries < TRIES && !gone {
                         tried.insert((event, slot), (tries, Instant::now()));
@@ -756,7 +889,7 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
                 Err(error) => Some(code(&error, "sticker_index_failed")),
             };
             tried.remove(&(event, slot));
-            let change = Change::Collected(event, slot, error);
+            let change = Change::Collected(event, slot, error, new);
             let _ = write(&store, super::Change::Sticker(change)).await;
         }
     }

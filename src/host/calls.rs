@@ -513,6 +513,21 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 if let Some(version) = args["media"]["artifact_id"].as_str() {
                     sqlx::query("INSERT OR IGNORE INTO social_part_versions SELECT ?1,?2,v.id FROM media_versions v JOIN host_media_selected sel ON sel.version=v.id AND sel.digest=v.digest WHERE sel.handle=?3 AND v.id=?4").bind(&exec).bind(row.get::<String,_>("operation")).bind(handle).bind(version).execute(&mut *conn).await?;
                 }
+                let parent: Option<String> = sqlx::query_scalar(
+                    "SELECT parent FROM operations WHERE namespace=? AND operation_id=?",
+                )
+                .bind(&exec)
+                .bind(row.get::<&str, _>("operation"))
+                .fetch_one(&mut *conn)
+                .await?;
+                let body_kept = super::stickers::labelled(
+                    conn,
+                    &exec,
+                    parent.as_deref().unwrap_or_default(),
+                    &args["part"].to_string(),
+                )
+                .await?
+                .to_string();
                 // Late ACKs belong to the route accepted before dispatch even
                 // if the Work has moved again or its destination is now closed.
                 let frozen: Option<(String,String,String)> = sqlx::query_as(
@@ -528,10 +543,10 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                         return Err("original delivery scene changed".into());
                     }
                     sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) VALUES(?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
-                        .bind(stage).bind(entry).bind(body["locator"].as_str()).bind(&exec).bind(row.try_get::<String,_>("operation")?).bind(origin).bind(args["part"].to_string()).execute(&mut *conn).await?;
+                        .bind(stage).bind(entry).bind(body["locator"].as_str()).bind(&exec).bind(row.try_get::<String,_>("operation")?).bind(origin).bind(&body_kept).execute(&mut *conn).await?;
                 } else {
                     sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) SELECT e.bot_stage,e.entry_id,?,x.id,?,e.raw_actor,?,CAST(unixepoch('subsec')*1000 AS INTEGER) FROM executions x JOIN events e ON e.id=x.source WHERE x.id=? AND e.entry_id=?")
-                    .bind(body["locator"].as_str()).bind(row.try_get::<String,_>("operation")?).bind(args["part"].to_string()).bind(row.try_get::<String,_>("execution")?).bind(entry).execute(&mut *conn).await?;
+                    .bind(body["locator"].as_str()).bind(row.try_get::<String,_>("operation")?).bind(&body_kept).bind(row.try_get::<String,_>("execution")?).bind(entry).execute(&mut *conn).await?;
                 }
             }
             sqlx::query("UPDATE host_calls SET state=?,result=? WHERE handle=?")

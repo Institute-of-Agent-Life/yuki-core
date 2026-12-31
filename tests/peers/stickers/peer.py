@@ -1,6 +1,7 @@
 """A stand-in for the sticker plugin: the bundled one's private tool, on plain files instead of the Manager.
 
-It logs every question to observed.jsonl. While `hold-select` exists in its folder a choice is not answered."""
+It logs every question to observed.jsonl. While `hold-select` exists in its folder a choice is not answered:
+any choice, or once the file has words only one whose goal has such a word."""
 
 import base64
 import hashlib
@@ -36,6 +37,10 @@ def stored():
     return json.loads(catalog.read_text(encoding="utf-8")) if catalog.exists() else {}
 
 
+KINDS = ((b"\x89PNG", "png", "image/png"), (b"RIFF", "webp", "image/webp"), (b"GIF8", "gif", "image/gif"),
+         (b"\x1f\x8b", "tgs", "application/x-tgsticker"), (b"\x1a\x45\xdf\xa3", "webm", "video/webm"))
+
+
 def collect(args):
     key = args["platform"] + ":" + args["sha256"]
     if args["offset"] == 0:
@@ -48,21 +53,32 @@ def collect(args):
     if len(held) == args["size"]:
         if hashlib.sha256(held).hexdigest() != args["sha256"]:
             raise ValueError("sticker_transfer_failed")
-        relative = f"stickers/{args['platform']}/files/{args['sha256']}.png"
+        extension, mime = next(((e, m) for magic, e, m in KINDS if held.startswith(magic)), ("png", "image/png"))
+        relative = f"stickers/{args['platform']}/files/{args['sha256']}.{extension}"
         (inputs / relative).parent.mkdir(parents=True, exist_ok=True)
         (inputs / relative).write_bytes(held)
         known = stored()
         known[key] = {"id": "sticker-" + args["sha256"][:12], "path": "/workspace/" + relative,
-                      "sha256": args["sha256"], "tags": [args["summary"]] if args["summary"] else []}
+                      "sha256": args["sha256"], "mime": mime, "tags": [args["summary"]] if args["summary"] else []}
         catalog.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
     return {"received": len(held)}
 
 
+def held(goal):
+    try:
+        words = (folder / "hold-select").read_text(encoding="utf-8").split()
+    except FileNotFoundError:
+        return False
+    return not words or any(word in goal for word in words)
+
+
 def select(args):
-    while (folder / "hold-select").exists():
+    while held(args["goal"]):
         time.sleep(0.02)
     wanted = args["goal"] + " " + args["emotion"]
-    found = next((item for key, item in sorted(stored().items()) if key.startswith(args["platform"] + ":")
+    shared = args.get("shared") is True  # every catalog, but only what is a picture everywhere
+    found = next((item for key, item in sorted(stored().items())
+                  if (item["mime"].startswith("image/") if shared else key.startswith(args["platform"] + ":"))
                   and any(tag.strip("[]") in wanted for tag in item["tags"])), None)
     return {"sticker": found}
 
@@ -75,6 +91,14 @@ def answer(args):
         return collect(args)
     if action == "select":
         return select(args)
+    if action == "annotate":
+        with mutex:
+            known = stored()
+            item = known.get(args["platform"] + ":" + args["sha256"])
+            if item:
+                item["tags"] = args["tags"]
+                catalog.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+        return {"annotated": item is not None}
     platforms = sorted({key.partition(":")[0] for key in stored()})
     counts = [sum(key.startswith(p + ":") for key in stored()) for p in platforms]
     if action == "status":
@@ -83,7 +107,8 @@ def answer(args):
 
 
 def serve(identity, args):
-    said = {key: args[key] for key in ("action", "platform", "sha256", "goal", "summary", "offset") if key in args}
+    said = {key: args[key] for key in ("action", "platform", "shared", "sha256", "goal", "summary", "offset",
+                                       "description", "tags", "ocr_text") if key in args}
     log(kind="asked", **said)
     try:
         body = {"ok": True, "data": answer(args)}
