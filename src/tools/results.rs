@@ -112,6 +112,17 @@ pub struct Call<'a> {
     pub page: usize,
     pub quota: i64,
 }
+/// Whether the call answered with pictures of its own, which only its stored result can bring back.
+async fn pictures(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready'
+          WHERE h.execution=? AND h.operation=?)",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_one(conn)
+    .await?)
+}
 /// What the model reads of a result (upstream `ToolResultBudgeter.render`): the result itself where it fits, else
 /// {truncated, original_characters, artifact_handle, data, preview, read_more} with its execution facts. `data`
 /// holds whole entries only, `preview` the beginning of the first one that did not fit, and each `read_more`
@@ -131,7 +142,9 @@ pub async fn present(
     let crowded = items.is_some_and(|most| preview::largest(&root) > most);
     // What was found on the web is kept as a source, also when it is shown whole.
     let research = matches!(call.tool, "web_search" | "read_webpage") && payload["ok"] != false;
-    if fits && !crowded && !research {
+    let pictured = !page && payload["ok"] != false && pictures(conn, call.exec, call.op).await?;
+    let whole = fits && !crowded;
+    if whole && !research && !pictured {
         return Ok(payload);
     }
     let mut handle = None;
@@ -144,10 +157,25 @@ pub async fn present(
                     .await?;
                 handle = Some(stored);
             }
+            None if whole && !research => {}
             None => payload["artifact_error"] = json!("tool_artifact_capacity"),
         }
     }
-    if fits && !crowded && json_size(&payload) <= call.page {
+    if pictured {
+        // Pictures no stored result can bring back are not shown either; what the call did stands.
+        if let Some(handle) = &handle {
+            payload["media_artifact_handle"] = json!(handle);
+        } else {
+            payload["media_read"] = json!(false);
+            payload["media_error"] = json!("media_artifact_unavailable");
+            sqlx::query("UPDATE host_media_presentations SET status='unavailable' WHERE handle IN(SELECT handle FROM host_calls WHERE execution=? AND operation=?)")
+                .bind(call.exec)
+                .bind(call.op)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    if whole && json_size(&payload) <= call.page {
         return Ok(payload);
     }
     let mut out = preview::envelope(call.tool, &payload);
@@ -156,8 +184,10 @@ pub async fn present(
     if let Some(handle) = &handle {
         out["artifact_handle"] = json!(handle);
     }
-    if let Some(error) = payload.get("artifact_error") {
-        out["artifact_error"] = error.clone();
+    for key in ["media_artifact_handle", "artifact_error"] {
+        if let Some(value) = payload.get(key) {
+            out[key] = value.clone();
+        }
     }
     carry(&mut out, &payload, call.page.saturating_sub(MORE));
     Ok(preview::show(
